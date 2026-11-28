@@ -501,7 +501,7 @@ export function isSensitivePath(p: string): boolean {
 
 /** Why a file gets no diff, or "" when it can have one (a missing file is new). */
 export function diffSkipReason(p: string): string {
-  if (isSensitivePath(p)) return "sensitive";
+  if (isSensitiveFile(p)) return "sensitive";
   try {
     const st = statSync(p);
     if (!st.isFile()) return "not a file";
@@ -509,6 +509,19 @@ export function diffSkipReason(p: string): string {
     if (readFileSync(p).subarray(0, 8192).includes(0)) return "binary";
   } catch {}
   return "";
+}
+
+/**
+ * Whether a path is sensitive, or points at something that is: a symlink's own
+ * name says nothing, so notes.txt → ~/.ssh/id_ed25519 is judged by its target.
+ */
+export function isSensitiveFile(p: string): boolean {
+  if (isSensitivePath(p)) return true;
+  try {
+    return isSensitivePath(realpathSync(p));
+  } catch {
+    return false; // gone (or a loop): it has no contents to leak
+  }
 }
 
 const DIFF_ARGS = (a: string, b: string) => ["diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "-U3", "--", a, b];

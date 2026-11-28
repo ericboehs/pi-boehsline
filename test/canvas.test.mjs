@@ -286,6 +286,31 @@ test("filesMarkdown links a diffed path to its patch and notes skipped ones", ()
   assert.match(both, /\| `\.env` \|/);
 });
 
+test("diffSkipReason and syncCopies judge a symlink by the file it points at", () => {
+  const dir = mkdtempSync(join(tmpdir(), "canvas-link-"));
+  try {
+    const home = join(dir, "home");
+    mkdirSync(join(home, ".ssh"), { recursive: true });
+    writeFileSync(join(home, ".ssh", "config"), "Host *\n  IdentityFile ~/.ssh/id_ed25519\n");
+    mkdirSync(join(dir, "proj"));
+    writeFileSync(join(dir, "proj", "app.ts"), "let a = 1;\n");
+    const leak = join(dir, "notes.txt");
+    symlinkSync(join(home, ".ssh", "config"), leak);
+    const fine = join(dir, "app-copy.ts");
+    symlinkSync(join(dir, "proj", "app.ts"), fine);
+    assert.equal(isSensitivePath(leak), false, "its own name is an ordinary one");
+    assert.equal(diffSkipReason(leak), "sensitive", "but it points into ~/.ssh");
+    assert.equal(diffSkipReason(fine), "", "a link to an ordinary file keeps its diff");
+    const d = join(dir, "sess");
+    mkdirSync(d);
+    const c = syncCopies(d, [leak, fine], {});
+    assert.deepEqual(c[leak], { skip: "sensitive" });
+    assert.deepEqual(readdirSync(d), [`cur-${fileId(fine)}.txt`], "only the ordinary file is copied onto the page");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("syncCopies copies changed files, refreshes on change and drops unfit or deleted ones", () => {
   const dir = mkdtempSync(join(tmpdir(), "canvas-copies-"));
   try {
