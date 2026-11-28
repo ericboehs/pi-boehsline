@@ -412,6 +412,11 @@ export const STATUS_PROMPT = [
 
 export type Extras = { section: { id: string; title: string; markdown: string } | null };
 
+/** The sections the canvas writes itself: the side cards (WIDGETS) and the Running card (PINNED). */
+export const WIDGETS = new Set(["auto-jobs", "auto-tasks", "auto-agents", "auto-files", "auto-screenshots"]);
+// Kept out of Haiku's view and its trimming: the side cards and the Running card.
+export const PINNED = new Set([...WIDGETS, "auto-running"]);
+
 /** The section a status reply may carry. Section ids get an auto- prefix. */
 export function parseExtras(text: string): Extras {
   const out: Extras = { section: null };
@@ -428,7 +433,11 @@ export function parseExtras(text: string): Extras {
   const sec = v.section as Record<string, unknown> | null;
   if (sec && typeof sec === "object" && typeof sec.markdown === "string" && sec.markdown.trim()) {
     const slug = String(sec.id || sec.title || "notes").toLowerCase().replace(/^auto-/, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 50) || "notes";
-    out.section = { id: `auto-${slug}`, title: oneLine(sec.title || slug, 80), markdown: sec.markdown.slice(0, 6000) };
+    const id = `auto-${slug}`;
+    // A pinned or widget id is the canvas's own card (auto-files, auto-screenshots,
+    // auto-running…): a status reply never rewrites the body underneath it.
+    if (PINNED.has(id) || WIDGETS.has(id)) return out;
+    out.section = { id, title: oneLine(sec.title || slug, 80), markdown: sec.markdown.slice(0, 6000) };
   }
   return out;
 }
@@ -1923,9 +1932,6 @@ export default function canvas(pi: ExtensionAPI) {
   }
 
   const AUTO_SECTIONS_KEPT = 6;
-  const WIDGETS = new Set(["auto-jobs", "auto-tasks", "auto-agents", "auto-files", "auto-screenshots"]);
-  // Kept out of Haiku's view and its trimming: the side cards and the Running card.
-  const PINNED = new Set([...WIDGETS, "auto-running"]);
 
   // ── Running ──
   const RUN_SHOW_AFTER_MS = 5000;

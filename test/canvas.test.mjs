@@ -175,6 +175,17 @@ test("parseExtras keeps an auto- prefixed section", () => {
   assert.deepEqual(parseExtras("not json"), { section: null });
 });
 
+test("parseExtras refuses a pinned or widget section id", () => {
+  const body = (id) => JSON.stringify({ goal: "g", section: { id, title: "Mine", markdown: "x" } });
+  // auto-files, auto-screenshots, auto-jobs, auto-tasks, auto-agents, auto-running are the canvas's own cards.
+  for (const id of ["files", "auto-files", "Auto-Files", "screenshots", "auto-screenshots", "jobs", "tasks", "agents", "running", "auto-running"]) {
+    assert.deepEqual(parseExtras(body(id)), { section: null }, id);
+  }
+  assert.deepEqual(parseExtras('{"section":{"title":"Screenshots","markdown":"x"}}'), { section: null }, "a title alone can name one too");
+  assert.equal(parseExtras('{"section":{"title":"Run These","markdown":"x"}}').section.id, "auto-run-these", "its own sections still land");
+  assert.equal(parseExtras('{"section":{"title":"Files changed per run","markdown":"x"}}').section.id, "auto-files-changed-per-run", "a longer slug is not the widget's id");
+});
+
 test("tallyFiles and filesMarkdown keep a running table, newest first", () => {
   let files = tallyFiles({}, [{ tool: "write", path: "src/a.ts" }, { tool: "edit", path: "src/a.ts" }], "/repo", "2026-10-07T10:00:00.000Z");
   files = tallyFiles(files, [{ tool: "edit", path: "/repo/b|c.md" }, { tool: "edit", path: "/elsewhere/x" }], "/repo", "2026-10-07T11:00:00.000Z");
