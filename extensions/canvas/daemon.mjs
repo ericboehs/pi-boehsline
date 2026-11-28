@@ -19,7 +19,7 @@
 
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { chmodSync, closeSync, copyFileSync, createReadStream, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, watch, writeFileSync, renameSync } from "node:fs";
+import { chmodSync, closeSync, constants, copyFileSync, createReadStream, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, watch, writeFileSync, renameSync } from "node:fs";
 import { createServer } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
@@ -787,20 +787,47 @@ export function byteRange(header, size) {
   const end = m[1] && m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
   return start < size && start <= end ? { start, end } : { bad: true };
 }
-function streamFile(req, res, path, headers) {
-  const size = statSync(path).size;
+function streamFile(req, res, { fd, size }, headers) {
   const base = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Accept-Ranges": "bytes", ...headers };
   const r = byteRange(req.headers.range, size);
   if (r?.bad) {
+    closeSync(fd);
     res.writeHead(416, { ...base, "Content-Range": `bytes */${size}` });
     return res.end();
   }
   if (r) res.writeHead(206, { ...base, "Content-Range": `bytes ${r.start}-${r.end}/${size}`, "Content-Length": r.end - r.start + 1 });
   else res.writeHead(200, { ...base, "Content-Length": size });
-  if (req.method === "HEAD") return res.end();
-  createReadStream(path, r ? { start: r.start, end: r.end } : {})
+  if (req.method === "HEAD") {
+    closeSync(fd);
+    return res.end();
+  }
+  // From the fd already checked, not the path: a swap after the checks gets nothing.
+  createReadStream(null, { fd, autoClose: true, ...(r ? { start: r.start, end: r.end } : {}) })
     .on("error", () => res.destroy())
     .pipe(res);
+}
+
+/**
+ * A section file opened for reading: { fd, size }, or null.
+ * O_NOFOLLOW refuses a symlink planted in a session folder (it would otherwise
+ * serve any file this process can read, ~/.ssh/id_ed25519 included) and
+ * O_NONBLOCK keeps a FIFO from holding the daemon; the fstat refuses anything
+ * but one plain file with a single link, which a hard link to a secret is not.
+ * The caller closes the fd.
+ */
+function openSectionFile(path) {
+  let fd;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch {
+    return null;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (st.isFile() && st.nlink === 1) return { fd, size: st.size };
+  } catch {}
+  closeSync(fd);
+  return null;
 }
 
 /** SSE subscribers: key is a session id, or "*" for the index. */
@@ -1192,16 +1219,28 @@ function handler(req, res) {
   // Section bodies: /s/<id>/f/<name>, flat names only, never a path.
   if (parts[0] === "s" && parts.length === 4 && parts[2] === "f" && SESSION_ID.test(parts[1]) && FILE_NAME.test(parts[3])) {
     const path = join(ROOT, parts[1], parts[3]);
-    if (!path.startsWith(ROOT + sep) || !existsSync(path)) return send(res, 404, "not found");
-    const type = TYPES[extname(path)] || "application/octet-stream";
+    if (!path.startsWith(ROOT + sep)) return send(res, 404, "not found");
+    // A plain file this folder really holds: not a link (see openSectionFile).
+    const file = openSectionFile(path);
+    if (!file) return send(res, 404, "not found");
+    const ext = extname(path);
+    const type = TYPES[ext] || "application/octet-stream";
     const csp = scriptableType(type) ? SANDBOXED_SECTION_CSP : SECTION_CSP;
-    if (STREAMED.has(extname(path))) return streamFile(req, res, path, { "Content-Type": type, "Content-Security-Policy": csp });
-    if (extname(path) === ".html") {
-      const sec = readJson(join(ROOT, parts[1], "sections.json"), []).find((s) => s.file === parts[3]);
-      if (sec?.kind === "html") return send(res, 200, withKit(readFileSync(path, "utf8"), readFileSync(join(HERE, "kit.css"), "utf8")), { "Content-Type": type, "Content-Security-Policy": csp });
-      if (sec?.kind === "html-plan") return send(res, 200, withPlanStore(readFileSync(path, "utf8")), { "Content-Type": type, "Content-Security-Policy": csp });
+    if (STREAMED.has(ext)) return streamFile(req, res, file, { "Content-Type": type, "Content-Security-Policy": csp });
+    let body;
+    try {
+      body = readFileSync(file.fd);
+    } catch {
+      return send(res, 404, "not found");
+    } finally {
+      closeSync(file.fd);
     }
-    return send(res, 200, readFileSync(path), { "Content-Type": type, "Content-Security-Policy": csp });
+    if (ext === ".html") {
+      const sec = readJson(join(ROOT, parts[1], "sections.json"), []).find((s) => s.file === parts[3]);
+      if (sec?.kind === "html") return send(res, 200, withKit(body.toString("utf8"), readFileSync(join(HERE, "kit.css"), "utf8")), { "Content-Type": type, "Content-Security-Policy": csp });
+      if (sec?.kind === "html-plan") return send(res, 200, withPlanStore(body.toString("utf8")), { "Content-Type": type, "Content-Security-Policy": csp });
+    }
+    return send(res, 200, body, { "Content-Type": type, "Content-Security-Policy": csp });
   }
   return send(res, 404, "not found");
 }

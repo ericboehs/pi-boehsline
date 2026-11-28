@@ -7,9 +7,9 @@
  */
 
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, linkSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -97,6 +97,32 @@ function tempRoot() {
   writeFileSync(join(root, "s1", "reply.json"), JSON.stringify({ text: "private reply" }));
   return root;
 }
+
+// ── N6 ──────────────────────────────────────────────────────────────────────
+
+test("N6: a section file route serves a plain file only: a symlink, a hard link or a FIFO is a 404", { timeout: 30_000 }, async () => {
+  const root = tempRoot();
+  // Outside the session folder: what a planted link would reach.
+  const secret = join(root, "secret.pem");
+  writeFileSync(secret, "-----BEGIN PRIVATE KEY-----\n");
+  symlinkSync(secret, join(root, "s1", "leak.txt"));
+  linkSync(secret, join(root, "s1", "hard.txt"));
+  execFileSync("mkfifo", [join(root, "s1", "pipe.txt")]);
+  const d = await startDaemon(root);
+  try {
+    assert.equal((await get(d.port, "/s/s1/f/a.md")).body, "# private", "an ordinary file still serves");
+    for (const [name, why] of [["leak.txt", "a symlink"], ["hard.txt", "a hard link (nlink 2)"], ["pipe.txt", "a FIFO"]]) {
+      const r = await get(d.port, `/s/s1/f/${name}`);
+      assert.equal(r.status, 404, `${name}: ${why} is not a section file`);
+      assert.ok(!r.body.includes("PRIVATE KEY"), `${name}: nothing of the file behind it`);
+    }
+    assert.equal(d.child.exitCode, null, "still running");
+    assert.equal((await get(d.port, "/health")).status, 200, "still serving");
+  } finally {
+    await d.stop();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 // ── N4 ──────────────────────────────────────────────────────────────────────
 
