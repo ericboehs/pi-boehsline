@@ -33,6 +33,18 @@ test("canvasConfig: no tags (the daemon's shell) is the daemon's routes", () => 
   assert.equal(u.bodyUrl("s1", SEC, false), "/s/s1/f/notes.md");
 });
 
+test("canvasUrls.pageUrl: a section's /s/<id>/f/<file> link moves under an embedding host's API base, nothing else does", () => {
+  const daemon = canvasUrls(canvasConfig(metaOf({}), "/s/s1"));
+  for (const u of ["/s/s1/f/shot-0123456789ab.png", "/s/s1/f/cur-0123456789ab.txt#diff", "/s/s2", "https://x.test/a", "#top", ""]) assert.equal(daemon.pageUrl(u), u, `the daemon's page: ${u} unchanged`);
+  const host = canvasUrls(canvasConfig(metaOf({ "canvas-api": "/device/sessions/s1/canvas-live" })));
+  assert.equal(host.pageUrl("/s/s1/f/shot-0123456789ab.png"), "/device/sessions/s1/canvas-live/s/s1/f/shot-0123456789ab.png");
+  assert.equal(host.pageUrl("/s/s1/f/cur-0123456789ab.txt#diff"), "/device/sessions/s1/canvas-live/s/s1/f/cur-0123456789ab.txt#diff", "the fragment rides along");
+  for (const u of ["/s/s2", "/s/s1/", "/s/s1/f/", "//evil.test/s/s1/f/x.png", "/sx/s1/f/a.png", "https://x.test/s/s1/f/a.png", "s/s1/f/a.png", "data:image/png;base64,AA", "#top"]) {
+    assert.equal(host.pageUrl(u), u, `${u}: not a section file link, left alone`);
+  }
+  assert.equal(host.pageUrl(null), null);
+});
+
 test("canvasConfig: an embedding host's tags rewrite the bases, session, liveness and mode", () => {
   const cfg = canvasConfig(metaOf({ "canvas-session": "s9", "canvas-api": "botsun://canvas/", "canvas-assets": "/bundle/canvas", "canvas-readonly": "1", "canvas-live": "poll:2000", "canvas-host": "embed" }), "/index.html");
   assert.deepEqual(cfg, { session: "s9", api: "botsun://canvas", assets: "/bundle/canvas/", readonly: true, poll: 2000, embed: true });
@@ -76,7 +88,7 @@ const STATE = {
   meeting: { kind: "list", id: "", recent: [], at: "2026-10-28T14:00:00.000Z" },
 };
 
-async function runPage({ url, metas = {}, bridge = false, state = STATE }) {
+async function runPage({ url, metas = {}, bridge = false, state = STATE, md = null, files = {} }) {
   const head = Object.entries(metas)
     .map(([k, v]) => `<meta name="${k}" content="${v}">`)
     .join("");
@@ -89,6 +101,8 @@ async function runPage({ url, metas = {}, bridge = false, state = STATE }) {
   w.fetch = async (u, opts = {}) => {
     fetches.push({ url: String(u), method: opts.method || "GET" });
     const path = String(u);
+    const file = Object.keys(files).find((k) => path.split("?")[0].endsWith(k));
+    if (file) return { ok: true, status: 200, json: async () => ({}), text: async () => files[file] };
     const body = /\/api\/s\/[^/]+$/.test(path) ? state : /\/api\/sessions$/.test(path) ? [] : /themes\.json$/.test(path) ? { themes: {} } : {};
     return { ok: true, status: 200, json: async () => body, text: async () => (typeof body === "object" ? "# Notes\n\nhello" : "") };
   };
@@ -109,6 +123,11 @@ async function runPage({ url, metas = {}, bridge = false, state = STATE }) {
   w.setInterval = (fn, ms) => (intervals.push({ fn, ms }), realInterval(() => {}, 1e9));
   const sent = [];
   if (bridge) w.webkit = { messageHandlers: { canvasSend: { postMessage: (m) => sent.push(m) } } };
+  // marked and DOMPurify are the shell's globals: md is what any markdown parses to.
+  if (md != null) {
+    w.marked = { parse: () => md, lexer: () => ({ links: [] }) };
+    w.DOMPurify = { sanitize: (s) => s };
+  }
   w.__mods = { theme, nav, render };
   w.eval(asScript(pageSrc));
   await tick();
@@ -239,4 +258,65 @@ test("page, image popup: every screenshot on the page, ‹ › and h/l step, a c
   assert.equal(d.hasAttribute("open"), true);
   key("q");
   assert.equal(d.hasAttribute("open"), false, "then the popup");
+});
+
+// pi-canvas's auto sections link their files root-relative (/s/<id>/f/...): right on the daemon's
+// page, a refused load in a host's. A data: URL for the image: render.mjs checks imgSrc with a
+// realm-bound instanceof, so a page.mjs regex never passes in this harness (canvas-render covers
+// the img rewrite itself).
+const FILES_MD =
+  '<table><tbody><tr><td><a href="/s/s1/f/cur-0123456789ab.txt#diff"><code>a.rb</code></a></td><td>1 edit</td></tr>' +
+  '<tr><td><a href="/s/s1/f/diff-ba9876543210.patch"><code>b.rb</code></a></td><td>written</td></tr></tbody></table>' +
+  '<div class="gallery"><figure><a href="/s/s1/f/shot-0123456789ab.png"><img src="data:image/png;base64,iVBORw0KGgo=" alt="shot"></a><figcaption>shot</figcaption></figure></div>' +
+  '<p><a href="/s/s2">another canvas</a> <a href="https://example.test/x">out</a></p>';
+const PATCH = "--- a/a.rb\n+++ b/a.rb\n@@ -1 +1,2 @@\n a\n+b\n";
+const LINK_FILES = { "cur-0123456789ab.txt": "a\nb\n", "diff-0123456789ab.patch": PATCH, "diff-ba9876543210.patch": PATCH };
+
+function modalStubs(w) {
+  w.HTMLDialogElement.prototype.showModal = function () {
+    this.setAttribute("open", "");
+  };
+  w.HTMLDialogElement.prototype.close = function () {
+    this.removeAttribute("open");
+    this.dispatchEvent(new w.Event("close"));
+  };
+}
+
+const LIVE_BASE = "https://host.test/device/sessions/s1/canvas-live";
+
+test("page, embedded: Files changed and Screenshots links go under the API base, and a row's Diff and File load from there", async () => {
+  const metas = { ...EMBED, "canvas-api": LIVE_BASE };
+  const { w, doc, fetches } = await runPage({ url: LIVE_BASE, metas, md: FILES_MD, files: LINK_FILES });
+  modalStubs(w);
+  const hrefs = [...doc.querySelectorAll("#sec-notes .md a")].map((a) => a.getAttribute("href"));
+  assert.deepEqual(hrefs, [`${LIVE_BASE}/s/s1/f/cur-0123456789ab.txt#diff`, `${LIVE_BASE}/s/s1/f/diff-ba9876543210.patch`, `${LIVE_BASE}/s/s1/f/shot-0123456789ab.png`, "/s/s2", "https://example.test/x"]);
+  const before = fetches.length;
+  doc.querySelector("#sec-notes .md a").dispatchEvent(new w.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+  await tick();
+  const d = doc.querySelector("dialog.modal");
+  assert.ok(d?.hasAttribute("open"), "the Files changed modal");
+  assert.deepEqual(fetches.slice(before).map((f) => f.url), [`${LIVE_BASE}/s/s1/f/diff-0123456789ab.patch`], "the diff, from the host");
+  assert.equal(d.querySelector("a.open").getAttribute("href"), `${LIVE_BASE}/s/s1/f/diff-0123456789ab.patch`);
+  assert.equal(d.querySelector(".mbody .err"), null, "no load error");
+  assert.equal(d.querySelector(".pos")?.textContent, "1 / 2", "both rows step in the modal");
+  const tabs = [...d.querySelectorAll(".segs .seg")];
+  assert.deepEqual(tabs.map((b) => b.textContent), ["Diff", "File"]);
+  tabs[1].click();
+  await tick();
+  assert.equal(fetches.at(-1).url, `${LIVE_BASE}/s/s1/f/cur-0123456789ab.txt`, "the copy, from the host, without #diff");
+  assert.equal(d.querySelector("a.open").getAttribute("href"), `${LIVE_BASE}/s/s1/f/cur-0123456789ab.txt`);
+  assert.equal(d.querySelector(".mbody .err"), null);
+  for (const f of fetches) assert.ok(f.url.startsWith(`${LIVE_BASE}/`) || f.url.startsWith("https://host.test/a/"), `${f.url}: only the host's bases`);
+});
+
+test("page, the daemon's own: the same links are unchanged and load root-relative", async () => {
+  const { w, doc, fetches } = await runPage({ url: "http://127.0.0.1:8790/s/s1", md: FILES_MD, files: LINK_FILES });
+  modalStubs(w);
+  const hrefs = [...doc.querySelectorAll("#sec-notes .md a")].slice(0, 3).map((a) => a.getAttribute("href"));
+  assert.deepEqual(hrefs, ["/s/s1/f/cur-0123456789ab.txt#diff", "/s/s1/f/diff-ba9876543210.patch", "/s/s1/f/shot-0123456789ab.png"]);
+  const before = fetches.length;
+  doc.querySelector("#sec-notes .md a").dispatchEvent(new w.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+  await tick();
+  assert.deepEqual(fetches.slice(before).map((f) => f.url), ["http://127.0.0.1:8790/s/s1/f/diff-0123456789ab.patch"]);
+  assert.equal(doc.querySelector("dialog.modal .mbody .err"), null);
 });

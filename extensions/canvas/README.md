@@ -788,7 +788,10 @@ there in a sandboxed frame), and `<assets>themes.json` plus the vendor
 scripts. In read-only mode, Next steps, Picks and card prompts post `{ text }`
 to `window.webkit.messageHandlers.canvasSend` when the host provides it (the
 host signs and sends); without it they show as text or not at all. Links are
-unchanged: the host intercepts navigation.
+unchanged (the host intercepts navigation), except a section's own
+`/s/<id>/f/<file>` links and images (Screenshots, Files changed), which move
+under `<api>`, so the host also serves `GET <api>/s/<id>/f/shot-…`, `cur-…`
+and `diff-…` files those sections name.
 
 `PI_CANVAS=0` disables everything, `PI_CANVAS_STATUS=0` keeps the tool without
 status runs, `PI_CANVAS_TMUX=0` turns off tmux follow mode,

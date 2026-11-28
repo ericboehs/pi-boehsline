@@ -13,6 +13,7 @@ import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 
 import * as render from "../extensions/canvas/render.mjs";
+import * as nav from "../extensions/canvas/nav.mjs";
 
 const dom = new JSDOM("<!doctype html><body></body>");
 globalThis.window = dom.window;
@@ -394,6 +395,20 @@ test("renderMarkdown takes the canvas page's look through opts: mermaid, highlig
   assert.deepEqual([...el.querySelectorAll("img")].map((i) => i.getAttribute("src")), ["/s/x/f/shot.png"], "same-origin paths only");
   stubHost({ html: '<img src="/s/x/f/shot.png">' });
   assert.equal(render.renderMarkdown("x").querySelector("img"), null, "without imgSrc: data: only, as before");
+});
+
+test("renderMarkdown's url opt rewrites the surviving img src and a href before the DOM sees them", () => {
+  const page = '<a href="/s/s1/f/cur-0123456789ab.txt#diff">a</a><a href="https://t.test/">b</a><img src="/s/s1/f/shot-0123456789ab.png"><img src="//t.test/p.gif">';
+  const { pageUrl } = nav.canvasUrls(nav.canvasConfig((n) => (n === "canvas-api" ? "/device/sessions/s1/canvas-live" : "")));
+  const seen = [];
+  stubHost({ html: page });
+  const el = render.renderMarkdown("x", { imgSrc: /^(data:|\/(?![/\\]))/i, url: (u) => (seen.push(u), pageUrl(u)) });
+  assert.deepEqual([...el.querySelectorAll("a")].map((a) => a.getAttribute("href")), ["/device/sessions/s1/canvas-live/s/s1/f/cur-0123456789ab.txt#diff", "https://t.test/"]);
+  assert.deepEqual([...el.querySelectorAll("img")].map((i) => i.getAttribute("src")), ["/device/sessions/s1/canvas-live/s/s1/f/shot-0123456789ab.png"], "rewritten after imgSrc's check");
+  assert.ok(!seen.includes("//t.test/p.gif"), "a refused image is gone before url sees it");
+  stubHost({ html: page });
+  const plain = render.renderMarkdown("x", { imgSrc: /^(data:|\/(?![/\\]))/i });
+  assert.equal(plain.querySelector("img").getAttribute("src"), "/s/s1/f/shot-0123456789ab.png", "no url opt: as written");
 });
 
 test("highlightInto takes a lazily loaded highlight.js", () => {

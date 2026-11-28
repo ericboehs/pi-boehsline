@@ -817,11 +817,18 @@ export function canvasConfig(meta = () => "", pathname = "") {
   };
 }
 
-/** The URL helpers for a config: apiUrl("/api/…"), assetUrl("vendor/x.js"), bodyUrl(id, sec, bust). */
+/**
+ * The URL helpers for a config: apiUrl("/api/…"), assetUrl("vendor/x.js"),
+ * bodyUrl(id, sec, bust), and pageUrl(url) for a link pi-canvas wrote into a
+ * section (Screenshots, Files changed): a root-relative /s/<id>/f/<file> moves
+ * under the API base, so an embedded page asks its host for it. Anything else,
+ * and everything on the daemon's own page, is left as it is.
+ */
 export function canvasUrls(cfg) {
   const enc = encodeURIComponent;
   return {
     apiUrl: (path) => `${cfg.api}${path}`,
+    pageUrl: (url) => (cfg.api && /^\/s\/[^/?#]+\/f\/[^/?#]/.test(String(url ?? "")) ? `${cfg.api}${url}` : url),
     assetUrl: (name) => `${cfg.assets}${String(name).replace(/^\/+/, "")}`,
     bodyUrl: (id, sec, bust = true) => `${cfg.api}/s/${enc(id)}/f/${enc(sec.file)}${bust ? `?v=${enc(sec.at || "")}` : ""}`,
   };

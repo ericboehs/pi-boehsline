@@ -157,7 +157,8 @@ function copyButton(getText, opts) {
  * must match (default data: only); mermaid(box, source), drawing ```mermaid
  * fences into an empty div instead of showing their source; highlight(code,
  * lang), instead of highlightInto/highlightGuess; wrapCode(pre, code, lang),
- * putting each fence in the host's own wrapper instead of .code-wrap.
+ * putting each fence in the host's own wrapper instead of .code-wrap; url(u),
+ * rewriting each surviving <img src> and <a href> before anything is fetched.
  */
 export function renderMarkdown(text, opts = {}) {
   const el = h("div", { class: "md" });
@@ -177,6 +178,12 @@ export function renderMarkdown(text, opts = {}) {
   for (const el of tpl.content.querySelectorAll("[srcset], [background], [poster]")) for (const attr of ["srcset", "background", "poster"]) el.removeAttribute(attr);
   const imgOk = opts.imgSrc instanceof RegExp ? opts.imgSrc : DATA_IMG;
   for (const img of tpl.content.querySelectorAll("img")) if (!imgOk.test(img.getAttribute("src") || "")) img.remove();
+  if (typeof opts.url === "function") {
+    for (const n of tpl.content.querySelectorAll("img[src], a[href]")) {
+      const attr = n.tagName === "IMG" ? "src" : "href";
+      n.setAttribute(attr, opts.url(n.getAttribute(attr)));
+    }
+  }
   el.append(tpl.content);
   // A bubble is its own page: links leave for the real browser.
   for (const a of el.querySelectorAll("a[href]")) {

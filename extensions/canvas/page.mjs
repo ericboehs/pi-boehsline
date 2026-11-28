@@ -29,7 +29,7 @@ function pollOnce(run) {
   };
 }
 
-const { apiUrl, assetUrl, bodyUrl } = canvasUrls(CFG);
+const { apiUrl, assetUrl, bodyUrl, pageUrl } = canvasUrls(CFG);
 /** A native host's send bridge (Botsun's WKWebView): it signs and sends what the read-only page asks for. */
 const sendBridge = () => window.webkit?.messageHandlers?.canvasSend || null;
 /** Whether Send / Pick buttons do anything: always on the daemon; read-only, only through a host bridge. */
@@ -774,6 +774,7 @@ async function apiJson(url) {
 function renderMarkdown(text) {
   const el = renderMd(text, {
     imgSrc: PAGE_IMG,
+    url: pageUrl,
     mermaid: drawMermaid,
     // A named language only, no guessing: highlight.js loads on the first one.
     highlight: (code, lang) => lang && loadHighlight().then((hl) => hl && highlightInto(code, lang, hl)),
@@ -2811,9 +2812,11 @@ const fetchText = (url) => fetch(url, { cache: "no-store" }).then((r) => (r.ok ?
  */
 function fileLink(a) {
   const u = new URL(a.href, location.href);
-  const m = u.pathname.match(/^(.*\/f\/)(diff|cur)-([0-9a-f]{12})\.(patch|txt)$/);
+  const m = u.pathname.match(/\/f\/(diff|cur)-([0-9a-f]{12})\.(patch|txt)$/);
   if (!m) return null;
-  return { diff: m[2] === "diff" || u.hash === "#diff" ? `${m[1]}diff-${m[3]}.patch` : "", file: m[2] === "cur" ? `${m[1]}cur-${m[3]}.txt` : "" };
+  // Resolved against the link itself, so a host's API base (an embedded page's) stays in both.
+  const sib = (name) => new URL(name, u).href;
+  return { diff: m[1] === "diff" || u.hash === "#diff" ? sib(`diff-${m[2]}.patch`) : "", file: m[1] === "cur" ? sib(`cur-${m[2]}.txt`) : "" };
 }
 
 /** A file as it is now: line numbers beside the text, coloured by extension. */
