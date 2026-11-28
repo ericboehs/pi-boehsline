@@ -2812,6 +2812,9 @@ const fetchText = (url) => fetch(url, { cache: "no-store" }).then((r) => (r.ok ?
  */
 function fileLink(a) {
   const u = new URL(a.href, location.href);
+  // This page's own origin only: a Files changed link to another host is a link
+  // like any other (the browser follows it), never something the page fetches.
+  if (u.origin !== location.origin) return null;
   const m = u.pathname.match(/\/f\/(diff|cur)-([0-9a-f]{12})\.(patch|txt)$/);
   if (!m) return null;
   // Resolved against the link itself, so a host's API base (an embedded page's) stays in both.

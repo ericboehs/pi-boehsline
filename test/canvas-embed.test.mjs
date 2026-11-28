@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { JSDOM } from "jsdom";
+import { JSDOM, VirtualConsole } from "jsdom";
 import * as nav from "../extensions/canvas/nav.mjs";
 import * as render from "../extensions/canvas/render.mjs";
 import * as theme from "../extensions/canvas/theme.mjs";
@@ -64,6 +64,11 @@ const windows = [];
 after(() => windows.forEach((w) => w.close()));
 const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
 
+// jsdom's own "not implemented: navigation" (a click on a link the page leaves to
+// the browser) is expected in these tests: forward the console, not that.
+const pageConsole = new VirtualConsole();
+for (const m of ["log", "info", "warn", "error", "debug"]) pageConsole.on(m, (...args) => console[m](...args));
+
 /** The module's imports, as destructuring from the real modules (jsdom runs no ES modules). */
 function asScript(src) {
   let n = 0;
@@ -92,7 +97,7 @@ async function runPage({ url, metas = {}, bridge = false, state = STATE, md = nu
   const head = Object.entries(metas)
     .map(([k, v]) => `<meta name="${k}" content="${v}">`)
     .join("");
-  const dom = new JSDOM(`<!doctype html><head>${head}</head><body><div id="app"></div></body>`, { url, runScripts: "outside-only", pretendToBeVisual: true });
+  const dom = new JSDOM(`<!doctype html><head>${head}</head><body><div id="app"></div></body>`, { url, runScripts: "outside-only", pretendToBeVisual: true, virtualConsole: pageConsole });
   const w = dom.window;
   windows.push(w);
   // render.mjs runs in this realm and reaches for document/window/Node.
@@ -319,4 +324,25 @@ test("page, the daemon's own: the same links are unchanged and load root-relativ
   await tick();
   assert.deepEqual(fetches.slice(before).map((f) => f.url), ["http://127.0.0.1:8790/s/s1/f/diff-0123456789ab.patch"]);
   assert.equal(doc.querySelector("dialog.modal .mbody .err"), null);
+});
+
+// A section file link on another origin: a link like any other, never something the page fetches.
+const OTHER_MD =
+  '<table><tbody><tr><td><a href="https://evil.test/s/s1/f/cur-0123456789ab.txt#diff"><code>a.rb</code></a></td></tr>' +
+  '<tr><td><a href="//evil.test/s/s1/f/diff-ba9876543210.patch"><code>b.rb</code></a></td></tr></tbody></table>';
+
+test("page: a Files changed link on another origin is left to the browser, never fetched", async () => {
+  const { w, doc, fetches } = await runPage({ url: "http://127.0.0.1:8790/s/s1", md: OTHER_MD, files: LINK_FILES });
+  modalStubs(w);
+  const links = [...doc.querySelectorAll("#sec-notes .md a")];
+  assert.deepEqual(links.map((a) => a.getAttribute("href")), ["https://evil.test/s/s1/f/cur-0123456789ab.txt#diff", "//evil.test/s/s1/f/diff-ba9876543210.patch"]);
+  const before = fetches.length;
+  for (const a of links) {
+    const ev = new w.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+    a.dispatchEvent(ev);
+    await tick();
+    assert.equal(ev.defaultPrevented, false, `${a.href}: the page does not open it`);
+    assert.equal(doc.querySelector("dialog.modal"), null, `${a.href}: no Files changed modal`);
+  }
+  assert.deepEqual(fetches.slice(before).map((f) => f.url), [], "nothing was fetched, from that origin or any other");
 });
