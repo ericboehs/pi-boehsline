@@ -2789,6 +2789,16 @@ export function helloOnSwitch(prev: { sessionId: string | null }, next: { sessio
  * late opt-in makes a new one, which must not take the conversation pi is in then as its own). */
 const LAUNCH = Symbol.for("botsun-owner.launch");
 
+const REX_BLOCK = /^block:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+export function terminalField(env: NodeJS.ProcessEnv = process.env): { terminal?: { kind: "rex"; block: string; server?: string } } {
+	const block = env.REX_BLOCK ?? "";
+	if (!REX_BLOCK.test(block)) return {};
+	const server = env.REX_SERVER ?? "";
+	const ok = server.startsWith("unix://") && server.length <= 512 && !/[\x00-\x1f]/.test(server);
+	return { terminal: { kind: "rex", block, ...(ok ? { server } : {}) } };
+}
+
 function sendHello(c: Conn): void {
 	c.boundId = c.sessionId;
 	const features = featureList(c);
@@ -2820,6 +2830,7 @@ function sendHello(c: Conn): void {
 		// The steers held for the turn's end (ids and sizes): the phone's first Stop takes them back.
 		steers: steersLine(c),
 		...colorFields(c),
+		...terminalField(),
 		context: (() => {
 			try { return c.context?.() ?? null; } catch { return null; }
 		})(),

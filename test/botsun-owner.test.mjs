@@ -5095,3 +5095,15 @@ test("videoNote and span: the length, the size, and a path the shell takes as on
 		"Video: /tmp/a.mp4 (3m12s, 1920x1080). To view it, extract frames, e.g. ffmpeg -i /tmp/a.mp4 -vf fps=1 /tmp/frames/%04d.png, then read the PNGs.");
 	assert.match(videoNote("/tmp/it's here.mp4", { bytes: 3 * 1048576 }), /^Video: \/tmp\/it's here\.mp4 \(3\.0 MB\)\. .* ffmpeg -i '\/tmp\/it'\\''s here\.mp4' -vf/);
 });
+
+test("terminalField: a pi in a Rex block names its block and server in hello, anything else names none", async () => {
+	const { terminalField } = await import(`../extensions/opt-in/botsun-owner/index.ts?r=${Math.random()}`);
+	const block = "block:01a223ab-8998-7660-a16b-8cd198062047";
+	const server = "unix:///Users/x/Library/Application%20Support/rex/server.sock";
+	assert.deepEqual(terminalField({ REX_BLOCK: block, REX_SERVER: server }), { terminal: { kind: "rex", block, server } });
+	assert.deepEqual(terminalField({ REX_BLOCK: block }), { terminal: { kind: "rex", block } }, "no server: the block alone");
+	assert.deepEqual(terminalField({ REX_BLOCK: block, REX_SERVER: "tcp://1.2.3.4:9" }), { terminal: { kind: "rex", block } }, "only a unix socket");
+	assert.deepEqual(terminalField({ REX_BLOCK: block, REX_SERVER: "unix:///a\nb" }), { terminal: { kind: "rex", block } }, "no control characters");
+	assert.deepEqual(terminalField({ REX_BLOCK: "block:nope" }), {});
+	assert.deepEqual(terminalField({ TMUX_PANE: "%3" }), {}, "tmux says nothing here");
+});
