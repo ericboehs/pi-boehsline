@@ -25,7 +25,7 @@
 
 import { spawn, spawnSync, execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, closeSync, copyFileSync, existsSync, fstatSync, type FSWatcher, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, copyFileSync, existsSync, fstatSync, type FSWatcher, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -499,15 +499,52 @@ export function isSensitivePath(p: string): boolean {
   );
 }
 
+/** A file opened once for a diff or a copy: the descriptor to read from, or why it gets none. */
+export type PageFile = { fd: number; size: number; mtimeMs: number } | { skip: string };
+
+function skipPageFile(fd: number, skip: string): PageFile {
+  closeSync(fd);
+  return { skip };
+}
+
+/**
+ * Open a file and judge that descriptor rather than its path, so what is
+ * diffed or copied is exactly what was checked: a link swapped in after the
+ * check can't be read instead. A file with more than one link is sensitive: a
+ * hard link to ~/.ssh/id_ed25519 has an ordinary path of its own, which realpath
+ * can't tell from its twin's. The caller closes the fd.
+ *
+ * skip "" means there is nothing to read (a missing file: missing is a new file).
+ */
+export function openPageFile(p: string): PageFile {
+  if (isSensitiveFile(p)) return { skip: "sensitive" };
+  let fd: number;
+  try {
+    // O_NONBLOCK keeps a FIFO named like a source file from holding pi.
+    fd = openSync(p, constants.O_RDONLY | constants.O_NONBLOCK);
+  } catch (err) {
+    return { skip: (err as { code?: string }).code === "ENOENT" ? "" : "unreadable" };
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) return skipPageFile(fd, "not a file");
+    if (st.nlink > 1) return skipPageFile(fd, "sensitive");
+    if (st.size > MAX_BASE) return skipPageFile(fd, "too large");
+    const head = Buffer.alloc(Math.min(8192, st.size));
+    // A read at offset 0, so the descriptor still reads from the start.
+    const n = head.length ? readSync(fd, head, 0, head.length, 0) : 0;
+    if (head.subarray(0, n).includes(0)) return skipPageFile(fd, "binary");
+    return { fd, size: st.size, mtimeMs: st.mtimeMs };
+  } catch {
+    return skipPageFile(fd, "unreadable");
+  }
+}
+
 /** Why a file gets no diff, or "" when it can have one (a missing file is new). */
 export function diffSkipReason(p: string): string {
-  if (isSensitiveFile(p)) return "sensitive";
-  try {
-    const st = statSync(p);
-    if (!st.isFile()) return "not a file";
-    if (st.size > MAX_BASE) return "too large";
-    if (readFileSync(p).subarray(0, 8192).includes(0)) return "binary";
-  } catch {}
+  const f = openPageFile(p);
+  if (!("fd" in f)) return f.skip;
+  closeSync(f.fd);
   return "";
 }
 
@@ -651,24 +688,25 @@ export function syncCopies(d: string, paths: string[], prev: Record<string, Copy
   const next = { ...prev };
   for (const abs of paths) {
     const file = `cur-${fileId(abs)}.txt`;
-    let st;
-    try {
-      st = statSync(abs);
-    } catch {}
-    const skip = st ? diffSkipReason(abs) : "deleted";
-    if (skip || !st) {
+    // One descriptor, checked then read: a link swapped in between gets nothing copied.
+    const src = openPageFile(abs);
+    if ("skip" in src) {
       rmSync(join(d, file), { force: true });
-      next[abs] = { skip: skip || "deleted" };
+      next[abs] = { skip: src.skip || "deleted" };
       continue;
     }
     const was = prev[abs];
-    if (was && "file" in was && was.mtimeMs === st.mtimeMs && was.size === st.size && existsSync(join(d, file))) continue;
+    if (was && "file" in was && was.mtimeMs === src.mtimeMs && was.size === src.size && existsSync(join(d, file))) {
+      closeSync(src.fd);
+      continue;
+    }
     try {
-      copyFileSync(abs, join(d, `${file}.tmp`));
-      renameSync(join(d, `${file}.tmp`), join(d, file));
-      next[abs] = { file, mtimeMs: st.mtimeMs, size: st.size };
+      writeAtomic(join(d, file), readFileSync(src.fd));
+      next[abs] = { file, mtimeMs: src.mtimeMs, size: src.size };
     } catch {
       next[abs] = { skip: "unreadable" };
+    } finally {
+      closeSync(src.fd);
     }
   }
   return next;
@@ -2277,12 +2315,19 @@ export default function canvas(pi: ExtensionAPI) {
     const idx = readJson<Record<string, DiffEntry>>(idxPath, {});
     if (idx[abs]) return;
     const id = fileId(abs);
-    const skip = diffSkipReason(abs);
+    // The same descriptor the checks ran on is the one copied (see openPageFile).
+    const src = openPageFile(abs);
     let base: string | null = null;
-    if (!skip && existsSync(abs)) {
+    let skip = "";
+    if ("fd" in src) {
       base = `base-${id}`;
-      copyFileSync(abs, join(d, `${base}.tmp`));
-      renameSync(join(d, `${base}.tmp`), join(d, base));
+      try {
+        writeAtomic(join(d, base), readFileSync(src.fd));
+      } finally {
+        closeSync(src.fd);
+      }
+    } else {
+      skip = src.skip;
     }
     idx[abs] = { base, patch: `diff-${id}.patch`, ...(skip ? { skip } : {}) };
     writeAtomic(idxPath, JSON.stringify(idx, null, 2));

@@ -2812,14 +2812,29 @@ const fetchText = (url) => fetch(url, { cache: "no-store" }).then((r) => (r.ok ?
  */
 function fileLink(a) {
   const u = new URL(a.href, location.href);
-  // This page's own origin only: a Files changed link to another host is a link
-  // like any other (the browser follows it), never something the page fetches.
-  if (u.origin !== location.origin) return null;
+  // This page's own origin and the API base an embedding host gave it: a Files
+  // changed link to any other host is a link like any other (the browser follows
+  // it), never something the page fetches.
+  if (u.origin !== location.origin && u.origin !== apiOrigin()) return null;
   const m = u.pathname.match(/\/f\/(diff|cur)-([0-9a-f]{12})\.(patch|txt)$/);
   if (!m) return null;
   // Resolved against the link itself, so a host's API base (an embedded page's) stays in both.
   const sib = (name) => new URL(name, u).href;
   return { diff: m[1] === "diff" || u.hash === "#diff" ? sib(`diff-${m[2]}.patch`) : "", file: m[1] === "cur" ? sib(`cur-${m[2]}.txt`) : "" };
+}
+
+/**
+ * The origin apiUrl goes to, for an embedding host whose API base is absolute
+ * and on another origin than the page. "" when it can't have one (a botsun://
+ * base: every non-special scheme reports origin "null", which is no origin at all).
+ */
+function apiOrigin() {
+  try {
+    const o = new URL(apiUrl("/"), location.href).origin;
+    return o === "null" ? "" : o;
+  } catch {
+    return "";
+  }
 }
 
 /** A file as it is now: line numbers beside the text, coloured by extension. */

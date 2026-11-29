@@ -19,8 +19,9 @@
 
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { chmodSync, closeSync, constants, copyFileSync, createReadStream, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, watch, writeFileSync, renameSync } from "node:fs";
+import { chmodSync, closeSync, constants, copyFileSync, createReadStream, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, watch, writeFileSync, renameSync } from "node:fs";
 import { createServer } from "node:http";
+import { pipeline } from "node:stream";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -787,7 +788,7 @@ export function byteRange(header, size) {
   const end = m[1] && m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
   return start < size && start <= end ? { start, end } : { bad: true };
 }
-function streamFile(req, res, { fd, size }, headers) {
+export function streamFile(req, res, { fd, size }, headers) {
   const base = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Accept-Ranges": "bytes", ...headers };
   const r = byteRange(req.headers.range, size);
   if (r?.bad) {
@@ -802,9 +803,10 @@ function streamFile(req, res, { fd, size }, headers) {
     return res.end();
   }
   // From the fd already checked, not the path: a swap after the checks gets nothing.
-  createReadStream(null, { fd, autoClose: true, ...(r ? { start: r.start, end: r.end } : {}) })
-    .on("error", () => res.destroy())
-    .pipe(res);
+  // pipeline destroys the read stream (and so closes the fd) when the client goes
+  // away: a browser aborts a range request often, and a paused stream would hold
+  // its descriptor open.
+  pipeline(createReadStream(null, { fd, autoClose: true, ...(r ? { start: r.start, end: r.end } : {}) }), res, () => {});
 }
 
 /**
@@ -828,6 +830,36 @@ function openSectionFile(path) {
   } catch {}
   closeSync(fd);
   return null;
+}
+
+/**
+ * Whether a session id names a real folder inside ROOT rather than a symlink to
+ * another one: O_NOFOLLOW only refuses a link as the last part of a path.
+ */
+function realSessionDir(id) {
+  const dir = join(ROOT, id);
+  try {
+    return lstatSync(dir).isDirectory() && realpathSync(dir) === join(realpathSync(ROOT), id);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * sections.json as the folder really holds it, or []: a kind hint for an html
+ * section, so it is read the same way as the file itself (see openSectionFile).
+ */
+function readSessionSections(id) {
+  const file = openSectionFile(join(ROOT, id, "sections.json"));
+  if (!file) return [];
+  try {
+    const list = JSON.parse(readFileSync(file.fd, "utf8"));
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  } finally {
+    closeSync(file.fd);
+  }
 }
 
 /** SSE subscribers: key is a session id, or "*" for the index. */
@@ -1218,6 +1250,8 @@ function handler(req, res) {
   }
   // Section bodies: /s/<id>/f/<name>, flat names only, never a path.
   if (parts[0] === "s" && parts.length === 4 && parts[2] === "f" && SESSION_ID.test(parts[1]) && FILE_NAME.test(parts[3])) {
+    // A real folder of ROOT's own, not a symlink to someone else's (see realSessionDir).
+    if (!realSessionDir(parts[1])) return send(res, 404, "not found");
     const path = join(ROOT, parts[1], parts[3]);
     if (!path.startsWith(ROOT + sep)) return send(res, 404, "not found");
     // A plain file this folder really holds: not a link (see openSectionFile).
@@ -1236,7 +1270,7 @@ function handler(req, res) {
       closeSync(file.fd);
     }
     if (ext === ".html") {
-      const sec = readJson(join(ROOT, parts[1], "sections.json"), []).find((s) => s.file === parts[3]);
+      const sec = readSessionSections(parts[1]).find((s) => s?.file === parts[3]);
       if (sec?.kind === "html") return send(res, 200, withKit(body.toString("utf8"), readFileSync(join(HERE, "kit.css"), "utf8")), { "Content-Type": type, "Content-Security-Policy": csp });
       if (sec?.kind === "html-plan") return send(res, 200, withPlanStore(body.toString("utf8")), { "Content-Type": type, "Content-Security-Policy": csp });
     }

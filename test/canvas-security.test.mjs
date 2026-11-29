@@ -9,10 +9,11 @@
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, linkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, symlinkSync, linkSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { Writable } from "node:stream";
 import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -121,6 +122,105 @@ test("N6: a section file route serves a plain file only: a symlink, a hard link 
   } finally {
     await d.stop();
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("N6: a hard link to a secret gets no diff and no copy onto the page", () => {
+  const dir = mkdtempSync(join(tmpdir(), "canvas-hard-"));
+  try {
+    const home = join(dir, "home");
+    mkdirSync(join(home, ".ssh"), { recursive: true });
+    writeFileSync(join(home, ".ssh", "id_ed25519"), "-----BEGIN PRIVATE KEY-----\n");
+    mkdirSync(join(dir, "proj"));
+    writeFileSync(join(dir, "proj", "app.ts"), "let a = 1;\n");
+    // `ln ~/.ssh/id_ed25519 notes.txt`: realpath answers with the link's own path.
+    const leak = join(dir, "proj", "notes.txt");
+    linkSync(join(home, ".ssh", "id_ed25519"), leak);
+    assert.equal(canvas.isSensitivePath(leak), false, "its name says nothing");
+    assert.equal(canvas.diffSkipReason(leak), "sensitive", "but the file behind it has a second link");
+    const d = join(dir, "sess");
+    mkdirSync(d);
+    assert.deepEqual(canvas.syncCopies(d, [leak], {})[leak], { skip: "sensitive" });
+    assert.equal(existsSync(join(d, `cur-${canvas.fileId(leak)}.txt`)), false, "the key is never copied onto the page");
+    const fine = join(dir, "proj", "plain.txt");
+    writeFileSync(fine, "plain\n");
+    assert.equal(canvas.diffSkipReason(fine), "", "one link is still an ordinary file");
+    assert.equal(canvas.syncCopies(d, [fine], {})[fine].file, `cur-${canvas.fileId(fine)}.txt`, "and it still gets a copy");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("N6: a session folder that is itself a symlink is not served", { timeout: 30_000 }, async () => {
+  const root = tempRoot();
+  const elsewhere = join(root, "elsewhere");
+  mkdirSync(elsewhere);
+  writeFileSync(join(elsewhere, "leak.md"), "# someone else's file");
+  // ~/.pi/canvas/<id> as a link: O_NOFOLLOW only guards the last part of a path.
+  symlinkSync(elsewhere, join(root, "linked"));
+  const d = await startDaemon(root);
+  try {
+    const r = await get(d.port, "/s/linked/f/leak.md");
+    assert.equal(r.status, 404, "a folder link is not a session folder");
+    assert.ok(!r.body.includes("someone else"), "nothing of the folder behind it");
+    assert.equal((await get(d.port, "/s/s1/f/a.md")).status, 200, "a real folder still serves");
+    assert.equal((await get(d.port, "/health")).status, 200, "still serving");
+  } finally {
+    await d.stop();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("N6: sections.json is read the guarded way too, so a symlinked one decides nothing", { timeout: 30_000 }, async () => {
+  const root = tempRoot();
+  // A plan outside the folder calls b.html an html section; only a real sections.json may.
+  writeFileSync(join(root, "outside.json"), JSON.stringify([{ id: "b", title: "B", kind: "html", file: "b.html" }]));
+  writeFileSync(join(root, "s1", "b.html"), "<p>b</p>");
+  rmSync(join(root, "s1", "sections.json"));
+  symlinkSync(join(root, "outside.json"), join(root, "s1", "sections.json"));
+  mkdirSync(join(root, "s2"));
+  writeFileSync(join(root, "s2", "meta.json"), JSON.stringify({ id: "s2", pid: process.pid, name: "plain" }));
+  writeFileSync(join(root, "s2", "sections.json"), JSON.stringify([{ id: "b", title: "B", kind: "html", file: "b.html" }]));
+  writeFileSync(join(root, "s2", "b.html"), "<p>b</p>");
+  const d = await startDaemon(root);
+  try {
+    assert.equal((await get(d.port, "/s/s1/f/b.html")).body, "<p>b</p>", "through a link: the plain file, no kit");
+    assert.match((await get(d.port, "/s/s2/f/b.html")).body, /<style id="canvas-kit">/, "a real sections.json still gets the kit");
+  } finally {
+    await d.stop();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("N6: an aborted range stream closes its file descriptor", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "canvas-stream-"));
+  try {
+    const file = join(dir, "clip.mp4");
+    writeFileSync(file, Buffer.alloc(256 * 1024, 0x41));
+    const fd = openSync(file, "r");
+    // A client that goes away mid-body: a paused read stream would hold its fd open.
+    const res = new Writable({
+      highWaterMark: 1,
+      write(_chunk, _enc, done) {
+        setTimeout(done, 10);
+      },
+    });
+    res.writeHead = () => {};
+    daemon.streamFile({ method: "GET", headers: { range: "bytes=0-" } }, res, { fd, size: 256 * 1024 }, { "Content-Type": "video/mp4" });
+    await new Promise((r) => setTimeout(r, 30));
+    res.destroy();
+    let closed = false;
+    for (let i = 0; i < 100 && !closed; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+      try {
+        fstatSync(fd);
+      } catch {
+        closed = true;
+      }
+    }
+    assert.ok(closed, "the descriptor is closed once the client disconnects");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

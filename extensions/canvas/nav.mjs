@@ -818,6 +818,20 @@ export function canvasConfig(meta = () => "", pathname = "") {
 }
 
 /**
+ * A section file link as pi-canvas writes it: /s/<session id>/f/<file name>,
+ * then any query or fragment. The daemon's own rules for both parts, so a
+ * ".." can't climb out of the API base it gets prefixed with.
+ */
+const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const FILE_NAME = /^[a-z0-9][a-z0-9-]{0,63}\.[a-z0-9]+$/;
+const SECTION_FILE_LINK = /^\/s\/([^/?#]+)\/f\/([^/?#]+)([?#].*)?$/;
+
+function isSectionFileLink(url) {
+  const m = SECTION_FILE_LINK.exec(url);
+  return !!m && SESSION_ID.test(m[1]) && FILE_NAME.test(m[2]);
+}
+
+/**
  * The URL helpers for a config: apiUrl("/api/…"), assetUrl("vendor/x.js"),
  * bodyUrl(id, sec, bust), and pageUrl(url) for a link pi-canvas wrote into a
  * section (Screenshots, Files changed): a root-relative /s/<id>/f/<file> moves
@@ -828,7 +842,7 @@ export function canvasUrls(cfg) {
   const enc = encodeURIComponent;
   return {
     apiUrl: (path) => `${cfg.api}${path}`,
-    pageUrl: (url) => (cfg.api && /^\/s\/[^/?#]+\/f\/[^/?#]/.test(String(url ?? "")) ? `${cfg.api}${url}` : url),
+    pageUrl: (url) => (cfg.api && isSectionFileLink(String(url ?? "")) ? `${cfg.api}${url}` : url),
     assetUrl: (name) => `${cfg.assets}${String(name).replace(/^\/+/, "")}`,
     bodyUrl: (id, sec, bust = true) => `${cfg.api}/s/${enc(id)}/f/${enc(sec.file)}${bust ? `?v=${enc(sec.at || "")}` : ""}`,
   };

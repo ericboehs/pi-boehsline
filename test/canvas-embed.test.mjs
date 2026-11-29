@@ -42,6 +42,11 @@ test("canvasUrls.pageUrl: a section's /s/<id>/f/<file> link moves under an embed
   for (const u of ["/s/s2", "/s/s1/", "/s/s1/f/", "//evil.test/s/s1/f/x.png", "/sx/s1/f/a.png", "https://x.test/s/s1/f/a.png", "s/s1/f/a.png", "data:image/png;base64,AA", "#top"]) {
     assert.equal(host.pageUrl(u), u, `${u}: not a section file link, left alone`);
   }
+  // A ".." segment would climb above the API base once the browser resolves it.
+  for (const u of ["/s/../f/x.png", "/s/s1/f/../../x.png", "/s/./f/a.png", "/s/s1/f/..", "/s/s1/f/.../x.png", "/s/s1/f/a.png/../../b"]) {
+    assert.equal(host.pageUrl(u), u, `${u}: never climbed out of the API base`);
+  }
+  assert.equal(host.pageUrl("/s/s1/f/x.png?v=1#top"), "/device/sessions/s1/canvas-live/s/s1/f/x.png?v=1#top", "a query and a fragment still ride along");
   assert.equal(host.pageUrl(null), null);
 });
 
@@ -324,6 +329,20 @@ test("page, the daemon's own: the same links are unchanged and load root-relativ
   await tick();
   assert.deepEqual(fetches.slice(before).map((f) => f.url), ["http://127.0.0.1:8790/s/s1/f/diff-0123456789ab.patch"]);
   assert.equal(doc.querySelector("dialog.modal .mbody .err"), null);
+});
+
+test("page, embedded with its API on another origin: Files changed rows still open from there", async () => {
+  // The page is one origin, its host's API base another: both are the page's own to load.
+  const metas = { ...EMBED, "canvas-api": "https://api.test/c" };
+  const { w, doc, fetches } = await runPage({ url: "https://host.test/index.html", metas, md: FILES_MD, files: LINK_FILES });
+  modalStubs(w);
+  const hrefs = [...doc.querySelectorAll("#sec-notes .md a")].map((a) => a.getAttribute("href"));
+  assert.equal(hrefs[0], "https://api.test/c/s/s1/f/cur-0123456789ab.txt#diff");
+  const before = fetches.length;
+  doc.querySelector("#sec-notes .md a").dispatchEvent(new w.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+  await tick();
+  assert.deepEqual(fetches.slice(before).map((f) => f.url), ["https://api.test/c/s/s1/f/diff-0123456789ab.patch"], "the diff loads from the API origin");
+  assert.equal(doc.querySelector("dialog.modal .mbody .err"), null, "no load error");
 });
 
 // A section file link on another origin: a link like any other, never something the page fetches.
