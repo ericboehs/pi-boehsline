@@ -805,8 +805,10 @@ export function streamFile(req, res, { fd, size }, headers) {
   // From the fd already checked, not the path: a swap after the checks gets nothing.
   // pipeline destroys the read stream (and so closes the fd) when the client goes
   // away: a browser aborts a range request often, and a paused stream would hold
-  // its descriptor open.
-  pipeline(createReadStream(null, { fd, autoClose: true, ...(r ? { start: r.start, end: r.end } : {}) }), res, () => {});
+  // its descriptor open. The stream is handed back so a test can await its close.
+  const stream = createReadStream(null, { fd, autoClose: true, ...(r ? { start: r.start, end: r.end } : {}) });
+  pipeline(stream, res, () => {});
+  return stream;
 }
 
 /**

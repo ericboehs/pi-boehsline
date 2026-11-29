@@ -509,26 +509,45 @@ function skipPageFile(fd: number, skip: string): PageFile {
 
 /**
  * Open a file and judge that descriptor rather than its path, so what is
- * diffed or copied is exactly what was checked: a link swapped in after the
- * check can't be read instead. A file with more than one link is sensitive: a
- * hard link to ~/.ssh/id_ed25519 has an ordinary path of its own, which realpath
- * can't tell from its twin's. The caller closes the fd.
+ * diffed or copied is exactly what was checked. The path and where it really
+ * leads are both judged (a link's own name says nothing), the real target is
+ * opened with O_NOFOLLOW, and the descriptor has to be the file the path names
+ * now: a link swapped in between the check and the open is another inode, so it
+ * is skipped rather than read. A file with more than one link is refused as a
+ * "hard link": a hard link to ~/.ssh/id_ed25519 has an ordinary path of its
+ * own, which realpath can't tell from its twin's. The caller closes the fd.
  *
  * skip "" means there is nothing to read (a missing file: missing is a new file).
+ *
+ * resolvePath is injected in tests: the swap the inode check refuses can't be
+ * timed from outside.
  */
-export function openPageFile(p: string): PageFile {
+export function openPageFile(p: string, resolvePath: (p: string) => string = realpathSync): PageFile {
   if (isSensitiveFile(p)) return { skip: "sensitive" };
+  let r: string;
+  try {
+    r = resolvePath(p);
+  } catch (err) {
+    return { skip: (err as { code?: string }).code === "ENOENT" ? "" : "unreadable" };
+  }
+  // Judged again on the path actually opened: the link may have moved since.
+  if (isSensitivePath(r)) return { skip: "sensitive" };
   let fd: number;
   try {
-    // O_NONBLOCK keeps a FIFO named like a source file from holding pi.
-    fd = openSync(p, constants.O_RDONLY | constants.O_NONBLOCK);
+    // O_NOFOLLOW: r is the target realpath named, so a link put in its place
+    // since is refused, not followed. O_NONBLOCK keeps a FIFO named like a
+    // source file from holding pi.
+    fd = openSync(r, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
   } catch (err) {
     return { skip: (err as { code?: string }).code === "ENOENT" ? "" : "unreadable" };
   }
   try {
     const st = fstatSync(fd);
     if (!st.isFile()) return skipPageFile(fd, "not a file");
-    if (st.nlink > 1) return skipPageFile(fd, "sensitive");
+    if (st.nlink > 1) return skipPageFile(fd, "hard link");
+    // The descriptor is the file p names now, not one a swap left behind it.
+    const named = statSync(p);
+    if (named.dev !== st.dev || named.ino !== st.ino) return skipPageFile(fd, "sensitive");
     if (st.size > MAX_BASE) return skipPageFile(fd, "too large");
     const head = Buffer.alloc(Math.min(8192, st.size));
     // A read at offset 0, so the descriptor still reads from the start.
@@ -538,6 +557,23 @@ export function openPageFile(p: string): PageFile {
   } catch {
     return skipPageFile(fd, "unreadable");
   }
+}
+
+/**
+ * A page file's bytes, as its fstat measured them: exactly that many, so a file
+ * that grew after the checks can't be read past the limit (a short one stops).
+ * Exported for tests.
+ */
+export function readPageFile(fd: number, size: number): Buffer {
+  const len = Math.min(size, MAX_BASE);
+  const buf = Buffer.alloc(len);
+  let n = 0;
+  while (n < len) {
+    const got = readSync(fd, buf, n, len - n, n);
+    if (!got) break;
+    n += got;
+  }
+  return n === len ? buf : buf.subarray(0, n);
 }
 
 /** Why a file gets no diff, or "" when it can have one (a missing file is new). */
@@ -682,13 +718,14 @@ export type CopyEntry = { file: string; mtimeMs: number; size: number } | { skip
 /**
  * Bring the copies in d up to date with the files at paths: copy any that are
  * new or changed since last time, drop any now deleted or unfit (sensitive,
- * binary, over 1 MB, not a file).
+ * a hard link, binary, over 1 MB, not a file).
  */
 export function syncCopies(d: string, paths: string[], prev: Record<string, CopyEntry>): Record<string, CopyEntry> {
   const next = { ...prev };
   for (const abs of paths) {
     const file = `cur-${fileId(abs)}.txt`;
-    // One descriptor, checked then read: a link swapped in between gets nothing copied.
+    // One descriptor, checked then read (and only the bytes it measured): a link
+    // swapped in between gets nothing copied.
     const src = openPageFile(abs);
     if ("skip" in src) {
       rmSync(join(d, file), { force: true });
@@ -701,7 +738,7 @@ export function syncCopies(d: string, paths: string[], prev: Record<string, Copy
       continue;
     }
     try {
-      writeAtomic(join(d, file), readFileSync(src.fd));
+      writeAtomic(join(d, file), readPageFile(src.fd, src.size));
       next[abs] = { file, mtimeMs: src.mtimeMs, size: src.size };
     } catch {
       next[abs] = { skip: "unreadable" };
@@ -2315,14 +2352,15 @@ export default function canvas(pi: ExtensionAPI) {
     const idx = readJson<Record<string, DiffEntry>>(idxPath, {});
     if (idx[abs]) return;
     const id = fileId(abs);
-    // The same descriptor the checks ran on is the one copied (see openPageFile).
+    // The same descriptor the checks ran on is the one copied, and only the
+    // bytes its fstat measured (see openPageFile, readPageFile).
     const src = openPageFile(abs);
     let base: string | null = null;
     let skip = "";
     if ("fd" in src) {
       base = `base-${id}`;
       try {
-        writeAtomic(join(d, base), readFileSync(src.fd));
+        writeAtomic(join(d, base), readPageFile(src.fd, src.size));
       } finally {
         closeSync(src.fd);
       }

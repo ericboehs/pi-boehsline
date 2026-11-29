@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { chmodSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, symlinkSync, linkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, appendFileSync, closeSync, readFileSync, rmSync, statSync, symlinkSync, linkSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -137,15 +137,65 @@ test("N6: a hard link to a secret gets no diff and no copy onto the page", () =>
     const leak = join(dir, "proj", "notes.txt");
     linkSync(join(home, ".ssh", "id_ed25519"), leak);
     assert.equal(canvas.isSensitivePath(leak), false, "its name says nothing");
-    assert.equal(canvas.diffSkipReason(leak), "sensitive", "but the file behind it has a second link");
+    // Refused, but under its own reason: a pnpm store file or a `cp -l` tree is a
+    // hard link too, and calling that "sensitive" only puzzled the reader.
+    assert.equal(canvas.diffSkipReason(leak), "hard link", "the file behind it has a second link");
     const d = join(dir, "sess");
     mkdirSync(d);
-    assert.deepEqual(canvas.syncCopies(d, [leak], {})[leak], { skip: "sensitive" });
+    assert.deepEqual(canvas.syncCopies(d, [leak], {})[leak], { skip: "hard link" });
     assert.equal(existsSync(join(d, `cur-${canvas.fileId(leak)}.txt`)), false, "the key is never copied onto the page");
     const fine = join(dir, "proj", "plain.txt");
     writeFileSync(fine, "plain\n");
     assert.equal(canvas.diffSkipReason(fine), "", "one link is still an ordinary file");
     assert.equal(canvas.syncCopies(d, [fine], {})[fine].file, `cur-${canvas.fileId(fine)}.txt`, "and it still gets a copy");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("N6: a link swapped in after the check is not read in the file's place", () => {
+  const dir = mkdtempSync(join(tmpdir(), "canvas-swap-"));
+  try {
+    const outside = join(dir, "outside");
+    mkdirSync(outside);
+    const secret = join(outside, "private.txt");
+    writeFileSync(secret, "-----BEGIN PRIVATE KEY-----\n");
+    const proj = join(dir, "proj");
+    mkdirSync(proj);
+    const fine = join(proj, "plain.txt");
+    writeFileSync(fine, "plain\n");
+    // notes.txt was realpath'd to plain.txt, then swapped to the key before the
+    // open: the descriptor is plain.txt, the path now names the key, and their
+    // inodes differ, so nothing is read. A plain open by path would follow the
+    // swap and copy the key.
+    const notes = join(proj, "notes.txt");
+    symlinkSync(secret, notes);
+    assert.deepEqual(canvas.openPageFile(notes, () => fine), { skip: "sensitive" }, "the descriptor is not the file the path names");
+    // The same file, no swap: the link is read as what it points at.
+    const plainLink = join(proj, "plain-link.txt");
+    symlinkSync(fine, plainLink);
+    assert.equal(canvas.diffSkipReason(plainLink), "", "an ordinary link still gets a diff");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("N6: a copy reads exactly the bytes its fstat measured, never past the base limit", () => {
+  const dir = mkdtempSync(join(tmpdir(), "canvas-read-"));
+  try {
+    const file = join(dir, "grew.txt");
+    writeFileSync(file, "0123456789");
+    const fd = openSync(file, "r");
+    try {
+      // The file grows after the checks: a whole-file read would bring it all in.
+      appendFileSync(file, "x".repeat(64 * 1024));
+      assert.equal(canvas.readPageFile(fd, 10).toString(), "0123456789", "only the measured size");
+      const capped = canvas.readPageFile(fd, 4 * 1024 * 1024);
+      assert.equal(capped.length, statSync(file).size, "a short file stops at its end");
+      assert.ok(capped.length <= 1024 * 1024, "and never past the 1 MB base limit");
+    } finally {
+      closeSync(fd);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -206,19 +256,21 @@ test("N6: an aborted range stream closes its file descriptor", async () => {
       },
     });
     res.writeHead = () => {};
-    daemon.streamFile({ method: "GET", headers: { range: "bytes=0-" } }, res, { fd, size: 256 * 1024 }, { "Content-Type": "video/mp4" });
+    const stream = daemon.streamFile({ method: "GET", headers: { range: "bytes=0-" } }, res, { fd, size: 256 * 1024 }, { "Content-Type": "video/mp4" });
     await new Promise((r) => setTimeout(r, 30));
     res.destroy();
-    let closed = false;
-    for (let i = 0; i < 100 && !closed; i++) {
-      await new Promise((r) => setTimeout(r, 10));
-      try {
-        fstatSync(fd);
-      } catch {
-        closed = true;
-      }
-    }
-    assert.ok(closed, "the descriptor is closed once the client disconnects");
+    // The stream's own close, not a poll of fstat: a reused fd number would make a
+    // poll pass (or fail) for the wrong reason. pipeline may also error it, and the
+    // close still comes, so wait for that one event.
+    await new Promise((ok, no) => {
+      const timer = setTimeout(() => no(new Error("the read stream never closed")), 5000);
+      stream.once("close", () => {
+        clearTimeout(timer);
+        ok();
+      });
+      stream.on("error", () => {});
+    });
+    assert.throws(() => fstatSync(fd), /EBADF/, "the descriptor is closed once the client disconnects");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
