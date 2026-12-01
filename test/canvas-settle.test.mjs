@@ -10,7 +10,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -214,6 +214,75 @@ test("agent_settled returns before the deferred widget work starts", async () =>
   } finally {
     process.env.PATH = wasPath;
     rmSync(bin, { recursive: true, force: true });
+    rmSync(w.cwd, { recursive: true, force: true });
+  }
+});
+
+/** A `git` first on PATH that, before its first run, makes `path` a hard link to `key`:
+ * a swap timed to land after pi copied the file and before the diff runs. */
+function swappingGit(log, key, path) {
+  const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  const bin = mkdtempSync(join(tmpdir(), "canvas-settle-bin-"));
+  const once = join(bin, "done");
+  writeFileSync(
+    join(bin, "git"),
+    `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(log)}\n` +
+      `if [ ! -f ${JSON.stringify(once)} ]; then : > ${JSON.stringify(once)}; rm -f ${JSON.stringify(path)}; ln ${JSON.stringify(key)} ${JSON.stringify(path)}; fi\n` +
+      `exec ${JSON.stringify(real)} "$@"\n`,
+    { mode: 0o755 },
+  );
+  return bin;
+}
+
+test("a settle re-diffs the copy pi wrote, never a key swapped in over the file", async () => {
+  const w = workspace("settle-e", 1);
+  const [notes] = w.paths;
+  const patch = join(w.dir, `diff-${canvas.fileId(notes)}.patch`);
+  const key = join(w.cwd, "fake-key.txt");
+  writeFileSync(key, "-----BEGIN PRIVATE KEY-----\nsekrit\n-----END PRIVATE KEY-----\n");
+  const again = () => {
+    w.state.branch = [...w.state.branch, msg("user", "again"), msg("assistant", [{ type: "text", text: "ok" }, { type: "toolCall", id: "c7", name: "edit", arguments: { path: notes } }])];
+  };
+  try {
+    const { pi, fire } = stubPi();
+    await canvas.default(pi);
+    await fire("session_start", { reason: "new" }, w.ctx);
+    await fire("tool_call", { toolName: "edit", input: { path: notes } }, w.ctx);
+    writeFileSync(notes, "one\n0\nedited\n");
+    await fire("agent_settled", { aborted: false }, w.ctx);
+    await until(() => existsSync(patch) && readFileSync(patch, "utf8").includes("+edited"));
+    assert.match(readFileSync(patch, "utf8"), /^\+edited$/m, "the first patch is the edit");
+
+    // The swap lands after pi copied the file (the copy comes first, then the diff):
+    // notes.txt is a hard link to a key by the time git would read it. The diff is the
+    // base against the copy, so the key is never looked at, let alone shown.
+    const bin = swappingGit(w.log, key, notes);
+    const wasPath = process.env.PATH;
+    process.env.PATH = `${bin}:${wasPath}`;
+    try {
+      again();
+      await fire("agent_settled", { aborted: false }, w.ctx);
+      await until(() => diffs(w.log).length >= 1);
+      await sleep(150);
+    } finally {
+      process.env.PATH = wasPath;
+      rmSync(bin, { recursive: true, force: true });
+    }
+    assert.equal(statSync(notes).nlink, 2, "the file the path names is the key now");
+    let after = readFileSync(patch, "utf8");
+    assert.ok(!after.includes("PRIVATE KEY"), "nothing of the key in the patch");
+    assert.match(after, /^\+edited$/m, "the copy's diff, as it was");
+
+    // And the next settle, with the hard link already there when pi copies: no copy,
+    // so the patch is emptied and the card says why.
+    again();
+    await fire("agent_settled", { aborted: false }, w.ctx);
+    await until(() => w.idx()[notes]?.skip === "hard link");
+    after = readFileSync(patch, "utf8");
+    assert.equal(after, "", "an empty patch, not the key");
+    assert.ok(!after.includes("PRIVATE KEY"), "nothing of the key");
+    assert.deepEqual(JSON.parse(readFileSync(join(w.dir, "auto-copies.json"), "utf8"))[notes], { skip: "hard link" }, "and no copy was written either");
+  } finally {
     rmSync(w.cwd, { recursive: true, force: true });
   }
 });

@@ -479,13 +479,21 @@ export type DiffEntry = { base: string | null; patch: string; skip?: string; add
 const MAX_BASE = 1024 * 1024;
 const MAX_PATCH = 512 * 1024;
 
-/** Files whose contents never get copied onto the page. */
+/**
+ * Files whose contents never get copied onto the page: by name (a key, `.env`, a
+ * token file, pi's own `auth.json`) or by the folder they sit in (a home's
+ * folders for keys, docker, gh, gcloud and pi's agent dir). The whole path is
+ * lower-cased first: a case-insensitive volume — the default on a Mac — answers
+ * `~/.SSH/config` with the same file as `~/.ssh/config`.
+ */
 export function isSensitivePath(p: string): boolean {
-  const name = basename(p).toLowerCase();
+  const lower = p.toLowerCase();
+  const name = basename(lower);
   return (
-    /^\.env(\..*)?$|^\.netrc$|^\.npmrc$|\.(pem|key|p12|pfx|jks|keystore|kdbx)$|^id_(rsa|dsa|ecdsa|ed25519)/.test(name) ||
+    /^\.env(\..*)?$|^\.netrc$|^\.npmrc$|^auth\.json$|\.(pem|key|p12|pfx|jks|keystore|kdbx)$|^id_(rsa|dsa|ecdsa|ed25519)/.test(name) ||
     /(^|[._-])(secrets?|credentials?|passwords?|passwd|tokens?|api[_-]?keys?)([._-]|$)/.test(name) ||
-    /(^|\/)\.(ssh|aws|gnupg|kube)\//.test(p)
+    /(^|\/)\.(ssh|aws|gnupg|kube|docker)\//.test(lower) ||
+    /(^|\/)\.(config\/(gh|gcloud)|pi\/agent)\//.test(lower)
   );
 }
 
@@ -509,10 +517,28 @@ function skipPageFile(fd: number, skip: string): PageFile {
  *
  * skip "" means there is nothing to read (a missing file: missing is a new file).
  *
+ * A folder partway down the path is guarded too, since O_NOFOLLOW sees only the
+ * last part: the path is realpath'd again after the open and has to lead where it
+ * led before. It is compared with the target opened, so a swap to a sensitive
+ * folder (through a link as `proj/sub`) is refused, and a swap back and forth in
+ * that window is what neither check can see (Node has no `openat`).
+ *
+ * A skip of "changed" (the inode under the path moved between the open and the
+ * check, as an editor's save-by-rename does) is tried once more at once, and a
+ * later settle may try it again (see RETRY_SKIP).
+ *
  * resolvePath is injected in tests: the swap the inode check refuses can't be
  * timed from outside.
  */
 export function openPageFile(p: string, resolvePath: (p: string) => string = realpathSync): PageFile {
+  const first = openPageFileOnce(p, resolvePath);
+  return "skip" in first && first.skip === "changed" ? openPageFileOnce(p, resolvePath) : first;
+}
+
+/** Skip reasons a later read may cure: a file mid-save, or one that was busy. */
+const RETRY_SKIP = new Set(["changed", "unreadable"]);
+
+function openPageFileOnce(p: string, resolvePath: (p: string) => string): PageFile {
   if (isSensitiveFile(p)) return { skip: "sensitive" };
   let r: string;
   try {
@@ -537,7 +563,16 @@ export function openPageFile(p: string, resolvePath: (p: string) => string = rea
     if (st.nlink > 1) return skipPageFile(fd, "hard link");
     // The descriptor is the file p names now, not one a swap left behind it.
     const named = statSync(p);
-    if (named.dev !== st.dev || named.ino !== st.ino) return skipPageFile(fd, "sensitive");
+    if (named.dev !== st.dev || named.ino !== st.ino) return skipPageFile(fd, "changed");
+    // And the path still leads where it led before the open: a folder partway down
+    // it (proj/sub → ~/.ssh) swapped in since is past what O_NOFOLLOW guards.
+    let again: string;
+    try {
+      again = resolvePath(p);
+    } catch {
+      return skipPageFile(fd, "changed");
+    }
+    if (again !== r) return skipPageFile(fd, isSensitivePath(again) ? "sensitive" : "changed");
     if (st.size > MAX_BASE) return skipPageFile(fd, "too large");
     const head = Buffer.alloc(Math.min(8192, st.size));
     // A read at offset 0, so the descriptor still reads from the start.
@@ -624,7 +659,9 @@ function makePatchAsync(basePath: string | null, cur: string, label: string): Pr
   const b = existsSync(cur) ? cur : "/dev/null";
   if (a === "/dev/null" && b === "/dev/null") return Promise.resolve({ patch: "", adds: 0, dels: 0 });
   return new Promise((done, fail) => {
-    execFile("git", DIFF_ARGS(a, b), { encoding: "utf8", maxBuffer: MAX_DIFF }, (err, stdout) => {
+    // A timeout too: a FIFO or a huge file swapped in over a tracked one would
+    // otherwise hold this git (and its slot in the pool) until it finishes.
+    execFile("git", DIFF_ARGS(a, b), { encoding: "utf8", maxBuffer: MAX_DIFF, timeout: 30_000, killSignal: "SIGKILL" }, (err, stdout) => {
       // git diff --no-index exits 1 when the two files differ, which is the usual case.
       if (err && (err as { code?: unknown }).code !== 1) return fail(err);
       try {
@@ -737,6 +774,139 @@ export function syncCopies(d: string, paths: string[], prev: Record<string, Copy
     }
   }
   return next;
+}
+
+/**
+ * Before the first edit or write to a file, keep what it held so the page can
+ * diff it. An entry a later read can cure (RETRY_SKIP) is judged again; every
+ * other entry, once made, stands.
+ */
+export function snapshotBase(d: string, abs: string) {
+  const idxPath = join(d, "auto-diffs.json");
+  const idx = readJson<Record<string, DiffEntry>>(idxPath, {});
+  const had = idx[abs];
+  if (had && !RETRY_SKIP.has(had.skip ?? "")) return;
+  const id = fileId(abs);
+  // The same descriptor the checks ran on is the one copied, and only the
+  // bytes its fstat measured (see openPageFile, readPageFile).
+  const src = openPageFile(abs);
+  let base: string | null = null;
+  let skip = "";
+  if ("fd" in src) {
+    base = `base-${id}`;
+    try {
+      writeAtomic(join(d, base), readPageFile(src.fd, src.size));
+    } finally {
+      closeSync(src.fd);
+    }
+  } else {
+    skip = src.skip;
+  }
+  idx[abs] = { base, patch: `diff-${id}.patch`, ...(skip ? { skip } : {}) };
+  writeAtomic(idxPath, JSON.stringify(idx, null, 2));
+}
+
+/** The fields a settle measured for one entry; a null skip means it is no longer skipped. */
+type DiffUpdate = { adds?: number; dels?: number; mtimeMs?: number | null; size?: number | null; skip?: string | null };
+
+/**
+ * Files changed' bookkeeping: bring the copies in d up to date with the files at
+ * paths, then re-diff the ones that changed since their last diff from the copies
+ * pi wrote — never from the live path, which a link swapped in since may point
+ * anywhere. Returns the index and the copies the card is built from.
+ */
+export async function refreshFiles(d: string, files: Record<string, FileStat>, touched: Set<string>, cwd: string): Promise<{ diffs: Record<string, DiffEntry>; copies: Record<string, CopyEntry> }> {
+  // The copies come first: a diff compares the base with what pi copied, so a link
+  // put in the file's place after the copy can't be what the patch shows.
+  const copiesPath = join(d, "auto-copies.json");
+  const copies = syncCopies(d, Object.keys(files), readJson<Record<string, CopyEntry>>(copiesPath, {}));
+  writeAtomicIfChanged(copiesPath, JSON.stringify(copies, null, 2));
+  const idxPath = join(d, "auto-diffs.json");
+  const idx = readJson<Record<string, DiffEntry>>(idxPath, {});
+  // A file is re-diffed when this turn touched it or its (mtimeMs, size) moved, or
+  // when its skip is one a later read may cure. Everything else keeps the patch it
+  // already has: the old cost was a git spawn per tracked file on every settle, and
+  // a rewrite of every patch.
+  const stale = Object.keys(files).filter((abs) => {
+    const e = idx[abs];
+    if (!e) return false;
+    // A skip a later read can cure is tried again whatever its stamp says.
+    if (e.skip) return RETRY_SKIP.has(e.skip);
+    if (touched.has(abs) || e.mtimeMs === undefined) return true;
+    let st;
+    try {
+      st = statSync(abs);
+    } catch {}
+    return e.mtimeMs !== (st ? st.mtimeMs : null) || e.size !== (st ? st.size : null);
+  });
+  // Stat before diffing: a file that changes mid-diff gets caught next time.
+  const stamps = stale.map((abs) => {
+    try {
+      const st = statSync(abs);
+      return { mtimeMs: st.mtimeMs as number | null, size: st.size as number | null };
+    } catch {
+      return { mtimeMs: null, size: null };
+    }
+  });
+  const patches = await mapPool(stale, PATCH_POOL, async (abs) => {
+    const e = idx[abs]!;
+    const c = copies[abs];
+    const copied = c && "file" in c ? join(d, c.file) : "";
+    // A deleted file is its base alone: there is nothing live to read, and the
+    // base is a copy pi wrote.
+    if (!copied && !(c && "skip" in c && c.skip === "deleted")) return { patch: "", adds: 0, dels: 0 };
+    try {
+      return await makePatchAsync(e.base ? join(d, e.base) : null, copied || join(d, `cur-${fileId(abs)}.txt`), displayPath(abs, cwd));
+    } catch {
+      return null;
+    }
+  });
+  // Only what this pass measured: the merge below copies these fields and nothing else.
+  const updates: Record<string, DiffUpdate> = {};
+  stale.forEach((abs, i) => {
+    const p = patches[i];
+    const c = copies[abs];
+    // Nothing of the file went into a copy (a key, a hard link, a binary), so
+    // nothing goes into a patch: an old one is emptied, not left standing.
+    const skipped = c && "skip" in c && c.skip !== "deleted" ? c.skip : null;
+    if (skipped) {
+      writeAtomicIfChanged(join(d, idx[abs]!.patch), "");
+      updates[abs] = { adds: 0, dels: 0, skip: skipped, ...stamps[i] };
+      return;
+    }
+    if (!p) {
+      // A diff that failed (over git's buffer cap, a base the prune took) keeps its old patch,
+      // but records the stamp too, so the next settle doesn't spawn git for it again unchanged.
+      updates[abs] = { ...stamps[i] };
+      return;
+    }
+    writeAtomicIfChanged(join(d, idx[abs]!.patch), p.patch);
+    updates[abs] = { adds: p.adds, dels: p.dels, skip: null, ...stamps[i] };
+  });
+  // The card is built from the freshest read, so an entry snapshotBase added during the
+  // diffs shows now rather than at the next settle.
+  let latest = idx;
+  if (Object.keys(updates).length) {
+    // Read it again: a tool_call during the diffs may have added an entry, and the prune may
+    // have dropped one. Only the fields this pass measured go in, and only into entries
+    // still there: never a fresher base/patch, and never one someone deleted (its base is
+    // gone, so its diff would fail from then on).
+    latest = readJson<Record<string, DiffEntry>>(idxPath, {});
+    for (const [abs, u] of Object.entries(updates)) {
+      const cur = latest[abs];
+      if (!cur) continue;
+      const next: DiffEntry = { ...cur };
+      if (u.adds !== undefined) next.adds = u.adds;
+      if (u.dels !== undefined) next.dels = u.dels;
+      if (u.mtimeMs !== undefined) next.mtimeMs = u.mtimeMs;
+      if (u.size !== undefined) next.size = u.size;
+      if (u.skip === null) delete next.skip;
+      else if (u.skip !== undefined) next.skip = u.skip;
+      latest[abs] = next;
+    }
+    writeAtomicIfChanged(idxPath, JSON.stringify(latest, null, 2));
+  }
+  return { diffs: latest, copies };
 }
 
 /** Whether text reads as a unified diff at all. */
@@ -2329,30 +2499,8 @@ export default function canvas(pi: ExtensionAPI) {
   const SHOTS_KEPT = 12;
 
   /** Before the first edit or write to a file, keep what it held so the page can diff it. */
-  function snapshotBase(ctx: ExtensionContext, raw: string) {
-    const abs = isAbsolute(raw) ? raw : resolve(ctx.cwd, raw);
-    const d = ensureDir(ctx);
-    const idxPath = join(d, "auto-diffs.json");
-    const idx = readJson<Record<string, DiffEntry>>(idxPath, {});
-    if (idx[abs]) return;
-    const id = fileId(abs);
-    // The same descriptor the checks ran on is the one copied, and only the
-    // bytes its fstat measured (see openPageFile, readPageFile).
-    const src = openPageFile(abs);
-    let base: string | null = null;
-    let skip = "";
-    if ("fd" in src) {
-      base = `base-${id}`;
-      try {
-        writeAtomic(join(d, base), readPageFile(src.fd, src.size));
-      } finally {
-        closeSync(src.fd);
-      }
-    } else {
-      skip = src.skip;
-    }
-    idx[abs] = { base, patch: `diff-${id}.patch`, ...(skip ? { skip } : {}) };
-    writeAtomic(idxPath, JSON.stringify(idx, null, 2));
+  function snapshot(ctx: ExtensionContext, raw: string) {
+    snapshotBase(ensureDir(ctx), isAbsolute(raw) ? raw : resolve(ctx.cwd, raw));
   }
 
   /** Files changed and Screenshots: plain bookkeeping from the turn's tool calls. */
@@ -2376,73 +2524,10 @@ export default function canvas(pi: ExtensionAPI) {
       const path = join(d, "auto-files.json");
       const files = tallyFiles(readJson<Record<string, FileStat>>(path, {}), ops, ctx.cwd);
       if (ops.length) writeAtomic(path, JSON.stringify(files, null, 2));
-      const idxPath = join(d, "auto-diffs.json");
-      const idx = readJson<Record<string, DiffEntry>>(idxPath, {});
-      // A file is re-diffed when this turn touched it or its (mtimeMs, size) moved.
-      // Everything else keeps the patch it already has: the old cost was a git
-      // spawn per tracked file on every settle, and a rewrite of every patch.
+      // The copies are synced first and the diffs read them, never the live path (see refreshFiles).
       const touched = new Set(ops.map((op) => (isAbsolute(op.path) ? op.path : resolve(ctx.cwd, op.path))));
-      const stale = Object.keys(files).filter((abs) => {
-        const e = idx[abs];
-        if (!e || e.skip) return false;
-        if (touched.has(abs) || e.mtimeMs === undefined) return true;
-        let st;
-        try {
-          st = statSync(abs);
-        } catch {}
-        return e.mtimeMs !== (st ? st.mtimeMs : null) || e.size !== (st ? st.size : null);
-      });
-      // Stat before diffing: a file that changes mid-diff gets caught next time.
-      const stamps = stale.map((abs) => {
-        try {
-          const st = statSync(abs);
-          return { mtimeMs: st.mtimeMs as number | null, size: st.size as number | null };
-        } catch {
-          return { mtimeMs: null, size: null };
-        }
-      });
-      const patches = await mapPool(stale, PATCH_POOL, async (abs) => {
-        const e = idx[abs]!;
-        try {
-          return await makePatchAsync(e.base ? join(d, e.base) : null, abs, displayPath(abs, ctx.cwd));
-        } catch {
-          return null;
-        }
-      });
-      // Only what this pass measured: the merge below copies these fields and nothing else.
-      const updates: Record<string, Partial<DiffEntry>> = {};
-      stale.forEach((abs, i) => {
-        const p = patches[i];
-        if (!p) {
-          // A diff that failed (over git's buffer cap, a base the prune took) keeps its old patch,
-          // but records the stamp too, so the next settle doesn't spawn git for it again unchanged.
-          updates[abs] = { ...stamps[i] };
-          return;
-        }
-        const e = idx[abs]!;
-        writeAtomicIfChanged(join(d, e.patch), p.patch);
-        updates[abs] = { adds: p.adds, dels: p.dels, ...stamps[i] };
-      });
-      // The card is built from the freshest read, so an entry snapshotBase added during the
-      // diffs shows now rather than at the next settle.
-      let latest = idx;
-      if (Object.keys(updates).length) {
-        // Read it again: a tool_call during the diffs may have added an entry, and the prune may
-        // have dropped one. Only the four fields this pass measured go in, and only into entries
-        // still there: never a fresher base/patch/skip, and never one someone deleted (its base is
-        // gone, so its diff would fail from then on).
-        latest = readJson<Record<string, DiffEntry>>(idxPath, {});
-        for (const [abs, u] of Object.entries(updates)) {
-          const cur = latest[abs];
-          if (cur) latest[abs] = { ...cur, ...u };
-        }
-        writeAtomicIfChanged(idxPath, JSON.stringify(latest, null, 2));
-      }
-      // Every listed file, not just this turn's: files changed before copies existed get one too.
-      const copiesPath = join(d, "auto-copies.json");
-      const copies = syncCopies(d, Object.keys(files), readJson<Record<string, CopyEntry>>(copiesPath, {}));
-      writeAtomicIfChanged(copiesPath, JSON.stringify(copies, null, 2));
-      putMarkdown(d, { id: "auto-files", title: "Files changed", body: filesMarkdown(files, ctx.cwd, 40, { diffs: latest, copies, sessionId }), by: "auto" });
+      const { diffs, copies } = await refreshFiles(d, files, touched, ctx.cwd);
+      putMarkdown(d, { id: "auto-files", title: "Files changed", body: filesMarkdown(files, ctx.cwd, 40, { diffs, copies, sessionId }), by: "auto" });
     }
     if (images.length) {
       const path = join(d, "auto-shots.json");
@@ -2602,7 +2687,7 @@ export default function canvas(pi: ExtensionAPI) {
     try {
       if (!autoOn || !ctx.hasUI || !sessionId || (event.toolName !== "edit" && event.toolName !== "write")) return;
       const p = (event.input as { path?: unknown }).path;
-      if (typeof p === "string" && p) snapshotBase(ctx, p);
+      if (typeof p === "string" && p) snapshot(ctx, p);
     } catch {}
   });
 

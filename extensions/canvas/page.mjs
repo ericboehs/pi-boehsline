@@ -2815,26 +2815,22 @@ function fileLink(a) {
   // This page's own origin and the API base an embedding host gave it: a Files
   // changed link to any other host is a link like any other (the browser follows
   // it), never something the page fetches.
-  if (u.origin !== location.origin && u.origin !== apiOrigin()) return null;
-  const m = u.pathname.match(/\/f\/(diff|cur)-([0-9a-f]{12})\.(patch|txt)$/);
+  let base = null;
+  try {
+    base = new URL(apiUrl("/"), location.href);
+  } catch {}
+  // An origin of "null" (a botsun:// base, a file:// page) names no host, so it
+  // matches no other link's: two unknown origins are not the same origin.
+  const same = (a, b) => a !== "null" && b !== "null" && a === b;
+  if (!same(u.origin, location.origin) && !(base && same(u.origin, base.origin))) return null;
+  // A section file of ours sits at the API base (an embedded page's) or at the
+  // page's root: <base>/s/<id>/f/<name>, never some other route a host answers.
+  const rest = base && u.pathname.startsWith(base.pathname) ? u.pathname.slice(base.pathname.length) : u.pathname.slice(1);
+  const m = rest.match(/^s\/[^/]+\/f\/(diff|cur)-([0-9a-f]{12})\.(patch|txt)$/);
   if (!m) return null;
   // Resolved against the link itself, so a host's API base (an embedded page's) stays in both.
   const sib = (name) => new URL(name, u).href;
   return { diff: m[1] === "diff" || u.hash === "#diff" ? sib(`diff-${m[2]}.patch`) : "", file: m[1] === "cur" ? sib(`cur-${m[2]}.txt`) : "" };
-}
-
-/**
- * The origin apiUrl goes to, for an embedding host whose API base is absolute
- * and on another origin than the page. "" when it can't have one (a botsun://
- * base: every non-special scheme reports origin "null", which is no origin at all).
- */
-function apiOrigin() {
-  try {
-    const o = new URL(apiUrl("/"), location.href).origin;
-    return o === "null" ? "" : o;
-  } catch {
-    return "";
-  }
 }
 
 /** A file as it is now: line numbers beside the text, coloured by extension. */

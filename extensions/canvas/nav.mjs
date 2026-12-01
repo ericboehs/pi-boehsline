@@ -819,8 +819,12 @@ export function canvasConfig(meta = () => "", pathname = "") {
 
 /**
  * A section file link as pi-canvas writes it: /s/<session id>/f/<file name>,
- * then any query or fragment. The daemon's own rules for both parts, so a
- * ".." can't climb out of the API base it gets prefixed with.
+ * then any query or fragment. The same session-id rule as the daemon's, and a
+ * file name with the shape of one of its own (a flat, slug-like name with an
+ * extension): the extension list here is deliberately wider than the daemon's,
+ * because a link at all is all this needs to know, and the daemon still refuses
+ * a name it would not serve. Both rules keep a ".." from climbing out of the
+ * API base the link gets prefixed with.
  */
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const FILE_NAME = /^[a-z0-9][a-z0-9-]{0,63}\.[a-z0-9]+$/;

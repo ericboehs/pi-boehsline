@@ -817,6 +817,8 @@ export function streamFile(req, res, { fd, size }, headers) {
  * serve any file this process can read, ~/.ssh/id_ed25519 included) and
  * O_NONBLOCK keeps a FIFO from holding the daemon; the fstat refuses anything
  * but one plain file with a single link, which a hard link to a secret is not.
+ * The path is then lstat'd again and has to be that same file: a link put in its
+ * place after the open is another inode, which O_NOFOLLOW never saw.
  * The caller closes the fd.
  */
 function openSectionFile(path) {
@@ -828,7 +830,10 @@ function openSectionFile(path) {
   }
   try {
     const st = fstatSync(fd);
-    if (st.isFile() && st.nlink === 1) return { fd, size: st.size };
+    if (!st.isFile() || st.nlink !== 1) throw new Error("not a single-link file");
+    const named = lstatSync(path);
+    if (named.dev !== st.dev || named.ino !== st.ino) throw new Error("another file by now");
+    return { fd, size: st.size };
   } catch {}
   closeSync(fd);
   return null;
@@ -848,11 +853,29 @@ function realSessionDir(id) {
 }
 
 /**
+ * A session folder judged again after a file in it was opened: a folder partway
+ * down the path (or this one) swapped for a link since realSessionDir ran is past
+ * what O_NOFOLLOW guards, and openSectionFile's inode check only sees the last
+ * part. A swap back and forth in that window is what neither check can see (Node
+ * has no `openat`), which the CHANGELOG notes. Returns the open file, or null.
+ */
+function checkedSectionFile(id, path) {
+  if (!realSessionDir(id)) return null;
+  const file = openSectionFile(path);
+  if (!file) return null;
+  if (!realSessionDir(id)) {
+    closeSync(file.fd);
+    return null;
+  }
+  return file;
+}
+
+/**
  * sections.json as the folder really holds it, or []: a kind hint for an html
  * section, so it is read the same way as the file itself (see openSectionFile).
  */
 function readSessionSections(id) {
-  const file = openSectionFile(join(ROOT, id, "sections.json"));
+  const file = checkedSectionFile(id, join(ROOT, id, "sections.json"));
   if (!file) return [];
   try {
     const list = JSON.parse(readFileSync(file.fd, "utf8"));
@@ -1252,12 +1275,12 @@ function handler(req, res) {
   }
   // Section bodies: /s/<id>/f/<name>, flat names only, never a path.
   if (parts[0] === "s" && parts.length === 4 && parts[2] === "f" && SESSION_ID.test(parts[1]) && FILE_NAME.test(parts[3])) {
-    // A real folder of ROOT's own, not a symlink to someone else's (see realSessionDir).
-    if (!realSessionDir(parts[1])) return send(res, 404, "not found");
+    // A real folder of ROOT's own, not a symlink to someone else's (see realSessionDir),
+    // judged before and after the open (see checkedSectionFile).
     const path = join(ROOT, parts[1], parts[3]);
     if (!path.startsWith(ROOT + sep)) return send(res, 404, "not found");
     // A plain file this folder really holds: not a link (see openSectionFile).
-    const file = openSectionFile(path);
+    const file = checkedSectionFile(parts[1], path);
     if (!file) return send(res, 404, "not found");
     const ext = extname(path);
     const type = TYPES[ext] || "application/octet-stream";
@@ -1460,6 +1483,20 @@ const pending = new Map();
 /** Per session, sections.json as its page last got it (visibleSections). */
 const seenSections = new Map();
 
+/**
+ * The session an event under ROOT belongs to, or "" for one that names none: a
+ * hidden file, a path that isn't a session id, or the root folder itself. The
+ * watcher reports the root by its basename when its own mtime moves (a file
+ * created in it), and in a temp folder that basename is an id-shaped string that
+ * names no session: publishing it would tell every index viewer about a session
+ * that doesn't exist.
+ */
+export function sessionOf(relPath, root = ROOT) {
+  const id = String(relPath).split(/[\\/]/)[0] || "";
+  if (!id || id.startsWith(".") || !SESSION_ID.test(id)) return "";
+  return id === basename(root) && !existsSync(join(root, id)) ? "" : id;
+}
+
 function onChange(relPath) {
   if (!relPath) return;
   // The watcher's snapshot shows on every page: tell them all.
@@ -1471,8 +1508,8 @@ function onChange(relPath) {
     );
     return;
   }
-  const id = relPath.split(/[\\/]/)[0];
-  if (!id || id.startsWith(".") || !SESSION_ID.test(id)) return;
+  const id = sessionOf(relPath);
+  if (!id) return;
   if (/^[^\\/]+[\\/]inbox([\\/]|$)/.test(relPath)) return; // talk-back queue: its ack file is what the page waits for
   const name = relPath.split(/[\\/]/).pop() || "";
   if (name.endsWith(".tmp")) return; // a write being staged: its rename fires for the real name
