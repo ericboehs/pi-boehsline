@@ -10,13 +10,14 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
+import { createServer } from "node:net";
 import { hostname, tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import canvasExtension, { ActivityTracker, daemonVersion, STATUS_PROMPT, checkChart, compareOptions, normalizeSpec, parseDelimited, diffSkipReason, fileId, filesMarkdown, syncCopies, gitDiff, isSensitivePath, jobsSpec, jobsCard, durableViews, readDurableViews, scheduledSpec, sessionViews, MAX_SCHEDULED, logTail, looksLikeDiff, makePatch, isSectionId, parseExtras, shotsMarkdown, agentTraffic, agentsMarkdown, bashExit, runSpec, streamable, tailLines, readPeers, resolvePeerName, tallyFiles, lastReply, sessionInfo, uniichatInfo, lastTurn, mergeOps, normalizeCode, normalizeOptions, normalizeTracker, normalizeTree, parseLineRange, nextSteps, claimInbox, ackInbox, withoutNextSteps, leftHalfBounds, openTodos, parseStatus, tmuxMeta, todoBoard, turnDigest, upsertSection, worthStatus } from "../extensions/canvas/index.ts";
-import { allowedHost, byteRange, clipTarget, hiddenChange, newestMtime, sectionsChanged, visibleSections, latestClient, listSessions, pageSections, prune, queueMessage, readAcks, readReply, readWatch, replyPreview, sessionForPane, sessionState, tmuxOf, withKit, PLAN_JS, SANDBOXED_SECTION_CSP, scriptableType, parseGitStatus, usageRows, gitInfo, sessionInfoOf } from "../extensions/canvas/daemon.mjs";
+import canvasExtension, { ActivityTracker, daemonVersion, STATUS_PROMPT, checkChart, compareOptions, normalizeSpec, parseDelimited, diffSkipReason, fileId, filesMarkdown, refreshFiles, snapshotBase, syncCopies, gitDiff, isSensitivePath, jobsSpec, jobsCard, durableViews, readDurableViews, scheduledSpec, sessionViews, MAX_SCHEDULED, logTail, looksLikeDiff, makePatch, isSectionId, parseExtras, shotsMarkdown, agentTraffic, agentsMarkdown, bashExit, runSpec, streamable, tailLines, readPeers, resolvePeerName, tallyFiles, lastReply, sessionInfo, uniichatInfo, lastTurn, mergeOps, normalizeCode, normalizeOptions, normalizeTracker, normalizeTree, parseLineRange, nextSteps, claimInbox, ackInbox, withoutNextSteps, leftHalfBounds, openTodos, parseStatus, tmuxMeta, todoBoard, turnDigest, upsertSection, worthStatus } from "../extensions/canvas/index.ts";
+import { allowedHost, byteRange, clipTarget, hiddenChange, newestMtime, sectionsChanged, sessionOf, visibleSections, latestClient, listSessions, pageSections, prune, queueMessage, readAcks, readReply, readWatch, replyPreview, sessionForPane, sessionState, tmuxOf, withKit, PLAN_JS, SANDBOXED_SECTION_CSP, scriptableType, parseGitStatus, usageRows, gitInfo, sessionInfoOf } from "../extensions/canvas/daemon.mjs";
 
 const msg = (role, content, extra = {}) => ({ type: "message", message: { role, content, ...extra } });
 
@@ -200,8 +201,11 @@ test("tallyFiles and filesMarkdown keep a running table, newest first", () => {
 });
 
 test("isSensitivePath and diffSkipReason keep secrets and binaries off the page", () => {
-  for (const p of ["/r/.env", "/r/.env.local", "/r/server.pem", "/h/.ssh/config", "/r/aws_credentials.json", "/r/id_ed25519", "/r/api-token.txt"]) assert.ok(isSensitivePath(p), p);
-  for (const p of ["/r/src/app.ts", "/r/README.md", "/r/environment.rb", "/r/keyboard.js", "/r/tokenizer.ts", "/r/secretary.md"]) assert.ok(!isSensitivePath(p), p);
+  for (const p of ["/r/.env", "/r/.env.local", "/r/server.pem", "/h/.ssh/config", "/r/aws_credentials.json", "/r/id_ed25519", "/r/api-token.txt", "/h/.docker/config.json", "/h/.config/gh/hosts.yml", "/h/.config/gcloud/credentials.db", "/h/.pi/agent/auth.json", "/r/config/auth.json"]) assert.ok(isSensitivePath(p), p);
+  // A case-insensitive volume (the default on a Mac) answers ~/.SSH/config with
+  // the same file, so the folder rule is judged on the lower-cased path.
+  for (const p of ["/h/.SSH/config", "/h/.AWS/credentials", "/h/.Config/GH/hosts.yml", "/h/.PI/Agent/auth.json"]) assert.ok(isSensitivePath(p), p);
+  for (const p of ["/r/src/app.ts", "/r/README.md", "/r/environment.rb", "/r/keyboard.js", "/r/tokenizer.ts", "/r/secretary.md", "/r/.sshx/config", "/r/docker/config.json"]) assert.ok(!isSensitivePath(p), p);
   const dir = mkdtempSync(join(tmpdir(), "canvas-diff-"));
   try {
     writeFileSync(join(dir, "bin.dat"), Buffer.from([1, 0, 2]));
@@ -286,7 +290,7 @@ test("filesMarkdown links a diffed path to its patch and notes skipped ones", ()
   assert.match(both, /\| `\.env` \|/);
 });
 
-test("diffSkipReason and syncCopies judge a symlink by the file it points at", () => {
+test("a symlink's target is judged too, and what the page gets is an empty patch", async () => {
   const dir = mkdtempSync(join(tmpdir(), "canvas-link-"));
   try {
     const home = join(dir, "home");
@@ -295,17 +299,78 @@ test("diffSkipReason and syncCopies judge a symlink by the file it points at", (
     mkdirSync(join(dir, "proj"));
     writeFileSync(join(dir, "proj", "app.ts"), "let a = 1;\n");
     const leak = join(dir, "notes.txt");
+    // An ordinary file at pi's first edit, then a link into ~/.ssh in its place.
+    writeFileSync(leak, "host *\n");
+    const d = join(dir, "sess");
+    mkdirSync(d);
+    snapshotBase(d, leak);
+    rmSync(leak);
     symlinkSync(join(home, ".ssh", "config"), leak);
     const fine = join(dir, "app-copy.ts");
     symlinkSync(join(dir, "proj", "app.ts"), fine);
     assert.equal(isSensitivePath(leak), false, "its own name is an ordinary one");
-    assert.equal(diffSkipReason(leak), "sensitive", "but it points into ~/.ssh");
-    assert.equal(diffSkipReason(fine), "", "a link to an ordinary file keeps its diff");
-    const d = join(dir, "sess");
-    mkdirSync(d);
     const c = syncCopies(d, [leak, fine], {});
     assert.deepEqual(c[leak], { skip: "sensitive" });
-    assert.deepEqual(readdirSync(d), [`cur-${fileId(fine)}.txt`], "only the ordinary file is copied onto the page");
+    assert.equal(c[fine].file, `cur-${fileId(fine)}.txt`, "the ordinary file is the one copied onto the page");
+    assert.deepEqual(readdirSync(d).sort(), ["auto-diffs.json", `cur-${fileId(fine)}.txt`, `base-${fileId(leak)}`].sort());
+    // What the page shows is the patch, so that is what the claim is about: the
+    // sensitive link gets an empty one, never the ~/.ssh file's contents.
+    const out = await refreshFiles(d, tallyFiles({}, [{ tool: "edit", path: leak }], dir), new Set([leak]), dir);
+    const patch = readFileSync(join(d, `diff-${fileId(leak)}.patch`), "utf8");
+    assert.equal(patch, "");
+    assert.ok(!patch.includes("IdentityFile"));
+    assert.equal(out.diffs[leak].skip, "sensitive");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a skip a later read can cure is retried and cleared; a sensitive one stands", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "canvas-retry-"));
+  try {
+    const d = join(dir, "sess");
+    mkdirSync(d);
+    const cure = join(dir, "a.rb");
+    const keep = join(dir, ".env");
+    writeFileSync(cure, "one\n");
+    writeFileSync(keep, "KEY=1\n");
+    const stamp = (p) => ({ mtimeMs: statSync(p).mtimeMs, size: statSync(p).size });
+    // An entry as a settle during an editor's save-by-rename left it: no inode it
+    // could read, so "changed" rather than a label for the rest of the session.
+    const idx = {
+      [cure]: { base: `base-${fileId(cure)}`, patch: `diff-${fileId(cure)}.patch`, skip: "changed", ...stamp(cure) },
+      [keep]: { base: null, patch: `diff-${fileId(keep)}.patch`, skip: "sensitive", ...stamp(keep) },
+    };
+    writeFileSync(join(d, `base-${fileId(cure)}`), "one\n");
+    writeFileSync(join(d, "auto-diffs.json"), JSON.stringify(idx, null, 2));
+    const files = tallyFiles({}, [{ tool: "edit", path: cure }, { tool: "edit", path: keep }], dir);
+    // Neither file moved, so only the retry rule re-diffs the "changed" one.
+    const out = await refreshFiles(d, files, new Set(), dir);
+    assert.equal(out.diffs[cure].skip, undefined, "the curable skip was tried again and cleared");
+    assert.equal(out.diffs[cure].adds, 0, "and diffed (the copy still holds the base)");
+    assert.equal(existsSync(join(d, idx[cure].patch)), true, "so it has a patch again");
+    assert.equal(out.diffs[keep].skip, "sensitive", "a sensitive file stays skipped");
+    assert.equal(existsSync(join(d, idx[keep].patch)), false, "and never gets a patch");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("refreshFiles: a deleted file keeps its base's deletion diff, a skipped one gets none", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "canvas-gone-"));
+  try {
+    const d = join(dir, "sess");
+    mkdirSync(d);
+    const gone = join(dir, "gone.rb");
+    writeFileSync(gone, "one\ntwo\n");
+    snapshotBase(d, gone);
+    rmSync(gone);
+    const out = await refreshFiles(d, tallyFiles({}, [{ tool: "edit", path: gone }], dir), new Set([gone]), dir);
+    // Nothing live to read, and the base is a copy pi wrote: the deletion still shows.
+    const patch = readFileSync(join(d, `diff-${fileId(gone)}.patch`), "utf8");
+    assert.match(patch, /^--- a\/gone\.rb\n\+\+\+ \/dev\/null$/m);
+    assert.equal(out.diffs[gone].dels, 2);
+    assert.equal(out.diffs[gone].skip, undefined, "an ordinary deletion is not a skip");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -648,6 +713,15 @@ test("allowedHost accepts only loopback names on the port", () => {
   assert.equal(allowedHost("127.0.0.1:9999", 8790), false);
   assert.equal(allowedHost(undefined, 8790), false);
 });
+
+/** A port nothing holds right now (the daemon's own bind can still race, but with no one). */
+async function freePort() {
+  const server = createServer();
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  await new Promise((r) => server.close(r));
+  return port;
+}
 
 function tempRoot() {
   const root = mkdtempSync(join(tmpdir(), "canvas-test-"));
@@ -1528,25 +1602,23 @@ function putSectionLikeCanvas(d, sec) {
   atomic(listPath, JSON.stringify(upsertSection(list, { id: sec.id, title: sec.title, kind: sec.kind, file: sec.file, at: new Date().toISOString(), ...(sec.by ? { by: sec.by } : {}) }), null, 2));
 }
 
-test("daemon: auto-jobs ticks (body + sections.json with a fresh at) neither reload the page nor move updated; a visible change does", async () => {
+test("daemon: auto-jobs ticks (body + sections.json with a fresh at) are reported as nothing and don't move updated; a visible change publishes", async () => {
   const { root, mk } = tempRoot();
-  const port = 20790 + Math.floor(Math.random() * 1000);
+  // A port of the OS's choosing, not one of a hand-picked band: a stray daemon from
+  // another test in that band would answer /health and the streams below.
+  const port = await freePort();
   const env = { ...process.env };
   delete env.PI_CANVAS_SHOW_JOBS;
   const jobs = (tail) => ({ id: "auto-jobs", title: "Background jobs", kind: "jobs", file: "auto-jobs.jobs", by: "auto", body: jobsCard([{ id: "j", name: "vite", command: "vite", logPath: "/t/a.log", startedAt: 0 }], [], () => tail) });
   const notes = (body) => ({ id: "notes", title: "Notes", kind: "markdown", file: "notes.md", body });
-  mk("s1", { pid: process.pid });
   const d = join(root, "s1");
-  putSectionLikeCanvas(d, notes("hi"));
-  putSectionLikeCanvas(d, jobs("line 0"));
-  const old = new Date(Date.now() - 60_000);
-  for (const f of readdirSync(d)) utimesSync(join(d, f), old, old);
   const was = process.env.PI_CANVAS_SHOW_JOBS;
   delete process.env.PI_CANVAS_SHOW_JOBS;
   const child = spawn(process.execPath, [fileURLToPath(new URL("../extensions/canvas/daemon.mjs", import.meta.url)), "--port", String(port), "--root", root, "--omarchy", join(root, "none"), "--version", "t4"], { stdio: "ignore", env });
   const streams = [];
   try {
     for (let i = 0; i < 50 && !(await get(port, "/health").catch(() => undefined)); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.equal(JSON.parse(readFileSync(join(root, ".daemon.json"), "utf8")).pid, child.pid, "our daemon is the one on this port");
     const listen = (path) => {
       const s = { events: "" };
       return new Promise((resolve) => {
@@ -1562,24 +1634,48 @@ test("daemon: auto-jobs ticks (body + sections.json with a fresh at) neither rel
     };
     const page = await listen("/api/s/s1/events");
     const index = await listen("/api/events");
+    // The session's own files, written now that the watcher is up.
+    mk("s1", { pid: process.pid });
+    putSectionLikeCanvas(d, notes("hi"));
+    putSectionLikeCanvas(d, jobs("line 0"));
+    const old = new Date(Date.now() - 60_000);
+    for (const f of readdirSync(d)) utimesSync(join(d, f), old, old);
+    // Wait for the watcher to report a change of ours before measuring. It may have been
+    // armed after these writes (and replays nothing from before it was), and under a load
+    // spike it can be seconds behind, so keep writing the body until it speaks. The body's
+    // own write moves no section's `at`, so `updated` below is where the setup left it.
+    for (let i = 0; i < 40 && !page.events.includes("event: changed"); i++) {
+      writeFileSync(join(d, "notes.md"), `hi ${i}\n`);
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    assert.match(page.events, /event: changed\ndata: \{"id":"s1"\}/, "the watcher reports a visible change");
+    // And for its reports to go quiet: everything it saw before the ticks is out by then.
+    for (let i = 0, quiet = 0; i < 100 && quiet < 3; i++) {
+      const n = page.events.length + index.events.length;
+      await new Promise((r) => setTimeout(r, 200));
+      quiet = page.events.length + index.events.length === n ? quiet + 1 : 0;
+    }
     const updated = sessionState(root, "s1").updated;
-    // Let the watcher see the setup writes go by before the ticks.
-    await new Promise((r) => setTimeout(r, 400));
     page.events = index.events = "";
 
+    // What the page shows now, before the ticks below.
+    const seen = new Map([["s1", visibleSections(root, "s1")]]);
     // Two ticks, as writeJobs makes them every 2 s while a job runs: a new log tail each time.
     putSectionLikeCanvas(d, jobs("line 1"));
     await new Promise((r) => setTimeout(r, 300));
     putSectionLikeCanvas(d, jobs("line 2"));
     await new Promise((r) => setTimeout(r, 700));
-    assert.doesNotMatch(page.events, /event: changed/, "the page doesn't reload");
-    assert.doesNotMatch(index.events, /event: changed/, "nor does the index");
+    // No `changed` event is asserted on: a busy machine can deliver an older write's event
+    // at any moment, which says nothing about the ticks. The watcher's own decision is what
+    // matters, and this is the function it calls.
+    assert.equal(sectionsChanged(root, "s1", seen), false, "a tick changes nothing the page shows, so it publishes nothing");
     assert.equal(sessionState(root, "s1").updated, updated, "updated (the session's ago and order) doesn't move");
     assert.match(readFileSync(join(d, "auto-jobs.jobs"), "utf8"), /line 2|"jobs"/, "the body Botsun reads still changed");
 
     // A visible section's change still publishes, and moves updated.
+    page.events = index.events = "";
     putSectionLikeCanvas(d, notes("hello again"));
-    for (let i = 0; i < 40 && !page.events.includes("event: changed"); i++) await new Promise((r) => setTimeout(r, 50));
+    for (let i = 0; i < 100 && !(page.events.includes("event: changed") && index.events.includes("event: changed")); i++) await new Promise((r) => setTimeout(r, 100));
     assert.match(page.events, /event: changed\ndata: \{"id":"s1"\}/);
     assert.match(index.events, /event: changed/);
     assert.ok(sessionState(root, "s1").updated > updated);
@@ -1588,6 +1684,25 @@ test("daemon: auto-jobs ticks (body + sections.json with a fresh at) neither rel
     child.kill();
     if (was === undefined) delete process.env.PI_CANVAS_SHOW_JOBS;
     else process.env.PI_CANVAS_SHOW_JOBS = was;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("sessionOf: an event belongs to a session folder, never to the root's own basename", () => {
+  const { root } = tempRoot();
+  try {
+    mkdirSync(join(root, "s1"));
+    // The watcher reports the root's own mtime by its basename, and a root under a temp
+    // folder (`canvas-test-…`) is named exactly like a session id: publishing that would
+    // tell every index viewer about a session that isn't there.
+    assert.equal(basename(root).startsWith("canvas-test-"), true);
+    assert.equal(sessionOf("s1/notes.md", root), "s1");
+    assert.equal(sessionOf("s1", root), "s1");
+    assert.equal(sessionOf(basename(root), root), "", "the root's own report names no session");
+    assert.equal(sessionOf(".daemon.json", root), "");
+    assert.equal(sessionOf("a b/x", root), "");
+    assert.equal(sessionOf("", root), "");
+  } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });

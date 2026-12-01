@@ -350,6 +350,29 @@ const OTHER_MD =
   '<table><tbody><tr><td><a href="https://evil.test/s/s1/f/cur-0123456789ab.txt#diff"><code>a.rb</code></a></td></tr>' +
   '<tr><td><a href="//evil.test/s/s1/f/diff-ba9876543210.patch"><code>b.rb</code></a></td></tr></tbody></table>';
 
+// A link on the API's own origin but outside its base, and one on the page's
+// origin outside /s/: a host answers both, and neither is this page's file.
+const OUTSIDE_MD =
+  '<table><tbody><tr><td><a href="https://api.test/other/f/cur-0123456789ab.txt#diff"><code>a.rb</code></a></td></tr>' +
+  '<tr><td><a href="/other/s/s1/f/diff-ba9876543210.patch"><code>b.rb</code></a></td></tr></tbody></table>';
+
+test("page: a Files changed link on the API's origin but outside its base is left to the browser", async () => {
+  const metas = { ...EMBED, "canvas-api": "https://api.test/c" };
+  const { w, doc, fetches } = await runPage({ url: "https://host.test/index.html", metas, md: OUTSIDE_MD, files: LINK_FILES });
+  modalStubs(w);
+  const links = [...doc.querySelectorAll("#sec-notes .md a")];
+  assert.deepEqual(links.map((a) => a.getAttribute("href")), ["https://api.test/other/f/cur-0123456789ab.txt#diff", "/other/s/s1/f/diff-ba9876543210.patch"]);
+  const before = fetches.length;
+  for (const a of links) {
+    const ev = new w.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+    a.dispatchEvent(ev);
+    await tick();
+    assert.equal(ev.defaultPrevented, false, `${a.href}: the page does not open it`);
+    assert.equal(doc.querySelector("dialog.modal"), null, `${a.href}: no Files changed modal`);
+  }
+  assert.deepEqual(fetches.slice(before).map((f) => f.url), [], "nothing was fetched");
+});
+
 test("page: a Files changed link on another origin is left to the browser, never fetched", async () => {
   const { w, doc, fetches } = await runPage({ url: "http://127.0.0.1:8790/s/s1", md: OTHER_MD, files: LINK_FILES });
   modalStubs(w);

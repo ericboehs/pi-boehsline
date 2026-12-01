@@ -125,29 +125,43 @@ test("N6: a section file route serves a plain file only: a symlink, a hard link 
   }
 });
 
-test("N6: a hard link to a secret gets no diff and no copy onto the page", () => {
+test("N6: a hard link to a secret gets no diff and no copy onto the page", async () => {
   const dir = mkdtempSync(join(tmpdir(), "canvas-hard-"));
   try {
     const home = join(dir, "home");
     mkdirSync(join(home, ".ssh"), { recursive: true });
-    writeFileSync(join(home, ".ssh", "id_ed25519"), "-----BEGIN PRIVATE KEY-----\n");
+    writeFileSync(join(home, ".ssh", "id_ed25519"), "-----BEGIN PRIVATE KEY-----\nsekrit\n");
     mkdirSync(join(dir, "proj"));
-    writeFileSync(join(dir, "proj", "app.ts"), "let a = 1;\n");
-    // `ln ~/.ssh/id_ed25519 notes.txt`: realpath answers with the link's own path.
-    const leak = join(dir, "proj", "notes.txt");
-    linkSync(join(home, ".ssh", "id_ed25519"), leak);
-    assert.equal(canvas.isSensitivePath(leak), false, "its name says nothing");
-    // Refused, but under its own reason: a pnpm store file or a `cp -l` tree is a
-    // hard link too, and calling that "sensitive" only puzzled the reader.
-    assert.equal(canvas.diffSkipReason(leak), "hard link", "the file behind it has a second link");
     const d = join(dir, "sess");
     mkdirSync(d);
-    assert.deepEqual(canvas.syncCopies(d, [leak], {})[leak], { skip: "hard link" });
-    assert.equal(existsSync(join(d, `cur-${canvas.fileId(leak)}.txt`)), false, "the key is never copied onto the page");
+    const notes = join(dir, "proj", "notes.txt");
+    writeFileSync(notes, "plain\n");
+    // pi's first edit of an ordinary file: its base is what the file held then.
+    canvas.snapshotBase(d, notes);
+    // Then `ln ~/.ssh/id_ed25519 notes.txt`: the file's own name says nothing.
+    rmSync(notes);
+    linkSync(join(home, ".ssh", "id_ed25519"), notes);
+    assert.equal(canvas.isSensitivePath(notes), false, "its name says nothing");
+    // Refused under its own reason: a pnpm store file or a `cp -l` tree is a
+    // hard link too, and calling that "sensitive" only puzzled the reader.
+    assert.equal(canvas.diffSkipReason(notes), "hard link", "the file behind it has a second link");
+    const out = await canvas.refreshFiles(d, canvas.tallyFiles({}, [{ tool: "edit", path: notes }], join(dir, "proj")), new Set([notes]), join(dir, "proj"));
+    assert.deepEqual(out.copies[notes], { skip: "hard link" });
+    assert.equal(existsSync(join(d, `cur-${canvas.fileId(notes)}.txt`)), false, "the key is never copied onto the page");
+    // The patch is what the page shows, so that is what the claim is about: no
+    // base-to-key diff either, just an empty patch and the skip reason.
+    const patch = readFileSync(join(d, `diff-${canvas.fileId(notes)}.patch`), "utf8");
+    assert.equal(patch, "", "an empty patch, not the key");
+    assert.equal(out.diffs[notes].skip, "hard link");
+
+    // An ordinary one-link file still gets both.
     const fine = join(dir, "proj", "plain.txt");
     writeFileSync(fine, "plain\n");
-    assert.equal(canvas.diffSkipReason(fine), "", "one link is still an ordinary file");
-    assert.equal(canvas.syncCopies(d, [fine], {})[fine].file, `cur-${canvas.fileId(fine)}.txt`, "and it still gets a copy");
+    canvas.snapshotBase(d, fine);
+    writeFileSync(fine, "plain\nmore\n");
+    const ok = await canvas.refreshFiles(d, canvas.tallyFiles({}, [{ tool: "edit", path: fine }], join(dir, "proj")), new Set([fine]), join(dir, "proj"));
+    assert.equal(ok.copies[fine].file, `cur-${canvas.fileId(fine)}.txt`, "and it still gets a copy");
+    assert.match(readFileSync(join(d, `diff-${canvas.fileId(fine)}.patch`), "utf8"), /^\+more$/m, "and a patch");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -159,18 +173,37 @@ test("N6: a link swapped in after the check is not read in the file's place", ()
     const outside = join(dir, "outside");
     mkdirSync(outside);
     const secret = join(outside, "private.txt");
-    writeFileSync(secret, "-----BEGIN PRIVATE KEY-----\n");
+    writeFileSync(secret, "-----BEGIN PRIVATE KEY-----\nsekrit\n");
     const proj = join(dir, "proj");
     mkdirSync(proj);
     const fine = join(proj, "plain.txt");
     writeFileSync(fine, "plain\n");
     // notes.txt was realpath'd to plain.txt, then swapped to the key before the
     // open: the descriptor is plain.txt, the path now names the key, and their
-    // inodes differ, so nothing is read. A plain open by path would follow the
-    // swap and copy the key.
+    // inodes differ, so nothing is read. "changed" rather than "sensitive", so the
+    // label doesn't stick for the session: a later settle tries it again.
     const notes = join(proj, "notes.txt");
     symlinkSync(secret, notes);
-    assert.deepEqual(canvas.openPageFile(notes, () => fine), { skip: "sensitive" }, "the descriptor is not the file the path names");
+    assert.deepEqual(canvas.openPageFile(notes, () => fine), { skip: "changed" }, "the descriptor is not the file the path names");
+    // O_NOFOLLOW's own branch: resolving to the link itself, the open refuses it.
+    assert.deepEqual(canvas.openPageFile(notes, () => notes), { skip: "unreadable" }, "a link opened as itself is refused, not followed");
+    // A folder partway down the path swapped for a link to ~/.ssh after the open:
+    // the first realpath names the plain file (which is opened and is the file the
+    // path names), and the one after it names the key's folder.
+    let calls = 0;
+    const home = join(dir, "home");
+    mkdirSync(join(home, ".ssh"), { recursive: true });
+    writeFileSync(join(home, ".ssh", "config"), "IdentityFile ~/.ssh/id_ed25519\n");
+    const swapped = () => (calls++ === 0 ? fine : join(home, ".ssh", "config"));
+    assert.deepEqual(canvas.openPageFile(fine, swapped), { skip: "sensitive" }, "a folder swapped in between the open and the check");
+    // A mismatch that is gone by the next read is judged again, not skipped.
+    const other = join(proj, "other.txt");
+    writeFileSync(other, "other\n");
+    let tries = 0;
+    const flaky = () => (tries++ === 0 ? other : fine);
+    const got = canvas.openPageFile(fine, flaky);
+    assert.ok("fd" in got, "the one retry read the file");
+    closeSync(got.fd);
     // The same file, no swap: the link is read as what it points at.
     const plainLink = join(proj, "plain-link.txt");
     symlinkSync(fine, plainLink);
@@ -187,12 +220,13 @@ test("N6: a copy reads exactly the bytes its fstat measured, never past the base
     writeFileSync(file, "0123456789");
     const fd = openSync(file, "r");
     try {
-      // The file grows after the checks: a whole-file read would bring it all in.
-      appendFileSync(file, "x".repeat(64 * 1024));
+      // The file grows past the base limit after the checks: a whole-file read
+      // would bring all of it in, and the cap would never be reached.
+      appendFileSync(file, "x".repeat(2 * 1024 * 1024));
       assert.equal(canvas.readPageFile(fd, 10).toString(), "0123456789", "only the measured size");
       const capped = canvas.readPageFile(fd, 4 * 1024 * 1024);
-      assert.equal(capped.length, statSync(file).size, "a short file stops at its end");
-      assert.ok(capped.length <= 1024 * 1024, "and never past the 1 MB base limit");
+      assert.equal(capped.length, 1024 * 1024, "the 1 MB base limit, reached and not passed");
+      assert.ok(capped.length < statSync(file).size, "and not the whole file");
     } finally {
       closeSync(fd);
     }
