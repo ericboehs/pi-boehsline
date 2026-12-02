@@ -15,6 +15,8 @@ export interface RemoteQuestion {
 	multiSelect?: boolean;
 }
 
+export type PromptKind = "approval" | "confirm" | "select" | "input";
+
 /** One answer per question: 0-based option picks and/or free text ("Type something"). */
 export interface RemoteAnswer {
 	picks: number[];
@@ -23,6 +25,16 @@ export interface RemoteAnswer {
 
 export interface RemotePrompt {
 	id: string;
+	/**
+	 * What asked it. Absent on the ask tool's cards (its questions are the question). approval: a
+	 * dialog a tool raised before acting (the phone styles its first option prominent, `destructive`
+	 * as the deny). confirm/select/input: an extension's ctx.ui dialog, its options as offered.
+	 */
+	kind?: PromptKind;
+	/** Under the question: a tool and its arguments, which the phone shows monospaced. */
+	body?: string;
+	/** The option that refuses (an index into questions[0].options), styled as the deny. */
+	destructive?: number;
 	questions: RemoteQuestion[];
 	/**
 	 * Guards a secret (op-broker's 1Password approval): only a device-signed screen tap or the
@@ -137,6 +149,12 @@ export function canonicalAnswerV2(id: string, questions: RemoteQuestion[], answe
 export interface OfferOptions {
 	/** See RemotePrompt.sensitive. op-broker passes true for its approval card. */
 	sensitive?: boolean;
+	/** See RemotePrompt.kind. Absent for the ask tool's questions. */
+	kind?: PromptKind;
+	/** See RemotePrompt.body. */
+	body?: string;
+	/** See RemotePrompt.destructive. */
+	destructive?: number;
 	/**
 	 * The phone may cancel it (RemotePrompt.cancel): `cancelled` then resolves, and the tool
 	 * closes its dialog and returns what Esc returns. The ask tool passes true.
@@ -163,9 +181,15 @@ export function offerPrompt(
 		resolveCancel = r;
 	});
 	const b = broker();
+	const destructive = opts.destructive;
 	b.prompts.set(id, {
 		id,
 		questions,
+		...(opts.kind ? { kind: opts.kind } : {}),
+		...(opts.body?.trim() ? { body: opts.body.trim().slice(0, TEXT_MAX) } : {}),
+		...(destructive !== undefined && Number.isInteger(destructive) && destructive >= 0 && destructive < (questions[0]?.options.length ?? 0)
+			? { destructive }
+			: {}),
 		sensitive: opts.sensitive === true,
 		...(opts.cancellable === true
 			? {
