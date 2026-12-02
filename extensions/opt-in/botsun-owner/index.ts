@@ -104,17 +104,6 @@ const SAID_MAX = 64;
 /** Streaming text to Botsun: at most this often, and at most this much (the end is kept). */
 const STREAM_EVERY_MS = 250;
 const STREAM_MAX = 20_000;
-/**
- * A busy steer from the phone waits here (Conn.steers) for the turn's end instead of going to pi at
- * once, so the phone's first Stop can take it back (unsteer): pi's extension API can't read or clear
- * its own steering queue. Only words alone can come back, up to this many bytes of JSON: one must
- * fit, whole, in the unsteer reply and in a `returned` line under Botsun's 64 KB MAX_LINE. Photos,
- * files and bigger words wait too when earlier steers do (to keep his order), but never come back
- * from an unsteer.
- */
-export const STEER_BYTES_MAX = 16 * 1024;
-/** The unsteer reply's withdrawn steers: at most this many bytes of JSON (Botsun cuts a reply at 64 KB). */
-export const UNSTEER_REPLY_MAX = 48 * 1024;
 /** A v1-signed unsteer: it takes v2 or newer only (a new request, like stop_child). */
 export const UNSTEER_V1_REFUSED = "unsteer needs a v2 signature: v1 is refused (update Botsun and the app)";
 /** DER prefix that turns a 65-byte uncompressed P-256 point into an SPKI key. */
@@ -157,11 +146,11 @@ interface Conn {
 	/** The owner socket (T2) and its outstanding nonces (value: expiry ms). */
 	server?: Server;
 	nonces: Map<string, number>;
-	/** Sends a user message through the current extension instance's pi. A busy steer may wait for the
-	 * turn's end (Conn.steers, holdsSteer): `steer.id` is the phone's client_id for it (a say's, which
-	 * its steer mark carries), `steer.text` his words as typed (what a Stop gives back), and
-	 * `steer.withdrawable` false for one the phone can't take back (photos, files, frames).
-	 * "held" when a compaction (announced or not, see pendingCompact) made them wait instead. */
+	/** Sends a user message through the current extension instance's pi: a busy one goes in as a steer
+	 * at once, as one typed at the keyboard does. `steer.id` is the phone's client_id for it (a say's,
+	 * which its steer mark carries) and `steer.text` his words as typed (what a Stop gives back when
+	 * pi drops the steer). "held" when a compaction (announced or not, see pendingCompact) made it wait
+	 * instead. */
 	inject: (content: string | UserContent[], busy: boolean, steer?: SteerMeta) => "held" | undefined;
 	/** Whether words sent now would wait for a compaction pi hasn't finished: deliverSay says "held". */
 	pendingCompact?: () => boolean;
@@ -250,37 +239,14 @@ interface Conn {
 	/** What the host says it takes (its features line: model_pages for a paged catalogue), and so what
 	 * this session may send it. Undefined until that line arrives: until then, only what an older host takes. */
 	hostFeatures?: Set<string>;
-	/** Eric's steers from the phone, waiting for a turn's end (holdsSteer), oldest first: the phone can
-	 * take the withdrawable ones back (unsteer). On the connection, so a handoff never drops one. */
-	steers?: HeldSteer[];
-	/** Steers taken back (unsteer) or handed back by a stopped run, kept until Botsun says the phone has
-	 * them (a returned_ack line): they never go to pi again, and never vanish. Sent again after every hello. */
+	/** Words a compaction held that go back to the phone (its 10-minute cap, or a session ending on them),
+	 * kept until Botsun says the phone has them (a returned_ack line): they never go to pi again, and
+	 * never vanish. Sent again after every hello. */
 	returned?: ReturnedSteer[];
-	/** Between pi's turn_start and turn_end: a steer then is held for that turn's end. */
-	inTurn?: boolean;
-	/** The steers line last sent (JSON): one goes only when it changed. */
-	steersSent?: string;
-	/** Shows the waiting steers in pi's footer (ctx.ui.setStatus), so the keyboard sees what the phone queued. */
-	steerStatus?: (text: string | undefined) => void;
 }
 
 /** What inject is told about a message: see Conn.inject. */
-export interface SteerMeta { id?: string; text?: string; withdrawable?: boolean; attachments?: number }
-/**
- * A steer waiting for the turn's end: its id (the phone's client_id, or one made here), his words as
- * typed (`text`, what goes back), what pi gets (`content`), whether an unsteer may take it, and
- * whether its phone say is noted already (it came through a compaction's hold).
- */
-export interface HeldSteer {
-	id: string;
-	clientId?: string;
-	text: string;
-	content: string | UserContent[];
-	withdrawable: boolean;
-	attachments: number;
-	noted?: boolean;
-	at: number;
-}
+export interface SteerMeta { id?: string; text?: string; attachments?: number }
 /** A steer on its way back to the phone, and the conversation it was said in. */
 export interface ReturnedSteer { id: string; text: string; at: number; sessionId: string | null; why: "withdrawn" | "stopped" }
 /** Steers kept for Botsun at most (the oldest go first): its own escrow takes as many per session. */
@@ -1532,7 +1498,7 @@ function deliverSay(c: Conn, text: string, images: Image[], files: File[], opts:
 		const frames: Promise<void> = queue
 			.then(() => withFrames(saved, runFile))
 			.then(({ notes, frames }) => {
-				c.inject(compose(notes, frames), c.busy, { id: opts.clientId, text, withdrawable: false, attachments: attached });
+				c.inject(compose(notes, frames), c.busy, { id: opts.clientId, text, attachments: attached });
 			});
 		if (opts.inOrder) {
 			// This job is the framing queue (deliverUploads' take), so nothing is chained here: hand the
@@ -1558,11 +1524,9 @@ function deliverSay(c: Conn, text: string, images: Image[], files: File[], opts:
 		debug(`owner say accepted (${text.length} chars, ${images.length} photos, ${files.length} files, frames pending)`);
 		return { ok: true, delivered };
 	}
-	// Words alone can be taken back from the phone while they wait for the turn's end; a message with
-	// photos or files can't (yet): the reply that brings a steer back has no room for them.
 	let kept: ReturnType<Conn["inject"]>;
 	try {
-		kept = c.inject(compose(notes, []), c.busy, { id: opts.clientId, text, withdrawable: !attached, attachments: attached });
+		kept = c.inject(compose(notes, []), c.busy, { id: opts.clientId, text, attachments: attached });
 	} catch (e) {
 		// pi refused it: nothing went in, so the copies this reply made go with it.
 		dropMine();
@@ -1991,81 +1955,20 @@ function stopRequest(c: Conn, r: Record<string, unknown>): Record<string, unknow
 		v2: { kind: "session", decision: "stop", payload: () => "stop" } });
 	if (denied) return { error: denied };
 	if (c.stopReturning) {
-		// The steers still waiting for the turn's end go back to the phone first, never to pi (returnSteers):
-		// by id in the reply (what fits it), and through the escrow either way.
-		const returned = replyList(returnSteers(c, "stopped"));
+		// The phone's own steers still in pi's queue (sent mid-turn, not delivered yet) come back out of
+		// the TUI editor as `dropped`; nothing is held here to come back as `returned`.
 		const { stopped, dropped } = c.stopReturning();
-		return { ok: true, stopped, ...(dropped.length ? { dropped } : {}), ...(returned.length ? { returned } : {}) };
+		return { ok: true, stopped, ...(dropped.length ? { dropped } : {}) };
 	}
 	if (!c.stop) return { error: "this session can't stop from the phone yet; run /reload" };
 	return { ok: true, stopped: c.stop() === "stopped" };
 }
 
-/**
- * Whether a busy steer waits for the turn's end (Conn.steers) instead of going to pi now: between
- * pi's turn_start and turn_end (one said after the last turn_end has no turn_end left to go in at,
- * and goes straight to pi as before), or whenever earlier ones wait (so it never jumps ahead of
- * them). Only one the phone can take back starts the wait (words alone, STEER_BYTES_MAX); one it
- * can't (photos, files, bigger words) waits only behind others.
- */
-export function holdsSteer(c: Pick<Conn, "inTurn" | "steers" | "hostFeatures">, withdrawable: boolean): boolean {
-	if (c.steers?.length) return true;
-	// Only for a Botsun that takes them back (its features line lists `unsteer`): an older one drops the
-	// `returned` lines and a stop's `returned` field, so a steer held for it could never come back.
-	return withdrawable && c.inTurn === true && c.hostFeatures?.has("unsteer") === true;
-}
-
-/** Whether these words, alone, can come back from an unsteer: some words, small enough for one reply. */
-export function withdrawableText(content: string | UserContent[], meta?: SteerMeta): boolean {
-	if (meta?.withdrawable === false || typeof content !== "string" || !content.trim()) return false;
-	return Buffer.byteLength(JSON.stringify(content), "utf8") <= STEER_BYTES_MAX;
-}
+// A steer is never held here: it goes to pi at once, as one typed at the keyboard does (inject). The
+// phone's `unsteer` request is still answered, always with nothing taken back (unsteerRequest).
 
 /** A steer id: the phone's client_id (a lowercase UUID), as Botsun checks it. */
 const STEER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
-/** A busy steer, into the wait (holdsSteer said so). Its phone say is noted when it goes to pi. */
-export function holdSteer(c: Conn, content: string | UserContent[], meta: SteerMeta | undefined, opts: { noted?: boolean; now?: number } = {}): HeldSteer {
-	const withdrawable = withdrawableText(content, meta);
-	const clientId = meta?.id && STEER_ID.test(meta.id) ? meta.id : undefined;
-	const steer: HeldSteer = {
-		id: clientId ?? randomUUID(),
-		...(clientId ? { clientId } : {}),
-		text: meta?.text ?? contentTextOf(content),
-		content,
-		withdrawable,
-		attachments: meta?.attachments ?? 0,
-		...(opts.noted ? { noted: true } : {}),
-		at: opts.now ?? Date.now(),
-	};
-	(c.steers ??= []).push(steer);
-	reportSteers(c);
-	return steer;
-}
-
-/**
- * The waiting steers as Botsun keeps them (its `steers` line): what the phone's next Stop takes
- * back, by id, size and time, never the words. One it can't take back isn't listed.
- */
-export function steersLine(c: Pick<Conn, "steers">): Array<{ id: string; chars: number; photos: number; at: string }> {
-	return (c.steers ?? []).filter((s) => s.withdrawable)
-		.map((s) => ({ id: s.id, chars: s.text.length, photos: 0, at: new Date(s.at).toISOString() }));
-}
-
-/** The footer's status for the waiting steers (every one, photos too), or undefined for none. */
-export function steerStatusText(n: number): string | undefined {
-	return n > 0 ? `📱 ${n} phone steer${n === 1 ? "" : "s"} waiting for the turn's end` : undefined;
-}
-
-/** A steers line, when the list changed since Botsun was last told (or forced after a hello); and pi's footer status. */
-export function reportSteers(c: Conn, force = false): void {
-	try { c.steerStatus?.(steerStatusText(c.steers?.length ?? 0)); } catch {}
-	const steers = steersLine(c);
-	const key = JSON.stringify(steers);
-	if (!force && key === c.steersSent) return;
-	c.steersSent = key;
-	try { write(c, "steers", { steers }); } catch {}
-}
 
 /** Each steer on its way back to the phone, one `returned` line each (a line stays under MAX_LINE). */
 function sendReturned(c: Conn, items: ReturnedSteer[]): void {
@@ -2082,42 +1985,7 @@ function escrow(c: Conn, out: ReturnedSteer[]): void {
 	const all = (c.returned ??= []);
 	all.push(...out);
 	if (all.length > RETURNED_MAX) all.splice(0, all.length - RETURNED_MAX);
-	reportSteers(c);
 	sendReturned(c, out);
-}
-
-/** The words a steer goes back with: his own, or what it carried when he typed none. */
-function returnedText(s: HeldSteer): string {
-	if (s.text.trim()) return s.text;
-	const n = Math.max(1, s.attachments);
-	return `[${n} attachment${n === 1 ? "" : "s"}]`;
-}
-
-/**
- * Every waiting steer goes back to the phone (a run stopped, or this session is ending): into the
- * escrow and down to Botsun, which puts them back in the phone's message box. Never to pi: a
- * stopped run's steers would start the agent again, or be lost in the reset that follows an abort
- * on /new, /resume, /fork and quit. One with photos goes back as its words (the phone still has
- * its photos while its bubble is there, and finds them by id).
- */
-export function returnSteers(c: Conn, why: ReturnedSteer["why"]): ReturnedSteer[] {
-	const out = (c.steers ?? []).map((s): ReturnedSteer => ({ id: s.id, text: returnedText(s), at: s.at, sessionId: c.sessionId, why }));
-	c.steers = [];
-	escrow(c, out);
-	return out;
-}
-
-/** The returned steers that fit one reply under Botsun's 64 KB line ({id, text}); the rest reach the phone by the thread read. */
-export function replyList(items: ReturnedSteer[], max = UNSTEER_REPLY_MAX): Array<{ id: string; text: string }> {
-	const out: Array<{ id: string; text: string }> = [];
-	let bytes = 64;
-	for (const s of items) {
-		const size = Buffer.byteLength(JSON.stringify({ id: s.id, text: s.text }), "utf8") + 1;
-		if (bytes + size > max) break;
-		out.push({ id: s.id, text: s.text });
-		bytes += size;
-	}
-	return out;
 }
 
 /** Botsun has the phone's word that these came back (its returned_ack line): the escrow lets them go. */
@@ -2130,50 +1998,17 @@ function applyReturnedAck(c: Conn, msg: Record<string, unknown>): boolean {
 }
 
 /**
- * The phone's first Stop (or Esc) while steers wait: takes back the ones it can, as pi's own Alt+Up
- * does for typed ones, and never stops the run. Signed with the decision key, v2 or newer, over
- * "unsteer". Atomic with the turn's end, which hands pi the next one: both run on this one thread,
- * so a steer pi took is never in the reply, and one in the reply never reaches pi. The reply names
- * exactly what came back (`withdrawn`, oldest first) and how many it could have taken are still
- * waiting (`kept`: the rest of a reply over UNSTEER_REPLY_MAX, for the next press); photos, files
- * and bigger words stay where they are, in order. Nothing to take back is an empty `withdrawn`,
- * never a stop (the phone stops with its own request). What came back is in the escrow too, so a
- * reply lost on the way still reaches the phone.
+ * The phone's first Stop (or Esc): still answered, and it never stops the run by itself. Nothing is
+ * held here for it to take back any more (a steer goes straight into pi, as a typed one does, so pi
+ * owns it): the reply is always an empty `withdrawn`, with `kept: 0`. Botsun and the app still send
+ * this request (its feature stays advertised), so it must keep answering the shape they read.
  */
 function unsteerRequest(c: Conn, r: Record<string, unknown>): Record<string, unknown> {
 	const denied = verifyDevice(c, r, { decision: "unsteer", digest: () => sha256hex(Buffer.from("unsteer", "utf8")),
 		v2: { kind: "session", decision: "unsteer", payload: () => "unsteer" } });
 	if (denied) return { error: denied };
 	if (!atLeastV2(r)) return { error: UNSTEER_V1_REFUSED };
-	const { withdrawn, kept } = takeWithdrawable(c);
-	const back = withdrawn.map((s): ReturnedSteer => ({ id: s.id, text: s.text, at: s.at, sessionId: c.sessionId, why: "withdrawn" }));
-	escrow(c, back);
-	debug(`owner unsteer took back ${withdrawn.length} (${kept} kept)`);
-	return { ok: true, withdrawn: back.map((s) => ({ id: s.id, text: s.text })), kept };
-}
-
-/** The withdrawable waiting steers, oldest first, as many as fit one reply; the rest stay in order. */
-export function takeWithdrawable(c: Pick<Conn, "steers">, max = UNSTEER_REPLY_MAX): { withdrawn: HeldSteer[]; kept: number } {
-	const withdrawn: HeldSteer[] = [];
-	const left: HeldSteer[] = [];
-	let bytes = 64;
-	let full = false;
-	for (const s of c.steers ?? []) {
-		if (!s.withdrawable) {
-			left.push(s);
-			continue;
-		}
-		const size = Buffer.byteLength(JSON.stringify({ id: s.id, text: s.text }), "utf8") + 1;
-		if (full || bytes + size > max) {
-			full = true;
-			left.push(s);
-			continue;
-		}
-		withdrawn.push(s);
-		bytes += size;
-	}
-	c.steers = left;
-	return { withdrawn, kept: left.filter((s) => s.withdrawable).length };
+	return { ok: true, withdrawn: [], kept: 0 };
 }
 
 /** A v1-signed stop_child: it takes v2 or newer only. */
@@ -2753,7 +2588,8 @@ function featureList(c: Conn): string[] {
 		"uploads",
 		// The phone's Stop on a shell job row (stopJobRequest).
 		"jobs",
-		// Phone steers wait here for the turn's end, and the phone can take them back (unsteerRequest).
+		// A phone steer goes straight into pi, as a typed one does; `unsteer` stays advertised (and answered,
+		// always with nothing withdrawn) because Botsun and the app still send it.
 		"unsteer",
 		...(hasStash ? ["stash"] : []), ...(c.reload ? ["reload"] : []),
 		...(c.restart && restartTarget() ? ["restart"] : [])];
@@ -2827,8 +2663,8 @@ function sendHello(c: Conn): void {
 		usage: usageLine(),
 		compacting,
 		bypass: bypassed,
-		// The steers held for the turn's end (ids and sizes): the phone's first Stop takes them back.
-		steers: steersLine(c),
+		// Nothing waits here to be taken back: the field stays in the hello (always empty), for the host's schema.
+		steers: [],
 		...colorFields(c),
 		...terminalField(),
 		context: (() => {
@@ -2839,7 +2675,6 @@ function sendHello(c: Conn): void {
 	// clears the host's list, so an empty one needs no line.
 	c.subagentsSent = "[]";
 	reportSubagents(c);
-	c.steersSent = JSON.stringify(steersLine(c));
 	// The escrow again: a line written while Botsun was away (or before a restart of its own) never
 	// reached it, and one it had is answered with another returned_ack.
 	resendReturned(c);
@@ -3232,9 +3067,6 @@ function main(pi: ExtensionAPI): void {
 		agentEndAt = 0;
 	};
 	let held: Array<{ content: string | UserContent[]; steer?: SteerMeta }> = [];
-	// The waiting steers' turn_end and agent_settled steps (set in session_start, where pi and ctx are).
-	let turnEndSteers: (aborted: boolean, pending: boolean) => void = () => {};
-	let settleSteers: (aborted: boolean) => void = () => {};
 	// Words a stop released: sent once the aborted run has settled, as if typed after Esc.
 	let afterStop: string[] = [];
 	let steerHook = false;
@@ -3410,9 +3242,9 @@ function main(pi: ExtensionAPI): void {
 		if (!(LAUNCH in g)) g[LAUNCH] = (_event as { reason?: string } | undefined)?.reason === "startup" ? launchOf(info) : null;
 		const sessionName = () => pi.getSessionName();
 		const setSessionName = (name: string) => pi.setSessionName(name);
-		// Eric's own words, as if typed: steer into a running turn, else start one. A busy steer waits for
-		// the turn's end (holdsSteer), where turn_end hands it to pi at the point pi would have read it:
-		// until then the phone's first Stop can take it back (unsteer).
+		// Eric's own words, as if typed: steer into a running turn, else start one. A busy steer goes to
+		// pi at once, as one typed at the keyboard does (pi queues it and reads it as its loop goes); it
+		// only waits behind a compaction's words, or for one pi hasn't announced yet.
 		const inject = (content: string | UserContent[], busy: boolean, steer?: SteerMeta): "held" | undefined => {
 			const c = conn;
 			// Words still waiting (a compaction just ended, see releaseHeld) or a compaction pi hasn't
@@ -3423,52 +3255,8 @@ function main(pi: ExtensionAPI): void {
 				holdWords(ctx, content, steer);
 				return "held";
 			}
-			if (busy && c && !c.closed && holdsSteer(c, withdrawableText(content, steer))) {
-				holdSteer(c, content, steer);
-				return undefined;
-			}
 			if (c) notePhoneSay(c, content, steer?.id);
 			return sendOrHold(ctx, content, busy ? { deliverAs: "steer" } : promptOptions(ctx), steer) ? undefined : "held";
-		};
-		// The oldest waiting steer, to pi now as a steer (turn_end), its phone say noted for its mark.
-		const flushSteer = (c: Conn): void => {
-			const next = c.steers?.shift();
-			if (!next) return;
-			reportSteers(c);
-			if (!next.noted) notePhoneSay(c, next.content, next.clientId);
-			sendUser(pi, next.content, { deliverAs: "steer" });
-		};
-		// A settled run's steers it never read (no turn_end was left, or one skipped its handlers): his
-		// next prompt and follow-ups, as if typed once it settled; held while a compaction runs (or one
-		// pi hasn't announced yet), behind the words already waiting.
-		const sendLeftSteers = (c: Conn): void => {
-			const left = c.steers ?? [];
-			if (!left.length) return;
-			c.steers = [];
-			reportSteers(c);
-			left.forEach((s, i) => {
-				if (!s.noted) notePhoneSay(c, s.content, s.clientId);
-				// Its own id and words, so one held and dropped comes back as the phone's bubble, not a new one.
-				sendOrHold(ctx, s.content, i > 0 ? { deliverAs: "followUp" } : promptOptions(ctx), {
-					...(s.clientId ? { id: s.clientId } : {}), text: s.text, withdrawable: s.withdrawable, attachments: s.attachments,
-				});
-			});
-		};
-		settleSteers = (aborted: boolean): void => {
-			const c = conn;
-			if (!c || c.closed) return;
-			c.inTurn = false;
-			if (!c.steers?.length) return;
-			if (aborted) returnSteers(c, "stopped");
-			else sendLeftSteers(c);
-		};
-		turnEndSteers = (aborted: boolean, pending: boolean): void => {
-			const c = conn;
-			if (!c || c.closed) return;
-			c.inTurn = false;
-			if (!c.steers?.length) return;
-			if (aborted) returnSteers(c, "stopped");
-			else if (!pending) flushSteer(c);
 		};
 		// Released call words. queue: a follow-up once the turn ends (a prompt when idle). steer: as a
 		// typed message would. stop: abort the run, like Esc, then send them once pi settles.
@@ -3478,15 +3266,8 @@ function main(pi: ExtensionAPI): void {
 			if (mode === "steer" || pendingCompact(ctx)) return inject(text, !idle) ?? (idle ? "prompt" : "steer");
 			if (idle) return sendOrHold(ctx, text, promptOptions(ctx)) ? "prompt" : "held";
 			if (mode === "queue") return sendOrHold(ctx, text, { deliverAs: "followUp" }) ? "queue" : "held";
-			// The phone's steers the abort drops go again first (they were sent first), then these words:
-			// the waiting ones in words alone too; one with photos goes back to the phone (turn_end).
-			const waiting = conn?.steers ?? [];
-			const words = waiting.filter((s) => typeof s.content === "string");
-			if (conn && words.length) {
-				conn.steers = waiting.filter((s) => typeof s.content !== "string");
-				reportSteers(conn);
-			}
-			afterStop.push(...words.map((s) => s.content as string), ...abortTaking(), text);
+			// The phone's steers the abort drops go again first (they were sent first), then these words.
+			afterStop.push(...abortTaking(), text);
 			return "stopped";
 		};
 		// ctx.abort(), taking back the phone's steers it drops: pi's TUI puts every queued message
@@ -3518,7 +3299,7 @@ function main(pi: ExtensionAPI): void {
 		// not started yet) or messages wait in pi's queue, and the same again at shutdown (a typed
 		// prompt, a follow-up or a trigger may have started one since the reply).
 		const running = () =>
-			!ctx.isIdle() || compacting !== null || conn?.busy === true || conn?.framing !== undefined || (conn?.steers?.length ?? 0) > 0 ||
+			!ctx.isIdle() || compacting !== null || conn?.busy === true || conn?.framing !== undefined ||
 			held.length > 0 || promptStarting() || ctx.hasPendingMessages?.() === true;
 		const close = (opts?: { idleOnly?: boolean }) => {
 			if (opts?.idleOnly && running()) return null;
@@ -3556,10 +3337,6 @@ function main(pi: ExtensionAPI): void {
 		const models = () => phoneModels(ctx);
 		const context = () => phoneContext(ctx);
 		// The keyboard's yes/no, for pinning a changed key or a new device (never answerable remotely).
-		// The waiting steers in pi's footer: the keyboard sees what the phone queued (reportSteers).
-		const steerStatus = (text: string | undefined) => {
-			try { ctx.ui?.setStatus?.("botsun-steers", text); } catch {}
-		};
 		const confirm = typeof ctx.ui?.confirm === "function" ? (title: string, message: string) => ctx.ui.confirm(title, message) : undefined;
 		const prev = store[STORE];
 		if (prev && !prev.closed) {
@@ -3571,7 +3348,6 @@ function main(pi: ExtensionAPI): void {
 			conn.setSessionName = setSessionName;
 			conn.inject = inject;
 			conn.pendingCompact = () => pendingCompact(ctx);
-			conn.steerStatus = steerStatus;
 			conn.deliver = deliver;
 			conn.stop = stop;
 			conn.stopReturning = stopReturning;
@@ -3642,7 +3418,7 @@ function main(pi: ExtensionAPI): void {
 		conn = {
 			connected: false, closed: false, delay: retryBase(),
 			busy: false, prompt: null, promptDepth: 0, sessionName, setSessionName, ...info, launch: g[LAUNCH],
-			nonces: new Map(), inject, pendingCompact: () => pendingCompact(ctx), steerStatus, deliver, stop, stopReturning, close, reload, restart, command, commands, models, context, confirm, color, stopJob,
+			nonces: new Map(), inject, pendingCompact: () => pendingCompact(ctx), deliver, stop, stopReturning, close, reload, restart, command, commands, models, context, confirm, color, stopJob,
 			model: modelOf(ctx),
 		};
 		store[STORE] = conn;
@@ -3801,31 +3577,15 @@ function main(pi: ExtensionAPI): void {
 		write(conn, "busy", { quiet: conn.quietSent, at: Date.now() });
 	});
 
-	// A turn: a busy steer said now waits for its end (holdsSteer), where pi reads its queue.
-	pi.on("turn_start", () => {
-		if (conn && !conn.closed) conn.inTurn = true;
-	});
-	// pi runs this inside finishTurn, before the agent loop reads its steering queue: a waiting steer
-	// handed over here lands at the same read it would have. One per turn, and only while pi holds
-	// none of its own, so the rest stay withdrawable (in pi's default one-at-a-time mode the loop
-	// reads one per turn anyway). hasPendingMessages counts pi's follow-ups too, and the API can't
-	// tell them apart: with a follow-up queued, a waiting steer waits for the run to settle and goes in
-	// as a prompt then, after that follow-up (accepted: rare, and nothing is lost; it is still
-	// withdrawable until then). Never on an aborted turn: the run is stopping (an Esc, the phone's
-	// Stop, or a /new, /resume, /fork or quit, which reset pi's queue right after), so they go back to
-	// the phone instead (returnSteers).
-	pi.on("turn_end", (event, ctx) => {
-		let pending = false;
-		try { pending = ctx?.hasPendingMessages?.() === true; } catch {}
-		turnEndSteers((event as { outcome?: string } | undefined)?.outcome === "aborted", pending);
-	});
+	// A steer is never held for a turn's end: it goes to pi at once, as a typed one does, and pi's own
+	// queue owns it from then on (the phone's Stop takes back only what pi's abort drops).
 
 	pi.on("agent_settled", (event, ctx) => {
 		inputAt = 0;
 		// A settled run has delivered its steers, or an Esc at the keyboard put them in the editor
 		// for Eric there: none is the phone's to take back now.
 		queuedSteers = [];
-		settleSteers((event as { aborted?: boolean } | undefined)?.aborted === true);
+
 		const released = afterStop.length > 0;
 		if (released) {
 			// As if typed after Esc; through the hold guard, so a compaction starting now waits with them.
@@ -3987,13 +3747,7 @@ function main(pi: ExtensionAPI): void {
 		const idle = ctx.isIdle();
 		const out = held;
 		held = [];
-		const c = conn;
 		out.forEach(({ content, steer }, i) => {
-			// A running turn's steer waits for its end like any other (holdsSteer), behind those waiting.
-			if (!idle && c && !c.closed && holdsSteer(c, withdrawableText(content, steer))) {
-				holdSteer(c, content, steer, { noted: true });
-				return;
-			}
 			// A prompt still on its way in (a keyboard one reads as idle): a follow-up, never a second bare one.
 			const options = i > 0 || promptStarting() ? { deliverAs: "followUp" as const } : idle ? undefined : { deliverAs: "steer" as const };
 			// One pi still won't take stays held, for the next hold or compaction's end.
@@ -4062,9 +3816,6 @@ function main(pi: ExtensionAPI): void {
 		const c = conn;
 		conn = undefined;
 		if (!c || c.closed) return;
-		// Never handed to pi at teardown (it aborts and resets its queue): back to the phone, before a bye.
-		c.inTurn = false;
-		returnSteers(c, "stopped");
 		const reason = (event as { reason?: string }).reason;
 		if (reason === "new" || reason === "resume" || reason === "fork" || reason === "reload") {
 			// The next instance picks this up in session_start; if none does
