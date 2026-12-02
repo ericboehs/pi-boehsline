@@ -38,6 +38,7 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { optIn } from "../../../lib/opt-in.ts";
 import { sanitize, squash } from "../../../lib/text.ts";
+import { installRemoteDialogs, type DialogTool } from "../../../lib/remote-dialogs.ts";
 import { canonicalAnswer, canonicalAnswerV2, invalidAnswer, onPromptsChange, openPrompts, type RemotePrompt } from "../../../lib/remote-prompts.ts";
 import { messageV2, messageV3, validHost, validScope } from "../../../lib/signing-v2.ts";
 import { checkPin, isPinsError, pin, ratchet, shortFingerprint, signVersionOf, type KeyKind } from "./pins.ts";
@@ -2438,11 +2439,21 @@ export function stashLine(c: Pick<Conn, "sessionId">): { id: string; text: strin
 }
 
 /**
- * The newest question a tool (ask) has open, as Botsun shows it; null when none. sensitive: a
- * secret's approval, which the call can't confirm (Botsun drops keys it doesn't know).
- * cancellable: the phone may cancel it (cancel_ask); an older Botsun drops the key.
+ * The newest question a tool (ask) or an extension's dialog has open, as Botsun shows it; null when
+ * none. sensitive: a secret's approval, which the call can't confirm (Botsun drops keys it doesn't
+ * know). cancellable: the phone may cancel it (cancel_ask); an older Botsun drops the key. kind,
+ * body and destructive: an extension's own dialog (a select/confirm/input, or an approval a tool
+ * raised), which an older Botsun drops too.
  */
-function askLine(): { id: string; questions: RemotePrompt["questions"]; sensitive?: true; cancellable?: true } | null {
+function askLine(): {
+	id: string;
+	questions: RemotePrompt["questions"];
+	sensitive?: true;
+	cancellable?: true;
+	kind?: NonNullable<RemotePrompt["kind"]>;
+	body?: string;
+	destructive?: number;
+} | null {
 	const open = openPrompts();
 	const p = open[open.length - 1];
 	return p
@@ -2451,6 +2462,9 @@ function askLine(): { id: string; questions: RemotePrompt["questions"]; sensitiv
 				questions: p.questions,
 				...(p.sensitive ? { sensitive: true as const } : {}),
 				...(p.cancel ? { cancellable: true as const } : {}),
+				...(p.kind ? { kind: p.kind } : {}),
+				...(p.body ? { body: p.body } : {}),
+				...(p.destructive !== undefined ? { destructive: p.destructive } : {}),
 			}
 		: null;
 }
@@ -3155,6 +3169,28 @@ function main(pi: ExtensionAPI): void {
 	let steerHook = false;
 	// The phone's steers in pi's queue now (not delivered yet), oldest first: what an abort drops.
 	let queuedSteers: string[] = [];
+	// The tool call running now: a dialog it raises is an approval (it will act once answered).
+	let currentTool: DialogTool | undefined;
+	pi.on("tool_call", (event) => {
+		const call = event as { toolName?: unknown; input?: unknown };
+		currentTool = {
+			name: typeof call.toolName === "string" ? call.toolName : "tool",
+			...(call.input && typeof call.input === "object" ? { input: call.input as Record<string, unknown> } : {}),
+		};
+	});
+	pi.on("tool_result", () => {
+		currentTool = undefined;
+	});
+	// Any extension's ctx.ui.select/confirm/input goes to the phone too, while this session is
+	// connected: the TUI dialog and the card race, and the first answer closes the other.
+	pi.on("session_start", (_event, ctx) => {
+		const ui = ctx.ui;
+		if (ctx.mode !== "tui" || typeof ui?.select !== "function" || typeof ui?.confirm !== "function") return;
+		installRemoteDialogs(ui, {
+			live: () => !!conn && !conn.closed,
+			currentTool: () => currentTool,
+		});
+	});
 
 	// pi's reload is only on a command's context, and a command sent with expandPromptTemplates runs
 	// with one, as typed: it reloads only with the one-time token the phone's verified reload sent it

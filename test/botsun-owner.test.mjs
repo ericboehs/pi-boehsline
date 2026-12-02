@@ -5073,4 +5073,47 @@ test("extensions' statuses and the footer's ⚠ alarms go in hello and on change
 	await until(() => srv.types().includes("statuses"), 3000);
 	assert.deepEqual(srv.lines.find((l) => l.type === "statuses").statuses, [{ key: "op-broker", text: "vault open", alarm: false }]);
 	publishStatuses([]);
+test("an extension's dialog goes to the phone as a card, and its answer resolves the dialog", async () => {
+	const { canonicalAnswer, openPrompts } = await import("../lib/remote-prompts.ts");
+	const key = phoneKey();
+	writeKeys({ 7: key.raw.toString("base64") });
+	const dialogs = [];
+	const dialog = (kind, cancelled) => (title, options, opts) => {
+		const call = { kind, title, options };
+		dialogs.push(call);
+		return new Promise((resolve) => opts?.signal?.addEventListener("abort", () => resolve(cancelled), { once: true }));
+	};
+	const { m, srv } = await ownerWith({
+		ui: { select: dialog("select", undefined), confirm: dialog("confirm", false), input: dialog("input", undefined) },
+	});
+
+	await m.fire("tool_call", { toolName: "bash", input: { command: "git  push origin dialogs" } });
+	const answered = m.ctx.ui.select("Allow this command?", ["Approve once", "Always", "Deny"]);
+	await until(() => srv.types().includes("ask"));
+	const card = srv.lines.find((l) => l.type === "ask").ask;
+	assert.equal(card.kind, "approval");
+	assert.equal(card.body, "bash git push origin dialogs");
+	assert.equal(card.destructive, 2);
+	assert.equal(card.cancellable, true);
+	assert.deepEqual(card.questions[0].options.map((o) => o.label), ["Approve once", "Always", "Deny"]);
+
+	const { nonce } = await ask({ type: "nonce" });
+	const digest = createHash("sha256").update(canonicalAnswer(card.id, [{ picks: [2] }])).digest("hex");
+	const msg = ["botsun-decide-v1", "7", nonce, "session", "sid-a", "answer", digest].join("\n");
+	const signature = cryptoSign("sha256", Buffer.from(msg), { key: key.privateKey, dsaEncoding: "der" }).toString("base64");
+	assert.deepEqual(await ask({ type: "answer", ask_id: card.id, answers: [{ picks: [2] }], nonce, device_id: 7, signature }), { ok: true });
+	assert.equal(await answered, "Deny");
+	await until(() => srv.types().includes("ask_end"));
+	assert.equal(dialogs[0].title, "Allow this command?");
+
+	await m.fire("tool_result", { toolCallId: "c1" });
+	const confirmed = m.ctx.ui.confirm("Deploy?", "to production");
+	await until(() => srv.types().filter((t) => t === "ask").length === 2);
+	const second = srv.lines.filter((l) => l.type === "ask")[1].ask;
+	assert.equal(second.kind, "confirm");
+	assert.equal("body" in second, false);
+	assert.equal("destructive" in second, false);
+	assert.equal(openPrompts().length, 1);
+	assert.equal(openPrompts()[0].answer([{ picks: [0] }]), null);
+	assert.equal(await confirmed, true);
 });
