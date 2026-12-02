@@ -2,7 +2,7 @@
 
 *Opt-in:* `/boehsline enable computer`.
 
-Drives this pi session's own Linux desktop's Chromium — the **Computer** [Botsun](../../extensions/opt-in/botsun-owner/README.md) shows on Eric's phone. **Tool:** `computer`.
+Drives this pi session's own Linux desktop's Chromium — the **Computer** [Botsun](../botsun-owner/README.md) shows on Eric's phone. **Tool:** `computer`.
 
 The desk is one per pi session: `bin/botsun desk session --session <pi session id>` leases it in Botsun's workers VM (Xvnc + openbox + Chromium) and prints one JSON line naming a VNC socket (the phone's viewer) and a CDP socket. This tool talks CDP down the second one, so Eric can watch the same page on his phone while the agent clicks and types.
 

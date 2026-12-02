@@ -37,6 +37,8 @@ import { Type } from "typebox";
 import { describeSchedule, taskLabel, TASK_LABEL_MAX } from "../../packages/scheduler/extensions/lib/schedule-core.ts";
 import { isClaimStale, isDurableTask, registryPath } from "../../packages/scheduler/extensions/lib/task-registry.ts";
 import { ActivityTracker } from "../../lib/program-status.ts";
+import { writeAtomic } from "../../lib/fs-util.ts";
+import { oneLine, textOf as joinText } from "../../lib/text.ts";
 
 export const PORT = Number(process.env.PI_CANVAS_PORT || 8790);
 export const STATUS_MODEL = process.env.PI_CANVAS_MODEL || "github-copilot/claude-haiku-5.5";
@@ -113,20 +115,8 @@ type Entry = {
   message?: { role?: string; content?: unknown; toolName?: string; isError?: boolean; toolCallId?: string; nestedCalls?: { calls?: NestedCall[] } };
 };
 
-function textOf(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return (content as Part[])
-    .filter((p) => p?.type === "text" && typeof p.text === "string")
-    .map((p) => p.text)
-    .join("\n")
-    .trim();
-}
-
-const oneLine = (s: unknown, n: number) => {
-  const t = String(s ?? "").replace(/\s+/g, " ").trim();
-  return t.length > n ? `${t.slice(0, n - 1)}…` : t;
-};
+/** A message's text parts, newline-joined and trimmed (lib/text.ts). */
+const textOf = (content: unknown): string => joinText(content).trim();
 
 /** The newest user prompt and everything after it on the branch. */
 export function lastTurn(branch: unknown[]): Turn {
@@ -1166,12 +1156,6 @@ export function leftHalfBounds(displays: string, index = 1): [number, number, nu
 }
 
 // ── files ────────────────────────────────────────────────────────────────────
-
-function writeAtomic(path: string, data: string | Buffer) {
-  const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, data);
-  renameSync(tmp, path);
-}
 
 /** writeAtomic only when the text differs: an identical rewrite still moves the folder's mtime. */
 function writeAtomicIfChanged(path: string, text: string) {

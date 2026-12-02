@@ -19,6 +19,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { agentDir } from "../../../lib/agent-dir.ts";
 import { optIn } from "../../../lib/opt-in.ts";
 
 /** Same string as the footer's PI_VERSION_EVENT (not imported: that would load the whole footer). */
@@ -58,10 +59,6 @@ export interface PiVersionEvent {
 	pkgJson: string | null;
 }
 
-function agentDir(): string {
-	// Resolved per call, not at module load, so a HOME change is picked up.
-	return process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
-}
 
 /** ~/bin/pi-bundle (bin/ is symlinked there), or null when it's not installed. */
 async function piBundleScript(): Promise<string | null> {

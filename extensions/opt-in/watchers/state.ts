@@ -37,6 +37,7 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { writeAtomic } from "../../../lib/fs-util.ts";
 import { ENV_PASS_RE, type WatcherConfig } from "./config.ts";
 import { normalize } from "./contract.ts";
 
@@ -53,18 +54,8 @@ export function ensureDir(dir: string): string {
 	return dir;
 }
 
-/** Write via a temp file, fsync, rename. */
-export function writeAtomic(file: string, data: string | Buffer): void {
-	const tmp = `${file}.${process.pid}.tmp`;
-	const fd = openSync(tmp, "w", 0o600);
-	try {
-		writeSync(fd, typeof data === "string" ? Buffer.from(data) : data);
-		fsyncSync(fd);
-	} finally {
-		closeSync(fd);
-	}
-	renameSync(tmp, file);
-}
+/** Write via a temp file, fsync, rename (lib/fs-util.ts). */
+export { writeAtomic };
 
 function readJson<T>(file: string): T | undefined {
 	try {

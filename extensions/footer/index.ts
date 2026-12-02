@@ -53,6 +53,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { appendFile, readFile, readlink, realpath, writeFile, access, lstat, constants } from "node:fs/promises";
 import { homedir, loadavg } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
+import { agentDir } from "../../lib/agent-dir.ts";
 import { onFooterTap, publishFooter } from "../../lib/footer-snapshot.ts";
 
 import {
@@ -1602,12 +1603,6 @@ function isAssistant(message: unknown): boolean {
 /** 903 → "903ms", 1240 → "1.24s". */
 function formatMs(ms: number): string {
   return ms < 1_000 ? `${ms}ms` : `${(ms / 1_000).toFixed(2)}s`;
-}
-
-/** The active profile's agent directory (`pia` runs a second one). */
-function agentDir(): string {
-  // Resolved per call, not at module load, so a HOME change is picked up.
-  return process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
 }
 
 /**

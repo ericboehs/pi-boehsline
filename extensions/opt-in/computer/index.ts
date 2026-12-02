@@ -17,9 +17,10 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { sessionOf } from "../../lib/children.ts";
-import { optIn } from "../../lib/opt-in.ts";
-import { sandboxBin } from "../subagent/sandbox.ts";
+import { sessionOf } from "../../../lib/children.ts";
+import { optIn } from "../../../lib/opt-in.ts";
+import { oneLine } from "../../../lib/text.ts";
+import { sandboxBin } from "../../subagent/sandbox.ts";
 import { capBytes, click, drag, evaluate, fileInputNode, hover, httpUrl, listTargets, openCdp, pressKey, screenshot, scroll, setFileInput, typeText, waitFor } from "./cdp.ts";
 import type { MouseButton } from "./cdp.ts";
 import { KeepAlive, openDesk, putFile, releaseDesk, type DeskRunner, type DeskSession, type TimerFns } from "./desk.ts";
@@ -86,11 +87,6 @@ export interface ComputerDeps {
 const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: undefined });
 
 /** One line: an error a model can act on without a stack trace. */
-function oneLine(err: unknown): string {
-	const message = err instanceof Error ? err.message : String(err);
-	const line = message.replace(/\s+/g, " ").trim() || "unknown error";
-	return line.length > 500 ? `${line.slice(0, 499)}…` : line;
-}
 
 export function computerExtension(deps: ComputerDeps = {}) {
 	return (pi: ExtensionAPI) => {
@@ -313,7 +309,7 @@ export function computerExtension(deps: ComputerDeps = {}) {
 					}
 					return text(`computer: unknown action ${JSON.stringify(params.action)}.`);
 				} catch (err) {
-					return text(`computer: ${oneLine(err)}`);
+					return text(`computer: ${oneLine(err instanceof Error ? err.message : err, 500) || "unknown error"}`);
 				}
 			},
 		});

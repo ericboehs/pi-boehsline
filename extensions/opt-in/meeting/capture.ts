@@ -20,6 +20,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { pidAlive, writeAtomic } from "../../../lib/fs-util.ts";
 
 // ── state.json ───────────────────────────────────────────────────────────────
 
@@ -76,15 +77,7 @@ export function parseState(raw: unknown): CaptureState | null {
 export const meetingId = (appId: string, startedAt: string): string => createHash("sha1").update(`${appId}|${startedAt}`).digest("hex").slice(0, 12);
 
 /** Whether a process exists. EPERM means it does, and belongs to someone else. */
-export function pidAlive(pid: number): boolean {
-	if (!Number.isInteger(pid) || pid <= 0) return false;
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch (e) {
-		return (e as NodeJS.ErrnoException).code === "EPERM";
-	}
-}
+export { pidAlive };
 
 /** Live: not marked ended, and the daemon still runs (a dead pid mid-meeting is a crash). */
 export const isLive = (s: CaptureState | null, alive: (pid: number) => boolean = pidAlive): s is CaptureState =>
@@ -163,17 +156,7 @@ export function canClaim(lock: Lock | null, me: Pick<Me, "pid" | "sessionId" | "
 const lockBody = (me: Me): string => `${JSON.stringify({ pid: me.pid, sessionId: me.sessionId, name: me.name, via: me.via, at: new Date().toISOString() } satisfies Lock)}\n`;
 
 /** Write `body` to `file` atomically (tmp + rename), mode 600; the tmp file never outlives a failure. */
-export function writeAtomic(file: string, body: string): void {
-	fs.mkdirSync(path.dirname(file), { recursive: true });
-	const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
-	try {
-		fs.writeFileSync(tmp, body, { mode: 0o600 });
-		fs.renameSync(tmp, file);
-	} catch (e) {
-		fs.rmSync(tmp, { force: true });
-		throw e;
-	}
-}
+export { writeAtomic };
 
 /** Overwrite the lock, whoever holds it: atomic (tmp + rename), mode 600. */
 export function writeLock(me: Me): void {

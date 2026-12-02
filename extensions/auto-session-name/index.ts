@@ -24,6 +24,7 @@
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { namingCatalog, suggestIcon, validSuggestion, type NamingCatalog } from "../../lib/icon-suggestion.ts";
+import { textOf } from "../../lib/text.ts";
 
 /**
  * Opencode Go models only: they're covered by the flat subscription, unlike
@@ -265,13 +266,6 @@ export function lookPrompt(catalog: NamingCatalog): string {
 }
 
 /** The text of a reply, thinking left out. */
-function textOf(content: { type?: string; text?: string }[] | undefined): string {
-	return (content || [])
-		.filter((c) => c?.type === "text" && c.text)
-		.map((c) => c.text as string)
-		.join("")
-		.trim();
-}
 
 /** The first JSON object in a reply, past the fences a model likes to wrap it in. */
 function jsonObject(raw: string): Record<string, unknown> | null {
@@ -380,7 +374,7 @@ export async function generateNaming(
         errors.push(`${modelKey(model)}: ${summarizeError(res.errorMessage || res.stopReason)}`);
         continue;
       }
-      const naming = parseNamingReply(textOf(res?.content), catalog);
+      const naming = parseNamingReply(textOf(res?.content, "").trim(), catalog);
       if (naming.name) {
         state.preferred = modelKey(model);
         return naming;

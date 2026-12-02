@@ -124,6 +124,7 @@ import { Key, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/
 import { Type } from "typebox";
 import { commandRunsCursorRunner, maskDiffSecrets, readJobDetails, trustJobDetails } from "../../lib/cursor-diff.ts";
 import { cleanTitle } from "../../lib/job-title.ts";
+import { agentDir } from "../../lib/agent-dir.ts";
 // ps lstart identity, shared with the session-timer index so both read the
 // same "this pid is still that process" answer.
 import {
@@ -877,18 +878,6 @@ function humanDuration(ms: number): string {
 	const seconds = total % 60;
 	if (minutes < 60) return `${minutes}m${seconds.toString().padStart(2, "0")}s`;
 	return `${Math.floor(minutes / 60)}h${(minutes % 60).toString().padStart(2, "0")}m`;
-}
-
-/**
- * pi's agent dir (mirrors pi's getAgentDir(); not part of the public API).
- * Used to replicate the built-in bash tool's PATH tweak and settings lookup.
- */
-function agentDir(): string {
-	const envDir = process.env.PI_CODING_AGENT_DIR;
-	if (envDir) {
-		return envDir.startsWith("~") ? path.join(os.homedir(), envDir.slice(1)) : envDir;
-	}
-	return path.join(os.homedir(), ".pi", "agent");
 }
 
 /**

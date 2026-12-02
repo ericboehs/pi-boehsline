@@ -100,8 +100,8 @@
  */
 
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { agentDir } from "../../lib/agent-dir.ts";
 import { readSecret, secretSourceLabel } from "../../lib/secrets.ts";
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -184,9 +184,6 @@ interface PiModel {
   provider?: string;
 }
 
-function agentDir(): string {
-  return process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
-}
 
 function cacheFile(): string {
   return join(agentDir(), "cache", "aa-models.json");

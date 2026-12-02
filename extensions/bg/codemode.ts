@@ -18,6 +18,7 @@
 import { randomBytes } from "node:crypto";
 import { createCodemodeExtension, type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { textOf } from "../../lib/text.ts";
 
 /** The longest result text delivered in the message; codemode keeps the full output in a temp file past its own cap. */
 export const RESULT_MAX_CHARS = 8000;
@@ -91,12 +92,6 @@ export function codemodeRunner(
 	};
 }
 
-function textOf(outcome: Outcome | undefined): string {
-	return (outcome?.content ?? outcome?.result?.content ?? [])
-		.filter((part) => part.type === "text" && typeof part.text === "string")
-		.map((part) => part.text)
-		.join("\n");
-}
 
 function cap(text: string): string {
 	if (text.length <= RESULT_MAX_CHARS) return text;
@@ -130,7 +125,7 @@ export function registerBgCodemode(
 		const failed = thrown !== undefined || outcome?.isError === true;
 		const verb = run.stopped ? "stopped" : failed ? "failed" : "succeeded";
 		const ms = now() - run.startedAt;
-		const body = thrown !== undefined ? String((thrown as Error)?.message ?? thrown) : textOf(outcome);
+		const body = thrown !== undefined ? String((thrown as Error)?.message ?? thrown) : textOf(outcome?.content ?? outcome?.result?.content);
 		pi.sendMessage(
 			{
 				customType: CUSTOM_TYPE,

@@ -26,6 +26,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { type FSWatcher, readFileSync, statSync, watch } from "node:fs";
 import { link, mkdir, open, readFile, rename, stat, unlink } from "node:fs/promises";
 import { basename, dirname } from "node:path";
+import { pidAlive } from "../../lib/fs-util.ts";
 
 /* --------------------------------- model ---------------------------------- */
 
@@ -407,15 +408,6 @@ function parseLock(raw: string): LockInfo | undefined {
 		return typeof v?.pid === "number" && typeof v?.token === "string" ? v : undefined;
 	} catch {
 		return undefined;
-	}
-}
-
-function pidAlive(pid: number): boolean {
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch (e) {
-		return errCode(e) === "EPERM";
 	}
 }
 

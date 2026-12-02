@@ -38,6 +38,8 @@ import { appendFileSync, chmodSync, mkdirSync, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
+import { agentDir } from "../../lib/agent-dir.ts";
+import { oneLine, textOf } from "../../lib/text.ts";
 
 import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -101,9 +103,6 @@ type Registry = {
   ) => Promise<CompleteResult>;
 };
 
-function agentDir(): string {
-  return process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
-}
 
 function readSettings(): Settings {
   let raw: Record<string, unknown> = {};
@@ -123,32 +122,20 @@ function readSettings(): Settings {
   };
 }
 
-function textOf(content: unknown): string {
-  if (typeof content === "string") return content.trim();
-  if (!Array.isArray(content)) return "";
-  return content
-    .filter((part: { type?: string; text?: string }) => part?.type === "text" && typeof part.text === "string")
-    .map((part: { text?: string }) => part.text)
-    .join("")
-    .trim();
-}
 
 /** The newest assistant text on the branch, at most the last 4,000 characters. */
 export function lastAssistantText(branch: unknown[]): string {
   for (let i = branch.length - 1; i >= 0; i--) {
     const entry = branch[i] as { type?: string; message?: { role?: string; content?: unknown } };
     if (entry?.type !== "message" || entry.message?.role !== "assistant") continue;
-    const text = textOf(entry.message.content);
+    const text = textOf(entry.message.content, "").trim();
     if (text) return text.slice(-4_000);
   }
   return "";
 }
 
-/** One line, whitespace collapsed, at most `max` characters (an ellipsis counts). */
-export function oneLine(value: unknown, max: number): string {
-  const text = String(value ?? "").replace(/\s+/g, " ").trim();
-  return text.length > max ? `${text.slice(0, Math.max(0, max - 1))}…` : text;
-}
+/** One line, whitespace collapsed, at most `max` characters (lib/text.ts). */
+export { oneLine };
 
 /** The first `max` characters of a single line, with no ellipsis. */
 export function firstLine(value: unknown, max: number): string {
@@ -310,7 +297,7 @@ export default function quiet(pi: ExtensionAPI): void {
       );
       if (controller.signal.aborted) return null;
       if (result?.stopReason === "error" || result?.stopReason === "aborted") return null;
-      return parseClassifierReply(textOf(result?.content));
+      return parseClassifierReply(textOf(result?.content, "").trim());
     } catch {
       return null;
     } finally {

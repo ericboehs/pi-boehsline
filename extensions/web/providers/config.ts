@@ -6,8 +6,8 @@
  * must never take web access down mid-session.
  */
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import { join } from "node:path";
+import { agentDir } from "../../../lib/agent-dir.ts";
 import { readSecret, secretSourceLabel } from "../../../lib/secrets.ts";
 
 export const SEARCH_BACKENDS = ["brave", "tavily", "exa", "firecrawl", "codex", "perplexity"] as const;
@@ -92,9 +92,7 @@ export const DEFAULT_CONFIG: WebConfig = {
   skipReason: {},
 };
 
-export function agentDir(): string {
-  return process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent");
-}
+export { agentDir };
 
 function configPath(): string {
   return join(agentDir(), "web.json");

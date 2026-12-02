@@ -17,9 +17,9 @@ import { after, test } from "node:test";
 import { stubPi } from "./helpers/stub-pi.mjs";
 
 const { acceptFor, encodeFrame, FrameDecoder, OP_CONTINUATION, OP_PING, OP_PONG, OP_TEXT, WsClient } = await import(
-	"../extensions/computer/ws.ts"
+	"../extensions/opt-in/computer/ws.ts"
 );
-const { KeepAlive, expandHome, openDesk, parseDeskOutput, putFile, releaseDesk, validCdpSocket } = await import("../extensions/computer/desk.ts");
+const { KeepAlive, expandHome, openDesk, parseDeskOutput, putFile, releaseDesk, validCdpSocket } = await import("../extensions/opt-in/computer/desk.ts");
 const {
 	capBytes,
 	click,
@@ -37,8 +37,8 @@ const {
 	setFileInput,
 	waitFor,
 	EVAL_BYTES,
-} = await import("../extensions/computer/cdp.ts");
-const { computerExtension } = await import("../extensions/computer/index.ts");
+} = await import("../extensions/opt-in/computer/cdp.ts");
+const { computerExtension } = await import("../extensions/opt-in/computer/index.ts");
 
 const root = mkdtempSync("/tmp/pi-computer-");
 after(() => rmSync(root, { recursive: true, force: true }));

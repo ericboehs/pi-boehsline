@@ -34,8 +34,9 @@
  */
 
 import { appendFile, readFile, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import { join } from "node:path";
+import { agentDir } from "../../lib/agent-dir.ts";
+import { textOf } from "../../lib/text.ts";
 
 import type {
   ExtensionAPI,
@@ -439,9 +440,6 @@ async function showStats(
   ctx.ui.notify(lines.join("\n"), "info");
 }
 
-function agentDir(): string {
-  return process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
-}
 
 function logPath(): string {
   return join(agentDir(), LOG_FILE);
@@ -574,17 +572,6 @@ function isGuardianBlock(result: unknown): boolean {
   return GUARDIAN_BLOCK_RE.test(textOf(entry.content));
 }
 
-function textOf(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .map((block) => {
-      if (!block || typeof block !== "object") return "";
-      const text = (block as { type?: unknown; text?: unknown }).text;
-      return typeof text === "string" ? text : "";
-    })
-    .join("\n");
-}
 
 export function formatFinishedTime(timestamp: string): string {
   const date = new Date(timestamp);

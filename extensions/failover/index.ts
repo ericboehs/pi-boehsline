@@ -40,6 +40,7 @@ import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import { loadConfig, userConfigPath, type ConfigObject } from "../../lib/config.ts";
+import { oneLine } from "../../lib/text.ts";
 
 /** The message a failover sends to let the new model pick the work up. */
 export const CONTINUE_TEXT = "continue";
@@ -456,10 +457,6 @@ export function resetLabel(resetAt: number, nowMs = Date.now()): string {
 }
 
 /** One line, whitespace collapsed, at most `max` characters (an ellipsis counts). */
-function oneLine(value: unknown, max: number): string {
-	const text = String(value ?? "").replace(/\s+/g, " ").trim();
-	return text.length > max ? `${text.slice(0, Math.max(0, max - 1))}…` : text;
-}
 
 function usageCachePath(): string {
 	return join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent"), "usage-cache.json");
