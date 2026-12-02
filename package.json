@@ -2,7 +2,7 @@
   "name": "pi-boehsline",
   "version": "0.2.6",
   "private": true,
-  "description": "Boehsline (\"bays-line\"): the baseline for pi. Extensions, skills, prompts, and opinionated defaults in one package.",
+  "description": "Boehsline (\"bays-line\"): the baseline for pi. Extensions, skills, and opinionated defaults in one package.",
   "keywords": [
     "pi-package"
   ],
@@ -53,11 +53,7 @@
     ],
     "//skills": "agent-link's pi-agent-link skill only: its grok-bot-pi-link skill drives a personal phone-to-Grok bridge (contrib/grok-bot) and would only confuse other installs.",
     "skills": [
-      "skills",
       "packages/agent-link/skills/pi-agent-link"
-    ],
-    "prompts": [
-      "prompts/*.md"
     ],
     "themes": [
       "themes/*.json"

@@ -22,7 +22,7 @@ process.env.PI_CODING_AGENT_DIR ??= mkdtempSync(path.join(tmpdir(), "pi-agent-sa
 delete process.env.PI_SUBAGENT_CHILD;
 
 const { default: subagent } = await import("../extensions/subagent/index.ts");
-const { CHILD_ID, DEFAULT_BOTSUN, sandboxBin, sandboxInvocation, SANDBOX_AGENTS, READ_ONLY_TOOLS, unsandboxable } = await import("../extensions/subagent/sandbox.ts");
+const { CHILD_ID, DEFAULT_BOTSUN, sandboxBin, sandboxInvocation, SANDBOX_AGENTS, READ_ONLY_TOOLS } = await import("../extensions/subagent/sandbox.ts");
 const { listChildren, newChildId } = await import("../lib/children.ts");
 
 function mount({ agents = {} } = {}) {
@@ -222,23 +222,22 @@ test("the invocation is refused, not left to the child, for a missing piece", ()
 	assert.equal(sandboxBin({}, () => false), "botsun", "no $BOTSUN_BIN and no checkout: PATH's botsun");
 	assert.deepEqual(ok.args, ["worker", "exec", "--cwd", "/x", "--agent", "scout", "--task", "t", "--prompt", "p", "--model", "anthropic/x", "--pi-version", "1.5.0"]);
 	assert.equal(sandboxInvocation({ cwd: "/x", task: "t", prompt: "p", agent: "scout" }, { BOTSUN_BIN: "/opt/botsun" }).cmd, "/opt/botsun");
-	// A non-pi runner has no VM path at all: the refusal names it (subagent/index.ts checks it
-	// before the cursor branch, in both the foreground and the background path).
-	assert.match(unsandboxable("cursor"), /runs Cursor on this Mac/);
 });
 
-test("a cursor agent asked for the sandbox is refused with one line and nothing is spawned", async () => {
+test("an agent file with a runner (the retired cursor one) is refused with one line and nothing is spawned", async () => {
 	const fake = fakeBotsun();
 	const saved = { BOTSUN_BIN: process.env.BOTSUN_BIN, ARGS_FILE: process.env.ARGS_FILE };
 	process.env.BOTSUN_BIN = fake.bin;
 	process.env.ARGS_FILE = fake.argsFile;
 	try {
-		const h = mount();
-		const result = await h.run({ agent: "cursor", task: "edit a file", sandbox: true });
+		const h = mount({ agents: { "cursor-net": "runner: cursor" } });
+		const result = await h.run({ agent: "cursor-net", task: "edit a file", sandbox: true });
 		assert.equal(result.details?.results?.[0]?.ok, false);
-		assert.match(textOf(result), /runs Cursor on this Mac/);
+		assert.match(textOf(result), /sets runner: cursor, which subagent no longer runs\. Use the cursor tool/);
 		assert.equal(textOf(result).trim().split("\n").length, 1, "one line, not a run");
-		assert.equal(existsSync(fake.argsFile), false, "neither Botsun nor cursor-agent ran");
+		assert.equal(existsSync(fake.argsFile), false, "Botsun never ran");
+		const bare = await h.run({ agent: "cursor", task: "t" });
+		assert.match(textOf(bare), /Unknown agent "cursor"/, "no cursor built-in");
 	} finally {
 		for (const [key, value] of Object.entries(saved)) {
 			if (value === undefined) delete process.env[key];
@@ -247,22 +246,22 @@ test("a cursor agent asked for the sandbox is refused with one line and nothing 
 	}
 });
 
-test("background refuses a sandboxed cursor agent too, before bg.ts sees a command", async () => {
+test("background refuses a runner agent too, before bg.ts sees a command", async () => {
 	const fake = fakeBotsun();
 	const saved = { BOTSUN_BIN: process.env.BOTSUN_BIN, ARGS_FILE: process.env.ARGS_FILE };
 	process.env.BOTSUN_BIN = fake.bin;
 	process.env.ARGS_FILE = fake.argsFile;
 	try {
-		const h = mount();
+		const h = mount({ agents: { "cursor-net": "runner: cursor" } });
 		let started = false;
 		h.onBgStart((r) => {
 			started = true;
 			r.accepted = true;
 			r.reply({ id: "cb1", logPath: "/tmp/pi-bg-test/cb1.log" });
 		});
-		const result = await h.run({ agent: "cursor", task: "edit a file", sandbox: true, background: true });
+		const result = await h.run({ agent: "cursor-net", task: "edit a file", sandbox: true, background: true });
 		assert.equal(started, false, "no shell job: the refusal happens before the spawn");
-		assert.match(textOf(result), /\[cursor\] sandbox: true runs the VM's pi/);
+		assert.match(textOf(result), /\[cursor-net\] Agent "cursor-net" sets runner: cursor/);
 		assert.equal(existsSync(fake.argsFile), false);
 	} finally {
 		for (const [key, value] of Object.entries(saved)) {

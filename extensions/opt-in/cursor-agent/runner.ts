@@ -11,10 +11,6 @@
  * Stopping the job (/bg, x) sends SIGTERM to the job's process group; this
  * process also forwards it to cursor-agent and SIGKILLs it after 3s.
  *
- * The subagent tool's cursor agent (extensions/subagent) starts the same job
- * with startJob, and its foreground runs use runAndCharge and resultBlock, so
- * both report a run the same way.
- *
  * Pure node (no pi imports): it runs outside pi.
  */
 
@@ -66,8 +62,7 @@ const RUNNER = fileURLToPath(import.meta.url);
 const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
 /**
- * Start `spec` as a bg job running this file (the cursor tool's `background`
- * and the subagent tool's cursor agent). The spec goes through a private temp
+ * Start `spec` as a bg job running this file (the cursor tool's `background`). The spec goes through a private temp
  * file the runner deletes on start, so the job's command line stays short.
  * Resolves to null when the bg extension isn't loaded.
  */

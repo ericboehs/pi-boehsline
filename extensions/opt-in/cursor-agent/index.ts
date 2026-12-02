@@ -430,7 +430,7 @@ export default optIn("cursor-agent", "A cursor tool that delegates tasks to Curs
 		void refreshCursorStatusChip(ctx);
 	});
 
-	// Background cursor jobs (and subagent cursor tasks) refresh the cache in runner.ts;
+	// Background cursor jobs refresh the cache in runner.ts;
 	// re-read the file when a turn ends so the chip catches up without blocking startup.
 	pi.on("turn_end", (_event, ctx) => {
 		void syncChipFromCacheFile(ctx);

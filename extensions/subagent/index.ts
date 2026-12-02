@@ -18,16 +18,14 @@
  * (project, only with agentScope "project"/"both"). Plus zero-setup
  * built-ins: "scout" (read-only) and "worker" (general).
  *
- * The "cursor" built-in (or an agent file with `runner: cursor`) runs Cursor's
- * agent CLI instead of a pi child, through the cursor-agent extension's own
- * run.ts and runner.ts (lazy imports): the same checks, spawn, cost lookup and
- * result block as the cursor tool, and in background the same bg job.
+ * Cursor is not a runner here: the opt-in cursor-agent extension's `cursor`
+ * tool is the one way to reach it. An agent file that still sets `runner:` is
+ * refused with a pointer to that tool instead of silently running as pi.
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import type { ChargeLookup, RunSpec, WorktreeInfo } from "../opt-in/cursor-agent/run.ts";
 import { activateToolSearch } from "../../lib/tool-search.ts";
 
 const MAX_TASKS = 8;
@@ -94,25 +92,6 @@ process.stdin.on("end", () => {
 });
 `;
 
-const cursorFields = {
-	cursorMode: Type.Optional(
-		Type.Union([Type.Literal("agent"), Type.Literal("plan"), Type.Literal("ask")], {
-			description: "cursor agent only: agent (default) edits and runs commands; plan and ask are read-only",
-		}),
-	),
-	worktree: Type.Optional(
-		Type.Boolean({
-			description: "cursor agent only: run in a new git worktree on its own branch (default true, so several can run at once); false runs in cwd",
-		}),
-	),
-	force: Type.Optional(
-		Type.Boolean({
-			description:
-				"cursor agent only: let Cursor run every command without asking (cursor-agent --force; default false). Needed for shell commands when the agent file sets network: true, since print mode can't approve them. Only for trusted tasks and workspaces.",
-		}),
-	),
-};
-
 const sandboxField = Type.Optional(
 	Type.Boolean({
 		description:
@@ -128,12 +107,11 @@ const titleField = Type.Optional(
 );
 
 const TaskItem = Type.Object({
-	agent: Type.String({ description: "Agent name (scout, worker, cursor, or an agents/*.md file)" }),
+	agent: Type.String({ description: "Agent name (scout, worker, or an agents/*.md file)" }),
 	task: Type.String({ description: "Bounded task with concrete deliverable" }),
 	title: titleField,
 	cwd: Type.Optional(Type.String({ description: "Override working directory" })),
 	model: Type.Optional(Type.String({ description: "Model override for this task" })),
-	...cursorFields,
 	sandbox: sandboxField,
 });
 
@@ -143,8 +121,7 @@ const Params = Type.Object({
 	title: titleField,
 	tasks: Type.Optional(Type.Array(TaskItem, { description: "Parallel tasks (max 8)" })),
 	cwd: Type.Optional(Type.String({ description: "Working dir override (single mode)" })),
-	model: Type.Optional(Type.String({ description: "Child model override, e.g. haiku (for cursor: a Cursor model id)" })),
-	...cursorFields,
+	model: Type.Optional(Type.String({ description: "Child model override, e.g. haiku" })),
 	sandbox: sandboxField,
 	background: Type.Optional(
 		Type.Boolean({ description: "Run detached via the bg extension; returns at once, result arrives as a message when done" }),
@@ -200,43 +177,20 @@ const addUsage = (t: Tally, u: UsageLike | undefined) => {
 	t.cost.total += u.cost?.total ?? 0;
 };
 
-type CursorMode = "agent" | "plan" | "ask";
-const CURSOR_MODES: readonly string[] = ["agent", "plan", "ask"];
-
 type Agent = {
 	name: string;
-	/** "cursor": Cursor's agent CLI runs the task instead of a pi child. */
-	runner?: "cursor";
+	/** A frontmatter `runner:` (e.g. the retired "cursor"): refused, never run as pi. */
+	runner?: string;
 	tools?: string;
 	model?: string;
 	prompt: string;
-	/** cursor runner only, from frontmatter: defaults the task call can override (mode, worktree) or not (network). */
-	mode?: CursorMode;
-	worktree?: boolean;
-	network?: boolean;
-	/** cursor-agent --force, user-scope agent files only (like network). */
-	force?: boolean;
 	/** Run in Botsun's workers VM (frontmatter `sandbox: true`). */
 	sandbox?: boolean;
 };
 
-type Job = { agent: string; task: string; title?: string; cwd?: string; model?: string; cursorMode?: CursorMode; worktree?: boolean; force?: boolean; sandbox?: boolean };
+type Job = { agent: string; task: string; title?: string; cwd?: string; model?: string; sandbox?: boolean };
 
-/** What a foreground cursor task reports in details.results[i].cursor. */
-type CursorFacts = {
-	model: string;
-	durationMs: number;
-	exitCode: number | null;
-	chargedCents?: number;
-	/** chargedCents in dollars, e.g. "$0.4250". */
-	charged?: string;
-	chargeError?: string;
-	sessionId?: string;
-	worktree?: WorktreeInfo;
-	error?: string;
-};
-
-type Result = { agent: string; task: string; ok: boolean; output: string; usage?: Tally; cursor?: CursorFacts };
+type Result = { agent: string; task: string; ok: boolean; output: string; usage?: Tally };
 
 // Zero-setup fallback agents so the tool works before any agents/*.md exist.
 const BUILTINS: Record<string, Omit<Agent, "name">> = {
@@ -250,49 +204,31 @@ const BUILTINS: Record<string, Omit<Agent, "name">> = {
 		prompt:
 			"You are a general worker. Make the requested change, verify it (build/test/lint as appropriate), and report files changed + verification output. Keep it concise.",
 	},
-	cursor: {
-		runner: "cursor",
-		prompt:
-			"Do the task in this workspace with your own tools. When it asks for a change, make it and verify it (build/test/lint as appropriate). Report what you found or changed and how you verified it. Keep it concise.",
-	},
 };
+
+/** An agent file's `runner:` is no longer run here; Cursor goes through the cursor tool. */
+export const retiredRunner = (agent: { name: string; runner?: string }) =>
+	`Agent "${agent.name}" sets runner: ${agent.runner}, which subagent no longer runs. Use the cursor tool (opt-in cursor-agent extension) for Cursor's agent, or drop runner: to run it as pi.`;
 
 const DESCRIPTION =
 	"Delegate to an isolated fresh-context subagent (subprocess). Single {agent, task, title} or parallel {tasks: [{agent, task, title}]}. " +
 	"Pass each task a 3-5 word title (e.g. \"Work log order\"): running lists show it instead of the prompt. Use for recon, plans, independent review, parallel exploration. scout=read-only pi, worker=edits (pi), " +
 	"sandbox: true runs the task in Botsun's workers VM instead (the repo is copied in; pi runs as botsun-worker with -ne -na and read-only tools; scout only until the patch gate). " +
-	"cursor=Cursor's agent CLI instead of pi (needs the opt-in cursor-agent extension; billed to the user's Cursor account; edits land uncommitted in a new git worktree unless worktree: false; cursorMode plan/ask is read-only). " +
-	"A cursor task must be self-contained and must never contain PII, PHI, secrets or credentials.";
+	"For Cursor's agent, use the cursor tool instead.";
 
-export interface SubagentDeps {
-	/** The cursor agent's cost lookup (default: Cursor's dashboard API). */
-	findCharge?: ChargeLookup;
-}
-
-export function subagentExtension(deps: SubagentDeps = {}) {
-	return (pi: ExtensionAPI) => setup(pi, deps);
+export function subagentExtension() {
+	return (pi: ExtensionAPI) => setup(pi);
 }
 
 export default subagentExtension();
 
-function setup(pi: ExtensionAPI, deps: SubagentDeps) {
+function setup(pi: ExtensionAPI) {
 	// A deferred tool is unreachable unless tool_search is active (lib/tool-search.ts).
 	activateToolSearch(pi);
-
-	register(pi, deps, DESCRIPTION);
-	// The cursor-agent settings' note and rules (e.g. a work seat's data rules)
-	// come from config sources that may load after this extension, so they are
-	// added at session_start, as the cursor tool does.
-	pi.on("session_start", async () => {
-		if (process.env.PI_SUBAGENT_CHILD) return;
-		const { loadSettings } = await import("../opt-in/cursor-agent/settings.ts");
-		const s = loadSettings();
-		const notes = [s.note, ...s.rules].filter(Boolean).join(" ");
-		if (notes) register(pi, deps, `${DESCRIPTION} Cursor rules: ${notes}`);
-	});
+	register(pi, DESCRIPTION);
 }
 
-function register(pi: ExtensionAPI, deps: SubagentDeps, description: string) {
+function register(pi: ExtensionAPI, description: string) {
 	pi.registerTool({
 		name: "subagent",
 		label: "Subagent",
@@ -342,17 +278,13 @@ function register(pi: ExtensionAPI, deps: SubagentDeps, description: string) {
 								: Array.isArray(frontmatter.tools)
 									? (frontmatter.tools as unknown[]).filter((t): t is string => typeof t === "string").join(",")
 									: undefined;
-						const { mode, worktree, network, force, sandbox } = frontmatter;
+						const { runner, sandbox } = frontmatter;
 						out.push({
 							name: frontmatter.name,
 							tools,
 							model: typeof frontmatter.model === "string" ? frontmatter.model : undefined,
 							prompt: body,
-							...(frontmatter.runner === "cursor" ? { runner: "cursor" as const } : {}),
-							...(typeof mode === "string" && CURSOR_MODES.includes(mode) ? { mode: mode as CursorMode } : {}),
-							...(typeof worktree === "boolean" ? { worktree } : {}),
-							...(typeof network === "boolean" ? { network } : {}),
-							...(typeof force === "boolean" ? { force } : {}),
+							...(typeof runner === "string" && runner ? { runner } : {}),
 							...(typeof sandbox === "boolean" ? { sandbox } : {}),
 						});
 					} catch {
@@ -382,8 +314,7 @@ function register(pi: ExtensionAPI, deps: SubagentDeps, description: string) {
 					if (parent === cur) break;
 					cur = parent;
 				}
-				// A repo's agent file never turns Cursor's sandbox or approvals off: network and force are user-scope only.
-				if (dir) for (const a of loadDir(dir)) byName.set(a.name, { ...a, network: undefined, force: undefined });
+				if (dir) for (const a of loadDir(dir)) byName.set(a.name, a);
 			}
 			for (const [name, b] of Object.entries(BUILTINS)) if (!byName.has(name)) byName.set(name, { name, ...b });
 
@@ -391,7 +322,7 @@ function register(pi: ExtensionAPI, deps: SubagentDeps, description: string) {
 			// a per-task model wins over the agent's.
 			const single: Job[] =
 				params.agent && params.task
-					? [{ agent: params.agent, task: params.task, title: params.title, cwd: params.cwd, cursorMode: params.cursorMode, worktree: params.worktree, force: params.force, sandbox: params.sandbox }]
+					? [{ agent: params.agent, task: params.task, title: params.title, cwd: params.cwd, sandbox: params.sandbox }]
 					: [];
 			const jobs = (params.tasks ?? single) as Job[];
 			if (jobs.length === 0 || jobs.length > MAX_TASKS || (params.tasks && params.agent)) {
@@ -410,7 +341,7 @@ function register(pi: ExtensionAPI, deps: SubagentDeps, description: string) {
 			const sessionId = kids.sessionOf(ctx);
 			// A background child's bg:start meta: its completion details then name the tracked child
 			// with the agent and task strings the list shows (Botsun draws the same face from them).
-			const childMeta = (kind: "subagent" | "cursor", childId: string, agent: string, task: string, title: string, model: string | undefined) => ({
+			const childMeta = (kind: "subagent", childId: string, agent: string, task: string, title: string, model: string | undefined) => ({
 				kind,
 				child_id: childId,
 				agent: kids.childAgent(agent),
@@ -468,49 +399,10 @@ function register(pi: ExtensionAPI, deps: SubagentDeps, description: string) {
 				return "error" in spec ? spec : { invocation: spec, model };
 			};
 
-			// A cursor task's run, checked up front so a problem fails that task only.
-			// Model: the task's, the call's, the agent file's, else the cursor-agent
-			// settings default (never the parent's pi model).
-			const cursorSpec = async (job: Job, agent: Agent): Promise<{ spec: RunSpec } | { error: string }> => {
-				const { enabled } = await import("../../lib/config.ts");
-				if (!enabled("cursor-agent")) {
-					return { error: "The cursor agent needs the cursor-agent extension, which is opt-in and not enabled. Turn it on with /boehsline enable cursor-agent." };
-				}
-				const { binFound, prepareRun } = await import("../opt-in/cursor-agent/run.ts");
-				const { loadSettings } = await import("../opt-in/cursor-agent/settings.ts");
-				const mode = job.cursorMode ?? agent.mode ?? "agent";
-				// Read-only modes (plan, ask) edit nothing, so they skip the worktree by default.
-				const worktree = job.worktree ?? agent.worktree ?? mode === "agent";
-				let spec: RunSpec;
-				try {
-					spec = await prepareRun(
-						{
-							prompt: `${systemPrompt(agent.prompt)}\n\nTask: ${job.task}`,
-							model: job.model ?? params.model ?? agent.model,
-							mode,
-							cwd: job.cwd,
-							network: agent.network,
-							force: job.force ?? agent.force,
-							worktree,
-						},
-						ctx.cwd,
-						loadSettings(),
-					);
-				} catch (err) {
-					const message = (err as Error).message;
-					return { error: worktree && message.startsWith("worktree needs") ? `${message} (or pass worktree: false)` : message };
-				}
-				if (!binFound(spec.bin)) {
-					return { error: `The cursor agent needs Cursor's CLI, and ${spec.bin} was not found. Install it from https://cursor.com/cli and run cursor-agent login.` };
-				}
-				return { spec };
-			};
-
 			// Background: hand each child to the bg extension as a shell job (its widget, /bg live
 			// log, kill, and completion wake). The progress filter turns the child's
 			// JSONL into one line per turn plus the final answer, so the log is
-			// readable live and the wake tail ends with the actual result. A cursor
-			// task's job is the cursor tool's runner, whose log ends with its result block.
+			// readable live and the wake tail ends with the actual result.
 			if (params.background) {
 				const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 				const noBg = {
@@ -524,31 +416,8 @@ function register(pi: ExtensionAPI, deps: SubagentDeps, description: string) {
 						lines.push(`[${job.agent}] unknown agent. Available: ${[...byName.keys()].join(", ")}.`);
 						continue;
 					}
-					if (agent.runner === "cursor") {
-						// A cursor agent has no VM path, and a sandbox request never falls back to a Mac run
-						// (sandbox.ts): refuse this task instead, one line, nothing started.
-						if (sandboxed(job, agent)) {
-							lines.push(`[${job.agent}] ${(await import("./sandbox.ts")).unsandboxable(job.agent)}`);
-							continue;
-						}
-						const prep = await cursorSpec(job, agent);
-						if ("error" in prep) {
-							lines.push(`[${job.agent}] ${prep.error}`);
-							continue;
-						}
-						const { startJob } = await import("../opt-in/cursor-agent/runner.ts");
-						// Minted before the job, so its completion details name the child (Botsun's card face).
-						// Tracked only once the job started: a failed start leaves no child behind.
-						const cursorId = kids.newChildId("cursor");
-						const title = kids.childTitle(job.title, job.task);
-						const meta = childMeta("cursor", cursorId, job.agent, job.task, title, prep.spec.model);
-						const reply = await startJob(pi.events, prep.spec, { ctx, name: `sa:${job.agent}`, summary: `subagent ${job.agent}: ${job.task}`, title, meta });
-						if (reply === null) return noBg;
-						const where = prep.spec.worktree ? "new worktree" : prep.spec.cwd;
-						if (!("error" in reply)) {
-							kids.trackChild({ kind: "cursor", id: cursorId, agent: job.agent, task: job.task, title, model: prep.spec.model, sessionId, bg: reply });
-						}
-						lines.push("error" in reply ? `[${job.agent}] failed: ${reply.error}` : `[${job.agent}] bg ${reply.id} · log ${reply.logPath} · ${prep.spec.model} · ${where}`);
+					if (agent.runner) {
+						lines.push(`[${job.agent}] ${retiredRunner(agent)}`);
 						continue;
 					}
 					let model = job.model ?? agent.model ?? defaultModel;
@@ -613,12 +482,11 @@ function register(pi: ExtensionAPI, deps: SubagentDeps, description: string) {
 
 			// Live progress for the TUI + `tool_execution_update` JSONL events. Child
 			// message_end events arrive per turn (not per token), so emitting here
-			// is naturally low-volume — no throttling needed. Cursor streams partial
-			// output, so its updates are throttled like the cursor tool's.
+			// is naturally low-volume — no throttling needed.
 			type JobStatus = { agent: string; progress: string; preview: string };
 			const status: JobStatus[] = jobs.map((j) => ({
 				agent: j.agent,
-				progress: byName.get(j.agent)?.runner === "cursor" ? "step 0" : "turn 0",
+				progress: "turn 0",
 				preview: "starting…",
 			}));
 			let completed = 0;
@@ -636,82 +504,10 @@ function register(pi: ExtensionAPI, deps: SubagentDeps, description: string) {
 				return over > 0 ? `${out.slice(0, OUTPUT_CAP)}\n\n[${over} bytes over cap omitted]` : out;
 			};
 
-			// Foreground cursor task: the output is the result block the cursor
-			// runner prints in background (answer in full, the cap applies).
-			const runCursorJob = async (job: Job, agent: Agent, index: number): Promise<Result> => {
-				const prep = await cursorSpec(job, agent);
-				if ("error" in prep) return { agent: job.agent, task: job.task, ok: false, output: prep.error };
-				const { spec } = prep;
-				let runner: typeof import("../opt-in/cursor-agent/runner.ts");
-				let api: typeof import("../opt-in/cursor-agent/api.ts");
-				try {
-					runner = await import("../opt-in/cursor-agent/runner.ts");
-					api = await import("../opt-in/cursor-agent/api.ts");
-				} catch (e) {
-					return { agent: job.agent, task: job.task, ok: false, output: `Could not load the cursor runner: ${(e as Error).message}` };
-				}
-				const { resultBlock, runAndCharge } = runner;
-				const { dollars } = api;
-				let lastEmit = 0;
-				let r: Awaited<ReturnType<typeof runAndCharge>>;
-				const own = new AbortController();
-				const child = kids.trackChild({ kind: "cursor", agent: job.agent, task: job.task, title: job.title, model: spec.model, sessionId, stop: () => own.abort() });
-				try {
-					r = await runAndCharge(spec, {
-						signal: signal ? AbortSignal.any([signal, own.signal]) : own.signal,
-						findCharge: deps.findCharge,
-						onEvent: (run, changed) => {
-							child.cursorState(run.state, spec.worktree ? run.state.workspace : undefined);
-							const now = Date.now();
-							if (!changed && now - lastEmit < 150) return;
-							lastEmit = now;
-							const s = run.state;
-							status[index] = { agent: job.agent, progress: `step ${s.tools.length}`, preview: s.live || s.tools.at(-1)?.summary || "(working…)" };
-							emit();
-						},
-					});
-				} catch (err) {
-					child.finish("failed", { lastText: `could not start Cursor: ${(err as Error).message}` });
-					return { agent: job.agent, task: job.task, ok: false, output: `could not start Cursor: ${(err as Error).message}` };
-				}
-				const { outcome, charge, chargeError } = r;
-				const failed = outcome.exitCode !== 0 || r.stopped || !!outcome.refused;
-				child.finish(r.stopped ? "stopped" : failed ? "failed" : "done", {
-					lastText: outcome.state.answer || outcome.refused || outcome.stderr || "",
-					...(outcome.worktree ? { worktree: outcome.worktree.path } : {}),
-					...(charge ? { usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: (charge.chargedCents ?? 0) / 100 } } : {}),
-					...(outcome.diff
-						? {
-								diff: {
-									diff: outcome.diff.transcriptDiff,
-									diffStats: outcome.diff.transcriptStats,
-									...(outcome.diff.diffPath ? { diffPath: outcome.diff.diffPath } : {}),
-								},
-						  }
-						: {}),
-				});
-				const cursor: CursorFacts = {
-					model: spec.model,
-					durationMs: outcome.durationMs,
-					exitCode: outcome.exitCode,
-					...(charge ? { chargedCents: charge.chargedCents ?? 0, charged: dollars(charge.chargedCents ?? 0) } : {}),
-					...(chargeError ? { chargeError } : {}),
-					...(outcome.state.sessionId ? { sessionId: outcome.state.sessionId } : {}),
-					...(outcome.worktree ? { worktree: outcome.worktree } : {}),
-					...(failed
-						? { error: outcome.refused || outcome.stderr || (r.stopped ? "stopped" : `exit ${outcome.exitCode ?? "none (killed)"}`) }
-						: {}),
-				};
-				return { agent: job.agent, task: job.task, ok: !failed, output: capped(resultBlock(spec, r, Infinity).join("\n")), cursor };
-			};
-
 			const runOne = async (job: Job, index: number): Promise<Result> => {
 				const agent = byName.get(job.agent);
 				if (!agent) return { agent: job.agent, task: job.task, ok: false, output: `Unknown agent "${job.agent}". Available: ${[...byName.keys()].join(", ")}.` };
-				if (agent.runner === "cursor") {
-					if (sandboxed(job, agent)) return { agent: job.agent, task: job.task, ok: false, output: (await import("./sandbox.ts")).unsandboxable(job.agent) };
-					return runCursorJob(job, agent, index);
-				}
+				if (agent.runner) return { agent: job.agent, task: job.task, ok: false, output: retiredRunner(agent) };
 				let model = job.model ?? agent.model ?? defaultModel;
 				let invocation: { cmd: string; args: string[] };
 				let tmpDir: string | undefined;
@@ -840,7 +636,7 @@ function register(pi: ExtensionAPI, deps: SubagentDeps, description: string) {
 			const { turns, ...tokens } = total;
 			return {
 				content: [{ type: "text" as const, text }],
-				details: { results: results.map((r) => ({ agent: r.agent, ok: r.ok, ...(r.cursor ? { cursor: r.cursor } : {}) })), turns },
+				details: { results: results.map((r) => ({ agent: r.agent, ok: r.ok })), turns },
 				...(turns > 0
 					? { usage: { ...tokens, totalTokens: tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite } }
 					: {}),

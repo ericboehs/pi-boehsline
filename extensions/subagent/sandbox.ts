@@ -52,16 +52,6 @@ export type SandboxRequest = {
 
 export type Invocation = { cmd: string; args: string[] };
 
-/**
- * A sandboxed task whose agent runs on a path other than this VM's pi (a cursor
- * agent, or any agent file with `runner: cursor`): there is no VM side to such an
- * agent, so the task is refused with one line rather than run unsandboxed on the
- * Mac — a request for the sandbox must never quietly become a Mac run.
- */
-export function unsandboxable(agent: string): string {
-	return `sandbox: true runs the VM's pi, and "${agent}" runs Cursor on this Mac instead. Drop sandbox for that agent, or ask for a scout.`;
-}
-
 /** Where the Botsun CLI is: $BOTSUN_BIN, then the checkout, then PATH's `botsun`. */
 export function sandboxBin(env: NodeJS.ProcessEnv = process.env, exists: (p: string) => boolean = existsSync): string {
 	const explicit = env.BOTSUN_BIN?.trim();

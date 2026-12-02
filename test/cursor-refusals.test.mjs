@@ -3,8 +3,8 @@
  * asks before every shell command, print mode can't answer, and each call comes
  * back as `result.rejected`. Checks that refused steps aren't counted as
  * successes, that a run is stopped after REFUSAL_LIMIT refusals with a message
- * naming the fix, and that `force` (and only `force`) passes --force, on the
- * cursor tool and on the subagent's cursor runner.
+ * naming the fix, and that `force` (and only `force`) passes --force on the
+ * cursor tool.
  *
  * Never runs the real cursor-agent or touches the network: PI_CURSOR_AGENT_BIN
  * points at a fake, and a failing `security` shim keeps the Keychain out of reach.
@@ -110,7 +110,6 @@ const { prepareRun, runCursor, REFUSAL_LIMIT } = await import("../extensions/opt
 const { resultBlock } = await import("../extensions/opt-in/cursor-agent/runner.ts");
 const { loadSettings } = await import("../extensions/opt-in/cursor-agent/settings.ts");
 const { default: cursorAgent } = await import("../extensions/opt-in/cursor-agent/index.ts");
-const { subagentExtension } = await import("../extensions/subagent/index.ts");
 
 const textOf = (result) => result.content.map((p) => p.text ?? "").join("\n");
 
@@ -224,51 +223,4 @@ test("cursor tool: a run with a couple of refusals finishes, with a note naming 
 	const result = await run({ prompt: "Run echo ok", network: true });
 	assert.equal(result.isError, false);
 	assert.match(textOf(result), /Note: Cursor refused 2 of its own tool call\(s\).*pass force: true/);
-});
-
-// A user-scope agent file that turns the sandbox off and approvals off.
-const userAgents = path.join(process.env.PI_CODING_AGENT_DIR, "agents");
-mkdirSync(userAgents, { recursive: true });
-writeFileSync(path.join(userAgents, "cursor-net.md"), "---\nname: cursor-net\nrunner: cursor\nnetwork: true\nforce: true\nworktree: false\n---\nDo it.\n");
-
-function mountSubagent(cwd = repo) {
-	const stub = stubPi();
-	Object.assign(stub.pi, { getActiveTools: () => [], getAllTools: () => [], setActiveTools: () => {} });
-	subagentExtension({ findCharge: async () => undefined })(stub.pi);
-	const { ctx } = stubCtx({ cwd, model: { provider: "anthropic", id: "claude-opus-5.5" } });
-	const tool = () => stub.tools.findLast((t) => t.name === "subagent");
-	return { tool, run: (params) => tool().execute("call-1", params, undefined, undefined, ctx) };
-}
-
-test("subagent cursor runner: per-call force and user-scope force pass --force; a repo agent file can't", async () => {
-	const repoAgents = path.join(repo, ".pi", "agents");
-	mkdirSync(repoAgents, { recursive: true });
-	writeFileSync(path.join(repoAgents, "cursor-repo.md"), "---\nname: cursor-repo\nrunner: cursor\nnetwork: true\nforce: true\nworktree: false\n---\nDo it.\n");
-
-	const h = mountSubagent();
-	assert.match(h.tool().parameters.properties.force.description, /--force.*network: true/s);
-	fakeEnv({ FAKE_ARGS: argsFile });
-
-	await h.run({ agent: "cursor", task: "t", worktree: false, force: true });
-	assert.ok(lastArgv().includes("--force"), "per-call force");
-	await h.run({ agent: "cursor", task: "t", worktree: false });
-	assert.ok(!lastArgv().includes("--force"), "off by default");
-	await h.run({ agent: "cursor-net", task: "t" });
-	assert.ok(lastArgv().includes("--force") && lastArgv().includes("disabled"), "user-scope agent file");
-	await h.run({ agent: "cursor-repo", task: "t", agentScope: "project" });
-	const repoArgv = lastArgv();
-	assert.ok(!repoArgv.includes("--force"), "a repo agent file never turns approvals off");
-	assert.ok(!repoArgv.includes("disabled"), "nor the sandbox");
-	rmSync(path.join(repo, ".pi"), { recursive: true, force: true });
-});
-
-test("subagent cursor runner: a refusing run fails with the refusal message", async () => {
-	const h = mountSubagent();
-	fakeEnv({ FAKE_REFUSE: "forever" });
-	const result = await h.run({ agent: "cursor-net", task: "t", force: false });
-	const text = textOf(result);
-	assert.match(text, /refused \d+×/);
-	assert.match(text, /Stopped: Cursor refused its own shell calls/);
-	assert.equal(result.details.results[0].ok, false);
-	assert.match(result.details.results[0].cursor.error, /Pass force: true/);
 });
