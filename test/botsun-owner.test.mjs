@@ -4948,3 +4948,128 @@ test("terminalField: a pi in a Rex block names its block and server in hello, an
 	assert.deepEqual(terminalField({ REX_BLOCK: "block:nope" }), {});
 	assert.deepEqual(terminalField({ TMUX_PANE: "%3" }), {}, "tmux says nothing here");
 });
+
+// A running tool's output, as the phone's work row shows it: the last lines, throttled, and gone
+// once the result lands.
+test("a running tool's output tail goes to the phone, throttled, and is cleared when it ends", async () => {
+	const srv = await server();
+	process.env.BOTSUN_OWNER_SOCK = srv.path;
+	const m = await mount();
+	await m.fire("session_start", { reason: "startup" });
+	await until(() => srv.types().includes("hello"));
+	await m.fire("tool_execution_start", { toolCallId: "call-1", toolName: "bash", args: { command: "bin/test" } });
+	await m.fire("tool_execution_update", { toolCallId: "call-1", partialResult: { content: [{ type: "text", text: "one\ntwo" }] } });
+	await until(() => srv.types().includes("tool_stream"));
+	assert.deepEqual(srv.lines.find((l) => l.type === "tool_stream"), { ...srv.lines.find((l) => l.type === "tool_stream"), id: "call-1", tail: "one\ntwo" });
+	await m.fire("tool_execution_update", { toolCallId: "call-1", partialResult: { content: [{ type: "text", text: "one\ntwo\nthree" }] } });
+	assert.equal(srv.lines.filter((l) => l.type === "tool_stream").length, 1, "not at once: the next send waits its 500 ms");
+	await until(() => srv.lines.filter((l) => l.type === "tool_stream").length === 2, 2000);
+	const streams = srv.lines.filter((l) => l.type === "tool_stream");
+	assert.equal(streams[1].tail, "one\ntwo\nthree");
+	assert.ok(Date.parse(streams[1].at) - Date.parse(streams[0].at) >= 400, "at most every 500 ms");
+	await m.fire("tool_execution_update", { toolCallId: "call-1", partialResult: { content: [{ type: "text", text: "one\ntwo\nthree" }] } });
+	await sleep(600);
+	assert.equal(srv.lines.filter((l) => l.type === "tool_stream").length, 2, "only when it changed");
+	await m.fire("tool_execution_end", { toolCallId: "call-1", isError: false });
+	await until(() => srv.types().includes("tool_stream_end"));
+	assert.equal(srv.lines.find((l) => l.type === "tool_stream_end").id, "call-1");
+});
+
+test("a tool's tail keeps its last 20 lines and its end of 2 KB, and four calls at once", async () => {
+	const { toolTail } = await import(`../extensions/opt-in/botsun-owner/index.ts?t=${Math.random()}`);
+	assert.equal(toolTail("a\r\nb\n"), "a\nb", "CRLF to LF, and no trailing blank");
+	const many = Array.from({ length: 40 }, (_, i) => `line ${i}`);
+	assert.deepEqual(toolTail(many.join("\n")).split("\n"), many.slice(-20));
+	const wide = toolTail(`${"x".repeat(5000)}\nend`);
+	assert.ok(wide.length <= 2048, `2 KB at most (got ${wide.length})`);
+	assert.ok(wide.endsWith("end"), "the end is what is kept");
+
+	const srv = await server();
+	process.env.BOTSUN_OWNER_SOCK = srv.path;
+	const m = await mount();
+	await m.fire("session_start", { reason: "startup" });
+	await until(() => srv.types().includes("hello"));
+	for (const id of ["a", "b", "c", "d", "e"]) {
+		await m.fire("tool_execution_start", { toolCallId: id, toolName: "bash", args: {} });
+		await m.fire("tool_execution_update", { toolCallId: id, partialResult: { content: [{ type: "text", text: `out ${id}` }] } });
+	}
+	await until(() => srv.lines.filter((l) => l.type === "tool_stream").length >= 4);
+	await sleep(600);
+	assert.deepEqual(srv.lines.filter((l) => l.type === "tool_stream").map((l) => l.id), ["b", "c", "d", "e"], "the oldest tail is dropped");
+});
+
+test("the todo list's progress goes in hello and on change, done counted", async () => {
+	const { publishTodo } = await import("../lib/todo-snapshot.ts");
+	const srv = await server();
+	process.env.BOTSUN_OWNER_SOCK = srv.path;
+	publishTodo([]);
+	const m = await mount();
+	await m.fire("session_start", { reason: "startup" });
+	await until(() => srv.types().includes("hello"));
+	assert.equal(srv.lines.find((l) => l.type === "hello").todo, null, "no todo extension: nothing to show");
+	publishTodo([
+		{ text: "ship the tail", status: "done" },
+		{ text: "ship   the todo", status: "active" },
+		{ text: "dropped one", status: "dropped" },
+	]);
+	await until(() => srv.types().includes("todo"));
+	assert.deepEqual(srv.lines.find((l) => l.type === "todo").todo, {
+		items: [{ text: "ship the tail", done: true }, { text: "ship the todo", done: false }],
+		done: 1,
+		total: 2,
+	});
+	publishTodo([{ text: "x".repeat(400), status: "open" }]);
+	await until(() => srv.lines.filter((l) => l.type === "todo").length === 2);
+	assert.equal(srv.lines.filter((l) => l.type === "todo")[1].todo.items[0].text.length, 200, "200 characters at most");
+	publishTodo([]);
+	await until(() => srv.lines.filter((l) => l.type === "todo").length === 3);
+	assert.equal(srv.lines.filter((l) => l.type === "todo")[2].todo, null, "cleared");
+});
+
+test("an extension's warning or error becomes a notice; information stays at the keyboard", async () => {
+	const notes = [];
+	const srv = await server();
+	process.env.BOTSUN_OWNER_SOCK = srv.path;
+	const m = await mount({ ctx: { ui: { notify: (text, level) => notes.push([level, text]), setStatus: () => {}, setWidget: () => {} } } });
+	await m.fire("session_start", { reason: "startup" });
+	await until(() => srv.types().includes("hello"));
+	m.ctx.ui.notify("just so you know", "info");
+	m.ctx.ui.notify("the usage window is nearly spent", "warning");
+	await until(() => srv.types().includes("notice"));
+	assert.deepEqual(notes, [["info", "just so you know"], ["warning", "the usage window is nearly spent"]], "the keyboard still hears both");
+	const first = srv.lines.find((l) => l.type === "notice");
+	assert.equal(first.level, "warning");
+	assert.equal(first.text, "the usage window is nearly spent");
+	assert.equal(typeof first.at, "number", "epoch ms, as busy and stream_end are");
+	m.ctx.ui.notify("the usage window is nearly spent", "warning");
+	await sleep(300);
+	assert.equal(srv.lines.filter((l) => l.type === "notice").length, 1, "an identical text within 30 s is not sent again");
+	m.ctx.ui.notify("another error", "error");
+	m.ctx.ui.notify("a third one, right behind it", "error");
+	await until(() => srv.lines.filter((l) => l.type === "notice").length === 3, 4000);
+	const sent = srv.lines.filter((l) => l.type === "notice");
+	assert.deepEqual(sent.slice(1).map((l) => l.text), ["another error", "a third one, right behind it"], "a second within the second waits its turn, rather than being lost");
+	assert.ok(sent[2].at - sent[1].at >= 900, "at most one a second");
+	m.ctx.ui.notify("x".repeat(900), "error");
+	await until(() => srv.lines.filter((l) => l.type === "notice").length === 4, 4000);
+	assert.equal(srv.lines.filter((l) => l.type === "notice")[3].text.length, 500, "500 characters at most");
+});
+
+test("extensions' statuses and the footer's ⚠ alarms go in hello and on change", async () => {
+	const { publishStatuses } = await import("../lib/footer-snapshot.ts");
+	const srv = await server();
+	process.env.BOTSUN_OWNER_SOCK = srv.path;
+	publishStatuses([]);
+	const m = await mount();
+	publishStatuses([["op-broker", "\u26a0 vault locked"], ["guardian", "bypass off"], ["", "no key"]]);
+	await m.fire("session_start", { reason: "startup" });
+	await until(() => srv.types().includes("hello"));
+	assert.deepEqual(srv.lines.find((l) => l.type === "hello").statuses, [
+		{ key: "op-broker", text: "\u26a0 vault locked", alarm: true },
+		{ key: "guardian", text: "bypass off", alarm: false },
+	]);
+	publishStatuses([["op-broker", "vault open"]]);
+	await until(() => srv.types().includes("statuses"), 3000);
+	assert.deepEqual(srv.lines.find((l) => l.type === "statuses").statuses, [{ key: "op-broker", text: "vault open", alarm: false }]);
+	publishStatuses([]);
+});

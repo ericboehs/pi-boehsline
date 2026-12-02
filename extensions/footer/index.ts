@@ -54,7 +54,7 @@ import { appendFile, readFile, readlink, realpath, writeFile, access, lstat, con
 import { homedir, loadavg } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { agentDir } from "../../lib/agent-dir.ts";
-import { onFooterTap, publishFooter } from "../../lib/footer-snapshot.ts";
+import { onFooterTap, publishFooter, publishStatuses } from "../../lib/footer-snapshot.ts";
 
 import {
   CustomEditor,
@@ -2956,7 +2956,10 @@ export default function footerExtension(pi: ExtensionAPI): void {
           parts.push({ id, text: part, width: partWidth, zones });
         }
         // The real chips (not /footer's preview) for other extensions: botsun-owner's phone row.
-        if (!previewChip) publishFooter(parts.map((p) => ({ id: p.id, text: p.text })));
+        if (!previewChip) {
+          publishFooter(parts.map((p) => ({ id: p.id, text: p.text })));
+          publishStatuses(statuses);
+        }
         return { parts, samples, statuses, previewStyle, placeholder };
       };
       borderParts = () => (enabled && shown().placement?.includes(" border") ? collect().parts : []);

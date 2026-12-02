@@ -16,6 +16,18 @@ export interface FooterChip {
 	segments: FooterSegment[];
 }
 
+/** An extension status text (ctx.ui.setStatus), as the phone shows it: its key, and whether it is
+ * one of the ⚠ alarms the footer never filters away. */
+export interface FooterStatus {
+	key: string;
+	text: string;
+	alarm: boolean;
+}
+
+export const STATUSES_MAX = 20;
+export const STATUS_TEXT_MAX = 200;
+export const ALARM_MARK = "\u26a0";
+
 const KEY = "__boehslineFooterSnapshot";
 
 interface Snapshot {
@@ -117,6 +129,51 @@ export function onFooterChange(fn: () => void): () => void {
 
 /** The chips a tap flips between their display modes, as a click on the footer does. */
 export const TAPPABLE_CHIPS = ["dir", "context", "cost", "usage", "rate", "timers"] as const;
+
+const STATUS_KEY = "__boehslineFooterStatuses";
+
+interface StatusSnapshot {
+	statuses: FooterStatus[];
+	signature: string;
+	listeners: Set<() => void>;
+}
+
+function statusSnapshot(): StatusSnapshot {
+	const g = globalThis as unknown as { [STATUS_KEY]?: StatusSnapshot };
+	g[STATUS_KEY] ??= { statuses: [], signature: "", listeners: new Set() };
+	return g[STATUS_KEY];
+}
+
+/** The statuses as the footer paints them, capped and on one line each; cheap when nothing changed. */
+export function publishStatuses(statuses: Iterable<readonly [string, string]>): void {
+	const out: FooterStatus[] = [];
+	for (const [key, value] of statuses) {
+		const text = value.replace(/\s+/g, " ").trim().slice(0, STATUS_TEXT_MAX);
+		if (!text || !key) continue;
+		out.push({ key, text, alarm: text.includes(ALARM_MARK) });
+		if (out.length >= STATUSES_MAX) break;
+	}
+	const s = statusSnapshot();
+	const signature = out.map((x) => `${x.key}\u0000${x.text}`).join("\u0001");
+	if (signature === s.signature) return;
+	s.signature = signature;
+	s.statuses = out;
+	for (const fn of s.listeners) {
+		try {
+			fn();
+		} catch {}
+	}
+}
+
+export function latestStatuses(): FooterStatus[] {
+	return statusSnapshot().statuses;
+}
+
+/** Called after every change. Returns the unsubscribe. */
+export function onStatusesChange(fn: () => void): () => void {
+	statusSnapshot().listeners.add(fn);
+	return () => statusSnapshot().listeners.delete(fn);
+}
 
 const TAP_KEY = "__boehslineFooterTap";
 

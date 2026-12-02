@@ -17,6 +17,7 @@ import { matchesKey, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { userInfo } from "node:os";
 import { relative, resolve } from "node:path";
+import { publishTodo } from "../../lib/todo-snapshot.ts";
 import { applyOp, fmt, isOpen, type Item, items, type Op, TodoStore } from "./store.ts";
 
 const TOOL_OPS = ["list", "add", "claim", "release", "done", "block", "drop", "edit"] as const;
@@ -86,9 +87,13 @@ export default function (pi: ExtensionAPI) {
 		const path = resolve(ctx.cwd, process.env.PI_TODO_FILE || ".pi/TODO.md");
 		if (store?.path !== path) {
 			store?.stop();
-			store = new TodoStore(path, () => requestRender?.());
+			store = new TodoStore(path, (doc) => {
+				publishTodo(items(doc));
+				requestRender?.();
+			});
 		}
 		store.refresh();
+		publishTodo(store.items());
 		store.startWatch();
 		mountWidget(ctx);
 	});
@@ -97,6 +102,7 @@ export default function (pi: ExtensionAPI) {
 		store?.stop();
 		store = undefined;
 		requestRender = undefined;
+		publishTodo([]);
 	});
 
 	pi.registerTool({

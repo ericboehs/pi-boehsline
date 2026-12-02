@@ -44,7 +44,8 @@ import { canDrawIcons, pickDrawn, type PickItem } from "./icon-picker.ts";
 import { ICON_DISCONNECTED, ICON_EVENT, iconCompletions, iconLineFields, lookOf, looksOf, parseIconArgs, takeCatalog, takeLookNotes, type IconCatalog, type IconReply } from "./icon.ts";
 import { onIconSuggestion, provideIconCatalog, type IconSuggestion, type NamingCatalog } from "../../../lib/icon-suggestion.ts";
 import { markRemoteSubmit, onStashChange, pushStash, stashStack, takeStash } from "../../../lib/stash-store.ts";
-import { latestFooter, onFooterChange, tapFooter, type FooterChip } from "../../../lib/footer-snapshot.ts";
+import { latestFooter, latestStatuses, onFooterChange, onStatusesChange, tapFooter, type FooterChip, type FooterStatus } from "../../../lib/footer-snapshot.ts";
+import { latestTodo, onTodoChange, type TodoSnapshot } from "../../../lib/todo-snapshot.ts";
 import { latestUsage, onUsageChange, type ProviderUsageSnapshot } from "../../../lib/usage-snapshot.ts";
 import { bindChildren, type ChildInfo, childTranscript, listChildren, onChildrenChange, stopChild } from "../../../lib/children.ts";
 import { claimOf, colorPush, type ColorClaim } from "./color.ts";
@@ -104,6 +105,19 @@ const SAID_MAX = 64;
 /** Streaming text to Botsun: at most this often, and at most this much (the end is kept). */
 const STREAM_EVERY_MS = 250;
 const STREAM_MAX = 20_000;
+/** A running tool's output tail to Botsun: at most this often, this many lines, this much, and
+ * this many calls at once (the phone's work row draws one tail per running call). */
+const TOOL_STREAM_EVERY_MS = 500;
+const TOOL_STREAM_LINES = 20;
+const TOOL_STREAM_MAX = 2_048;
+const TOOL_STREAMS_MAX = 4;
+/** A notice (ctx.ui.notify's warning or error) to Botsun: at most this often, this long, and an
+ * identical text is sent again only after this long. */
+const NOTICE_EVERY_MS = 1_000;
+const NOTICE_MAX = 500;
+const NOTICE_REPEAT_MS = 30_000;
+const NOTICE_SEEN_MAX = 32;
+const NOTICE_QUEUE_MAX = 4;
 /** A v1-signed unsteer: it takes v2 or newer only (a new request, like stop_child). */
 export const UNSTEER_V1_REFUSED = "unsteer needs a v2 signature: v1 is refused (update Botsun and the app)";
 /** DER prefix that turns a 65-byte uncompressed P-256 point into an SPKI key. */
@@ -2388,6 +2402,22 @@ export function footerLine(): FooterChip[] {
 		.map((c) => ({ id: c.id, segments: c.segments.slice(0, 12).map((s) => ({ ...s, text: s.text.slice(0, 80) })) }));
 }
 
+/** The todo list's progress as the todo extension last painted it; null when it has none. */
+export function todoLine(): TodoSnapshot | null {
+	return latestTodo();
+}
+
+/** Extensions' statuses and ⚠ alarms, as the footer paints them (capped there), for the phone. */
+export function statusesLine(): FooterStatus[] {
+	return latestStatuses();
+}
+
+/** The last lines of a running tool's output, cut to what a phone's work row carries. */
+export function toolTail(text: string): string {
+	const lines = text.replace(/\r\n/g, "\n").split("\n").slice(-TOOL_STREAM_LINES).join("\n");
+	return lines.slice(-TOOL_STREAM_MAX).trimEnd();
+}
+
 /**
  * A chip tap: the footer flips it and repaints; the reply waits for that repaint (briefly) and
  * carries the new row, so the phone shows it at once instead of on the next throttled send.
@@ -2498,6 +2528,67 @@ function write(c: Conn, type: string, extra: Record<string, unknown> = {}): void
 	if (!c.connected || !c.sock) return;
 	const line = JSON.stringify({ v: 1, type, pid: process.pid, at: new Date().toISOString(), name: currentName(c), ...extra });
 	try { c.sock.write(`${line}\n`); } catch {}
+}
+
+// A warning or an error any extension raises with ctx.ui.notify is what Eric wants to hear about
+// from the phone too, so it goes as a notice line: bounded, at most one a second, and an identical
+// text again only after NOTICE_REPEAT_MS. Information stays at the keyboard.
+const NOTICE_PATCH = Symbol.for("botsun-owner.notice");
+let noticeLast = 0;
+let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+const noticeQueue: { level: "warning" | "error"; text: string }[] = [];
+const noticeSeen = new Map<string, number>();
+
+function sendNotice(level: "warning" | "error", message: string): void {
+	const text = message.trim().slice(0, NOTICE_MAX);
+	if (!text) return;
+	const now = Date.now();
+	const seen = noticeSeen.get(text);
+	if (seen !== undefined && now - seen < NOTICE_REPEAT_MS) return;
+	noticeSeen.delete(text);
+	noticeSeen.set(text, now);
+	while (noticeSeen.size > NOTICE_SEEN_MAX) noticeSeen.delete(noticeSeen.keys().next().value as string);
+	noticeQueue.push({ level, text });
+	while (noticeQueue.length > NOTICE_QUEUE_MAX) noticeQueue.shift();
+	flushNotice();
+}
+
+function flushNotice(): void {
+	const c = store[STORE];
+	if (!noticeQueue.length) return;
+	if (!c || c.closed) {
+		noticeQueue.length = 0;
+		return;
+	}
+	const wait = NOTICE_EVERY_MS - (Date.now() - noticeLast);
+	if (wait > 0) {
+		if (!noticeTimer) {
+			noticeTimer = setTimeout(() => {
+				noticeTimer = undefined;
+				flushNotice();
+			}, wait);
+			noticeTimer.unref?.();
+		}
+		return;
+	}
+	const next = noticeQueue.shift();
+	if (!next) return;
+	noticeLast = Date.now();
+	write(c, "notice", { level: next.level, text: next.text, at: noticeLast });
+	if (noticeQueue.length) flushNotice();
+}
+
+/** Mirrors ctx.ui.notify's warnings and errors to the phone, once for the process's UI. */
+function watchNotices(ctx: ExtensionContext): void {
+	const ui = ctx.ui as (ExtensionContext["ui"] & { [NOTICE_PATCH]?: boolean }) | undefined;
+	if (!ui || typeof ui.notify !== "function" || ui[NOTICE_PATCH]) return;
+	const original = ui.notify.bind(ui);
+	ui[NOTICE_PATCH] = true;
+	ui.notify = (message: string, level?: "info" | "warning" | "error") => {
+		try { original(message, level); } catch {}
+		if (level !== "warning" && level !== "error") return;
+		try { sendNotice(level, String(message)); } catch {}
+	};
 }
 
 // A compaction under way (its reason): pi refuses a prompt mid-compaction, so the phone's words
@@ -2660,6 +2751,8 @@ function sendHello(c: Conn): void {
 		})(),
 		stash: stashLine(c),
 		footer: footerLine(),
+		statuses: statusesLine(),
+		todo: todoLine(),
 		usage: usageLine(),
 		compacting,
 		bypass: bypassed,
@@ -3238,6 +3331,7 @@ function main(pi: ExtensionAPI): void {
 			});
 		}
 		const info = sessionInfo(ctx);
+		watchNotices(ctx);
 		const g = globalThis as { [LAUNCH]?: Conn["launch"] };
 		if (!(LAUNCH in g)) g[LAUNCH] = (_event as { reason?: string } | undefined)?.reason === "startup" ? launchOf(info) : null;
 		const sessionName = () => pi.getSessionName();
@@ -3470,6 +3564,55 @@ function main(pi: ExtensionAPI): void {
 		write(conn, "stream_end", { at: Date.now() });
 	});
 
+	// A running tool's output as it comes (a build, the tests): the last lines, at most every
+	// TOOL_STREAM_EVERY_MS and only when they changed, so the phone's work row shows it going.
+	// Cleared when the tool ends: the saved result carries the whole of it from then on.
+	type ToolRun = { tail: string; sent: string; lastWrite: number; timer?: ReturnType<typeof setTimeout> };
+	const toolRuns = new Map<string, ToolRun>();
+	const stopToolRun = (id: string) => {
+		const run = toolRuns.get(id);
+		if (!run) return;
+		clearTimeout(run.timer);
+		toolRuns.delete(id);
+	};
+	const flushToolRun = (id: string) => {
+		const run = toolRuns.get(id);
+		if (!run) return;
+		run.timer = undefined;
+		if (run.tail === run.sent) return;
+		run.sent = run.tail;
+		run.lastWrite = Date.now();
+		if (conn && !conn.closed) write(conn, "tool_stream", { id, tail: run.tail });
+	};
+	pi.on("tool_execution_start", (event) => {
+		if (!conn || conn.closed) return;
+		const id = (event as { toolCallId?: unknown }).toolCallId;
+		if (typeof id !== "string" || !id) return;
+		stopToolRun(id);
+		while (toolRuns.size >= TOOL_STREAMS_MAX) stopToolRun(toolRuns.keys().next().value as string);
+		toolRuns.set(id, { tail: "", sent: "", lastWrite: 0 });
+	});
+	pi.on("tool_execution_update", (event) => {
+		const id = (event as { toolCallId?: unknown }).toolCallId;
+		if (typeof id !== "string") return;
+		const run = toolRuns.get(id);
+		if (!run) return;
+		const tail = toolTail(textOf((event as { partialResult?: { content?: unknown } }).partialResult?.content));
+		if (!tail || tail === run.tail) return;
+		run.tail = tail;
+		if (run.timer) return;
+		run.timer = setTimeout(() => flushToolRun(id), Math.max(0, TOOL_STREAM_EVERY_MS - (Date.now() - run.lastWrite)));
+		run.timer.unref?.();
+	});
+	pi.on("tool_execution_end", (event) => {
+		const id = (event as { toolCallId?: unknown }).toolCallId;
+		if (typeof id !== "string") return;
+		const run = toolRuns.get(id);
+		if (!run) return;
+		stopToolRun(id);
+		if (run.sent && conn && !conn.closed) write(conn, "tool_stream_end", { id });
+	});
+
 	// The model (and thinking level) on the phone's header follow /model, Ctrl+P and settings.
 	pi.on("model_select", (event, ctx) => {
 		if (!conn || conn.closed) return;
@@ -3515,6 +3658,32 @@ function main(pi: ExtensionAPI): void {
 		}, 1_000);
 		footerTimer.unref?.();
 	});
+	// Extensions' statuses and the footer's ⚠ alarms, on change (capped, and on one line each).
+	let statusesTimer: ReturnType<typeof setTimeout> | undefined;
+	let lastStatuses = JSON.stringify(statusesLine());
+	const stopStatuses = onStatusesChange(() => {
+		if (statusesTimer) return;
+		statusesTimer = setTimeout(() => {
+			statusesTimer = undefined;
+			if (!conn || conn.closed) return;
+			const statuses = statusesLine();
+			const key = JSON.stringify(statuses);
+			if (key === lastStatuses) return;
+			lastStatuses = key;
+			write(conn, "statuses", { statuses });
+		}, 1_000);
+		statusesTimer.unref?.();
+	});
+	// The todo list's progress (the phone's "3/7" and its checklist), on change.
+	let lastTodo = JSON.stringify(todoLine());
+	const stopTodo = onTodoChange(() => {
+		if (!conn || conn.closed) return;
+		const todo = todoLine();
+		const key = JSON.stringify(todo);
+		if (key === lastTodo) return;
+		lastTodo = key;
+		write(conn, "todo", { todo });
+	});
 	// The provider's usage windows, on change (the phone's usage line and its 90% push).
 	let lastUsage = JSON.stringify(usageLine());
 	const stopUsage = onUsageChange(() => {
@@ -3553,9 +3722,12 @@ function main(pi: ExtensionAPI): void {
 		stopAsk();
 		stopStash();
 		stopFooter();
+		stopStatuses();
+		stopTodo();
 		stopUsage();
 		stopSubagents();
 		clearTimeout(footerTimer);
+		clearTimeout(statusesTimer);
 		clearTimeout(subagentsTimer);
 	});
 
