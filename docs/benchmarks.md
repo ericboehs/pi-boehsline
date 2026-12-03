@@ -81,7 +81,6 @@ Stock pi plus that one extension, opt-ins enabled, median of 5. Single-digit dif
 | opt-in/approval-guardian | 15 | 0 |  |
 | code-lint | 12 | 0 |  |
 | opt-in/tmux-attention | 12 | 0 |  |
-| compact-progress | 11 | 0 |  |
 | opt-in/meeting | 11 | 0 |  |
 | aa-info | 10 | 0 |  |
 | cursor-focus | 9 | 0 |  |

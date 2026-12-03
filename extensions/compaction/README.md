@@ -1,6 +1,6 @@
 # compaction
 
-Cheaper compaction, and Claude Code's idle compaction. **Command:** `/idle`. Its progress bar is [compact-progress](../compact-progress/README.md).
+Cheaper compaction, and Claude Code's idle compaction. **Command:** `/idle`.
 
 Handles every compaction in one
 `session_before_compact` handler. pi runs every handler and keeps the last
