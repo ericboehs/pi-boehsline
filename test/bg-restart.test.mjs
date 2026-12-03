@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
@@ -19,7 +19,17 @@ const STATE = process.env.PI_BG_STATE_DIR;
 const EXTENSION = new URL("../extensions/bg/index.ts", import.meta.url).href;
 const jobs = new Set();
 after(() => {
-  for (const pid of jobs) {
+  const pids = new Set(jobs);
+  try {
+    for (const file of readdirSync(STATE)) {
+      try {
+        for (const job of JSON.parse(readFileSync(path.join(STATE, file), "utf8")).jobs ?? []) {
+          if (job?.pid) pids.add(job.pid);
+        }
+      } catch {}
+    }
+  } catch {}
+  for (const pid of pids) {
     try {
       process.kill(-pid, "SIGKILL");
     } catch {}
