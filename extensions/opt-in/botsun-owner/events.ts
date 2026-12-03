@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { HAS_UNSAFE_CHARS, UNSAFE_CHARS } from "../../../lib/text.ts";
+import { HAS_UNSAFE_CHARS, stripUnsafe } from "../../../lib/text.ts";
 
 export const EVENT_FEATURE = "events";
 export const EVENT_CUSTOM_TYPE = "botsun-event";
@@ -44,7 +44,7 @@ export interface EventState {
 
 export const newEventState = (): EventState => ({ requests: new Map(), seen: [] });
 
-const oneLine = (s: string): string => s.replace(UNSAFE_CHARS, " ").replace(/\n+/g, " ").trim();
+const oneLine = (s: string): string => stripUnsafe(s).replace(/\n+/g, " ").trim();
 
 function withoutAsked(s: string): string {
 	let prev: string;
@@ -77,7 +77,7 @@ export function takeEvent(msg: Record<string, unknown>): EventDelivery | null {
 	const head = withoutAsked(raw) || UNTITLED;
 	if (note !== undefined && note !== null && (typeof note !== "string" || note.length > NOTE_MAX)) return null;
 	const asked = typeof note === "string" ? oneLine(note) : "";
-	const text = body.replace(UNSAFE_CHARS, " ");
+	const text = stripUnsafe(body);
 	let nonce = randomBytes(4).toString("hex");
 	while (text.includes(nonce)) nonce = randomBytes(4).toString("hex");
 	const content = `[event] ${source}: ${head}${asked ? `\n${ASKED} "${asked}"` : ""}\n\n${BODY_OPEN} ${nonce} ---\n${text}\n${BODY_CLOSE} ${nonce} ---`;

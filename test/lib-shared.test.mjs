@@ -11,7 +11,7 @@ import { after, test } from "node:test";
 
 const { agentDir } = await import("../lib/agent-dir.ts");
 const { pidAlive, writeAtomic } = await import("../lib/fs-util.ts");
-const { oneLine, textOf } = await import("../lib/text.ts");
+const { oneLine, sanitize, textOf } = await import("../lib/text.ts");
 
 const scratch = mkdtempSync(path.join(tmpdir(), "lib-shared-test-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -74,6 +74,14 @@ test("textOf: strings as is, text parts joined, the rest skipped", () => {
 	const parts = [{ type: "text", text: "a" }, { type: "thinking", thinking: "no" }, { type: "image" }, { type: "text", text: "b" }, null];
 	assert.equal(textOf(parts), "a\nb");
 	assert.equal(textOf(parts, ""), "ab");
+});
+
+test("sanitize: invisible marks are dropped, controls are spacing", () => {
+	assert.equal(sanitize("👨\u200D💻"), "👨💻", "no space put inside the joined emoji");
+	assert.equal(sanitize("a\u202Eb"), "ab", "a bidi override is deleted");
+	assert.equal(sanitize("a\u0007b"), "a b", "a control becomes a space");
+	assert.equal(sanitize("a\tb"), "a b");
+	assert.equal(sanitize("one\r\ntwo"), "one\ntwo", "a CRLF stays one line break");
 });
 
 test("oneLine: whitespace collapsed, cut with the ellipsis counted", () => {

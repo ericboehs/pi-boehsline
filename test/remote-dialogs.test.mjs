@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { denyOption, installRemoteDialogs, toolSummary } from "../lib/remote-dialogs.ts";
-import { openPrompts } from "../lib/remote-prompts.ts";
+import { cleanBody, openPrompts } from "../lib/remote-prompts.ts";
 
 const sha = (text) => createHash("sha256").update(text, "utf8").digest("hex");
 
@@ -315,13 +315,20 @@ test("a question's bidi and a label's newline are cleaned before the card", asyn
 		await tick();
 		const [prompt] = openPrompts();
 		assert.equal(prompt.questions[0].question, "Deploy to prod now?", "no bidi override, no newline, no line separator");
-		assert.deepEqual(prompt.questions[0].options, [{ label: "Once" }, { label: "Al ways" }, { label: "Deny" }]);
+		assert.deepEqual(prompt.questions[0].options, [{ label: "Once" }, { label: "Always" }, { label: "Deny" }]);
 		assert.equal(prompt.destructive, 2, "the deny is still the deny once its control is gone");
 		assert.equal(prompt.answer([{ picks: [0] }]), null);
 		assert.equal(await picked, "Once\r", "the TUI's own labels are untouched");
 	} finally {
 		restore();
 	}
+});
+
+test("a body's tab and lone CR are spacing, CRLF is a newline, and invisible marks are dropped", () => {
+	assert.equal(cleanBody("rm\t-rf\t/tmp\rx"), "rm -rf /tmp x");
+	assert.equal(cleanBody("one\r\ntwo"), "one\ntwo");
+	assert.equal(cleanBody("a\u2028b\u2029c"), "a b c");
+	assert.equal(cleanBody("a\u200Bb\u202Ec"), "abc", "no space where a mark was deleted");
 });
 
 test("a cleaned question and label sign the same on the card as in the session", async () => {

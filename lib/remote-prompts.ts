@@ -8,7 +8,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { validScope } from "./signing-v2.ts";
-import { UNSAFE_CHARS } from "./text.ts";
+import { sanitize, stripUnsafe } from "./text.ts";
 
 export interface RemoteQuestion {
 	question: string;
@@ -112,7 +112,7 @@ export const BODY_MAX = 1000;
 const EDGES = /^[\u0000\t\n\u000B\u000C\r ]+|[\u0000\t\n\u000B\u000C\r ]+$/g;
 const SPACES = /[\t\n\u000B\u000C\r ]+/g;
 export function cleanBody(text: string, oneLine = false): string {
-	const stripped = oneLine ? text.replace(UNSAFE_CHARS, " ").replace(SPACES, " ") : text.replace(UNSAFE_CHARS, "");
+	const stripped = oneLine ? stripUnsafe(text).replace(SPACES, " ") : sanitize(text);
 	const kept = stripped.replace(EDGES, "");
 	const chars = [...kept];
 	if (chars.length <= BODY_MAX) return kept;

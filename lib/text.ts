@@ -18,13 +18,18 @@ export function textOf(content: unknown, sep = "\n"): string {
 		.join(sep);
 }
 
-const UNSAFE =
-	"[\\u0000-\\u0009\\u000B-\\u001F\\u007F-\\u009F\\u061C\\u200B-\\u200F\\u2028\\u2029\\u202A-\\u202E\\u2060-\\u2064\\u2066-\\u2069\\uFEFF]";
-export const UNSAFE_CHARS = new RegExp(`${UNSAFE}+`, "g");
-export const HAS_UNSAFE_CHARS = new RegExp(UNSAFE);
+const INVISIBLE = "[\\u061C\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u2064\\u2066-\\u2069\\uFEFF]";
+const CONTROLS = "[\\u0000-\\u0009\\u000B-\\u001F\\u007F-\\u009F\\u2028\\u2029]";
+export const INVISIBLE_CHARS = new RegExp(`${INVISIBLE}+`, "g");
+export const CONTROL_CHARS = new RegExp(`${CONTROLS}+`, "g");
+export const HAS_UNSAFE_CHARS = new RegExp(`(?:${INVISIBLE}|${CONTROLS})`);
+
+export function stripUnsafe(text: string): string {
+	return text.replace(INVISIBLE_CHARS, "").replace(CONTROL_CHARS, " ");
+}
 
 export function sanitize(text: string): string {
-	return text.replace(/\r\n/g, "\n").replace(UNSAFE_CHARS, " ");
+	return stripUnsafe(text.replace(/\r\n/g, "\n"));
 }
 
 export function squash(text: string): string {
