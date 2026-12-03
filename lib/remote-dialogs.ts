@@ -13,7 +13,7 @@ export interface DialogTool {
 
 export interface RemoteDialogOptions {
 	live(): boolean;
-	currentTool?(): DialogTool | undefined;
+	tools?(): DialogTool[];
 }
 
 type Offered = ReturnType<typeof offerPrompt>;
@@ -69,15 +69,16 @@ export function installRemoteDialogs(ui: DialogUI, opts: RemoteDialogOptions): (
 	const input = (title: string, placeholder?: string, dialog?: { signal?: AbortSignal }) =>
 		original.input.call(target, title, placeholder, dialog);
 
-	const offer = (kind: PromptKind, question: string, labels: string[], tool?: DialogTool, message?: string): Offered | undefined => {
+	const offer = (kind: PromptKind, question: string, labels: string[], message?: string): Offered | undefined => {
 		if (openPrompts().length > 0) return undefined;
-		const body = cleanBody([message ?? "", tool ? toolSummary(tool) : ""].filter(Boolean).join("\n"));
-		const deny = kind === "approval" ? denyOption(labels) : undefined;
+		const calls = opts.tools?.() ?? [];
+		const body = cleanBody([...calls.map(toolSummary), message ?? ""].filter(Boolean).join("\n"));
+		const deny = calls.length > 0 ? denyOption(labels) : undefined;
 		return offerPrompt([{ question, options: labels.map((label) => ({ label })) }], {
-			kind,
+			kind: calls.length > 0 ? "approval" : kind,
 			...(body ? { body } : {}),
 			...(deny !== undefined ? { destructive: deny } : {}),
-			...(kind === "approval" ? { sensitive: true } : {}),
+			sensitive: true,
 			cancellable: true,
 		});
 	};
@@ -119,8 +120,7 @@ export function installRemoteDialogs(ui: DialogUI, opts: RemoteDialogOptions): (
 
 	target.select = async (title, options, dialog) => {
 		if (!opts.live() || dialog?.signal?.aborted) return select(title, options, dialog);
-		const tool = opts.currentTool?.();
-		const remote = offer(tool ? "approval" : "select", title, options, tool);
+		const remote = offer("select", title, options);
 		if (!remote) return select(title, options, dialog);
 		return raced(
 			remote,
@@ -133,9 +133,8 @@ export function installRemoteDialogs(ui: DialogUI, opts: RemoteDialogOptions): (
 
 	target.confirm = async (title, message, dialog) => {
 		if (!opts.live() || dialog?.signal?.aborted) return confirm(title, message, dialog);
-		const tool = opts.currentTool?.();
 		const labels = ["Yes", "No"];
-		const remote = offer(tool ? "approval" : "confirm", title, labels, tool, message);
+		const remote = offer("confirm", title, labels, message);
 		if (!remote) return confirm(title, message, dialog);
 		return raced(
 			remote,

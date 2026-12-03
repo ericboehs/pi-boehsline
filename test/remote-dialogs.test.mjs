@@ -49,6 +49,7 @@ test("a select goes to the phone while connected, and its answer wins", async ()
 		assert.equal(prompt.kind, "select");
 		assert.deepEqual(prompt.questions, [{ question: "Deploy?", options: options.map((label) => ({ label })) }]);
 		assert.ok(prompt.cancel, "a dialog is cancellable");
+		assert.equal(prompt.sensitive, true, "a select from a tool's gate takes no call key and no spoken yes");
 		assert.equal(prompt.answer([{ picks: [2] }]), null);
 		assert.equal(await answer, "Deny");
 		assert.deepEqual(openPrompts(), []);
@@ -119,7 +120,7 @@ test("a confirm is Yes and No, and its message is the card's body", async () => 
 		const [prompt] = openPrompts();
 		assert.equal(prompt.kind, "confirm");
 		assert.equal(prompt.body, "rm -rf build");
-		assert.equal(prompt.sensitive, false, "a plain confirm isn't an approval");
+		assert.equal(prompt.sensitive, true, "every dialog routed to the phone is sensitive");
 		assert.deepEqual(prompt.questions[0].options, [{ label: "Yes" }, { label: "No" }]);
 		assert.equal(prompt.answer([{ picks: [1] }]), null);
 		assert.equal(await answer, false);
@@ -136,6 +137,7 @@ test("an input takes a typed answer", async () => {
 		await tick();
 		const [prompt] = openPrompts();
 		assert.equal(prompt.kind, "input");
+		assert.equal(prompt.sensitive, true);
 		assert.deepEqual(prompt.questions[0].options, []);
 		assert.equal(prompt.answer([{ picks: [], text: "dialogs" }]), null);
 		assert.equal(await answer, "dialogs");
@@ -147,7 +149,7 @@ test("an input takes a typed answer", async () => {
 test("a dialog raised by a tool is a sensitive approval, with the call in its body", async () => {
 	const { ui } = fakeUi();
 	const tool = { name: "bash", input: { command: "git  push  origin dialogs" } };
-	const restore = installRemoteDialogs(ui, { live: () => true, currentTool: () => tool });
+	const restore = installRemoteDialogs(ui, { live: () => true, tools: () => [tool] });
 	try {
 		const answer = ui.select("Allow this command?", options);
 		await tick();
@@ -163,10 +165,49 @@ test("a dialog raised by a tool is a sensitive approval, with the call in its bo
 	}
 });
 
+test("two calls in flight are still a sensitive approval, and its body names both", async () => {
+	const { ui } = fakeUi();
+	const tools = [
+		{ name: "bash", input: { command: "ls" } },
+		{ name: "bash", input: { command: "rm -rf build" } },
+	];
+	const restore = installRemoteDialogs(ui, { live: () => true, tools: () => tools });
+	try {
+		const answer = ui.select("Allow which one?", ["Approve", "Deny"]);
+		await tick();
+		const [prompt] = openPrompts();
+		assert.equal(prompt.kind, "approval", "a call is in flight, so it gates one");
+		assert.equal(prompt.body, "bash ls\nbash rm -rf build");
+		assert.equal(prompt.destructive, 1);
+		assert.equal(prompt.sensitive, true, "no call key, no spoken yes");
+		assert.equal(prompt.answer([{ picks: [1] }]), null);
+		assert.equal(await answer, "Deny");
+	} finally {
+		restore();
+	}
+});
+
+test("a confirm's own message comes after the call it gates still in the body", async () => {
+	const { ui } = fakeUi();
+	const tool = { name: "bash", input: { command: "git push origin dialogs" } };
+	const restore = installRemoteDialogs(ui, { live: () => true, tools: () => [tool] });
+	try {
+		const answer = ui.confirm("Run it?", "x".repeat(2000));
+		await tick();
+		const [prompt] = openPrompts();
+		assert.equal(prompt.kind, "approval");
+		assert.ok(prompt.body.startsWith("bash git push origin dialogs\n"), "the call is never the part cut off");
+		prompt.answer([{ picks: [1] }]);
+		assert.equal(await answer, false);
+	} finally {
+		restore();
+	}
+});
+
 test("a tool's summary is one line, cleaned of controls and bidi marks", async () => {
 	const { ui } = fakeUi();
 	const tool = { name: "bash", input: { command: "rm \u202E-x\u200B \u0000/tmp\u009B\u2066\nsecond line" } };
-	const restore = installRemoteDialogs(ui, { live: () => true, currentTool: () => tool });
+	const restore = installRemoteDialogs(ui, { live: () => true, tools: () => [tool] });
 	try {
 		ui.select("Allow this command?", options);
 		await tick();
@@ -179,7 +220,7 @@ test("a tool's summary is one line, cleaned of controls and bidi marks", async (
 
 test("only an option that says it refuses is the deny", async () => {
 	const { ui } = fakeUi();
-	const restore = installRemoteDialogs(ui, { live: () => true, currentTool: () => ({ name: "bash", input: { command: "ls" } }) });
+	const restore = installRemoteDialogs(ui, { live: () => true, tools: () => [{ name: "bash", input: { command: "ls" } }] });
 	try {
 		const answer = ui.select("Allow?", ["Allow", "Allow always"]);
 		await tick();

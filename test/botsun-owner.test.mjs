@@ -5113,14 +5113,18 @@ test("an extension's dialog goes to the phone as a card, and its answer resolves
 	assert.equal(second.kind, "confirm");
 	assert.equal(second.body, "to production", "a confirm's message is the card's body");
 	assert.equal("destructive" in second, false);
-	assert.equal("sensitive" in second, false);
+	assert.equal(second.sensitive, true, "every dialog routed to the phone is sensitive");
 	assert.equal(openPrompts().length, 1);
 	assert.equal(openPrompts()[0].answer([{ picks: [0] }]), null);
 	assert.equal(await confirmed, true);
 });
 
-test("a dialog with two calls in flight, or none, is no approval and carries no body", async () => {
-	const { openPrompts } = await import("../lib/remote-prompts.ts");
+test("a dialog with two calls in flight names both and takes no call-key answer, and a later one with none does neither", async () => {
+	const { canonicalAnswerV2, openPrompts } = await import("../lib/remote-prompts.ts");
+	const { ANSWER_CALL_SENSITIVE } = await import("../extensions/opt-in/botsun-owner/index.ts");
+	const call = phoneKey();
+	writeFileSync(keysFile, JSON.stringify({ call_devices: { 7: call.raw.toString("base64") } }));
+	chmodSync(keysFile, 0o600);
 	const dialogs = [];
 	const dialog = (cancelled) => (title, options, opts) => {
 		dialogs.push({ title, options });
@@ -5130,14 +5134,23 @@ test("a dialog with two calls in flight, or none, is no approval and carries no 
 		ui: { select: dialog(undefined), confirm: dialog(false), input: dialog(undefined) },
 	});
 
-	await m.fire("tool_call", { toolCallId: "c1", toolName: "bash", input: { command: "ls" } });
-	await m.fire("tool_call", { toolCallId: "c2", toolName: "bash", input: { command: "rm -rf build" } });
+	await m.fire("tool_execution_start", { toolCallId: "c1", toolName: "bash", args: { command: "ls" } });
+	await m.fire("tool_execution_start", { toolCallId: "c2", toolName: "bash", args: { command: "rm -rf build" } });
 	const two = m.ctx.ui.select("Allow which one?", ["Approve", "Deny"]);
 	await until(() => srv.types().includes("ask"));
 	const card = srv.lines.find((l) => l.type === "ask").ask;
-	assert.equal(card.kind, "select", "which call is unknown, so it says nothing about the tool");
-	assert.equal("body" in card, false);
-	assert.equal("sensitive" in card, false);
+	assert.equal(card.kind, "approval", "a call is in flight, so it gates one");
+	assert.equal(card.body, "bash ls\nbash rm -rf build", "the body names every call in flight");
+	assert.equal(card.destructive, 1);
+	assert.equal(card.sensitive, true, "no call key, no spoken yes");
+	const { nonce } = await ask({ type: "nonce" });
+	const signature = signV2(call, nonce, "session", "answer_call", canonicalAnswerV2(card.id, card.questions, [{ picks: [0] }], {
+		kind: card.kind,
+		body: card.body,
+	}));
+	assert.deepEqual(await ask({ type: "answer", key: "call", ask_id: card.id, answers: [{ picks: [0] }], nonce, device_id: 7, sig_v: 2, signature }),
+		{ error: ANSWER_CALL_SENSITIVE });
+	assert.deepEqual(openPrompts().map((p) => p.id), [card.id], "still open: nothing was taken");
 	assert.equal(openPrompts()[0].cancel(), null);
 	assert.equal(await two, undefined);
 	await until(() => srv.types().includes("ask_end"));
@@ -5149,8 +5162,36 @@ test("a dialog with two calls in flight, or none, is no approval and carries no 
 	const third = srv.lines.filter((l) => l.type === "ask")[1].ask;
 	assert.equal(third.kind, "confirm", "no call is in flight");
 	assert.equal("body" in third, false);
+	assert.equal(third.sensitive, true);
 	assert.equal(openPrompts()[0].answer([{ picks: [1] }]), null);
 	assert.equal(await none, false);
+});
+
+test("a gate whose tool_call handler runs before this extension's still names its call", async () => {
+	const { openPrompts } = await import("../lib/remote-prompts.ts");
+	const dialogs = [];
+	const dialog = (cancelled) => (title, options, opts) => {
+		dialogs.push({ title, options });
+		return new Promise((resolve) => opts?.signal?.addEventListener("abort", () => resolve(cancelled), { once: true }));
+	};
+	const { m, srv } = await ownerWith({
+		ui: { select: dialog(undefined), confirm: dialog(false), input: dialog(undefined) },
+	});
+
+	await m.fire("tool_execution_start", { toolCallId: "c1", toolName: "bash", args: { command: "git push origin dialogs" } });
+	const answered = m.ctx.ui.select("Allow this command?", ["Approve once", "Deny"]);
+	await until(() => srv.types().includes("ask"));
+	const card = srv.lines.find((l) => l.type === "ask").ask;
+	assert.equal(card.kind, "approval");
+	assert.equal(card.body, "bash git push origin dialogs");
+	assert.equal(card.destructive, 1);
+	assert.equal(card.sensitive, true);
+
+	await m.fire("tool_call", { toolCallId: "c1", toolName: "bash", input: { command: "git push origin dialogs" } });
+	assert.equal(openPrompts()[0].answer([{ picks: [0] }]), null);
+	assert.equal(await answered, "Approve once");
+	await until(() => srv.types().includes("ask_end"));
+	assert.equal(dialogs.length, 1);
 });
 
 test("the device pin's confirm is the keyboard's, never the phone's", async () => {

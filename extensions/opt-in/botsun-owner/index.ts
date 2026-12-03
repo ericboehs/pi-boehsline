@@ -3174,16 +3174,21 @@ function main(pi: ExtensionAPI): void {
 	let queuedSteers: string[] = [];
 	const tools = new Map<string, DialogTool>();
 	const toolOf = (event: unknown): { id: string; tool: DialogTool } | undefined => {
-		const call = event as { toolCallId?: unknown; toolName?: unknown; input?: unknown };
+		const call = event as { toolCallId?: unknown; toolName?: unknown; input?: unknown; args?: unknown };
 		if (typeof call.toolCallId !== "string") return undefined;
+		const input = call.input ?? call.args;
 		return {
 			id: call.toolCallId,
 			tool: {
 				name: typeof call.toolName === "string" ? call.toolName : "tool",
-				...(call.input && typeof call.input === "object" ? { input: call.input as Record<string, unknown> } : {}),
+				...(input && typeof input === "object" ? { input: input as Record<string, unknown> } : {}),
 			},
 		};
 	};
+	pi.on("tool_execution_start", (event) => {
+		const seen = toolOf(event);
+		if (seen) tools.set(seen.id, seen.tool);
+	});
 	pi.on("tool_call", (event) => {
 		const seen = toolOf(event);
 		if (seen) tools.set(seen.id, seen.tool);
@@ -3201,7 +3206,7 @@ function main(pi: ExtensionAPI): void {
 		if (ctx.mode !== "tui" || typeof ui?.select !== "function" || typeof ui?.confirm !== "function") return;
 		installRemoteDialogs(ui, {
 			live: () => !!conn && !conn.closed,
-			currentTool: () => (tools.size === 1 ? [...tools.values()][0] : undefined),
+			tools: () => [...tools.values()],
 		});
 	});
 
