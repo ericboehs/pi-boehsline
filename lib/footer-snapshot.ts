@@ -4,6 +4,8 @@
  * colours become plain segments ({text, fg}) a non-terminal can draw. One footer per process.
  */
 
+import { sanitize, squash } from "./text.ts";
+
 export interface FooterSegment {
 	text: string;
 	/** "#rrggbb", or an ANSI colour name ("red", "brightCyan"); none = default. */
@@ -148,7 +150,7 @@ function statusSnapshot(): StatusSnapshot {
 export function publishStatuses(statuses: Iterable<readonly [string, string]>): void {
 	const out: FooterStatus[] = [];
 	for (const [key, value] of statuses) {
-		const text = value.replace(/\s+/g, " ").trim().slice(0, STATUS_TEXT_MAX);
+		const text = squash(sanitize(value)).slice(0, STATUS_TEXT_MAX);
 		if (!text || !key) continue;
 		out.push({ key, text, alarm: text.includes(ALARM_MARK) });
 		if (out.length >= STATUSES_MAX) break;

@@ -18,6 +18,17 @@ export function textOf(content: unknown, sep = "\n"): string {
 		.join(sep);
 }
 
+export function sanitize(text: string): string {
+	return text
+		.replace(/\r\n/g, "\n")
+		.replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, " ")
+		.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
+}
+
+export function squash(text: string): string {
+	return text.replace(/[ \t\r\n\f\v]+/g, " ").trim();
+}
+
 export function oneLine(value: unknown, max: number): string {
 	const text = String(value ?? "")
 		.replace(/\s+/g, " ")

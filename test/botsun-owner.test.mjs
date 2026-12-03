@@ -4980,6 +4980,7 @@ test("a tool's tail keeps its last 20 lines and its end of 2 KB, and four calls 
 	assert.equal(toolTail("a\r\nb\n"), "a\nb", "CRLF to LF, and no trailing blank");
 	const many = Array.from({ length: 40 }, (_, i) => `line ${i}`);
 	assert.deepEqual(toolTail(many.join("\n")).split("\n"), many.slice(-20));
+	assert.equal(toolTail("one\ntwo\u001b[31m\u202e\u200e\u0000three"), "one\ntwo [31m three", "its breaks stay, its other controls and marks do not");
 	const wide = toolTail(`${"x".repeat(5000)}\nend`);
 	assert.ok(wide.length <= 2048, `2 KB at most (got ${wide.length})`);
 	assert.ok(wide.endsWith("end"), "the end is what is kept");
@@ -5044,7 +5045,7 @@ test("an extension's warning or error becomes a notice; information stays at the
 	m.ctx.ui.notify("the usage window is nearly spent", "warning");
 	await sleep(300);
 	assert.equal(srv.lines.filter((l) => l.type === "notice").length, 1, "an identical text within 30 s is not sent again");
-	m.ctx.ui.notify("another error", "error");
+	m.ctx.ui.notify("another\r\n  error\u202e", "error");
 	m.ctx.ui.notify("a third one, right behind it", "error");
 	await until(() => srv.lines.filter((l) => l.type === "notice").length === 3, 4000);
 	const sent = srv.lines.filter((l) => l.type === "notice");

@@ -4,6 +4,8 @@
  * than a phone should carry is cut. One list per process.
  */
 
+import { sanitize, squash } from "./text.ts";
+
 export interface TodoItem {
 	text: string;
 	done: boolean;
@@ -32,7 +34,7 @@ function snapshot(): Snapshot {
 	return g[KEY];
 }
 
-const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim().slice(0, TODO_TEXT_MAX);
+const oneLine = (text: string): string => squash(sanitize(text)).slice(0, TODO_TEXT_MAX);
 
 /** A todo store's items as the phone draws them: what isn't dropped, done counted, capped. */
 export function todoSnapshot(items: readonly { text: string; status: string }[]): TodoSnapshot | null {

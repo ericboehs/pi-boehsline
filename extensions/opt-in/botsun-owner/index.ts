@@ -37,6 +37,7 @@ import { basename, delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { optIn } from "../../../lib/opt-in.ts";
+import { sanitize, squash } from "../../../lib/text.ts";
 import { canonicalAnswer, canonicalAnswerV2, invalidAnswer, onPromptsChange, openPrompts, type RemotePrompt } from "../../../lib/remote-prompts.ts";
 import { messageV2, messageV3, validHost, validScope } from "../../../lib/signing-v2.ts";
 import { checkPin, isPinsError, pin, ratchet, shortFingerprint, signVersionOf, type KeyKind } from "./pins.ts";
@@ -105,14 +106,10 @@ const SAID_MAX = 64;
 /** Streaming text to Botsun: at most this often, and at most this much (the end is kept). */
 const STREAM_EVERY_MS = 250;
 const STREAM_MAX = 20_000;
-/** A running tool's output tail to Botsun: at most this often, this many lines, this much, and
- * this many calls at once (the phone's work row draws one tail per running call). */
 const TOOL_STREAM_EVERY_MS = 500;
 const TOOL_STREAM_LINES = 20;
 const TOOL_STREAM_MAX = 2_048;
 const TOOL_STREAMS_MAX = 4;
-/** A notice (ctx.ui.notify's warning or error) to Botsun: at most this often, this long, and an
- * identical text is sent again only after this long. */
 const NOTICE_EVERY_MS = 1_000;
 const NOTICE_MAX = 500;
 const NOTICE_REPEAT_MS = 30_000;
@@ -2402,19 +2399,16 @@ export function footerLine(): FooterChip[] {
 		.map((c) => ({ id: c.id, segments: c.segments.slice(0, 12).map((s) => ({ ...s, text: s.text.slice(0, 80) })) }));
 }
 
-/** The todo list's progress as the todo extension last painted it; null when it has none. */
 export function todoLine(): TodoSnapshot | null {
 	return latestTodo();
 }
 
-/** Extensions' statuses and ⚠ alarms, as the footer paints them (capped there), for the phone. */
 export function statusesLine(): FooterStatus[] {
 	return latestStatuses();
 }
 
-/** The last lines of a running tool's output, cut to what a phone's work row carries. */
 export function toolTail(text: string): string {
-	const lines = text.replace(/\r\n/g, "\n").split("\n").slice(-TOOL_STREAM_LINES).join("\n");
+	const lines = sanitize(text).split("\n").slice(-TOOL_STREAM_LINES).join("\n");
 	return lines.slice(-TOOL_STREAM_MAX).trimEnd();
 }
 
@@ -2530,9 +2524,6 @@ function write(c: Conn, type: string, extra: Record<string, unknown> = {}): void
 	try { c.sock.write(`${line}\n`); } catch {}
 }
 
-// A warning or an error any extension raises with ctx.ui.notify is what Eric wants to hear about
-// from the phone too, so it goes as a notice line: bounded, at most one a second, and an identical
-// text again only after NOTICE_REPEAT_MS. Information stays at the keyboard.
 const NOTICE_PATCH = Symbol.for("botsun-owner.notice");
 let noticeLast = 0;
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -2540,7 +2531,7 @@ const noticeQueue: { level: "warning" | "error"; text: string }[] = [];
 const noticeSeen = new Map<string, number>();
 
 function sendNotice(level: "warning" | "error", message: string): void {
-	const text = message.trim().slice(0, NOTICE_MAX);
+	const text = squash(sanitize(String(message)).slice(0, NOTICE_MAX));
 	if (!text) return;
 	const now = Date.now();
 	const seen = noticeSeen.get(text);
@@ -2578,7 +2569,6 @@ function flushNotice(): void {
 	if (noticeQueue.length) flushNotice();
 }
 
-/** Mirrors ctx.ui.notify's warnings and errors to the phone, once for the process's UI. */
 function watchNotices(ctx: ExtensionContext): void {
 	const ui = ctx.ui as (ExtensionContext["ui"] & { [NOTICE_PATCH]?: boolean }) | undefined;
 	if (!ui || typeof ui.notify !== "function" || ui[NOTICE_PATCH]) return;
@@ -3564,9 +3554,6 @@ function main(pi: ExtensionAPI): void {
 		write(conn, "stream_end", { at: Date.now() });
 	});
 
-	// A running tool's output as it comes (a build, the tests): the last lines, at most every
-	// TOOL_STREAM_EVERY_MS and only when they changed, so the phone's work row shows it going.
-	// Cleared when the tool ends: the saved result carries the whole of it from then on.
 	type ToolRun = { tail: string; sent: string; lastWrite: number; timer?: ReturnType<typeof setTimeout> };
 	const toolRuns = new Map<string, ToolRun>();
 	const stopToolRun = (id: string) => {
@@ -3611,6 +3598,9 @@ function main(pi: ExtensionAPI): void {
 		if (!run) return;
 		stopToolRun(id);
 		if (run.sent && conn && !conn.closed) write(conn, "tool_stream_end", { id });
+	});
+	pi.on("agent_end", () => {
+		for (const id of [...toolRuns.keys()]) stopToolRun(id);
 	});
 
 	// The model (and thinking level) on the phone's header follow /model, Ctrl+P and settings.
@@ -3658,7 +3648,6 @@ function main(pi: ExtensionAPI): void {
 		}, 1_000);
 		footerTimer.unref?.();
 	});
-	// Extensions' statuses and the footer's ⚠ alarms, on change (capped, and on one line each).
 	let statusesTimer: ReturnType<typeof setTimeout> | undefined;
 	let lastStatuses = JSON.stringify(statusesLine());
 	const stopStatuses = onStatusesChange(() => {
@@ -3674,7 +3663,6 @@ function main(pi: ExtensionAPI): void {
 		}, 1_000);
 		statusesTimer.unref?.();
 	});
-	// The todo list's progress (the phone's "3/7" and its checklist), on change.
 	let lastTodo = JSON.stringify(todoLine());
 	const stopTodo = onTodoChange(() => {
 		if (!conn || conn.closed) return;
