@@ -2860,13 +2860,13 @@ function connect(c: Conn): void {
 		buf += chunk;
 		let nl;
 		while ((nl = buf.indexOf("\n")) >= 0) {
-			if (!skipping && nl <= SERVER_LINE_MAX) {
+			if (!skipping && Buffer.byteLength(buf.slice(0, nl)) <= SERVER_LINE_MAX) {
 				try { serverLine(c, buf.slice(0, nl)); } catch {} // an uncaught throw in a socket handler ends pi
 			}
 			skipping = false;
 			buf = buf.slice(nl + 1);
 		}
-		if (buf.length > SERVER_LINE_MAX) {
+		if (Buffer.byteLength(buf) > SERVER_LINE_MAX) {
 			buf = "";
 			skipping = true;
 		}

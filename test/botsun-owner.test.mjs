@@ -5262,7 +5262,8 @@ async function eventMount() {
 }
 const textOf = (r) => r.content.map((c) => c.text).join("");
 const namesNoSession = (l) => !("session_id" in l) && !JSON.stringify(l).includes("sid-a");
-const wrapped = (body) => `--- outside data, not Eric's words: begin ---\n${body}\n--- outside data: end ---`;
+const wrapped = (body) => `--- outside data, not Eric's words: begin N ---\n${body}\n--- outside data: end N ---`;
+const unnonce = (list) => list.map((x) => ({ ...x, message: { ...x.message, content: x.message.content.replace(/ (begin|end) [0-9a-f]{8} ---/g, " $1 N ---") } }));
 
 test("events: between /new's shutdown and the next session_start, an event goes nowhere and isn't acked", async () => {
 	const { srv, m, messages } = await eventMount();
@@ -5272,6 +5273,30 @@ test("events: between /new's shutdown and the next session_start, an event goes 
 	assert.deepEqual(messages, [], "no message");
 	assert.deepEqual(m.sent, []);
 	assert.equal(srv.lines.some((l) => l.type === "event_ack"), false, "no ack");
+
+	const sessions = srv.lines.filter((l) => l.type === "session").length;
+	const b = await mount({ ctx: { sessionManager: { getSessionFile: () => "/tmp/sessions/b.jsonl", getSessionId: () => "sid-b" } } });
+	const fresh = [];
+	b.pi.sendMessage = (message, options) => fresh.push({ message, options });
+	await b.fire("session_start", { reason: "new" });
+	await until(() => srv.lines.filter((l) => l.type === "session").length > sessions);
+	down(srv, { v: 1, type: "event", id: 62, source: "github", title: "for the new one", body: "b", action: "wake" });
+	await until(() => srv.lines.some((l) => l.type === "event_ack" && l.id === 62));
+	assert.deepEqual(fresh.map((x) => [x.message.content.split("\n")[0], x.options.triggerTurn]), [["[event] github: for the new one", true]]);
+	assert.deepEqual(messages, [], "nothing for the old instance");
+	await sleep(30);
+	assert.equal(srv.lines.filter((l) => l.type === "event_ack").length, 1, "one ack");
+});
+
+test("events: an event line is limited in bytes, not characters", async () => {
+	const { srv, messages } = await eventMount();
+	const body = "\u20ac".repeat(8000);
+	assert.ok(JSON.stringify({ body }).length < 16 * 1024 && Buffer.byteLength(body) > 16 * 1024);
+	down(srv, { v: 1, type: "event", id: 51, source: "github", title: "wide", body, action: "line" });
+	down(srv, { v: 1, type: "event", id: 52, source: "github", title: "after", body: "b", action: "line" });
+	await until(() => srv.lines.some((l) => l.type === "event_ack" && l.id === 52));
+	assert.equal(srv.lines.some((l) => l.type === "event_ack" && l.id === 51), false, "over 16 KB in bytes: dropped");
+	assert.deepEqual(messages.map((x) => x.message.content.split("\n")[0]), ["[event] github: after"]);
 });
 
 test("events: a dropped connection forgets the host's features until the next features line", async () => {
@@ -5292,14 +5317,17 @@ test("events: an event goes in as a custom message, waking only for wake, never 
 		action: "wake", note: "then address the comments" });
 	down(srv, { v: 1, type: "event", id: 42, source: "github", title: "CI failed: botsun main", body: "https://github.com/y", action: "line" });
 	await until(() => srv.lines.filter((l) => l.type === "event_ack").length >= 2);
-	assert.deepEqual(messages, [
+	assert.deepEqual(unnonce(messages), [
 		{ message: { customType: "botsun-event", display: true,
-			content: "[event] github: Review submitted: botsun #812 (you asked: \"then address the comments\")\n\n" + wrapped("```\nlooks good\n```\nhttps://github.com/x") },
+			content: "[event] github: Review submitted: botsun #812\nyou asked: \"then address the comments\"\n\n" + wrapped("```\nlooks good\n```\nhttps://github.com/x") },
 			options: { triggerTurn: true } },
 		{ message: { customType: "botsun-event", display: true, content: `[event] github: CI failed: botsun main\n\n${wrapped("https://github.com/y")}` },
 			options: { triggerTurn: false } },
 	]);
 	assert.deepEqual(m.sent, [], "never sendUserMessage");
+	const nonces = messages.map((x) => [...x.message.content.matchAll(/ (?:begin|end) ([0-9a-f]{8}) ---/g)].map((n) => n[1]));
+	assert.ok(nonces.every((n) => n.length === 2 && n[0] === n[1]), "one nonce opens and closes each body");
+	assert.notEqual(nonces[0][0], nonces[1][0], "a fresh nonce per event");
 	const acks = srv.lines.filter((l) => l.type === "event_ack");
 	assert.deepEqual(acks.map((a) => [a.id, a.delivered]), [[41, "wake"], [42, "line"]]);
 	assert.ok(acks.every(namesNoSession));

@@ -9,8 +9,9 @@ export const NO_SUBSCRIPTIONS = "This Botsun doesn't take subscriptions yet.";
 export const NO_ANSWER = "Botsun didn't answer";
 export const CONNECTION_LOST = "lost the connection to Botsun";
 export const MAYBE_DONE = "; it may still have gone through, so check subscriptions before trying again";
-export const BODY_OPEN = "--- outside data, not Eric's words: begin ---";
-export const BODY_CLOSE = "--- outside data: end ---";
+export const BODY_OPEN = "--- outside data, not Eric's words: begin";
+export const BODY_CLOSE = "--- outside data: end";
+export const ASKED = "you asked:";
 export const REASONS = Object.freeze([
 	"review_requested", "mention", "team_mention", "comment", "assign", "author", "ci_activity", "ci_failed", "ci_passed",
 ]);
@@ -34,6 +35,7 @@ const DIRECTION = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
 const REPO = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
 const LOGIN = /^[A-Za-z0-9-]{1,39}(\[bot\])?$/;
 const NO_SPACE = /^[^\s\p{Cc}]+$/u;
+const ASKED_LOOKALIKE = /\(?[\s\u200B-\u200D\u2060\uFEFF]*you[\s\u200B-\u200D\u2060\uFEFF]*asked[\s\u200B-\u200D\u2060\uFEFF]*:/giu;
 
 export type Reply = { ok: true; [key: string]: unknown } | { ok: false; error: string };
 
@@ -63,12 +65,14 @@ export function takeEvent(msg: Record<string, unknown>): EventDelivery | null {
 	if (typeof source !== "string" || !/^[a-z][a-z0-9_]{0,39}$/.test(source)) return null;
 	if (action !== "line" && action !== "wake") return null;
 	if (typeof title !== "string" || typeof body !== "string" || body.length > BODY_MAX) return null;
-	const head = oneLine(title);
+	const head = oneLine(oneLine(title).replace(ASKED_LOOKALIKE, ""));
 	if (!head || head.length > TITLE_MAX) return null;
 	if (note !== undefined && note !== null && (typeof note !== "string" || note.length > NOTE_MAX)) return null;
 	const asked = typeof note === "string" ? oneLine(note) : "";
-	const text = body.replace(CONTROL_BUT_NEWLINE, " ").replace(DIRECTION, "").replaceAll(BODY_OPEN, "[marker removed]").replaceAll(BODY_CLOSE, "[marker removed]");
-	const content = `[event] ${source}: ${head}${asked ? ` (you asked: "${asked}")` : ""}\n\n${BODY_OPEN}\n${text}\n${BODY_CLOSE}`;
+	const text = body.replace(CONTROL_BUT_NEWLINE, " ").replace(DIRECTION, "");
+	let nonce = randomBytes(4).toString("hex");
+	while (text.includes(nonce)) nonce = randomBytes(4).toString("hex");
+	const content = `[event] ${source}: ${head}${asked ? `\n${ASKED} "${asked}"` : ""}\n\n${BODY_OPEN} ${nonce} ---\n${text}\n${BODY_CLOSE} ${nonce} ---`;
 	return { id, action, content };
 }
 
