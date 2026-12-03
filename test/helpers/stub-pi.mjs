@@ -12,6 +12,7 @@ export function stubPi() {
 	const entries = [];
 	const sent = [];
 	const listeners = {};
+	let active = ["read", "bash", "edit", "write"];
 	const pi = {
 		on: (event, fn) => handlers.set(event, [...(handlers.get(event) ?? []), fn]),
 		registerCommand: (name, options) => commands.set(name, options),
@@ -25,6 +26,11 @@ export function stubPi() {
 		sendUserMessage: async (content, options) => sent.push({ content, options }),
 		sendMessage: (message) => sent.push({ message }),
 		exec: async () => ({ stdout: "", stderr: "", code: 1 }),
+		getActiveTools: () => [...active],
+		setActiveTools: (names) => {
+			active = [...names];
+		},
+		getAllTools: () => [{ name: "tool_search" }, ...tools.map((t) => ({ name: t.name, exposure: t.exposure }))],
 		events: {
 			on: (name, fn) => {
 				(listeners[name] ??= []).push(fn);
@@ -43,7 +49,7 @@ export function stubPi() {
 	].sort();
 	/** Run every handler for an event; returns their results. */
 	const fire = async (event, payload, ctx) => Promise.all((handlers.get(event) ?? []).map((fn) => fn(payload, ctx)));
-	return { pi, handlers, commands, tools, providers, renderers, entryRenderers, entries, sent, names, fire };
+	return { pi, handlers, commands, tools, providers, renderers, entryRenderers, entries, sent, names, fire, activeTools: () => [...active] };
 }
 
 /** A command/event ctx that records notifications. */

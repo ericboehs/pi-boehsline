@@ -51,6 +51,11 @@ import { latestTodo, onTodoChange, type TodoSnapshot } from "../../../lib/todo-s
 import { latestUsage, onUsageChange, type ProviderUsageSnapshot } from "../../../lib/usage-snapshot.ts";
 import { bindChildren, type ChildInfo, childTranscript, listChildren, onChildrenChange, stopChild } from "../../../lib/children.ts";
 import { claimOf, colorPush, type ColorClaim } from "./color.ts";
+import {
+	deliverEvent, EVENT_FEATURE, EVENT_LINE_MAX, failRequests, isReplyType, newEventState, NO_SUBSCRIPTIONS, NOT_CONNECTED, registerEventTools,
+	sendRequest, takeReply, type EventSink, type EventState,
+} from "./events.ts";
+import { activateToolSearch } from "../../../lib/tool-search.ts";
 
 type PromptKind = "select" | "confirm" | "input" | "editor" | "custom";
 interface Prompt { kind: PromptKind; title: string }
@@ -251,6 +256,8 @@ interface Conn {
 	/** What the host says it takes (its features line: model_pages for a paged catalogue), and so what
 	 * this session may send it. Undefined until that line arrives: until then, only what an older host takes. */
 	hostFeatures?: Set<string>;
+	events?: EventState;
+	sendMessage?: EventSink["sendMessage"];
 	/** Words a compaction held that go back to the phone (its 10-minute cap, or a session ending on them),
 	 * kept until Botsun says the phone has them (a returned_ack line): they never go to pi again, and
 	 * never vanish. Sent again after every hello. */
@@ -1125,9 +1132,9 @@ const SANDBOX_TOKEN_MAX_S = 12 * 3600; // SandboxTokens::MAX_AGE
 /** Where the VM extensions find sessionToken (their turnHeader). */
 export const SESSION_TOKEN = Symbol.for("botsun.sessionToken");
 
-/** The longest line Botsun's end of the connection writes. The icon catalog is the long one
- * (shapes, sets, palette) and stays under this; a sandbox_token line is ~120 bytes. */
-const SERVER_LINE_MAX = 4096;
+/** The longest line Botsun's end of the connection writes: an event (its excerpt and URL) is the
+ * long one; the icon catalog stays under it, and a sandbox_token line is ~120 bytes. */
+const SERVER_LINE_MAX = EVENT_LINE_MAX;
 const ICON_WAIT_MS = 5_000;
 
 /**
@@ -1161,6 +1168,8 @@ export function serverLine(c: Conn, line: string): boolean {
 	if (v === 1 && type === "icon") return applyIconReply(c, msg as Record<string, unknown>);
 	if (v === 1 && type === "features") return applyHostFeatures(c, msg as Record<string, unknown>);
 	if (v === 1 && type === "returned_ack") return applyReturnedAck(c, msg as Record<string, unknown>);
+	if (v === 1 && type === "event") return applyEvent(c, msg as Record<string, unknown>);
+	if (v === 1 && isReplyType(type)) return takeReply(c.events ??= newEventState(), msg as Record<string, unknown>);
 	if (v !== 1 || type !== "sandbox_token") return false;
 	if (typeof token !== "string" || !SANDBOX_TOKEN.test(token)) return false;
 	if (typeof ttl !== "number" || !Number.isInteger(ttl) || ttl < 1 || ttl > SANDBOX_TOKEN_MAX_S) return false;
@@ -1171,6 +1180,17 @@ export function serverLine(c: Conn, line: string): boolean {
 
 /** As many host features as Botsun's own list keeps (OwnerSessions::MAX_FEATURES). */
 export const HOST_FEATURES_MAX = 32;
+
+function applyEvent(c: Conn, msg: Record<string, unknown>): boolean {
+	const send = c.sendMessage;
+	if (!send) return false;
+	return deliverEvent(c.events ??= newEventState(), { sendMessage: send, write: (type, fields) => writeSent(c, type, fields) }, msg);
+}
+
+export function eventsReady(c: Conn | undefined): string | null {
+	if (!c || c.closed || !c.connected) return NOT_CONNECTED;
+	return c.hostFeatures?.has(EVENT_FEATURE) ? null : NO_SUBSCRIPTIONS;
+}
 
 /**
  * What the host takes (its features line, sent after every hello): the names it knows, capped as
@@ -2541,6 +2561,12 @@ function write(c: Conn, type: string, extra: Record<string, unknown> = {}): void
 	try { c.sock.write(`${line}\n`); } catch {}
 }
 
+function writeSent(c: Conn, type: string, extra: Record<string, unknown>): boolean {
+	if (!c.connected || !c.sock) return false;
+	write(c, type, extra);
+	return true;
+}
+
 const NOTICE_PATCH = Symbol.for("botsun-owner.notice");
 let noticeLast = 0;
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -2688,7 +2714,7 @@ function featureList(c: Conn): string[] {
 		"jobs",
 		// A phone steer goes straight into pi, as a typed one does; `unsteer` stays advertised (and answered,
 		// always with nothing withdrawn) because Botsun and the app still send it.
-		"unsteer",
+		"unsteer", EVENT_FEATURE,
 		...(hasStash ? ["stash"] : []), ...(c.reload ? ["reload"] : []),
 		...(c.restart && restartTarget() ? ["restart"] : [])];
 }
@@ -2852,6 +2878,7 @@ function connect(c: Conn): void {
 		c.connected = false;
 		c.sandboxToken = undefined; // Botsun revoked it with the connection: the next hello gets a new one
 		failIconWait(c, ICON_DISCONNECTED);
+		if (c.events) failRequests(c.events);
 		scheduleRetry(c);
 	});
 }
@@ -2861,6 +2888,7 @@ function close(c: Conn): void {
 	if (c.closed) return;
 	write(c, "bye");
 	failIconWait(c, ICON_DISCONNECTED);
+	if (c.events) failRequests(c.events);
 	c.closed = true;
 	clearTimeout(c.retryTimer);
 	clearTimeout(c.handoffTimer);
@@ -3155,6 +3183,15 @@ function main(pi: ExtensionAPI): void {
 	if (process.env.PI_SUBAGENT_CHILD === "1") return;
 
 	let conn: Conn | undefined;
+	activateToolSearch(pi);
+	registerEventTools(pi, {
+		ready: () => eventsReady(conn),
+		request: (type, fields) => {
+			const c = conn;
+			if (!c) return Promise.resolve({ ok: false, error: NOT_CONNECTED });
+			return sendRequest(c.events ??= newEventState(), (t, f) => writeSent(c, t, f), type, fields);
+		},
+	});
 	// When pi's agent_end last ran (0: none since the last idle): the phone's idle says how long the
 	// run took to settle after it ended (settle_ms).
 	let agentEndAt = 0;
@@ -3476,6 +3513,7 @@ function main(pi: ExtensionAPI): void {
 		const context = () => phoneContext(ctx);
 		// The keyboard's yes/no, for pinning a changed key or a new device (never answerable remotely).
 		const confirm = tuiConfirm ? (title: string, message: string) => tuiConfirm!(title, message) : undefined;
+		const sendMessage: EventSink["sendMessage"] = (message, options) => pi.sendMessage(message, options);
 		const prev = store[STORE];
 		if (prev && !prev.closed) {
 			// Same pid, new extension instance: reuse the connection.
@@ -3497,6 +3535,7 @@ function main(pi: ExtensionAPI): void {
 			conn.models = models;
 			conn.context = context;
 			conn.confirm = confirm;
+			conn.sendMessage = sendMessage;
 			conn.color = color;
 			conn.stopJob = stopJob;
 			// A connection made by an older version of this extension (T1, before /reload) has
@@ -3556,7 +3595,8 @@ function main(pi: ExtensionAPI): void {
 		conn = {
 			connected: false, closed: false, delay: retryBase(),
 			busy: false, prompt: null, promptDepth: 0, sessionName, setSessionName, ...info, launch: g[LAUNCH],
-			nonces: new Map(), inject, pendingCompact: () => pendingCompact(ctx), deliver, stop, stopReturning, close, reload, restart, command, commands, models, context, confirm, color, stopJob,
+			nonces: new Map(), inject, pendingCompact: () => pendingCompact(ctx), deliver, stop, stopReturning, close, reload, restart, command, commands, models, context, confirm, color, stopJob, sendMessage,
+			events: newEventState(),
 			model: modelOf(ctx),
 		};
 		store[STORE] = conn;
@@ -4034,6 +4074,7 @@ function main(pi: ExtensionAPI): void {
 		if (reason === "new" || reason === "resume" || reason === "fork" || reason === "reload") {
 			// The next instance picks this up in session_start; if none does
 			// (e.g. the opt-in was turned off), say bye after a grace period.
+			c.sendMessage = undefined;
 			clearTimeout(c.handoffTimer);
 			c.handoffTimer = setTimeout(() => close(c), HANDOFF_MS);
 			c.handoffTimer.unref();

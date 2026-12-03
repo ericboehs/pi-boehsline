@@ -917,7 +917,7 @@ test("a sandbox session token comes only down Botsun's connection, kept in memor
 	send({ v: 2, type: "sandbox_token", token, expires_in: 60 });
 	send({ v: 1, type: "say", token, expires_in: 60 });
 	send("not json");
-	send(`{"v":1,"type":"sandbox_token","token":"${token}","expires_in":60,"pad":"${"x".repeat(5000)}"}`);
+	send(`{"v":1,"type":"sandbox_token","token":"${token}","expires_in":60,"pad":"${"x".repeat(17000)}"}`);
 	await settle();
 	assert.equal(get(), undefined, "a malformed, other or oversized line is never kept");
 
@@ -5247,3 +5247,129 @@ test("a locked phone can't answer an approval", async () => {
 	offered.dispose();
 });
 
+async function eventMount() {
+	const srv = await server();
+	process.env.BOTSUN_OWNER_SOCK = srv.path;
+	const m = await mount();
+	const messages = [];
+	const mine = [];
+	m.pi.events.on("quiet:mine", (e) => mine.push(e));
+	m.pi.sendMessage = (message, options) => messages.push({ message, options });
+	await m.fire("session_start", { reason: "startup" });
+	await until(() => srv.types().includes("hello"));
+	const tool = (name) => m.tools.find((t) => t.name === name);
+	return { srv, m, messages, mine, tool };
+}
+const textOf = (r) => r.content.map((c) => c.text).join("");
+const namesNoSession = (l) => !("session_id" in l) && !JSON.stringify(l).includes("sid-a");
+
+test("events: an event goes in as a custom message, waking only for wake, never as Eric's words, and is acked", async () => {
+	const { srv, m, messages, mine } = await eventMount();
+	assert.ok(srv.lines.find((l) => l.type === "hello").features.includes("events"));
+	down(srv, { v: 1, type: "event", id: 41, source: "github", title: "Review submitted: botsun #812", body: "```\nlooks good\n```\nhttps://github.com/x",
+		action: "wake", note: "then address the comments" });
+	down(srv, { v: 1, type: "event", id: 42, source: "github", title: "CI failed: botsun main", body: "https://github.com/y", action: "line" });
+	await until(() => srv.lines.filter((l) => l.type === "event_ack").length >= 2);
+	assert.deepEqual(messages, [
+		{ message: { customType: "botsun-event", display: true,
+			content: "[event] github: Review submitted: botsun #812 (you asked: \"then address the comments\")\n\n```\nlooks good\n```\nhttps://github.com/x" },
+			options: { triggerTurn: true } },
+		{ message: { customType: "botsun-event", display: true, content: "[event] github: CI failed: botsun main\n\nhttps://github.com/y" },
+			options: { triggerTurn: false } },
+	]);
+	assert.deepEqual(m.sent, [], "never sendUserMessage");
+	const acks = srv.lines.filter((l) => l.type === "event_ack");
+	assert.deepEqual(acks.map((a) => [a.id, a.delivered]), [[41, "wake"], [42, "line"]]);
+	assert.ok(acks.every(namesNoSession));
+	assert.deepEqual(mine, [], "no quiet:mine mark");
+
+	down(srv, { v: 1, type: "event", id: 41, source: "github", title: "again", body: "again", action: "wake" });
+	await until(() => srv.lines.filter((l) => l.type === "event_ack").length >= 3);
+	assert.equal(messages.length, 2, "an id already delivered goes in once");
+	for (const bad of [{ action: "shout" }, { id: 0 }, { title: "" }, { body: "x".repeat(8001) }, { v: 2 }]) {
+		down(srv, { v: 1, type: "event", id: 43, source: "github", title: "t", body: "b", action: "line", ...bad });
+	}
+	down(srv, { v: 1, type: "event", id: 44, source: "github", title: "last", body: "b", action: "line" });
+	await until(() => srv.lines.some((l) => l.type === "event_ack" && l.id === 44));
+	assert.equal(messages.length, 3);
+	assert.equal(srv.lines.some((l) => l.type === "event_ack" && l.id === 43), false, "a bad event is dropped, not acked");
+});
+
+test("events: the tools are deferred, tool_search is on, and they refuse without the host's events feature", async () => {
+	const { srv, m, tool } = await eventMount();
+	assert.deepEqual(m.tools.filter((t) => ["subscribe", "unsubscribe", "subscriptions"].includes(t.name)).map((t) => [t.name, t.exposure]),
+		[["subscribe", "deferred"], ["unsubscribe", "deferred"], ["subscriptions", "deferred"]]);
+	assert.ok(m.activeTools().includes("tool_search"));
+	assert.equal(m.activeTools().includes("subscribe"), false);
+	const before = srv.lines.length;
+	const r = await tool("subscriptions").execute("c1", {});
+	assert.equal(r.isError, true);
+	assert.equal(textOf(r), "This Botsun doesn't take subscriptions yet.");
+	await sleep(30);
+	assert.equal(srv.lines.length, before, "nothing written");
+});
+
+test("events: subscribe checks repo, ttl and note before anything is sent", async () => {
+	const { srv, tool } = await eventMount();
+	down(srv, { v: 1, type: "features", features: ["events"] });
+	await sleep(30);
+	const base = { match: { repo: "ericboehs/botsun" }, action: "wake", lifetime: "session", note: "fix it" };
+	const cases = [
+		[{ match: { pr: 3 } }, /match\.repo is required/],
+		[{ match: { repo: "ericboehs/*" } }, /match\.repo is required/],
+		[{ match: { repo: "a/b", reasons: ["ci_broke"] } }, /match\.reasons: ci_broke/],
+		[{ lifetime: { ttl: "10m" } }, /between 30m and 7d/],
+		[{ lifetime: { ttl: "169h" } }, /between 30m and 7d/],
+		[{ note: "" }, /note must be one line/],
+		[{ note: "a\nb" }, /note must be one line/],
+		[{ note: "n".repeat(201) }, /note must be one line/],
+	];
+	const before = srv.lines.length;
+	for (const [over, error] of cases) {
+		const r = await tool("subscribe").execute("c", { ...base, ...over });
+		assert.equal(r.isError, true, JSON.stringify(over));
+		assert.match(textOf(r), error, JSON.stringify(over));
+	}
+	assert.equal(srv.lines.slice(before).some((l) => l.type === "subscribe"), false, "a refused subscribe is never sent");
+});
+
+test("events: requests carry their own req id, no session id, and each answer goes to its own call", async () => {
+	const { srv, tool } = await eventMount();
+	down(srv, { v: 1, type: "features", features: ["model_pages", "events"] });
+	await sleep(30);
+	const before = srv.lines.length;
+	const sub = tool("subscribe").execute("c1", { match: { repo: "ericboehs/botsun", branch: "main", reasons: ["ci_failed"] }, action: "line",
+		lifetime: "durable", note: "look at the failure" });
+	const list = tool("subscriptions").execute("c2", {});
+	const unsub = tool("unsubscribe").execute("c3", { id: 7 });
+	await until(() => srv.lines.slice(before).filter((l) => ["subscribe", "subscriptions", "unsubscribe"].includes(l.type)).length >= 3);
+	const [s, l, u] = ["subscribe", "subscriptions", "unsubscribe"].map((type) => srv.lines.slice(before).find((x) => x.type === type));
+	assert.deepEqual({ match: s.match, action: s.action, lifetime: s.lifetime, once: s.once, note: s.note },
+		{ match: { repo: "ericboehs/botsun", branch: "main", reasons: ["ci_failed"] }, action: "line", lifetime: "durable", once: false, note: "look at the failure" });
+	for (const x of [s, l, u]) {
+		assert.match(x.req, /^[0-9a-f]{16}$/);
+		assert.ok(namesNoSession(x), `${x.type} names no session`);
+	}
+	down(srv, { v: 1, type: "subscriptions_result", req: s.req, ok: true, subscriptions: [] });
+	down(srv, { v: 1, type: "subscribe_result", req: "ffffffffffffffff", ok: true, id: 1 });
+	down(srv, { v: 1, type: "unsubscribe_result", req: u.req, ok: true, id: 7 });
+	down(srv, { v: 1, type: "subscriptions_result", req: l.req, ok: true, subscriptions: [] });
+	down(srv, { v: 1, type: "subscribe_result", req: s.req, ok: false, error: "20 live subscriptions per session" });
+	const [rs, rl, ru] = await Promise.all([sub, list, unsub]);
+	assert.equal(textOf(rs), "Botsun refused: 20 live subscriptions per session");
+	assert.equal(rs.isError, true);
+	assert.equal(textOf(rl), "No live subscriptions.");
+	assert.equal(textOf(ru), "Unsubscribed #7.");
+
+	const again = tool("subscribe").execute("c4", { match: { repo: "a/b", pr: 5 }, action: "wake", lifetime: { ttl: "1d" }, note: "review it" });
+	await until(() => srv.lines.slice(before).filter((x) => x.type === "subscribe").length === 2);
+	const s2 = srv.lines.slice(before).filter((x) => x.type === "subscribe")[1];
+	assert.equal(s2.once, true, "a ttl defaults to once");
+	down(srv, { v: 1, type: "subscribe_result", req: s2.req, ok: true, id: 8, summary: "a/b PR 5\n(wake)" });
+	assert.equal(textOf(await again), "Subscribed #8: a/b PR 5 (wake)");
+
+	const pending = tool("subscriptions").execute("c5", {});
+	await until(() => srv.lines.slice(before).filter((x) => x.type === "subscriptions").length === 2);
+	for (const c of srv.conns) c.destroy();
+	assert.equal(textOf(await pending), "Botsun refused: lost the connection to Botsun", "a dropped connection fails what waits");
+});
