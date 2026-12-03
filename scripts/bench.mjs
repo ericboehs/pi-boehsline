@@ -70,7 +70,7 @@ const realSettings = (() => {
 })();
 const MODEL = OFFLINE ? "bench/claude-bench" : opt("model", realSettings.defaultProvider ? `${realSettings.defaultProvider}/${realSettings.defaultModel}` : "");
 if (!MODEL) throw new Error("pass --model provider/id (a model you're logged in to)");
-const OPT_INS = ["approval-guardian", "meeting", "omlx", "sc", "tmux-attention", "update", "watch", "wiki-session-log"];
+const OPT_INS = ["approval-guardian", "meeting", "omlx", "tmux-attention", "update", "watch", "wiki-session-log"];
 const CHARS_PER_TOKEN = 3.6;
 
 const work = mkdtempSync(join(tmpdir(), "boehsline-bench-"));

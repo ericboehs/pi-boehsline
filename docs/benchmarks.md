@@ -93,7 +93,6 @@ Stock pi plus that one extension, opt-ins enabled, median of 5. Single-digit dif
 | turn-timer | 6 | 0 |  |
 | packages/context | 6 | 0 |  |
 | auto-session-name | 5 | 0 |  |
-| opt-in/sc | 5 | 0 |  |
 | color | 4 | 0 |  |
 | compaction | 4 | 0 |  |
 
