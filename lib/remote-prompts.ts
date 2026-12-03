@@ -8,6 +8,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { validScope } from "./signing-v2.ts";
+import { UNSAFE_CHARS } from "./text.ts";
 
 export interface RemoteQuestion {
 	question: string;
@@ -108,11 +109,11 @@ export function canonicalAnswer(id: string, answers: RemoteAnswer[]): string {
 
 export const ANSWER_V2_MAGIC = "botsun-answer-v2";
 export const BODY_MAX = 1000;
-const CONTROL =
-	/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g;
 const EDGES = /^[\u0000\t\n\u000B\u000C\r ]+|[\u0000\t\n\u000B\u000C\r ]+$/g;
-export function cleanBody(text: string): string {
-	const kept = text.replace(CONTROL, "").replace(EDGES, "");
+const SPACES = /[\t\n\u000B\u000C\r ]+/g;
+export function cleanBody(text: string, oneLine = false): string {
+	const stripped = oneLine ? text.replace(UNSAFE_CHARS, " ").replace(SPACES, " ") : text.replace(UNSAFE_CHARS, "");
+	const kept = stripped.replace(EDGES, "");
 	const chars = [...kept];
 	if (chars.length <= BODY_MAX) return kept;
 	return `${chars.slice(0, BODY_MAX - 1).join("").replace(EDGES, "")}…`;
@@ -178,6 +179,14 @@ export function offerPrompt(
 	opts: OfferOptions = {},
 ): { id: string; answered: Promise<RemoteAnswer[]>; cancelled: Promise<void>; dispose(): void } {
 	const id = randomBytes(9).toString("base64url");
+	const asked = questions.map((q) => ({
+		...q,
+		question: cleanBody(String(q.question ?? ""), true),
+		options: (q.options ?? []).map((o) => ({
+			label: cleanBody(String(o.label ?? ""), true),
+			...(o.description === undefined ? {} : { description: cleanBody(String(o.description), true) }),
+		})),
+	}));
 	let resolve!: (a: RemoteAnswer[]) => void;
 	const answered = new Promise<RemoteAnswer[]>((r) => {
 		resolve = r;
@@ -190,10 +199,10 @@ export function offerPrompt(
 	const destructive = opts.destructive;
 	b.prompts.set(id, {
 		id,
-		questions,
+		questions: asked,
 		...(opts.kind ? { kind: opts.kind } : {}),
 		...(cleanBody(opts.body ?? "") ? { body: cleanBody(opts.body ?? "") } : {}),
-		...(destructive !== undefined && Number.isInteger(destructive) && destructive >= 0 && destructive < (questions[0]?.options.length ?? 0)
+		...(destructive !== undefined && Number.isInteger(destructive) && destructive >= 0 && destructive < (asked[0]?.options.length ?? 0)
 			? { destructive }
 			: {}),
 		sensitive: opts.sensitive === true,
@@ -210,7 +219,7 @@ export function offerPrompt(
 			: {}),
 		answer(answers) {
 			if (!b.prompts.has(id)) return "that question was already answered";
-			const bad = invalidAnswer(questions, answers);
+			const bad = invalidAnswer(asked, answers);
 			if (bad) return bad;
 			b.prompts.delete(id);
 			changed();

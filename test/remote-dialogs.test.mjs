@@ -307,11 +307,56 @@ test("restore puts the TUI's own dialogs back", async () => {
 	assert.equal(ui.select, select);
 });
 
+test("a question's bidi and a label's newline are cleaned before the card", async () => {
+	const { ui } = fakeUi();
+	const restore = installRemoteDialogs(ui, { live: () => true, tools: () => [{ name: "bash", input: { command: "git push" } }] });
+	try {
+		const picked = ui.select("Deploy \u202Eto prod\nnow?\u2028", ["Once\r", "Al\u200Bways\n", "Deny\u0007"]);
+		await tick();
+		const [prompt] = openPrompts();
+		assert.equal(prompt.questions[0].question, "Deploy to prod now?", "no bidi override, no newline, no line separator");
+		assert.deepEqual(prompt.questions[0].options, [{ label: "Once" }, { label: "Al ways" }, { label: "Deny" }]);
+		assert.equal(prompt.destructive, 2, "the deny is still the deny once its control is gone");
+		assert.equal(prompt.answer([{ picks: [0] }]), null);
+		assert.equal(await picked, "Once\r", "the TUI's own labels are untouched");
+	} finally {
+		restore();
+	}
+});
+
+test("a cleaned question and label sign the same on the card as in the session", async () => {
+	const { canonicalAnswerV2 } = await import("../lib/remote-prompts.ts");
+	const { ui } = fakeUi();
+	const restore = installRemoteDialogs(ui, { live: () => true });
+	try {
+		ui.select("Deploy \u202Eto prod\nnow?", ["Approve\n", "Deny"]);
+		await tick();
+		const [prompt] = openPrompts();
+		const card = JSON.parse(JSON.stringify({ id: prompt.id, questions: prompt.questions }));
+		const answers = [{ picks: [0] }];
+		const signed = canonicalAnswerV2(prompt.id, prompt.questions, answers);
+		assert.equal(canonicalAnswerV2(card.id, card.questions, answers), signed, "the card the phone signs is the session's own questions");
+		assert.deepEqual(signed.split("\n").slice(2, 4), [`q0 ${sha("Deploy to prod now?")} 0`, `o0.0 ${sha("Approve")} ${sha("")}`]);
+		const raw = canonicalAnswerV2(prompt.id, [{ question: "Deploy \u202Eto prod\nnow?", options: [{ label: "Approve\n" }, { label: "Deny" }] }], answers);
+		assert.notEqual(raw, signed, "the uncleaned text is not what was signed");
+		prompt.cancel();
+	} finally {
+		restore();
+	}
+});
+
 test("a tool's args summary: one line of it, cut with an ellipsis, and the deny option", () => {
 	assert.equal(toolSummary({ name: "bash", input: { command: "ls -la" } }), "bash ls -la");
 	assert.equal(toolSummary({ name: "read", input: { path: "/tmp/x" } }), "read /tmp/x");
 	assert.equal(toolSummary({ name: "custom", input: { a: 1 } }), 'custom {"a":1}');
+	assert.equal(toolSummary({ name: "edit", input: { path: "/x/a.rb", oldText: "a", newText: "b" } }),
+		'edit /x/a.rb {"oldText":"a","newText":"b"}', "the arguments after the first key are shown too");
+	assert.equal(toolSummary({ name: "", input: { command: "ls" } }), "tool ls", "a nameless tool still names itself");
+	assert.equal(toolSummary({ name: "" }), "tool");
 	assert.equal(toolSummary({ name: "custom" }), "custom");
+	const longEdit = toolSummary({ name: "edit", input: { path: "/x/a.rb", oldText: "a", newText: "b".repeat(1000) } });
+	assert.equal(longEdit.length, 400, "the rest of the arguments are cut too");
+	assert.ok(longEdit.endsWith("\u2026"));
 	const long = toolSummary({ name: "bash", input: { command: "x".repeat(1000) } });
 	assert.equal(long.length, 400);
 	assert.ok(long.endsWith("\u2026"), "a cut summary says so");

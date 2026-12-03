@@ -38,15 +38,24 @@ function cut(text: string, max = SUMMARY_MAX): string {
 
 export function toolSummary(tool: DialogTool): string {
 	const input = tool.input ?? {};
+	const name = tool.name || "tool";
 	for (const key of ARG_KEYS) {
 		const value = input[key];
-		if (typeof value === "string" && value.trim()) return cut(`${tool.name} ${value}`);
+		if (typeof value !== "string" || !value.trim()) continue;
+		const rest = Object.fromEntries(Object.entries(input).filter(([other]) => other !== key));
+		const json = compact(rest);
+		return cut(json && json !== "{}" ? `${name} ${value} ${json}` : `${name} ${value}`);
 	}
-	let json = "";
+	const json = compact(input);
+	return cut(json && json !== "{}" ? `${name} ${json}` : name);
+}
+
+function compact(value: unknown): string {
 	try {
-		json = JSON.stringify(input);
-	} catch {}
-	return json && json !== "{}" ? cut(`${tool.name} ${json}`) : cut(tool.name);
+		return JSON.stringify(value) ?? "";
+	} catch {
+		return "";
+	}
 }
 
 export function denyOption(labels: string[]): number | undefined {

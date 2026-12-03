@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { HAS_UNSAFE_CHARS, UNSAFE_CHARS } from "../../../lib/text.ts";
 
 export const EVENT_FEATURE = "events";
 export const EVENT_CUSTOM_TYPE = "botsun-event";
@@ -29,10 +30,6 @@ const REPLY_TYPES: Record<string, string> = {
 	unsubscribe: "unsubscribe_result",
 	subscriptions: "subscriptions_result",
 };
-const CONTROL = /[\p{Cc}\u2028\u2029]/gu;
-const HAS_CONTROL = /[\p{Cc}\u2028\u2029]/u;
-const CONTROL_BUT_NEWLINE = /[\u0000-\u0009\u000B-\u001F\u007F-\u009F\u2028\u2029]/g;
-const DIRECTION = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
 const REPO = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
 const LOGIN = /^[A-Za-z0-9-]{1,39}(\[bot\])?$/;
 const NO_SPACE = /^[^\s\p{Cc}]+$/u;
@@ -47,7 +44,7 @@ export interface EventState {
 
 export const newEventState = (): EventState => ({ requests: new Map(), seen: [] });
 
-const oneLine = (s: string): string => s.replace(CONTROL, " ").replace(DIRECTION, "").trim();
+const oneLine = (s: string): string => s.replace(UNSAFE_CHARS, " ").replace(/\n+/g, " ").trim();
 
 function withoutAsked(s: string): string {
 	let prev: string;
@@ -80,7 +77,7 @@ export function takeEvent(msg: Record<string, unknown>): EventDelivery | null {
 	const head = withoutAsked(raw) || UNTITLED;
 	if (note !== undefined && note !== null && (typeof note !== "string" || note.length > NOTE_MAX)) return null;
 	const asked = typeof note === "string" ? oneLine(note) : "";
-	const text = body.replace(CONTROL_BUT_NEWLINE, " ").replace(DIRECTION, "");
+	const text = body.replace(UNSAFE_CHARS, " ");
 	let nonce = randomBytes(4).toString("hex");
 	while (text.includes(nonce)) nonce = randomBytes(4).toString("hex");
 	const content = `[event] ${source}: ${head}${asked ? `\n${ASKED} "${asked}"` : ""}\n\n${BODY_OPEN} ${nonce} ---\n${text}\n${BODY_CLOSE} ${nonce} ---`;
@@ -219,7 +216,7 @@ export function validateSubscribe(params: unknown): Subscription | { error: stri
 	const once = typeof p.once === "boolean" ? p.once : typeof lifetime === "object";
 	if (typeof p.note !== "string") return { error: "note is required: one line on what to do when it fires" };
 	const note = p.note.trim();
-	if (!note || note.length > NOTE_MAX || HAS_CONTROL.test(note)) {
+	if (!note || note.length > NOTE_MAX || HAS_UNSAFE_CHARS.test(note) || note.includes("\n")) {
 		return { error: `note must be one line of 1 to ${NOTE_MAX} characters` };
 	}
 	return { match, action: p.action, lifetime, once, note };

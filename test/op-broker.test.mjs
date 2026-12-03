@@ -643,7 +643,7 @@ test("the extension: a card in the session, then the daemon's value through the 
 	const fromPhone = runShim(["item", "get", "Rubygems", "--otp", "--vault", "Personal"], env);
 	await until(() => openPrompts().length === 1);
 	const [prompt] = openPrompts();
-	assert.match(prompt.questions[0].question, /^🔑 1Password: Rubygems · one-time code \(Personal\)\nfor: /);
+	assert.match(prompt.questions[0].question, /^🔑 1Password: Rubygems · one-time code \(Personal\) for: /);
 	assert.equal(prompt.sensitive, true, "it guards a secret: never answered by voice");
 	assert.deepEqual(prompt.questions[0].options.map((o) => o.label), ["Allow once", "Allow for 1 hour", "Allow for 8 hours", "Deny"]);
 	assert.equal(prompt.answer([{ picks: [0] }]), null);

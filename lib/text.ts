@@ -18,11 +18,13 @@ export function textOf(content: unknown, sep = "\n"): string {
 		.join(sep);
 }
 
+const UNSAFE =
+	"[\\u0000-\\u0009\\u000B-\\u001F\\u007F-\\u009F\\u061C\\u200B-\\u200F\\u2028\\u2029\\u202A-\\u202E\\u2060-\\u2064\\u2066-\\u2069\\uFEFF]";
+export const UNSAFE_CHARS = new RegExp(`${UNSAFE}+`, "g");
+export const HAS_UNSAFE_CHARS = new RegExp(UNSAFE);
+
 export function sanitize(text: string): string {
-	return text
-		.replace(/\r\n/g, "\n")
-		.replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, " ")
-		.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
+	return text.replace(/\r\n/g, "\n").replace(UNSAFE_CHARS, " ");
 }
 
 export function squash(text: string): string {
