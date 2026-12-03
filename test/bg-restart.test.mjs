@@ -17,7 +17,15 @@ process.env.PI_BG_WAKE = "followUp";
 process.env.PI_BG_TAIL_LINES = "15";
 const STATE = process.env.PI_BG_STATE_DIR;
 const EXTENSION = new URL("../extensions/bg/index.ts", import.meta.url).href;
-after(() => rmSync(dir, { recursive: true, force: true }));
+const jobs = new Set();
+after(() => {
+  for (const pid of jobs) {
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {}
+  }
+  rmSync(dir, { recursive: true, force: true });
+});
 
 const { default: backgroundTasks } = await import(EXTENSION);
 
@@ -70,7 +78,9 @@ function oldPi(session, command) {
     timeout: 20_000,
   });
   assert.equal(run.status, 0, run.stderr);
-  return JSON.parse(run.stdout);
+  const job = JSON.parse(run.stdout);
+  jobs.add(job.pid);
+  return job;
 }
 
 /** The resuming pi: one bg instance on a fake pi with the same session. */
@@ -123,7 +133,8 @@ async function waitFor(what, done, ms = 12_000) {
 }
 
 /** A job command that runs until `trigger` exists, then prints `say` and exits `code`. */
-const waitsFor = (trigger, say, code) => `while [ ! -e ${trigger} ]; do sleep 0.05; done; echo ${say}; exit ${code}`;
+const waitsFor = (trigger, say, code) =>
+  `while [ ! -e ${trigger} ] && [ -d ${dir} ] && [ $((i+=1)) -lt 600 ]; do sleep 0.05; done; echo ${say}; exit ${code}`;
 
 const alive = (pid) => {
   try {
@@ -138,6 +149,7 @@ test("a job outlives its pi; the resumed session re-adopts it and gets its exit 
   const session = sid("outlives");
   const go = path.join(dir, `${session}.go`);
   const job = oldPi(session, waitsFor(go, "finished", 7));
+  t.after(() => writeFileSync(go, ""));
   assert.ok(alive(job.pid), "still running after its pi quit");
 
   const pi = await resume(t, session);
@@ -155,6 +167,7 @@ test("a job that ended while pi was down is reported once, from the status the w
   const session = sid("ended-down");
   const go = path.join(dir, `${session}.go`);
   const job = oldPi(session, waitsFor(go, "bye", 5));
+  t.after(() => writeFileSync(go, ""));
   writeFileSync(go, "");
   await waitFor("the wrapper's exit file", () => existsSync(`${job.logPath}.exit`));
   assert.equal(readFileSync(`${job.logPath}.exit`, "utf8"), "5\n");
@@ -212,6 +225,7 @@ test("the wrapper never writes its status through a planted temp-file symlink", 
   const session = sid("planted");
   const go = path.join(dir, `${session}.go`);
   const job = oldPi(session, waitsFor(go, "done", 4));
+  t.after(() => writeFileSync(go, ""));
   const victim = path.join(dir, `${session}.victim`);
   writeFileSync(victim, "keep\n");
   symlinkSync(victim, `${job.logPath}.exit.tmp`);
@@ -229,7 +243,10 @@ test("/bg --no-wake <id> saves wake:false in the registry, which the wake tick r
   const session = sid("no-wake");
   const go = path.join(dir, `${session}.go`);
   const job = oldPi(session, waitsFor(go, "done", 0));
-  t.after(() => writeFileSync(go, ""));
+  t.after(async () => {
+    writeFileSync(go, "");
+    await waitFor("the job to end", () => !alive(job.pid), 5000);
+  });
   const pi = await resume(t, session);
   const entry = () => JSON.parse(readFileSync(registry(session), "utf8")).jobs.find((j) => j.id === job.id);
   assert.equal(entry().wake, undefined, "absent by default: the tick may wake for it");
