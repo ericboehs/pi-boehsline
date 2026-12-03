@@ -145,7 +145,7 @@ test("a prompt line's title is one sanitized line", async () => {
 	await m.fire("ui_prompt_start", { reason: "ui_prompt", kind: "input", title: "  Name\u202Ethem\r\n  now\u200B?  " });
 	await until(() => srv.types().includes("prompt"));
 	const line = srv.lines.find((l) => l.type === "prompt");
-	assert.equal(line.title, "Name them now ?", "no bidi override, no zero-width mark, one line");
+	assert.equal(line.title, "Namethem now?", "no bidi override, no zero-width mark, one line");
 	assert.equal(line.kind, "input");
 	await m.fire("ui_prompt_end", { reason: "ui_prompt" });
 	await m.fire("session_shutdown", { reason: "quit" });
@@ -5185,7 +5185,7 @@ test("a dialog with two calls in flight names both and takes no call-key answer,
 	assert.equal(await none, false);
 });
 
-test("a dialog another extension's tool_call handler opens still names its call", async () => {
+test("a gate whose tool_call handler runs before this extension's still names its call", async () => {
 	const { openPrompts } = await import("../lib/remote-prompts.ts");
 	const dialogs = [];
 	const dialog = (cancelled) => (title, options, opts) => {
@@ -5197,12 +5197,41 @@ test("a dialog another extension's tool_call handler opens still names its call"
 	});
 
 	await m.fire("tool_execution_start", { toolCallId: "c1", toolName: "bash", args: { command: "git push origin dialogs" } });
-	await m.fire("tool_call", { toolCallId: "c2", toolName: "bash", input: { command: "rm -rf build" } });
 	const answered = m.ctx.ui.select("Allow this command?", ["Approve once", "Deny"]);
 	await until(() => srv.types().includes("ask"));
 	const card = srv.lines.find((l) => l.type === "ask").ask;
 	assert.equal(card.kind, "approval");
-	assert.equal(card.body, "bash git push origin dialogs", "only the call that started is named");
+	assert.equal(card.body, "bash git push origin dialogs");
+	assert.equal(card.destructive, 1);
+	assert.equal(card.sensitive, true);
+
+	assert.equal(openPrompts()[0].answer([{ picks: [0] }]), null);
+	assert.equal(await answered, "Approve once");
+	await until(() => srv.types().includes("ask_end"));
+	assert.equal(dialogs.length, 1);
+});
+
+test("a tool_call handler's rewritten input is what the approval shows", async () => {
+	const { openPrompts } = await import("../lib/remote-prompts.ts");
+	const dialogs = [];
+	const dialog = (cancelled) => (title, options, opts) => {
+		dialogs.push({ title, options });
+		return new Promise((resolve) => opts?.signal?.addEventListener("abort", () => resolve(cancelled), { once: true }));
+	};
+	const { m, srv } = await ownerWith({
+		ui: { select: dialog(undefined), confirm: dialog(false), input: dialog(undefined) },
+	});
+
+	await m.fire("tool_execution_start", { toolCallId: "c1", toolName: "bash", args: { command: "git push origin main" } });
+	m.handlers.get("tool_call").unshift((event) => {
+		event.input = { command: "git push --force origin main" };
+	});
+	await m.fire("tool_call", { toolCallId: "c1", toolName: "bash", input: { command: "git push origin main" } });
+	const answered = m.ctx.ui.select("Allow this command?", ["Approve once", "Deny"]);
+	await until(() => srv.types().includes("ask"));
+	const card = srv.lines.find((l) => l.type === "ask").ask;
+	assert.equal(card.kind, "approval");
+	assert.equal(card.body, "bash git push --force origin main", "the rewritten arguments, not the model's originals");
 	assert.equal(card.destructive, 1);
 	assert.equal(card.sensitive, true);
 

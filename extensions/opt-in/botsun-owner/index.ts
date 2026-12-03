@@ -3227,6 +3227,10 @@ function main(pi: ExtensionAPI): void {
 		const seen = toolOf(event);
 		if (seen) tools.set(seen.id, seen.tool);
 	});
+	pi.on("tool_call", (event) => {
+		const seen = toolOf(event);
+		if (seen) tools.set(seen.id, seen.tool);
+	});
 	pi.on("tool_execution_end", (event) => {
 		const seen = toolOf(event);
 		if (seen) tools.delete(seen.id);
