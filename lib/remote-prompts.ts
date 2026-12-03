@@ -25,15 +25,8 @@ export interface RemoteAnswer {
 
 export interface RemotePrompt {
 	id: string;
-	/**
-	 * What asked it. Absent on the ask tool's cards (its questions are the question). approval: a
-	 * dialog a tool raised before acting (the phone styles its first option prominent, `destructive`
-	 * as the deny). confirm/select/input: an extension's ctx.ui dialog, its options as offered.
-	 */
 	kind?: PromptKind;
-	/** Under the question: a tool and its arguments, which the phone shows monospaced. */
 	body?: string;
-	/** The option that refuses (an index into questions[0].options), styled as the deny. */
 	destructive?: number;
 	questions: RemoteQuestion[];
 	/**
@@ -114,6 +107,16 @@ export function canonicalAnswer(id: string, answers: RemoteAnswer[]): string {
 }
 
 export const ANSWER_V2_MAGIC = "botsun-answer-v2";
+export const BODY_MAX = 1000;
+const CONTROL =
+	/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g;
+const EDGES = /^[\u0000\t\n\u000B\u000C\r ]+|[\u0000\t\n\u000B\u000C\r ]+$/g;
+export function cleanBody(text: string): string {
+	const kept = text.replace(CONTROL, "").replace(EDGES, "");
+	const chars = [...kept];
+	if (chars.length <= BODY_MAX) return kept;
+	return `${chars.slice(0, BODY_MAX - 1).join("").replace(EDGES, "")}…`;
+}
 
 /**
  * What a v2 signature covers (botsun-sign-v2's payload for an answer): the prompt id, then per
@@ -124,14 +127,21 @@ export const ANSWER_V2_MAGIC = "botsun-answer-v2";
  *   q<i> <sha(question)> <0|1 multiSelect>
  *   o<i>.<j> <sha(label)> <sha(description or "")>
  *   a<i> <picks comma-joined> <sha(text or "")>
+ *   d <kind> <sha(body)>, only when the prompt has a body (else the payload is the old one)
  *
- * Built from the prompt's OWN questions, so a yes can't be carried over to a reworded question.
+ * Built from the prompt's OWN questions and body: a yes can't carry over to a reworded question.
  * Throws on an id that isn't a valid scope, a count mismatch, or a non-integer pick.
  */
-export function canonicalAnswerV2(id: string, questions: RemoteQuestion[], answers: RemoteAnswer[]): string {
+export function canonicalAnswerV2(
+	id: string,
+	questions: RemoteQuestion[],
+	answers: RemoteAnswer[],
+	dialog?: { kind?: string; body?: string },
+): string {
 	if (!validScope(id)) throw new Error(`bad ask id: ${JSON.stringify(id)}`);
 	if (!Array.isArray(answers) || answers.length !== questions.length) throw new Error("one answer per question");
 	const lines = [ANSWER_V2_MAGIC, id];
+	if (dialog?.body) lines.push(`d ${dialog.kind ?? ""} ${sha256hex(dialog.body)}`);
 	questions.forEach((q, i) => {
 		lines.push(`q${i} ${sha256hex(String(q.question ?? ""))} ${q.multiSelect ? 1 : 0}`);
 		(q.options ?? []).forEach((o, j) => {
@@ -149,11 +159,8 @@ export function canonicalAnswerV2(id: string, questions: RemoteQuestion[], answe
 export interface OfferOptions {
 	/** See RemotePrompt.sensitive. op-broker passes true for its approval card. */
 	sensitive?: boolean;
-	/** See RemotePrompt.kind. Absent for the ask tool's questions. */
 	kind?: PromptKind;
-	/** See RemotePrompt.body. */
 	body?: string;
-	/** See RemotePrompt.destructive. */
 	destructive?: number;
 	/**
 	 * The phone may cancel it (RemotePrompt.cancel): `cancelled` then resolves, and the tool
@@ -186,7 +193,7 @@ export function offerPrompt(
 		id,
 		questions,
 		...(opts.kind ? { kind: opts.kind } : {}),
-		...(opts.body?.trim() ? { body: opts.body.trim().slice(0, TEXT_MAX) } : {}),
+		...(cleanBody(opts.body ?? "") ? { body: cleanBody(opts.body ?? "") } : {}),
 		...(destructive !== undefined && Number.isInteger(destructive) && destructive >= 0 && destructive < (questions[0]?.options.length ?? 0)
 			? { destructive }
 			: {}),

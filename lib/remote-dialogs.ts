@@ -1,4 +1,4 @@
-import { offerPrompt, openPrompts, type PromptKind } from "./remote-prompts.ts";
+import { cleanBody, offerPrompt, openPrompts, type PromptKind } from "./remote-prompts.ts";
 
 export interface DialogUI {
 	select(title: string, options: string[], opts?: { signal?: AbortSignal }): Promise<string | undefined>;
@@ -19,33 +19,34 @@ export interface RemoteDialogOptions {
 type Offered = ReturnType<typeof offerPrompt>;
 
 const PATCHED = Symbol.for("boehsline.remote-dialogs.v1");
-const BODY_MAX = 2000;
 const SUMMARY_MAX = 400;
-const DENY = /^(deny|no|reject|cancel|skip|abort|decline|stop)\b/i;
+const DENY = /^(deny|no|reject|cancel|abort|decline|refuse)\b/i;
 const ARG_KEYS = ["command", "path", "file_path", "filePath", "url", "query", "pattern", "name"];
 
 type Patch = { original: DialogUI };
 
 type Patched = { [PATCHED]?: Patch };
 
+function flat(text: string): string {
+	return cleanBody(text).replace(/\s+/g, " ").trim();
+}
+
+function cut(text: string, max = SUMMARY_MAX): string {
+	const one = flat(text);
+	return one.length > max ? `${one.slice(0, max - 1).trimEnd()}…` : one;
+}
+
 export function toolSummary(tool: DialogTool): string {
 	const input = tool.input ?? {};
-	const parts: string[] = [];
 	for (const key of ARG_KEYS) {
 		const value = input[key];
-		if (typeof value === "string" && value.trim()) {
-			parts.push(value.replace(/\s+/g, " ").trim().slice(0, SUMMARY_MAX));
-			break;
-		}
+		if (typeof value === "string" && value.trim()) return cut(`${tool.name} ${value}`);
 	}
-	if (parts.length === 0) {
-		let json = "";
-		try {
-			json = JSON.stringify(input);
-		} catch {}
-		if (json && json !== "{}") parts.push(json.slice(0, SUMMARY_MAX));
-	}
-	return [tool.name, ...parts].filter(Boolean).join(" ").slice(0, BODY_MAX);
+	let json = "";
+	try {
+		json = JSON.stringify(input);
+	} catch {}
+	return json && json !== "{}" ? cut(`${tool.name} ${json}`) : cut(tool.name);
 }
 
 export function denyOption(labels: string[]): number | undefined {
@@ -53,9 +54,14 @@ export function denyOption(labels: string[]): number | undefined {
 	return at < 0 ? undefined : at;
 }
 
+export function originalDialogs(ui: DialogUI): DialogUI {
+	const target = ui as DialogUI & Patched;
+	return target[PATCHED]?.original ?? { select: ui.select, confirm: ui.confirm, input: ui.input };
+}
+
 export function installRemoteDialogs(ui: DialogUI, opts: RemoteDialogOptions): () => void {
 	const target = ui as DialogUI & Patched;
-	const original: DialogUI = target[PATCHED]?.original ?? { select: ui.select, confirm: ui.confirm, input: ui.input };
+	const original: DialogUI = originalDialogs(ui);
 	const select = (title: string, options: string[], dialog?: { signal?: AbortSignal }) =>
 		original.select.call(target, title, options, dialog);
 	const confirm = (title: string, message: string, dialog?: { signal?: AbortSignal }) =>
@@ -63,12 +69,15 @@ export function installRemoteDialogs(ui: DialogUI, opts: RemoteDialogOptions): (
 	const input = (title: string, placeholder?: string, dialog?: { signal?: AbortSignal }) =>
 		original.input.call(target, title, placeholder, dialog);
 
-	const offer = (kind: PromptKind, question: string, labels: string[], tool?: DialogTool): Offered | undefined => {
+	const offer = (kind: PromptKind, question: string, labels: string[], tool?: DialogTool, message?: string): Offered | undefined => {
 		if (openPrompts().length > 0) return undefined;
+		const body = cleanBody([message ?? "", tool ? toolSummary(tool) : ""].filter(Boolean).join("\n"));
+		const deny = kind === "approval" ? denyOption(labels) : undefined;
 		return offerPrompt([{ question, options: labels.map((label) => ({ label })) }], {
 			kind,
-			...(tool ? { body: toolSummary(tool) } : {}),
-			...(kind === "approval" ? { destructive: denyOption(labels) ?? labels.length - 1 } : {}),
+			...(body ? { body } : {}),
+			...(deny !== undefined ? { destructive: deny } : {}),
+			...(kind === "approval" ? { sensitive: true } : {}),
 			cancellable: true,
 		});
 	};
@@ -109,8 +118,8 @@ export function installRemoteDialogs(ui: DialogUI, opts: RemoteDialogOptions): (
 	};
 
 	target.select = async (title, options, dialog) => {
+		if (!opts.live() || dialog?.signal?.aborted) return select(title, options, dialog);
 		const tool = opts.currentTool?.();
-		if (!opts.live()) return select(title, options, dialog);
 		const remote = offer(tool ? "approval" : "select", title, options, tool);
 		if (!remote) return select(title, options, dialog);
 		return raced(
@@ -123,10 +132,10 @@ export function installRemoteDialogs(ui: DialogUI, opts: RemoteDialogOptions): (
 	};
 
 	target.confirm = async (title, message, dialog) => {
+		if (!opts.live() || dialog?.signal?.aborted) return confirm(title, message, dialog);
 		const tool = opts.currentTool?.();
-		if (!opts.live()) return confirm(title, message, dialog);
 		const labels = ["Yes", "No"];
-		const remote = offer(tool ? "approval" : "confirm", title, labels, tool);
+		const remote = offer(tool ? "approval" : "confirm", title, labels, tool, message);
 		if (!remote) return confirm(title, message, dialog);
 		return raced(
 			remote,
@@ -138,14 +147,14 @@ export function installRemoteDialogs(ui: DialogUI, opts: RemoteDialogOptions): (
 	};
 
 	target.input = async (title, placeholder, dialog) => {
-		if (!opts.live()) return input(title, placeholder, dialog);
+		if (!opts.live() || dialog?.signal?.aborted) return input(title, placeholder, dialog);
 		const remote = offer("input", title, []);
 		if (!remote) return input(title, placeholder, dialog);
 		return raced(
 			remote,
 			dialog,
 			(signal) => input(title, placeholder, { ...dialog, signal }),
-			(_picks, text) => text?.trim().slice(0, BODY_MAX) || undefined,
+			(_picks, text) => text?.trim() || undefined,
 			undefined,
 		);
 	};

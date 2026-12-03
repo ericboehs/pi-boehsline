@@ -38,7 +38,7 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { optIn } from "../../../lib/opt-in.ts";
 import { sanitize, squash } from "../../../lib/text.ts";
-import { installRemoteDialogs, type DialogTool } from "../../../lib/remote-dialogs.ts";
+import { installRemoteDialogs, originalDialogs, type DialogTool } from "../../../lib/remote-dialogs.ts";
 import { canonicalAnswer, canonicalAnswerV2, invalidAnswer, onPromptsChange, openPrompts, type RemotePrompt } from "../../../lib/remote-prompts.ts";
 import { messageV2, messageV3, validHost, validScope } from "../../../lib/signing-v2.ts";
 import { checkPin, isPinsError, pin, ratchet, shortFingerprint, signVersionOf, type KeyKind } from "./pins.ts";
@@ -1726,7 +1726,7 @@ function confirmHeld(c: Conn, r: Record<string, unknown>): Record<string, unknow
 	try {
 		if (isText) digest = proposalTextHash(text);
 		else if (!v2) digest = sha256hex(Buffer.from(canonicalAnswer(askId as string, answers as never), "utf8"));
-		else if (prompt) digest = sha256hex(Buffer.from(canonicalAnswerV2(prompt.id, prompt.questions, answers as never), "utf8"));
+		else if (prompt) digest = sha256hex(Buffer.from(canonicalAnswerV2(prompt.id, prompt.questions, answers as never, dialogOf(prompt)), "utf8"));
 	} catch {
 		return { error: "bad request" };
 	}
@@ -1815,6 +1815,11 @@ function dropHeld(c: Conn, r: Record<string, unknown>): Record<string, unknown> 
 	return { ok: true };
 }
 
+export function dialogOf(p: Pick<RemotePrompt, "kind" | "body"> | undefined): { kind?: string; body: string } | undefined {
+	if (!p?.body) return undefined;
+	return { ...(p.kind ? { kind: p.kind } : {}), body: p.body };
+}
+
 /**
  * T3: Eric answers an `ask` question from the phone. Signed with the decision key over the
  * prompt id and his picks (v1: canonicalAnswer; v2: canonicalAnswerV2 over the prompt's own
@@ -1841,7 +1846,7 @@ function answerAsk(c: Conn, r: Record<string, unknown>): Record<string, unknown>
 	const denied = verifyDevice(c, r, {
 		decision: "answer",
 		digest: () => sha256hex(Buffer.from(canonicalAnswer(id, answers as never), "utf8")),
-		v2: { kind: "answer", decision: "answer", payload: () => canonicalAnswerV2(prompt!.id, prompt!.questions, answers as never) },
+		v2: { kind: "answer", decision: "answer", payload: () => canonicalAnswerV2(prompt!.id, prompt!.questions, answers as never, dialogOf(prompt)) },
 	});
 	if (denied) return { error: denied };
 	// A sensitive prompt too: a screen tap is signed by the device, unlike a spoken yes.
@@ -1926,7 +1931,7 @@ function answerCall(c: Conn, r: Record<string, unknown>): Record<string, unknown
 	const denied = verifyDevice(c, r, {
 		decision: "answer_call",
 		digest: () => "",
-		v2: { kind: "session", decision: "answer_call", payload: () => canonicalAnswerV2(prompt.id, prompt.questions, picked) },
+		v2: { kind: "session", decision: "answer_call", payload: () => canonicalAnswerV2(prompt.id, prompt.questions, picked, dialogOf(prompt)) },
 	}, "call");
 	if (denied) return { error: denied };
 	const error = prompt.answer(picked);
@@ -2440,10 +2445,8 @@ export function stashLine(c: Pick<Conn, "sessionId">): { id: string; text: strin
 
 /**
  * The newest question a tool (ask) or an extension's dialog has open, as Botsun shows it; null when
- * none. sensitive: a secret's approval, which the call can't confirm (Botsun drops keys it doesn't
- * know). cancellable: the phone may cancel it (cancel_ask); an older Botsun drops the key. kind,
- * body and destructive: an extension's own dialog (a select/confirm/input, or an approval a tool
- * raised), which an older Botsun drops too.
+ * none. sensitive: a secret's or an approval's, which the call can't confirm (Botsun drops keys it
+ * doesn't know). cancellable: the phone may cancel it (cancel_ask); an older Botsun drops the key.
  */
 function askLine(): {
 	id: string;
@@ -3169,26 +3172,36 @@ function main(pi: ExtensionAPI): void {
 	let steerHook = false;
 	// The phone's steers in pi's queue now (not delivered yet), oldest first: what an abort drops.
 	let queuedSteers: string[] = [];
-	// The tool call running now: a dialog it raises is an approval (it will act once answered).
-	let currentTool: DialogTool | undefined;
-	pi.on("tool_call", (event) => {
-		const call = event as { toolName?: unknown; input?: unknown };
-		currentTool = {
-			name: typeof call.toolName === "string" ? call.toolName : "tool",
-			...(call.input && typeof call.input === "object" ? { input: call.input as Record<string, unknown> } : {}),
+	const tools = new Map<string, DialogTool>();
+	const toolOf = (event: unknown): { id: string; tool: DialogTool } | undefined => {
+		const call = event as { toolCallId?: unknown; toolName?: unknown; input?: unknown };
+		if (typeof call.toolCallId !== "string") return undefined;
+		return {
+			id: call.toolCallId,
+			tool: {
+				name: typeof call.toolName === "string" ? call.toolName : "tool",
+				...(call.input && typeof call.input === "object" ? { input: call.input as Record<string, unknown> } : {}),
+			},
 		};
+	};
+	pi.on("tool_call", (event) => {
+		const seen = toolOf(event);
+		if (seen) tools.set(seen.id, seen.tool);
 	});
-	pi.on("tool_result", () => {
-		currentTool = undefined;
+	pi.on("tool_execution_end", (event) => {
+		const seen = toolOf(event);
+		if (seen) tools.delete(seen.id);
 	});
-	// Any extension's ctx.ui.select/confirm/input goes to the phone too, while this session is
-	// connected: the TUI dialog and the card race, and the first answer closes the other.
+	pi.on("agent_end", () => tools.clear());
+	let tuiConfirm: ((title: string, message: string) => Promise<boolean>) | undefined;
 	pi.on("session_start", (_event, ctx) => {
 		const ui = ctx.ui;
+		const own = ui && typeof ui.confirm === "function" ? originalDialogs(ui) : undefined;
+		tuiConfirm = own?.confirm ? own.confirm.bind(ui) : undefined;
 		if (ctx.mode !== "tui" || typeof ui?.select !== "function" || typeof ui?.confirm !== "function") return;
 		installRemoteDialogs(ui, {
 			live: () => !!conn && !conn.closed,
-			currentTool: () => currentTool,
+			currentTool: () => (tools.size === 1 ? [...tools.values()][0] : undefined),
 		});
 	});
 
@@ -3457,7 +3470,7 @@ function main(pi: ExtensionAPI): void {
 		const models = () => phoneModels(ctx);
 		const context = () => phoneContext(ctx);
 		// The keyboard's yes/no, for pinning a changed key or a new device (never answerable remotely).
-		const confirm = typeof ctx.ui?.confirm === "function" ? (title: string, message: string) => ctx.ui.confirm(title, message) : undefined;
+		const confirm = tuiConfirm ? (title: string, message: string) => tuiConfirm!(title, message) : undefined;
 		const prev = store[STORE];
 		if (prev && !prev.closed) {
 			// Same pid, new extension instance: reuse the connection.
