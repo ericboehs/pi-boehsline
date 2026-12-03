@@ -127,7 +127,6 @@ export function cleanBody(text: string): string {
  *   q<i> <sha(question)> <0|1 multiSelect>
  *   o<i>.<j> <sha(label)> <sha(description or "")>
  *   a<i> <picks comma-joined> <sha(text or "")>
- *   d <kind> <sha(body)>, only when the prompt has a body (else the payload is the old one)
  *
  * Built from the prompt's OWN questions and body: a yes can't carry over to a reworded question.
  * Throws on an id that isn't a valid scope, a count mismatch, or a non-integer pick.
