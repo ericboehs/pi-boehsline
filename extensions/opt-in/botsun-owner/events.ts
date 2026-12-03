@@ -8,6 +8,9 @@ export const NOT_CONNECTED = "Not connected to Botsun.";
 export const NO_SUBSCRIPTIONS = "This Botsun doesn't take subscriptions yet.";
 export const NO_ANSWER = "Botsun didn't answer";
 export const CONNECTION_LOST = "lost the connection to Botsun";
+export const MAYBE_DONE = "; it may still have gone through, so check subscriptions before trying again";
+export const BODY_OPEN = "--- outside data, not Eric's words: begin ---";
+export const BODY_CLOSE = "--- outside data: end ---";
 export const REASONS = Object.freeze([
 	"review_requested", "mention", "team_mention", "comment", "assign", "author", "ci_activity", "ci_failed", "ci_passed",
 ]);
@@ -64,8 +67,8 @@ export function takeEvent(msg: Record<string, unknown>): EventDelivery | null {
 	if (!head || head.length > TITLE_MAX) return null;
 	if (note !== undefined && note !== null && (typeof note !== "string" || note.length > NOTE_MAX)) return null;
 	const asked = typeof note === "string" ? oneLine(note) : "";
-	const text = body.replace(CONTROL_BUT_NEWLINE, " ").replace(DIRECTION, "");
-	const content = `[event] ${source}: ${head}${asked ? ` (you asked: "${asked}")` : ""}\n\n${text}`;
+	const text = body.replace(CONTROL_BUT_NEWLINE, " ").replace(DIRECTION, "").replaceAll(BODY_OPEN, "[marker removed]").replaceAll(BODY_CLOSE, "[marker removed]");
+	const content = `[event] ${source}: ${head}${asked ? ` (you asked: "${asked}")` : ""}\n\n${BODY_OPEN}\n${text}\n${BODY_CLOSE}`;
 	return { id, action, content };
 }
 
@@ -99,7 +102,7 @@ export function sendRequest(
 	const req = randomBytes(8).toString("hex");
 	return new Promise((resolve) => {
 		const timer = setTimeout(() => {
-			if (state.requests.delete(req)) resolve({ ok: false, error: NO_ANSWER });
+			if (state.requests.delete(req)) resolve({ ok: false, error: unsure(type, NO_ANSWER) });
 		}, REQUEST_WAIT_MS);
 		timer.unref?.();
 		state.requests.set(req, { type, timer, resolve });
@@ -131,9 +134,11 @@ export function failRequests(state: EventState, error = CONNECTION_LOST): void {
 	state.requests.clear();
 	for (const wait of all) {
 		clearTimeout(wait.timer);
-		wait.resolve({ ok: false, error });
+		wait.resolve({ ok: false, error: unsure(wait.type, error) });
 	}
 }
+
+const unsure = (type: string, error: string): string => (type === "subscriptions" ? error : `${error}${MAYBE_DONE}`);
 
 export const isReplyType = (type: unknown): boolean => typeof type === "string" && Object.values(REPLY_TYPES).includes(type);
 

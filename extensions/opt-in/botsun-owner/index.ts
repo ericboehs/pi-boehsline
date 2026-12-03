@@ -2877,6 +2877,7 @@ function connect(c: Conn): void {
 		c.sock = undefined;
 		c.connected = false;
 		c.sandboxToken = undefined; // Botsun revoked it with the connection: the next hello gets a new one
+		c.hostFeatures = undefined;
 		failIconWait(c, ICON_DISCONNECTED);
 		if (c.events) failRequests(c.events);
 		scheduleRetry(c);

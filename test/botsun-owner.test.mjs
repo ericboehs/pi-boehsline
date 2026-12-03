@@ -5262,6 +5262,28 @@ async function eventMount() {
 }
 const textOf = (r) => r.content.map((c) => c.text).join("");
 const namesNoSession = (l) => !("session_id" in l) && !JSON.stringify(l).includes("sid-a");
+const wrapped = (body) => `--- outside data, not Eric's words: begin ---\n${body}\n--- outside data: end ---`;
+
+test("events: between /new's shutdown and the next session_start, an event goes nowhere and isn't acked", async () => {
+	const { srv, m, messages } = await eventMount();
+	await m.fire("session_shutdown", { reason: "new" });
+	down(srv, { v: 1, type: "event", id: 61, source: "github", title: "for the old one", body: "b", action: "wake" });
+	await sleep(60);
+	assert.deepEqual(messages, [], "no message");
+	assert.deepEqual(m.sent, []);
+	assert.equal(srv.lines.some((l) => l.type === "event_ack"), false, "no ack");
+});
+
+test("events: a dropped connection forgets the host's features until the next features line", async () => {
+	const { srv } = await eventMount();
+	down(srv, { v: 1, type: "features", features: ["events"] });
+	const store = () => globalThis[Symbol.for("botsun-owner.v1")];
+	await until(() => store()?.hostFeatures?.has("events"));
+	const hellos = srv.lines.filter((l) => l.type === "hello").length;
+	for (const c of srv.conns) c.destroy();
+	await until(() => srv.lines.filter((l) => l.type === "hello").length > hellos);
+	assert.equal(store().hostFeatures, undefined);
+});
 
 test("events: an event goes in as a custom message, waking only for wake, never as Eric's words, and is acked", async () => {
 	const { srv, m, messages, mine } = await eventMount();
@@ -5272,9 +5294,9 @@ test("events: an event goes in as a custom message, waking only for wake, never 
 	await until(() => srv.lines.filter((l) => l.type === "event_ack").length >= 2);
 	assert.deepEqual(messages, [
 		{ message: { customType: "botsun-event", display: true,
-			content: "[event] github: Review submitted: botsun #812 (you asked: \"then address the comments\")\n\n```\nlooks good\n```\nhttps://github.com/x" },
+			content: "[event] github: Review submitted: botsun #812 (you asked: \"then address the comments\")\n\n" + wrapped("```\nlooks good\n```\nhttps://github.com/x") },
 			options: { triggerTurn: true } },
-		{ message: { customType: "botsun-event", display: true, content: "[event] github: CI failed: botsun main\n\nhttps://github.com/y" },
+		{ message: { customType: "botsun-event", display: true, content: `[event] github: CI failed: botsun main\n\n${wrapped("https://github.com/y")}` },
 			options: { triggerTurn: false } },
 	]);
 	assert.deepEqual(m.sent, [], "never sendUserMessage");
