@@ -5073,6 +5073,8 @@ test("extensions' statuses and the footer's ⚠ alarms go in hello and on change
 	await until(() => srv.types().includes("statuses"), 3000);
 	assert.deepEqual(srv.lines.find((l) => l.type === "statuses").statuses, [{ key: "op-broker", text: "vault open", alarm: false }]);
 	publishStatuses([]);
+});
+
 test("an extension's dialog goes to the phone as a card, and its answer resolves the dialog", async () => {
 	const { canonicalAnswerV2, openPrompts } = await import("../lib/remote-prompts.ts");
 	const key = phoneKey();
