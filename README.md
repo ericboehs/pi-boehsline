@@ -36,7 +36,6 @@ Each extension is a folder under [`extensions/`](extensions) with its own README
 | [footer](extensions/footer/README.md) | A lean status line you can reorder and trim | `/footer`, `/boot`, `/bypass` |
 | [image-preview](extensions/image-preview/README.md) | Real images inside tmux, and a full-size popup | `/preview` |
 | [next-steps](extensions/next-steps/README.md) | Type `/2` to pick option 2 of a "Next steps:" list |  |
-| [openrouter-route](extensions/openrouter-route/README.md) | Which upstream OpenRouter routed each turn to, in the footer |  |
 | [pr-tracker](extensions/pr-tracker/README.md) | A canvas card for the current branch's GitHub PR, kept up to date | `/pr-tracker` |
 | [prompt-history](extensions/prompt-history/README.md) | Shell-style prompt history shared by every pi, with Ctrl+R search | Ctrl+R |
 | [quiet](extensions/quiet/README.md) | Background runs stay quiet; `notify_user` (or a cheap classifier) is the only way they get attention | `notify_user` tool |

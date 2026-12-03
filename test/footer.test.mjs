@@ -736,45 +736,6 @@ test("each provider's flagship shows as the provider letter alone, still click-t
   assert.deepEqual(ui.click(ui.plain()[0].indexOf(" x ") + 1, 0), { handled: true }, "provider chip cycles models");
 });
 
-test("an OpenRouter route prefixes the model chip, for that model only", async () => {
-  const scope = globalThis;
-  const previous = scope.__piOpenRouterRoute;
-  const model = { id: "z-ai/glm-5.3-flash", provider: "openrouter", reasoning: false };
-  try {
-    scope.__piOpenRouterRoute = { provider: "Novita", model: "z-ai/glm-5.3-flash", at: Date.now() };
-    let ui = await mount({ model });
-    assert.equal(ui.plain()[0].split(" ").slice(2, 4).join(" "), "or novita/glm-5.3f");
-
-    // A preset resolves server-side: the response names the underlying model.
-    ui = await mount({
-      model: { id: "z-ai/glm-5.3-flash@preset/ox-alpha", provider: "openrouter", reasoning: false },
-    });
-    assert.equal(ui.plain()[0].split(" ").slice(2, 4).join(" "), "or novita/glm-5.3f");
-
-    // Unmapped providers still read sensibly; mapped ones get the short name.
-    scope.__piOpenRouterRoute = { provider: "Z.AI", model: "z-ai/glm-5.3-flash", at: Date.now() };
-    ui = await mount({ model });
-    assert.equal(ui.plain()[0].split(" ").slice(2, 4).join(" "), "or z/glm-5.3f");
-
-    scope.__piOpenRouterRoute = { provider: "Parasail", model: "z-ai/glm-5.3-flash", at: Date.now() };
-    ui = await mount({ model });
-    assert.equal(ui.plain()[0].split(" ").slice(2, 4).join(" "), "or parasail/glm-5.3f");
-
-    // A route recorded for a different model, or a non-OpenRouter provider,
-    // must not paint a prefix.
-    scope.__piOpenRouterRoute = { provider: "Novita", model: "moonshotai/kimi-k3", at: Date.now() };
-    ui = await mount({ model });
-    assert.equal(ui.plain()[0].split(" ").slice(2, 4).join(" "), "or glm-5.3f");
-
-    scope.__piOpenRouterRoute = { provider: "BaseTen", model: "zai-org/GLM-5.3-Flash", at: Date.now() };
-    ui = await mount({ model: { id: "zai-org/GLM-5.3-Flash", provider: "baseten", reasoning: false } });
-    assert.equal(ui.plain()[0].split(" ").slice(2, 4).join(" "), "b10 glm-5.3f");
-  } finally {
-    if (previous === undefined) delete scope.__piOpenRouterRoute;
-    else scope.__piOpenRouterRoute = previous;
-  }
-});
-
 test("thinking levels are abbreviated, and hidden for non-reasoning models", async () => {
   const cases = [
     ["off", "off"],

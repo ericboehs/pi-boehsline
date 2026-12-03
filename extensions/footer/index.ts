@@ -988,45 +988,12 @@ export function resolveCursorChipFigures(
 }
 
 /**
- * Short names for the upstream providers OpenRouter routes to, written by
- * openrouter-route.ts. Anything unmapped is squashed to lowercase alphanumerics
- * ("Parasail" → "parasail"), so a new provider still reads sensibly.
- */
-const ROUTE_NAMES: Record<string, string> = {
-  "z.ai": "z",
-  baseten: "b10",
-  cloudflare: "cf",
-  deepinfra: "di",
-  digitalocean: "do",
-  gmicloud: "gmi",
-  "io net": "ionet",
-};
-
-/**
  * Strip an OpenRouter preset suffix: `z-ai/glm-5.3-flash@preset/ox-alpha` is
  * the same model as `z-ai/glm-5.3-flash`, routed by a saved config. Also drops
- * a `:nitro`/`:floor` variant so aliases and route matching survive both.
+ * a `:nitro`/`:floor` variant so aliases survive both.
  */
 function baseModelId(model: string | undefined): string | undefined {
   return model?.replace(/@preset\/[^:]*/i, "").replace(/:[^/]+$/, "");
-}
-
-/** `novita/` for the model chip, or "" when the route is unknown or stale. */
-function routePrefix(provider: string | undefined, modelId: string | undefined): string {
-  if (provider !== "openrouter") return "";
-  const route = (globalThis as Record<string, unknown>)["__piOpenRouterRoute"] as
-    | { provider?: unknown; model?: unknown }
-    | undefined;
-  const name = route?.provider;
-  if (typeof name !== "string" || !name) return "";
-  // A route recorded for another model (picker switch mid-session) is not ours.
-  // A preset resolves server-side, so compare the models it resolves between.
-  const routed = route?.model;
-  const current = baseModelId(modelId);
-  if (typeof routed === "string" && current && baseModelId(routed) !== current) return "";
-  const key = name.toLowerCase();
-  const slug = ROUTE_NAMES[key] ?? key.replace(/[^a-z0-9]+/g, "");
-  return slug ? `${slug}/` : "";
 }
 
 /** Subscription OAuth (SuperGrok, Claude Pro/Max) is plan-billed; an xAI or Anthropic API key still has a real dollar cost. */
@@ -2791,7 +2758,7 @@ export default function footerExtension(pi: ExtensionAPI): void {
             "model",
             hideAsDefault("model") || (view !== "full" && flagshipModel(provider, ctx.model?.id))
               ? ""
-              : color(BRIGHT_YELLOW, `${routePrefix(provider, ctx.model?.id)}${shortModel(ctx.model?.id, provider)}`),
+              : color(BRIGHT_YELLOW, shortModel(ctx.model?.id, provider)),
           ],
           [
             "thinking",
@@ -3308,11 +3275,6 @@ export default function footerExtension(pi: ExtensionAPI): void {
     repaint?.();
   });
   pi.events.on("ollama-usage:updated", () => {
-    repaint?.();
-  });
-
-  // openrouter-route.ts sniffs the served provider out of the response stream.
-  pi.events.on("openrouter-route:updated", () => {
     repaint?.();
   });
 

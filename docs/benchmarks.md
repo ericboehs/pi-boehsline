@@ -96,7 +96,6 @@ Stock pi plus that one extension, opt-ins enabled, median of 5. Single-digit dif
 | opt-in/sc | 5 | 0 |  |
 | color | 4 | 0 |  |
 | compaction | 4 | 0 |  |
-| openrouter-route | 4 | 0 |  |
 
 What's left at startup is mostly deliberate: omlx asks your local oMLX server what's loaded before pi resolves models (a refused port is instant; a hung server is capped at 750ms), and approval-guardian and watch are large modules (both opt-in).
 

@@ -2,8 +2,7 @@
 
 A lean status line. **Commands:** `/footer` (choose and order chips; Alt+S
 saves), `/boot` (startup timing), `/bypass` (the approval guardian's bypass).
-Quota chips come from [provider-usage](../provider-usage/README.md); the
-OpenRouter route from [openrouter-route](../openrouter-route/README.md).
+Quota chips come from [provider-usage](../provider-usage/README.md).
 
 Renders the status line (dir, provider, model, git, context/cost, Cursor
 billing spend when cursor-agent is enabled, provider quota chips, boot time) plus `/bypass`, `/boot` and `/footer`.
