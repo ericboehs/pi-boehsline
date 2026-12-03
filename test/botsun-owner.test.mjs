@@ -136,6 +136,22 @@ test("hello on connect, then busy/idle/prompt/prompt_end/bye", async () => {
 	await srv.stop();
 });
 
+test("a prompt line's title is one sanitized line", async () => {
+	const srv = await server();
+	process.env.BOTSUN_OWNER_SOCK = srv.path;
+	const m = await mount();
+	await m.fire("session_start", { reason: "startup" });
+	await until(() => srv.types().includes("hello"));
+	await m.fire("ui_prompt_start", { reason: "ui_prompt", kind: "input", title: "  Name\u202Ethem\r\n  now\u200B?  " });
+	await until(() => srv.types().includes("prompt"));
+	const line = srv.lines.find((l) => l.type === "prompt");
+	assert.equal(line.title, "Name them now ?", "no bidi override, no zero-width mark, one line");
+	assert.equal(line.kind, "input");
+	await m.fire("ui_prompt_end", { reason: "ui_prompt" });
+	await m.fire("session_shutdown", { reason: "quit" });
+	await srv.stop();
+});
+
 // The done signal's stamp: busy, stream_end and idle say when they were written in epoch ms, and
 // idle says how long pi took to settle after agent_end. Botsun subtracts its own clock from at
 // (lag_ms) and reads settle_ms, to see a slow settle chain (the canvas extension's runs first).
@@ -5089,7 +5105,7 @@ test("an extension's dialog goes to the phone as a card, and its answer resolves
 		ui: { select: dialog("select", undefined), confirm: dialog("confirm", false), input: dialog("input", undefined) },
 	});
 
-	await m.fire("tool_call", { toolCallId: "c1", toolName: "bash", input: { command: "git  push origin dialogs" } });
+	await m.fire("tool_execution_start", { toolCallId: "c1", toolName: "bash", args: { command: "git  push origin dialogs" } });
 	const answered = m.ctx.ui.select("Allow this command?", ["Approve once", "Always", "Deny"]);
 	await until(() => srv.types().includes("ask"));
 	const card = srv.lines.find((l) => l.type === "ask").ask;
@@ -5169,7 +5185,7 @@ test("a dialog with two calls in flight names both and takes no call-key answer,
 	assert.equal(await none, false);
 });
 
-test("a gate whose tool_call handler runs before this extension's still names its call", async () => {
+test("a dialog another extension's tool_call handler opens still names its call", async () => {
 	const { openPrompts } = await import("../lib/remote-prompts.ts");
 	const dialogs = [];
 	const dialog = (cancelled) => (title, options, opts) => {
@@ -5181,15 +5197,15 @@ test("a gate whose tool_call handler runs before this extension's still names it
 	});
 
 	await m.fire("tool_execution_start", { toolCallId: "c1", toolName: "bash", args: { command: "git push origin dialogs" } });
+	await m.fire("tool_call", { toolCallId: "c2", toolName: "bash", input: { command: "rm -rf build" } });
 	const answered = m.ctx.ui.select("Allow this command?", ["Approve once", "Deny"]);
 	await until(() => srv.types().includes("ask"));
 	const card = srv.lines.find((l) => l.type === "ask").ask;
 	assert.equal(card.kind, "approval");
-	assert.equal(card.body, "bash git push origin dialogs");
+	assert.equal(card.body, "bash git push origin dialogs", "only the call that started is named");
 	assert.equal(card.destructive, 1);
 	assert.equal(card.sensitive, true);
 
-	await m.fire("tool_call", { toolCallId: "c1", toolName: "bash", input: { command: "git push origin dialogs" } });
 	assert.equal(openPrompts()[0].answer([{ picks: [0] }]), null);
 	assert.equal(await answered, "Approve once");
 	await until(() => srv.types().includes("ask_end"));

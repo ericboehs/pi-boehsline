@@ -3227,10 +3227,6 @@ function main(pi: ExtensionAPI): void {
 		const seen = toolOf(event);
 		if (seen) tools.set(seen.id, seen.tool);
 	});
-	pi.on("tool_call", (event) => {
-		const seen = toolOf(event);
-		if (seen) tools.set(seen.id, seen.tool);
-	});
 	pi.on("tool_execution_end", (event) => {
 		const seen = toolOf(event);
 		if (seen) tools.delete(seen.id);
@@ -4049,7 +4045,7 @@ function main(pi: ExtensionAPI): void {
 		// pi already coalesces nested prompts; count anyway so a stray pair
 		// can't end the outer span early.
 		if (conn.promptDepth++ > 0) return;
-		const title = typeof event.title === "string" ? event.title.slice(0, TITLE_MAX) : "";
+		const title = typeof event.title === "string" ? squash(sanitize(event.title)).slice(0, TITLE_MAX) : "";
 		conn.prompt = { kind: event.kind, title };
 		write(conn, "prompt", { kind: conn.prompt.kind, title });
 	});
