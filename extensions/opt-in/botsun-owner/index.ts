@@ -37,7 +37,7 @@ import { basename, delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { optIn } from "../../../lib/opt-in.ts";
-import { sanitize, squash } from "../../../lib/text.ts";
+import { sanitize, sliceChars, squash } from "../../../lib/text.ts";
 import { installRemoteDialogs, originalDialogs, type DialogTool } from "../../../lib/remote-dialogs.ts";
 import { canonicalAnswer, canonicalAnswerV2, invalidAnswer, onPromptsChange, openPrompts, type RemotePrompt } from "../../../lib/remote-prompts.ts";
 import { messageV2, messageV3, validHost, validScope } from "../../../lib/signing-v2.ts";
@@ -2574,7 +2574,7 @@ const noticeQueue: { level: "warning" | "error"; text: string }[] = [];
 const noticeSeen = new Map<string, number>();
 
 function sendNotice(level: "warning" | "error", message: string): void {
-	const text = squash(sanitize(String(message)).slice(0, NOTICE_MAX));
+	const text = sliceChars(squash(sanitize(String(message))), NOTICE_MAX);
 	if (!text) return;
 	const now = Date.now();
 	const seen = noticeSeen.get(text);
@@ -4049,7 +4049,7 @@ function main(pi: ExtensionAPI): void {
 		// pi already coalesces nested prompts; count anyway so a stray pair
 		// can't end the outer span early.
 		if (conn.promptDepth++ > 0) return;
-		const title = typeof event.title === "string" ? squash(sanitize(event.title)).slice(0, TITLE_MAX) : "";
+		const title = typeof event.title === "string" ? sliceChars(squash(sanitize(event.title)), TITLE_MAX) : "";
 		conn.prompt = { kind: event.kind, title };
 		write(conn, "prompt", { kind: conn.prompt.kind, title });
 	});
