@@ -29,6 +29,12 @@ export const UNTITLED = "(untitled event)";
 export const REASONS = Object.freeze([
 	"review_requested", "mention", "team_mention", "comment", "assign", "author", "ci_activity", "ci_failed", "ci_passed",
 ]);
+export const SOURCES = Object.freeze(["github", "teams", "outlook"]);
+export const TEAMS_KINDS = Object.freeze(["message", "mention", "meeting", "recap"]);
+export const CHAT_TYPES = Object.freeze(["oneOnOne", "group", "meeting", "space"]);
+const TEAMS_KEYS = ["source", "kinds", "chat_type", "chat", "who"];
+const OUTLOOK_KEYS = ["source", "from", "subject"];
+const WORK_TEXT_MAX = 200;
 
 const TITLE_MAX = 300;
 const BODY_MAX = 8_000;
@@ -184,13 +190,70 @@ export function ttlMinutes(ttl: unknown): number | null {
 	return Number(m[1]) * (m[2] === "d" ? 1440 : m[2] === "h" ? 60 : 1);
 }
 
+type Checked = Record<string, unknown> | { error: string };
+
+function listed(m: Record<string, unknown>, key: string, known: readonly string[], out: Record<string, unknown>): string | null {
+	if (m[key] === undefined) return null;
+	const refused = `match.${key} must list some of: ${known.join(", ")}`;
+	const items = m[key];
+	if (!Array.isArray(items) || items.length === 0) return refused;
+	if (items.some((item) => typeof item !== "string" || !known.includes(item))) return refused;
+	out[key] = [...new Set(items as string[])];
+	return null;
+}
+
+function workText(m: Record<string, unknown>, key: string, spaces: boolean, error: string, out: Record<string, unknown>): string | null {
+	const text = m[key];
+	if (text === undefined) return null;
+	if (typeof text === "string" && text.trim() && !/[^*?\s]/u.test(text)) return `match.${key} needs more than * and ?`;
+	if (typeof text !== "string" || !text.trim() || codePoints(text) > WORK_TEXT_MAX || /[\p{Cc}\u2028\u2029]/u.test(text)) return error;
+	if (!spaces && /\s/u.test(text)) return error;
+	out[key] = text;
+	return null;
+}
+
+function extraKey(m: Record<string, unknown>, keys: string[], name: string): string | null {
+	const extra = Object.keys(m).find((k) => !keys.includes(k));
+	return extra === undefined ? null : `match.${extra.slice(0, 40)} isn't ${name} match field (${keys.join(", ")})`;
+}
+
+function teamsMatch(m: Record<string, unknown>): Checked {
+	const match: Record<string, unknown> = { source: "teams" };
+	const error = extraKey(m, TEAMS_KEYS, "a Teams")
+		?? listed(m, "kinds", TEAMS_KINDS, match)
+		?? listed(m, "chat_type", CHAT_TYPES, match)
+		?? workText(m, "chat", true, "match.chat must be a chat id (19:...) or a topic", match)
+		?? workText(m, "who", true, "match.who must be a name or a glob", match);
+	if (error) return { error };
+	if (match.chat === undefined && match.who === undefined) return { error: "match.chat or match.who is required" };
+	return match;
+}
+
+function outlookMatch(m: Record<string, unknown>): Checked {
+	const match: Record<string, unknown> = { source: "outlook" };
+	const error = extraKey(m, OUTLOOK_KEYS, "an Outlook")
+		?? workText(m, "from", false, "match.from must be an address or a glob like *@example.gov", match)
+		?? workText(m, "subject", true, "match.subject must be one line of at most 200 characters", match);
+	if (error) return { error };
+	if (match.from === undefined && match.subject === undefined) return { error: "match.from or match.subject is required" };
+	return match;
+}
+
 export function validateSubscribe(params: unknown): Subscription | { error: string } {
 	if (!params || typeof params !== "object" || Array.isArray(params)) return { error: "subscribe takes match, action, lifetime and note" };
 	const p = params as Record<string, unknown>;
 	const raw = p.match;
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { error: "match.repo is required (owner/name)" };
 	const m = raw as Record<string, unknown>;
-	const extra = Object.keys(m).find((k) => !["repo", "pr", "branch", "reasons", "thread", "author", "host"].includes(k));
+	if (m.source !== undefined && (typeof m.source !== "string" || !SOURCES.includes(m.source))) {
+		return { error: "match.source must be github, teams or outlook" };
+	}
+	if (m.source === "teams" || m.source === "outlook") {
+		const work = m.source === "teams" ? teamsMatch(m) : outlookMatch(m);
+		if (typeof work.error === "string") return { error: work.error };
+		return rest(p, work);
+	}
+	const extra = Object.keys(m).find((k) => !["source", "repo", "pr", "branch", "reasons", "thread", "author", "host"].includes(k));
 	if (extra) return { error: `match.${extra} isn't a match field (repo, pr, branch, reasons, thread, author, host)` };
 	if (typeof m.repo !== "string" || !REPO.test(m.repo)) return { error: "match.repo is required (owner/name)" };
 	const match: Record<string, unknown> = { repo: m.repo };
@@ -220,6 +283,10 @@ export function validateSubscribe(params: unknown): Subscription | { error: stri
 		if (typeof m.host !== "string" || !hostName(m.host)) return { error: "match.host must be a GitHub host name (like github.com)" };
 		match.host = m.host;
 	}
+	return rest(p, match);
+}
+
+function rest(p: Record<string, unknown>, match: Record<string, unknown>): Subscription | { error: string } {
 	if (p.action !== "line" && p.action !== "wake") return { error: "action must be line or wake" };
 	let lifetime: Lifetime;
 	if (p.lifetime === "session" || p.lifetime === "durable") lifetime = p.lifetime;
@@ -245,6 +312,15 @@ export function validateSubscribe(params: unknown): Subscription | { error: stri
 }
 
 export function describeMatch(match: Record<string, unknown>): string {
+	if (match.source === "teams" || match.source === "outlook") {
+		const parts = [match.source === "teams" ? "Teams" : "Outlook"];
+		if (match.chat !== undefined) parts.push(`chat ${match.chat}`);
+		if (match.who !== undefined) parts.push(`from ${match.who}`);
+		if (match.from !== undefined) parts.push(`from ${match.from}`);
+		if (match.subject !== undefined) parts.push(`subject ${JSON.stringify(match.subject)}`);
+		for (const key of ["chat_type", "kinds"]) if (Array.isArray(match[key])) parts.push((match[key] as unknown[]).join("/"));
+		return parts.join(" ");
+	}
 	const parts = [String(match.repo ?? "?")];
 	if (match.host !== undefined) parts.push(`on ${match.host}`);
 	if (match.pr !== undefined) parts.push(`PR ${match.pr}`);
@@ -299,17 +375,23 @@ const SUBSCRIBE_PARAMS = {
 	properties: {
 		match: {
 			type: "object",
-			description: "What to wait for. repo is required.",
+			description: "What to wait for. GitHub (the default source): repo is required. Teams: chat or who. Outlook: from or subject.",
 			properties: {
-				repo: { type: "string", description: "owner/name" },
-				pr: { type: "integer", description: "pull request or issue number" },
-				branch: { type: "string" },
-				reasons: { type: "array", items: { type: "string", enum: [...REASONS] } },
+				source: { type: "string", enum: [...SOURCES], description: "github (default), teams or outlook" },
+				repo: { type: "string", description: "GitHub: owner/name" },
+				pr: { type: "integer", description: "GitHub: pull request or issue number" },
+				branch: { type: "string", description: "GitHub" },
+				reasons: { type: "array", items: { type: "string", enum: [...REASONS] }, description: "GitHub" },
 				thread: { type: "string", description: "GitHub notification thread id" },
 				author: { type: "string", description: "GitHub login" },
 				host: { type: "string", description: "GitHub host, like github.com (default: any host)" },
+				kinds: { type: "array", items: { type: "string", enum: [...TEAMS_KINDS] }, description: "Teams" },
+				chat_type: { type: "array", items: { type: "string", enum: [...CHAT_TYPES] }, description: "Teams" },
+				chat: { type: "string", description: "Teams: a chat id (19:...) or a topic glob" },
+				who: { type: "string", description: "Teams: the sender's name, a glob, any case" },
+				from: { type: "string", description: "Outlook: the sender's address or a glob like *@example.gov" },
+				subject: { type: "string", description: "Outlook: text the subject contains, any case" },
 			},
-			required: ["repo"],
 		},
 		action: { type: "string", enum: ["line", "wake"], description: "line: add it to this session quietly; wake: add it and start a turn" },
 		lifetime: {
@@ -331,7 +413,7 @@ export function registerEventTools(pi: { registerTool: (tool: never) => void }, 
 		name: "subscribe",
 		label: "Subscribe",
 		exposure: "deferred",
-		description: "Ask Botsun to tell this session when something happens on GitHub (a review, a comment, CI failing or passing on a PR or branch). The event arrives as a message; wake starts a turn.",
+		description: "Ask Botsun to tell this session when something happens on GitHub (a review, a comment, CI failing or passing on a PR or branch), in Teams (a chat message, a mention) or in Outlook (mail from someone, or about something), where this Botsun reads them. The event arrives as a message; wake starts a turn.",
 		parameters: SUBSCRIBE_PARAMS,
 		async execute(_id: string, params: unknown) {
 			const sub = validateSubscribe(params);
