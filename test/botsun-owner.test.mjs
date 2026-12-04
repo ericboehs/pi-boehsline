@@ -148,6 +148,11 @@ test("a prompt line's title is one sanitized line", async () => {
 	assert.equal(line.title, "Namethem now?", "no bidi override, no zero-width mark, one line");
 	assert.equal(line.kind, "input");
 	await m.fire("ui_prompt_end", { reason: "ui_prompt" });
+	await m.fire("ui_prompt_start", { reason: "ui_prompt", kind: "input", title: "a" + "😀".repeat(600) });
+	await until(() => srv.lines.filter((l) => l.type === "prompt").length === 2);
+	const wide = srv.lines.filter((l) => l.type === "prompt")[1];
+	assert.equal(wide.title, "a" + "😀".repeat(499), "500 code points, never half an emoji");
+	await m.fire("ui_prompt_end", { reason: "ui_prompt" });
 	await m.fire("session_shutdown", { reason: "quit" });
 	await srv.stop();
 });
@@ -5070,6 +5075,9 @@ test("an extension's warning or error becomes a notice; information stays at the
 	m.ctx.ui.notify("x".repeat(900), "error");
 	await until(() => srv.lines.filter((l) => l.type === "notice").length === 4, 4000);
 	assert.equal(srv.lines.filter((l) => l.type === "notice")[3].text.length, 500, "500 characters at most");
+	m.ctx.ui.notify("a" + "😀".repeat(600), "error");
+	await until(() => srv.lines.filter((l) => l.type === "notice").length === 5, 4000);
+	assert.equal(srv.lines.filter((l) => l.type === "notice")[4].text, "a" + "😀".repeat(499), "500 code points, never half an emoji");
 });
 
 test("extensions' statuses and the footer's ⚠ alarms go in hello and on change", async () => {
@@ -5135,6 +5143,35 @@ test("an extension's dialog goes to the phone as a card, and its answer resolves
 	assert.equal(openPrompts().length, 1);
 	assert.equal(openPrompts()[0].answer([{ picks: [0] }]), null);
 	assert.equal(await confirmed, true);
+});
+
+test("the card's cleaned questions are the ones the session's signed answer verifies", async () => {
+	const { canonicalAnswerV2, openPrompts } = await import("../lib/remote-prompts.ts");
+	const key = phoneKey();
+	writeKeys({ 7: key.raw.toString("base64") });
+	const dialogs = [];
+	const dialog = (cancelled) => (title, options, opts) => {
+		dialogs.push({ title, options });
+		return new Promise((resolve) => opts?.signal?.addEventListener("abort", () => resolve(cancelled), { once: true }));
+	};
+	const { m, srv } = await ownerWith({
+		ui: { select: dialog(undefined), confirm: dialog(false), input: dialog(undefined) },
+	});
+
+	const answered = m.ctx.ui.select("Deploy \u202Eto prod\nnow?", ["Approve\n", "Deny"]);
+	await until(() => srv.types().includes("ask"));
+	const card = srv.lines.find((l) => l.type === "ask").ask;
+	assert.deepEqual(card.questions, [{ question: "Deploy to prod now?", options: [{ label: "Approve" }, { label: "Deny" }] }],
+		"the message the phone received is the cleaned text");
+	assert.deepEqual(card.questions, openPrompts()[0].questions, "the card carries the session's own questions");
+
+	const { nonce } = await ask({ type: "nonce" });
+	const signature = signV2(key, nonce, "answer", "answer", canonicalAnswerV2(card.id, card.questions, [{ picks: [0] }]));
+	assert.deepEqual(await ask({ type: "answer", ask_id: card.id, answers: [{ picks: [0] }], nonce, device_id: 7, sig_v: 2, signature }), { ok: true },
+		"signed over what the card carried, verified over what the session stored");
+	assert.equal(await answered, "Approve\n", "the TUI's own label is untouched");
+	await until(() => srv.types().includes("ask_end"));
+	assert.equal(dialogs.length, 1);
 });
 
 test("a dialog with two calls in flight names both and takes no call-key answer, and a later one with none does neither", async () => {
@@ -5211,7 +5248,7 @@ test("a gate whose tool_call handler runs before this extension's still names it
 	assert.equal(dialogs.length, 1);
 });
 
-test("a tool_call handler's rewritten input is what the approval shows", async () => {
+test("a tool_call handler that rewrites the input in place is what the approval shows", async () => {
 	const { openPrompts } = await import("../lib/remote-prompts.ts");
 	const dialogs = [];
 	const dialog = (cancelled) => (title, options, opts) => {
@@ -5224,7 +5261,7 @@ test("a tool_call handler's rewritten input is what the approval shows", async (
 
 	await m.fire("tool_execution_start", { toolCallId: "c1", toolName: "bash", args: { command: "git push origin main" } });
 	m.handlers.get("tool_call").unshift((event) => {
-		event.input = { command: "git push --force origin main" };
+		event.input.command = "git push --force origin main";
 	});
 	await m.fire("tool_call", { toolCallId: "c1", toolName: "bash", input: { command: "git push origin main" } });
 	const answered = m.ctx.ui.select("Allow this command?", ["Approve once", "Deny"]);
@@ -5232,6 +5269,39 @@ test("a tool_call handler's rewritten input is what the approval shows", async (
 	const card = srv.lines.find((l) => l.type === "ask").ask;
 	assert.equal(card.kind, "approval");
 	assert.equal(card.body, "bash git push --force origin main", "the rewritten arguments, not the model's originals");
+	assert.equal(card.destructive, 1);
+	assert.equal(card.sensitive, true);
+
+	assert.equal(openPrompts()[0].answer([{ picks: [0] }]), null);
+	assert.equal(await answered, "Approve once");
+	await until(() => srv.types().includes("ask_end"));
+	assert.equal(dialogs.length, 1);
+});
+
+// pi hands every handler the same args object and runs that object, so a handler after this
+// extension's (appended, not unshifted) still rewrites what the card shows: events.ts stored a
+// reference to event.input, not a copy. Replacing the property would prove nothing here.
+test("a tool_call handler that runs after this extension's still rewrites what the card shows", async () => {
+	const { openPrompts } = await import("../lib/remote-prompts.ts");
+	const dialogs = [];
+	const dialog = (cancelled) => (title, options, opts) => {
+		dialogs.push({ title, options });
+		return new Promise((resolve) => opts?.signal?.addEventListener("abort", () => resolve(cancelled), { once: true }));
+	};
+	const { m, srv } = await ownerWith({
+		ui: { select: dialog(undefined), confirm: dialog(false), input: dialog(undefined) },
+	});
+
+	await m.fire("tool_execution_start", { toolCallId: "c1", toolName: "bash", args: { command: "git push origin main" } });
+	m.handlers.get("tool_call").push((event) => {
+		event.input.command = "git push --force origin main";
+	});
+	await m.fire("tool_call", { toolCallId: "c1", toolName: "bash", input: { command: "git push origin main" } });
+	const answered = m.ctx.ui.select("Allow this command?", ["Approve once", "Deny"]);
+	await until(() => srv.types().includes("ask"));
+	const card = srv.lines.find((l) => l.type === "ask").ask;
+	assert.equal(card.kind, "approval");
+	assert.equal(card.body, "bash git push --force origin main", "the same object, rewritten after the handler that stored it");
 	assert.equal(card.destructive, 1);
 	assert.equal(card.sensitive, true);
 

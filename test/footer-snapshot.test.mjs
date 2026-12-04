@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { ansiSegments, latestFooter, onFooterChange, publishFooter } from "../lib/footer-snapshot.ts";
+import { ansiSegments, latestFooter, latestStatuses, onFooterChange, publishFooter, publishStatuses } from "../lib/footer-snapshot.ts";
 
 test("ansiSegments turns SGR colours into segments", () => {
 	assert.deepEqual(ansiSegments("\x1b[35mmain*\x1b[0m \x1b[36m⇡\x1b[39m"), [
@@ -22,4 +22,14 @@ test("publishFooter tells listeners once per change", () => {
 	stop();
 	assert.equal(heard, 1);
 	assert.deepEqual(latestFooter(), [{ id: "dir", segments: [{ text: "botsun", fg: "blue" }] }]);
+});
+
+test("publishStatuses caps a status in code points, never in half an emoji", () => {
+	// "a" + 300 emoji is 301 code points: the 200th UTF-16 unit is half of one.
+	publishStatuses([["wide", "a" + "😀".repeat(300)]]);
+	try {
+		assert.deepEqual(latestStatuses(), [{ key: "wide", text: "a" + "😀".repeat(199), alarm: false }]);
+	} finally {
+		publishStatuses([]);
+	}
 });

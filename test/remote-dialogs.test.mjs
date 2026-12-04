@@ -339,11 +339,12 @@ test("a cleaned question and label sign the same on the card as in the session",
 		ui.select("Deploy \u202Eto prod\nnow?", ["Approve\n", "Deny"]);
 		await tick();
 		const [prompt] = openPrompts();
-		const card = JSON.parse(JSON.stringify({ id: prompt.id, questions: prompt.questions }));
 		const answers = [{ picks: [0] }];
+		assert.deepEqual(prompt.questions, [{ question: "Deploy to prod now?", options: [{ label: "Approve" }, { label: "Deny" }] }],
+			"the card carries the cleaned text");
 		const signed = canonicalAnswerV2(prompt.id, prompt.questions, answers);
-		assert.equal(canonicalAnswerV2(card.id, card.questions, answers), signed, "the card the phone signs is the session's own questions");
-		assert.deepEqual(signed.split("\n").slice(2, 4), [`q0 ${sha("Deploy to prod now?")} 0`, `o0.0 ${sha("Approve")} ${sha("")}`]);
+		assert.deepEqual(signed.split("\n").slice(2, 4), [`q0 ${sha("Deploy to prod now?")} 0`, `o0.0 ${sha("Approve")} ${sha("")}`],
+			"and signs the cleaned text");
 		const raw = canonicalAnswerV2(prompt.id, [{ question: "Deploy \u202Eto prod\nnow?", options: [{ label: "Approve\n" }, { label: "Deny" }] }], answers);
 		assert.notEqual(raw, signed, "the uncleaned text is not what was signed");
 		prompt.cancel();
@@ -361,6 +362,12 @@ test("a tool's args summary: one line of it, cut with an ellipsis, and the deny 
 	assert.equal(toolSummary({ name: "", input: { command: "ls" } }), "tool ls", "a nameless tool still names itself");
 	assert.equal(toolSummary({ name: "" }), "tool");
 	assert.equal(toolSummary({ name: "custom" }), "custom");
+	const ring = {};
+	ring.self = ring;
+	assert.equal(toolSummary({ name: "custom", input: ring }), "custom <unserializable arguments>",
+		"a circular input is named, not silently dropped");
+	assert.equal(toolSummary({ name: "bash", input: { command: "ls", n: 1n } }), "bash ls <unserializable arguments>",
+		"a BigInt in the rest still shows the command and says the rest could not be shown");
 	const longEdit = toolSummary({ name: "edit", input: { path: "/x/a.rb", oldText: "a", newText: "b".repeat(1000) } });
 	assert.equal(longEdit.length, 400, "the rest of the arguments are cut too");
 	assert.ok(longEdit.endsWith("\u2026"));
@@ -368,6 +375,7 @@ test("a tool's args summary: one line of it, cut with an ellipsis, and the deny 
 	assert.equal(long.length, 400);
 	assert.ok(long.endsWith("\u2026"), "a cut summary says so");
 	assert.equal(denyOption(options), 2);
+	assert.equal(denyOption(["\u200BDeny", "Approve"]), 0, "a zero-width mark before Deny is cleaned first, so it is still the deny");
 	assert.equal(denyOption(["Yes", "No"]), 1);
 	assert.equal(denyOption(["Approve", "Always"]), undefined);
 	assert.equal(denyOption(["Skip", "Stop"]), undefined, "words that may approve aren't the deny");
