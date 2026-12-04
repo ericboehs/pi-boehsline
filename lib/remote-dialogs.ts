@@ -54,12 +54,15 @@ function compact(value: unknown): string {
 	try {
 		return JSON.stringify(value) ?? "";
 	} catch {
-		return "";
+		// A BigInt or a circular input: say so, rather than showing only the tool's name.
+		return "<unserializable arguments>";
 	}
 }
 
 export function denyOption(labels: string[]): number | undefined {
-	const at = labels.findIndex((label) => DENY.test(label.trim()));
+	// A label's invisible marks are cleaned off before it is read: "\u200BDeny" shows "Deny"
+	// on the card, so it must be styled as the deny too.
+	const at = labels.map((label) => cleanBody(label, true)).findIndex((label) => DENY.test(label.trim()));
 	return at < 0 ? undefined : at;
 }
 
