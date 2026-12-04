@@ -45,6 +45,9 @@ const REPLY_TYPES: Record<string, string> = {
 const REPO = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
 const LOGIN = /^[A-Za-z0-9-]{1,39}(\[bot\])?$/;
 const NO_SPACE = /^[^\s\p{Cc}]+$/u;
+const HOST_LABEL = /^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$/;
+const HOST_MAX = 253;
+const hostName = (host: string): boolean => host.length <= HOST_MAX && host.split(".").every((label) => HOST_LABEL.test(label));
 const ASKED_LOOKALIKE = /\(?[\s\u200B-\u200D\u2060\uFEFF]*you[\s\u200B-\u200D\u2060\uFEFF]*asked[\s\u200B-\u200D\u2060\uFEFF]*:/giu;
 
 export type Reply = { ok: true; [key: string]: unknown } | { ok: false; error: string };
@@ -187,8 +190,8 @@ export function validateSubscribe(params: unknown): Subscription | { error: stri
 	const raw = p.match;
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { error: "match.repo is required (owner/name)" };
 	const m = raw as Record<string, unknown>;
-	const extra = Object.keys(m).find((k) => !["repo", "pr", "branch", "reasons", "thread", "author"].includes(k));
-	if (extra) return { error: `match.${extra} isn't a match field (repo, pr, branch, reasons, thread, author)` };
+	const extra = Object.keys(m).find((k) => !["repo", "pr", "branch", "reasons", "thread", "author", "host"].includes(k));
+	if (extra) return { error: `match.${extra} isn't a match field (repo, pr, branch, reasons, thread, author, host)` };
 	if (typeof m.repo !== "string" || !REPO.test(m.repo)) return { error: "match.repo is required (owner/name)" };
 	const match: Record<string, unknown> = { repo: m.repo };
 	if (m.pr !== undefined) {
@@ -212,6 +215,10 @@ export function validateSubscribe(params: unknown): Subscription | { error: stri
 	if (m.author !== undefined) {
 		if (typeof m.author !== "string" || !LOGIN.test(m.author)) return { error: "match.author must be a GitHub login" };
 		match.author = m.author;
+	}
+	if (m.host !== undefined) {
+		if (typeof m.host !== "string" || !hostName(m.host)) return { error: "match.host must be a GitHub host name (like github.com)" };
+		match.host = m.host;
 	}
 	if (p.action !== "line" && p.action !== "wake") return { error: "action must be line or wake" };
 	let lifetime: Lifetime;
@@ -239,6 +246,7 @@ export function validateSubscribe(params: unknown): Subscription | { error: stri
 
 export function describeMatch(match: Record<string, unknown>): string {
 	const parts = [String(match.repo ?? "?")];
+	if (match.host !== undefined) parts.push(`on ${match.host}`);
 	if (match.pr !== undefined) parts.push(`PR ${match.pr}`);
 	if (match.branch !== undefined) parts.push(`branch ${match.branch}`);
 	if (match.thread !== undefined) parts.push(`thread ${match.thread}`);
@@ -299,6 +307,7 @@ const SUBSCRIBE_PARAMS = {
 				reasons: { type: "array", items: { type: "string", enum: [...REASONS] } },
 				thread: { type: "string", description: "GitHub notification thread id" },
 				author: { type: "string", description: "GitHub login" },
+				host: { type: "string", description: "GitHub host, like github.com (default: any host)" },
 			},
 			required: ["repo"],
 		},
