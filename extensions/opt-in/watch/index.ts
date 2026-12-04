@@ -33,6 +33,13 @@
  *   slk sent --mine --json -w WS       the user's own posts today (waits, and "the user answered")
  *   slk messages ID|URL --json         text for unread DMs, mentions, threads and open waits
  *
+ * The full poll comes each minute while the user is around in work hours (POLL),
+ * slower when idle and after hours. In between, while active, a fast check runs
+ * `slk unread --json -w WS` alone every 10 s (FAST) and fingerprints it: ids and
+ * mention counts, plus slk's thread and activity counts when it has them. Any
+ * change, a drop too, brings the full poll forward, no sooner than 10 s after
+ * the last. A fast check's errors stay silent (a counter in /watch status).
+ *
  * The bot feed (watch.feed: a CLI, workspace and channel) gets one read per minute at most:
  * the channel on the poll cadence, then each watched thread with new replies.
  * Watched threads: any post addressed to the user, and any post by the user's agent.
@@ -280,13 +287,17 @@ const REASONING = process.env.PI_WATCH_REASONING || "low";
 const [START_HOUR, END_HOUR] = (process.env.PI_WATCH_HOURS || "7-18").split("-").map(Number);
 
 export const POLL = {
-	activeMs: 3 * 60_000,
+	activeMs: 60_000,
 	idleMs: 10 * 60_000,
 	offHoursMs: 15 * 60_000,
 	idleAfterMs: 30 * 60_000,
 	startHour: Number.isFinite(START_HOUR) ? (START_HOUR as number) : 7,
 	endHour: Number.isFinite(END_HOUR) ? (END_HOUR as number) : 18,
+	/** Work days (0 = Sunday); any other day polls at the after-hours cadence. */
+	workDays: [1, 2, 3, 4, 5],
 };
+/** The fast check: `slk unread` alone each tickMs in active mode; a change brings the full poll, no sooner than gapMs after the last. */
+export const FAST = { tickMs: 10_000, gapMs: 10_000 };
 const LOOP_MS = 30_000;
 export const FEED_GAP_MS = 60_000;
 const FEED_STALE_THREAD_MS = 15 * 60_000;
@@ -396,11 +407,11 @@ export function parseClock(s: string, now = new Date()): Date | null {
 	return d;
 }
 
-/** Poll cadence: 3 min while the user is around in work hours, slower when idle, after hours and on weekends. */
+/** Poll cadence: 1 min while the user is around in work hours, slower when idle, after hours and on weekends. */
 export function pollInterval(now: Date, lastActiveMs: number, cfg = POLL): { ms: number; mode: "active" | "idle" | "after hours" } {
 	const day = now.getDay();
 	const h = now.getHours();
-	if (day === 0 || day === 6 || h < cfg.startHour || h >= cfg.endHour) return { ms: cfg.offHoursMs, mode: "after hours" };
+	if (!cfg.workDays.includes(day) || h < cfg.startHour || h >= cfg.endHour) return { ms: cfg.offHoursMs, mode: "after hours" };
 	if (now.getTime() - lastActiveMs > cfg.idleAfterMs) return { ms: cfg.idleMs, mode: "idle" };
 	return { ms: cfg.activeMs, mode: "active" };
 }
@@ -417,7 +428,14 @@ export function wakePollAt(now: number, lastPollAt: number, nextPollAt: number, 
 // ── slk / bot-feed output ────────────────────────────────────────────────────
 
 export type UnreadConv = { id: string; mentions: number; name?: string };
-export type UnreadSet = { channels: UnreadConv[]; dms: UnreadConv[]; groups: UnreadConv[] };
+export type UnreadSet = {
+	channels: UnreadConv[];
+	dms: UnreadConv[];
+	groups: UnreadConv[];
+	/** slk >= ericboehs/slk#25 only: thread unreads, and activity kinds with a count. */
+	threads?: { unread: boolean; mentions: number };
+	activity?: Record<string, number>;
+};
 
 const ANSI = /\x1b\[[0-9;]*m/g;
 const isUnreadShape = (o: unknown): o is Record<string, unknown> =>
@@ -431,7 +449,40 @@ function normUnread(o: Record<string, unknown>): UnreadSet {
 				return { id: String(r.id ?? ""), mentions: Number(r.mentions ?? 0) || 0, ...(name ? { name } : {}) };
 			})
 			.filter((c) => c.id);
-	return { channels: list(o.channels, "name"), dms: list(o.dms, "user_name"), groups: list(o.group_dms ?? o.mpims, "name") };
+	const out: UnreadSet = { channels: list(o.channels, "name"), dms: list(o.dms, "user_name"), groups: list(o.group_dms ?? o.mpims, "name") };
+	const t = o.threads;
+	if (t && typeof t === "object" && !Array.isArray(t)) {
+		const r = t as Record<string, unknown>;
+		out.threads = { unread: r.unread === true, mentions: Number(r.mentions ?? 0) || 0 };
+	}
+	const a = o.activity;
+	if (a && typeof a === "object" && !Array.isArray(a)) {
+		out.activity = Object.fromEntries(
+			Object.entries(a as Record<string, unknown>)
+				.map(([k, v]) => [k, Number(v) || 0] as const)
+				.filter(([, v]) => v > 0),
+		);
+	}
+	return out;
+}
+
+/**
+ * One workspace's `slk unread` answer as a string that changes when anything
+ * unread does: every conversation id with its mentions (sorted, so order
+ * doesn't matter), then the thread and activity counts when slk gives them.
+ */
+export function unreadFingerprint(u: UnreadSet): string {
+	const convs = [...u.channels, ...u.dms, ...u.groups].map((c) => `${c.id}:${c.mentions}`).sort();
+	const parts = [`c=${convs.join(",")}`];
+	if (u.threads) parts.push(`t=${u.threads.unread ? 1 : 0}:${u.threads.mentions}`);
+	if (u.activity) {
+		const kinds = Object.entries(u.activity)
+			.filter(([, n]) => n > 0)
+			.map(([k, n]) => `${k}:${n}`)
+			.sort();
+		parts.push(`a=${kinds.join(",")}`);
+	}
+	return parts.join("|");
 }
 
 /**
@@ -1451,6 +1502,10 @@ type Watch = {
 	noteRetryAt: number;
 	lastPollAt: number;
 	nextPollAt: number;
+	fingerprints: Record<string, string>; // per workspace: the last unread fingerprint (unreadFingerprint)
+	fastAt: number; // the last fast check that answered
+	fastChecks: number;
+	fastErrors: number; // a fast check's failures: counted, never shown as the error
 	mode: string;
 	busy: boolean;
 	error: string;
@@ -1593,6 +1648,10 @@ function main(pi: ExtensionAPI) {
 	let wakeTimer: ReturnType<typeof setTimeout> | undefined;
 	let soonTimer: ReturnType<typeof setTimeout> | undefined;
 	let ticking = false;
+	let fastTimer: ReturnType<typeof setInterval> | undefined;
+	let fastBusy = false; // a fast check is running
+	let polling = false; // pollSlack is running
+	let kickPending = false; // a loop was asked for while one ran
 	let meetingActive = false;
 	let lastActive = Date.now();
 	const instance = randomUUID();
@@ -1802,6 +1861,10 @@ function main(pi: ExtensionAPI) {
 			noteRetryAt: 0,
 			lastPollAt: 0,
 			nextPollAt: 0,
+			fingerprints: {},
+			fastAt: 0,
+			fastChecks: 0,
+			fastErrors: 0,
 			mode: pollInterval(new Date(), lastActive).mode,
 			busy: false,
 			error: "",
@@ -1840,6 +1903,8 @@ function main(pi: ExtensionAPI) {
 		pi.events.emit("meeting:query", {});
 		timer = setInterval(() => void loop(), LOOP_MS);
 		timer.unref?.();
+		fastTimer = setInterval(() => void fastCheck(), FAST.tickMs);
+		fastTimer.unref?.();
 		const apps = startNotif(s);
 		pi.sendMessage(
 			{
@@ -1857,6 +1922,9 @@ function main(pi: ExtensionAPI) {
 	function teardown() {
 		if (timer) clearInterval(timer);
 		timer = undefined;
+		if (fastTimer) clearInterval(fastTimer);
+		fastTimer = undefined;
+		kickPending = false;
 		if (wakeTimer) clearTimeout(wakeTimer);
 		wakeTimer = undefined;
 		if (soonTimer) clearTimeout(soonTimer);
@@ -2029,16 +2097,65 @@ function main(pi: ExtensionAPI) {
 		soonTimer.unref?.();
 	}
 
-	/** A Slack banner: read Slack now instead of at the cadence, at most once a minute. */
-	function wakeSlack(w: Watch) {
-		const at = wakePollAt(Date.now(), w.lastPollAt, w.nextPollAt);
+	/** Run the loop now, or right after the one running. */
+	function kick(w: Watch) {
+		if (s !== w) return;
+		if (ticking) kickPending = true;
+		else void loop();
+	}
+
+	/**
+	 * The fast check: `slk unread` alone, each workspace in parallel, in active
+	 * mode only. A fingerprint unlike the last (the full poll's, or the last
+	 * change seen) brings the full poll forward. Never overlaps itself or pollSlack.
+	 */
+	async function fastCheck() {
+		const w = s;
+		if (!w || fastBusy || polling) return;
+		if (pollInterval(new Date(), lastActive).mode !== "active") return;
+		if (!w.started) return; // the first full poll is still coming
+		if (Date.now() >= w.nextPollAt) return kick(w); // the full poll is due (the 60 s floor): it reads unread itself
+		fastBusy = true;
+		try {
+			const answers = await Promise.all(
+				WORKSPACES.map(async (ws) => {
+					const r = await slk(["unread", "--json", "-w", ws]);
+					const u = r.ok ? parseUnread(r.out, ws)?.[ws] : undefined;
+					return { ws, fp: u ? unreadFingerprint(u) : undefined };
+				}),
+			);
+			if (s !== w || polling) return; // a full poll started meanwhile: its answer wins
+			w.fastChecks++;
+			let changed = false;
+			for (const a of answers) {
+				if (a.fp === undefined) {
+					w.fastErrors++;
+					continue;
+				}
+				if (a.fp !== w.fingerprints[a.ws]) {
+					w.fingerprints[a.ws] = a.fp; // once per change; the full poll stores its own after
+					changed = true;
+				}
+			}
+			if (answers.some((a) => a.fp !== undefined)) w.fastAt = Date.now();
+			if (changed) wakeSlack(w, FAST.gapMs);
+		} catch {
+			w.fastErrors++;
+		} finally {
+			fastBusy = false;
+		}
+	}
+
+	/** A Slack banner (or a fast check's change): read Slack now instead of at the cadence, no sooner than `gap` after the last read. */
+	function wakeSlack(w: Watch, gap = WAKE_GAP_MS) {
+		const at = wakePollAt(Date.now(), w.lastPollAt, w.nextPollAt, gap);
 		if (at === null) return;
 		w.nextPollAt = at;
 		if (wakeTimer) clearTimeout(wakeTimer);
 		wakeTimer = setTimeout(
 			() => {
 				wakeTimer = undefined;
-				if (s === w) void loop();
+				kick(w);
 			},
 			Math.max(0, at - Date.now()) + 50,
 		);
@@ -2281,7 +2398,7 @@ function main(pi: ExtensionAPI) {
 
 	// ── slk reads ──
 
-	type WsResult = { ws: string; ok: boolean; sentOk: boolean; keys: string[]; mine: MyPost[]; cands: Item[]; errors: string[] };
+	type WsResult = { ws: string; ok: boolean; sentOk: boolean; keys: string[]; mine: MyPost[]; cands: Item[]; errors: string[]; fp?: string };
 	type NewItem = Pick<Item, "workspace" | "channel" | "ts" | "where" | "from" | "text" | "kind" | "readKeys"> &
 		Partial<Pick<Item, "threadTs" | "agent" | "parent">> & { forced: boolean };
 
@@ -2480,7 +2597,7 @@ function main(pi: ExtensionAPI) {
 		}
 		// The user's posts: names for ids in "DM with U0…" and in mentions, before the scout sees them.
 		const mine = (sent?.posts ?? []).map((p) => ({ ...p, where: resolveIds(p.where, names), text: plainText(p.text, names) }));
-		return { ws, ok: !!u && !!acts, sentOk: !!sent, keys, mine, cands, errors };
+		return { ws, ok: !!u && !!acts, sentOk: !!sent, keys, mine, cands, errors, ...(u ? { fp: unreadFingerprint(u) } : {}) };
 	}
 
 	async function pollSlack(w: Watch) {
@@ -2490,6 +2607,8 @@ function main(pi: ExtensionAPI) {
 			),
 		);
 		if (s !== w) return;
+		// The next fast check compares against this answer.
+		for (const r of results) if (r.fp !== undefined) w.fingerprints[r.ws] = r.fp;
 		const failed = new Set(results.filter((r) => !r.ok).map((r) => r.ws));
 		// Keep the last good unread markers for a workspace whose read failed.
 		w.unread = new Set([...results.flatMap((r) => r.keys), ...[...w.unread].filter((k) => failed.has(k.split(":")[1] ?? ""))]);
@@ -2952,7 +3071,12 @@ function main(pi: ExtensionAPI) {
 			if (Date.now() >= w.nextPollAt) {
 				w.busy = true;
 				render();
-				await pollSlack(w);
+				polling = true;
+				try {
+					await pollSlack(w);
+				} finally {
+					polling = false;
+				}
 				const iv = pollInterval(new Date(), lastActive);
 				w.mode = iv.mode;
 				w.nextPollAt = Date.now() + iv.ms;
@@ -2980,6 +3104,10 @@ function main(pi: ExtensionAPI) {
 			w.busy = false;
 			ticking = false;
 			render();
+			if (kickPending) {
+				kickPending = false;
+				if (s === w) setTimeout(() => void loop(), 0).unref?.();
+			}
 		}
 	}
 
@@ -3280,6 +3408,8 @@ function main(pi: ExtensionAPI) {
 		return [
 			`Watcher: on · ${WORKSPACES.join(", ") || "no workspaces"}${feedOn() ? ` + ${FEED_LABEL}` : ""}`,
 			`${iv.mode}, every ${iv.ms / 60_000} min`,
+			iv.mode === "active" && w.fastAt ? `Slack checked ${Math.max(0, Math.round((Date.now() - w.fastAt) / 1000))}s ago` : "",
+			w.fastErrors ? `${w.fastErrors} fast-check error${w.fastErrors === 1 ? "" : "s"}` : "",
 			w.lastPollAt ? `last read ${clock12(new Date(w.lastPollAt))}` : "first read pending",
 			`${needs} need${needs === 1 ? "s" : ""} you`,
 			`${open.length} wait${open.length === 1 ? "" : "s"}${open.some((x) => x.maybeBy) ? ` (${open.filter((x) => x.maybeBy).length} maybe)` : ""}`,

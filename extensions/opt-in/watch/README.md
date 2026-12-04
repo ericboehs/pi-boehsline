@@ -69,10 +69,12 @@ waiting on, and closes a wait when its answer lands:
 
 It never starts on its own, and only one session can run it at a time (a lock
 in `~/.local/share/watch`; `--force` takes over a live one). It reads
-Slack every 3 minutes while you're active, every 10 after 30 idle minutes, and
+Slack every minute while you're active, every 10 after 30 idle minutes, and
 every 15 outside `PI_WATCH_HOURS` (default `7-18`, weekdays). Each read
 runs `slk unread`, `slk activity` and `slk sent --mine` per workspace
-(`watch.workspaces`). The bot feed goes through the CLI in `watch.feed`, at
+(`watch.workspaces`). While active, a fast check runs `slk unread` alone every
+10 seconds; when its answer changes (something new, or something read), the
+full read comes now, at most every 10 seconds. The bot feed goes through the CLI in `watch.feed`, at
 most once a minute. Nothing it runs posts, reacts or
 marks anything read. New items go to a small model (`PI_WATCH_MODEL`,
 default the first of `watch.personalModels`) that sorts each into needs you,
