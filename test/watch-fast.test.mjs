@@ -81,7 +81,7 @@ async function until(cond, ms = 15_000, what = "condition") {
 	assert.fail(`timed out waiting for ${what}`);
 }
 
-/** A fake slk: logs {cmd, ws, start, end} per call; unread answers from state.json; unread and activity take 300 ms. */
+/** A fake slk: logs {cmd, ws, start, end} per call; unread answers from state.json, activity from activity.json ([] if none); both take 300 ms. */
 function fakeBins(dir) {
 	const bin = path.join(dir, "bin");
 	fs.mkdirSync(bin);
@@ -97,8 +97,9 @@ const done = (out) => {
   fs.appendFileSync(${JSON.stringify(path.join(dir, "calls.jsonl"))}, JSON.stringify({ cmd: a[0], args: a, ws, start, end: Date.now() }) + "\\n");
 };
 const slow = (out) => setTimeout(() => done(out), 300);
+const act = ${JSON.stringify(path.join(dir, "activity.json"))};
 if (a[0] === "unread") slow(fs.readFileSync(${JSON.stringify(path.join(dir, "state.json"))}, "utf8"));
-else if (a[0] === "activity") slow("[]");
+else if (a[0] === "activity") slow(fs.existsSync(act) ? fs.readFileSync(act, "utf8") : "[]");
 else if (a[0] === "sent") done(JSON.stringify({ results: [] }));
 else done("[]");`,
 	);
@@ -106,11 +107,13 @@ else done("[]");`,
 	return bin;
 }
 
-test("the fast check: only unread, no full poll before the floor unless it changes, a change brings one within a tick, no overlap", async (t) => {
+/** A real /watch start against the fake slk, scaled down (fast settings merged over the defaults). */
+async function startWatch(t, fast, initial, poll = {}) {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "watch-fast-"));
 	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 	const state = (o) => fs.writeFileSync(path.join(dir, "state.json"), JSON.stringify(o));
-	state({ channels: [{ id: "C1", mentions: 0 }], dms: [], threads: { unread: false, mentions: 0 }, activity: {} });
+	const activity = (o) => fs.writeFileSync(path.join(dir, "activity.json"), JSON.stringify(o));
+	state(initial);
 	const env = {
 		PATH: `${fakeBins(dir)}:${process.env.PATH}`,
 		PI_WATCH_DIR: path.join(dir, "data"),
@@ -128,11 +131,11 @@ test("the fast check: only unread, no full poll before the floor unless it chang
 	t.after(() => {
 		for (const [k, v] of Object.entries(saved)) v === undefined ? delete process.env[k] : (process.env[k] = v);
 	});
-	const mod = await import(`../extensions/opt-in/watch/index.ts?fast=${Date.now()}`);
+	const mod = await import(`../extensions/opt-in/watch/index.ts?fast=${Date.now()}-${Math.random()}`);
 	const { default: watch, FAST, POLL } = mod;
 	// Scaled down 20x-50x, and active around the clock so the test runs any day.
-	Object.assign(FAST, { tickMs: 200, gapMs: 400 });
-	Object.assign(POLL, { activeMs: 3000, startHour: 0, endHour: 24, workDays: [0, 1, 2, 3, 4, 5, 6] });
+	Object.assign(FAST, fast);
+	Object.assign(POLL, { activeMs: 3000, startHour: 0, endHour: 24, workDays: [0, 1, 2, 3, 4, 5, 6], ...poll });
 
 	const handlers = {};
 	const commands = {};
@@ -160,13 +163,21 @@ test("the fast check: only unread, no full poll before the floor unless it chang
 	handlers.session_start({}, ctx);
 	await commands.watch.handler("start", ctx);
 	t.after(() => commands.watch.handler("stop", ctx));
-
 	const calls = () =>
 		fs.existsSync(path.join(dir, "calls.jsonl"))
 			? fs.readFileSync(path.join(dir, "calls.jsonl"), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l))
 			: [];
 	/** Full polls: one activity call per workspace each. */
 	const polls = () => calls().filter((c) => c.cmd === "activity" && c.ws === "guild");
+	return { dir, state, activity, commands, ctx, notes, calls, polls, POLL };
+}
+
+test("the fast check: only unread, no full poll before the floor unless it changes, a change brings one within a tick, no overlap", async (t) => {
+	const { state, commands, ctx, notes, calls, polls } = await startWatch(
+		t,
+		{ tickMs: 200, gapMs: 400, changeGapMs: 1200 },
+		{ channels: [{ id: "C1", mentions: 0 }], dms: [], threads: { unread: false, mentions: 0 }, activity: {} },
+	);
 
 	// The first full poll.
 	await until(() => polls().length === 1, 15_000, "the first full poll");
@@ -200,7 +211,10 @@ test("the fast check: only unread, no full poll before the floor unless it chang
 	const droppedAt = Date.now();
 	state({ channels: [{ id: "C1", mentions: 0 }], dms: [], threads: { unread: false, mentions: 0 }, activity: {} });
 	await until(() => polls().length === 4, 5000, "the poll a drop brings");
-	assert.ok(polls()[3].start - droppedAt < 1300, `a drop brought the full poll ${polls()[3].start - droppedAt} ms later`);
+	// Change after a change-driven poll: the longer gap, still well before the floor.
+	const after = polls()[3].start - polls()[2].end;
+	// (The flapping test below is the one that pins the gap; here the scout's triage of D7 delays the loop too.)
+	assert.ok(after >= 1200 - 50 && after < 3000, `a drop brought the full poll ${after} ms after the last (change gap 1200, floor 3000)`);
 
 	// The status line shows the fast check.
 	notes.length = 0;
@@ -221,4 +235,85 @@ test("the fast check: only unread, no full poll before the floor unless it chang
 		for (const u of fast) for (const a of acts) assert.ok(!overlaps(u, a), `a fast unread (${ws}) ran during a full poll (${a.ws})`);
 	}
 	assert.ok(!notes.some((n) => /error:|fast-check error/.test(n)), notes.join("\n"));
+});
+
+test("the fast check: a count that changes every tick can't run change-driven full polls closer than the change gap", async (t) => {
+	const gaps = { tickMs: 150, gapMs: 300, changeGapMs: 1200 };
+	const { state, commands, ctx, polls } = await startWatch(t, gaps, { channels: [{ id: "C1", mentions: 0 }], dms: [] });
+	await until(() => polls().length === 1, 15_000, "the first full poll");
+	// Flap: a new mention count every 100 ms, faster than the fast check ticks.
+	let n = 0;
+	const flap = setInterval(() => state({ channels: [{ id: "C1", mentions: ++n }], dms: [] }), 100);
+	t.after(() => clearInterval(flap));
+	await sleep(6000);
+	clearInterval(flap);
+	await commands.watch.handler("stop", ctx);
+	const p = polls();
+	assert.ok(p.length >= 4, `change-driven polls ran: ${p.length}`);
+	// After the first (not change-driven) poll, the plain gap; then change after change: the change gap.
+	assert.ok(p[1].start - p[0].end >= gaps.gapMs - 50, `poll 1 came ${p[1].start - p[0].end} ms after poll 0`);
+	for (let i = 2; i < p.length; i++) {
+		const gap = p[i].start - p[i - 1].end;
+		assert.ok(gap >= gaps.changeGapMs - 50, `poll ${i} came ${gap} ms after poll ${i - 1} (change gap ${gaps.changeGapMs})`);
+	}
+	// 6 s of flapping: at most ~1 + 6000 / (1200 + poll time) polls, not one per tick.
+	assert.ok(p.length <= 7, `${p.length} full polls in 6 s`);
+});
+
+test("a full poll doesn't re-read a DM or thread unchanged since its last good read, and reads it again when it changes", async (t) => {
+	const tsNow = () => (Date.now() / 1000).toFixed(6);
+	const threadTs = tsNow();
+	const thread = (latest) => [
+		{
+			key: "k1",
+			is_unread: true,
+			item: { type: "thread_v2", bundle_info: { payload: { thread_entry: { channel_id: "C9", channel_name: "eng", thread_ts: threadTs, latest_ts: latest, min_unread_ts: latest } } } },
+		},
+	];
+	const unread = (c1, d1) => ({ channels: [{ id: "C1", mentions: c1 }], dms: [{ id: "D1", mentions: d1 }] });
+	const { state, activity, polls, calls } = await startWatch(t, { tickMs: 150, gapMs: 300, changeGapMs: 600 }, unread(0, 1));
+	const latest1 = tsNow();
+	activity(thread(latest1));
+	await until(() => polls().length === 1, 15_000, "the first full poll");
+	const dmReads = () => calls().filter((c) => c.cmd === "messages" && c.args[1] === "D1" && c.ws === "guild").length;
+	const threadReads = () => calls().filter((c) => c.cmd === "messages" && c.args[1].includes("C9") && c.args[1].includes("guild.slack.com")).length;
+	const settle = async (n, what) => {
+		await until(() => polls().length >= n, 5000, what);
+		await sleep(150); // the messages reads after activity
+	};
+	await settle(1, "first");
+	assert.deepEqual([dmReads(), threadReads()], [1, 1], "the first poll reads both");
+
+	// Three change-driven polls from a channel nobody reads: the DM and the thread stay as they were.
+	for (let k = 1; k <= 3; k++) {
+		state(unread(k, 1));
+		await settle(1 + k, `change-driven poll ${k}`);
+	}
+	assert.deepEqual([dmReads(), threadReads()], [1, 1], "unchanged: not read again");
+
+	// Genuinely new: a DM count and a newer thread reply are each read once more.
+	const before = polls().length;
+	state(unread(3, 2));
+	activity(thread(tsNow()));
+	await settle(before + 1, "the poll the DM brings");
+	await until(() => dmReads() === 2 && threadReads() === 2, 5000, "the re-reads");
+	assert.deepEqual([dmReads(), threadReads()], [2, 2], "changed: read again, once");
+});
+
+test("turning active (after hours -> active) brings the next full poll in to the active floor", async (t) => {
+	const { polls, POLL } = await startWatch(t, { tickMs: 150, gapMs: 300 }, { channels: [], dms: [] }, { startHour: 24 });
+	await until(() => polls().length === 1, 15_000, "the first full poll (after hours)");
+	await sleep(500);
+	POLL.startHour = 0; // 7am: active now; the after-hours cadence had the next poll 15 min out
+	await until(() => polls().length === 2, 3000 + 3000, "the floor poll after turning active");
+	assert.ok(polls()[1].start - polls()[0].end < 3000 + 1500, "within the active floor");
+});
+
+test("a watch restarted while the old loop still polls gets its first poll at once, not at the next 30 s tick", async (t) => {
+	const { polls, commands, ctx } = await startWatch(t, { tickMs: 150, gapMs: 300 }, { channels: [], dms: [] });
+	await sleep(100); // the first poll's unread and activity reads are in flight (300 ms)
+	await commands.watch.handler("stop", ctx);
+	const restartAt = Date.now();
+	await commands.watch.handler("start", ctx);
+	await until(() => polls().some((p) => p.start >= restartAt), 5000, "the new watch's first poll");
 });

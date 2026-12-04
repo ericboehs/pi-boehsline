@@ -38,7 +38,9 @@
  * `slk unread --json -w WS` alone every 10 s (FAST) and fingerprints it: ids and
  * mention counts, plus slk's thread and activity counts when it has them. Any
  * change, a drop too, brings the full poll forward, no sooner than 10 s after
- * the last. A fast check's errors stay silent (a counter in /watch status).
+ * the last (30 s when the last was change-driven too). A full poll skips the
+ * `slk messages` read of a DM or thread unchanged since its last good read.
+ * A fast check's errors stay silent (a counter in /watch status).
  *
  * The bot feed (watch.feed: a CLI, workspace and channel) gets one read per minute at most:
  * the channel on the poll cadence, then each watched thread with new replies.
@@ -296,8 +298,12 @@ export const POLL = {
 	/** Work days (0 = Sunday); any other day polls at the after-hours cadence. */
 	workDays: [1, 2, 3, 4, 5],
 };
-/** The fast check: `slk unread` alone each tickMs in active mode; a change brings the full poll, no sooner than gapMs after the last. */
-export const FAST = { tickMs: 10_000, gapMs: 10_000 };
+/**
+ * The fast check: `slk unread` alone each tickMs in active mode; a change brings the full poll,
+ * no sooner than gapMs after the last, or changeGapMs when the last full poll was change-driven too.
+ * rereadMs: a DM or thread unchanged since its last good read is read again after this anyway.
+ */
+export const FAST = { tickMs: 10_000, gapMs: 10_000, changeGapMs: 30_000, rereadMs: 5 * 60_000 };
 const LOOP_MS = 30_000;
 export const FEED_GAP_MS = 60_000;
 const FEED_STALE_THREAD_MS = 15 * 60_000;
@@ -427,7 +433,7 @@ export function wakePollAt(now: number, lastPollAt: number, nextPollAt: number, 
 
 // ── slk / bot-feed output ────────────────────────────────────────────────────
 
-export type UnreadConv = { id: string; mentions: number; name?: string };
+export type UnreadConv = { id: string; mentions: number; name?: string; latest?: string };
 export type UnreadSet = {
 	channels: UnreadConv[];
 	dms: UnreadConv[];
@@ -446,7 +452,8 @@ function normUnread(o: Record<string, unknown>): UnreadSet {
 			.map((c: unknown) => {
 				const r = (c ?? {}) as Record<string, unknown>;
 				const name = typeof r[nameKey] === "string" ? (r[nameKey] as string) : typeof r.name === "string" ? (r.name as string) : undefined;
-				return { id: String(r.id ?? ""), mentions: Number(r.mentions ?? 0) || 0, ...(name ? { name } : {}) };
+				const latest = [r.latest_ts, r.latest].find((v): v is string => typeof v === "string" && !!v);
+				return { id: String(r.id ?? ""), mentions: Number(r.mentions ?? 0) || 0, ...(name ? { name } : {}), ...(latest ? { latest } : {}) };
 			})
 			.filter((c) => c.id);
 	const out: UnreadSet = { channels: list(o.channels, "name"), dms: list(o.dms, "user_name"), groups: list(o.group_dms ?? o.mpims, "name") };
@@ -1503,6 +1510,9 @@ type Watch = {
 	lastPollAt: number;
 	nextPollAt: number;
 	fingerprints: Record<string, string>; // per workspace: the last unread fingerprint (unreadFingerprint)
+	readMemo: Map<string, { sig: string; at: number }>; // dm:/th: ws:id -> what slk unread/activity said at its last good `slk messages` read
+	changeWake: boolean; // nextPollAt was brought forward by a fast check's change
+	lastPollChange: boolean; // the last full poll was change-driven
 	fastAt: number; // the last fast check that answered
 	fastChecks: number;
 	fastErrors: number; // a fast check's failures: counted, never shown as the error
@@ -1862,6 +1872,9 @@ function main(pi: ExtensionAPI) {
 			lastPollAt: 0,
 			nextPollAt: 0,
 			fingerprints: {},
+			readMemo: new Map(),
+			changeWake: false,
+			lastPollChange: false,
 			fastAt: 0,
 			fastChecks: 0,
 			fastErrors: 0,
@@ -2112,10 +2125,11 @@ function main(pi: ExtensionAPI) {
 	async function fastCheck() {
 		const w = s;
 		if (!w || fastBusy || polling) return;
-		if (pollInterval(new Date(), lastActive).mode !== "active") return;
+		if (syncMode(w) !== "active") return;
 		if (!w.started) return; // the first full poll is still coming
 		if (Date.now() >= w.nextPollAt) return kick(w); // the full poll is due (the 60 s floor): it reads unread itself
 		fastBusy = true;
+		const pollAt = w.lastPollAt;
 		try {
 			const answers = await Promise.all(
 				WORKSPACES.map(async (ws) => {
@@ -2124,7 +2138,7 @@ function main(pi: ExtensionAPI) {
 					return { ws, fp: u ? unreadFingerprint(u) : undefined };
 				}),
 			);
-			if (s !== w || polling) return; // a full poll started meanwhile: its answer wins
+			if (s !== w || polling || w.lastPollAt !== pollAt) return; // a full poll ran meanwhile: its answer wins
 			w.fastChecks++;
 			let changed = false;
 			for (const a of answers) {
@@ -2138,7 +2152,8 @@ function main(pi: ExtensionAPI) {
 				}
 			}
 			if (answers.some((a) => a.fp !== undefined)) w.fastAt = Date.now();
-			if (changed) wakeSlack(w, FAST.gapMs);
+			// Change after change: wait longer, so a flapping count can't run full polls back to back.
+			if (changed && wakeSlack(w, w.lastPollChange ? FAST.changeGapMs : FAST.gapMs)) w.changeWake = true;
 		} catch {
 			w.fastErrors++;
 		} finally {
@@ -2147,10 +2162,11 @@ function main(pi: ExtensionAPI) {
 	}
 
 	/** A Slack banner (or a fast check's change): read Slack now instead of at the cadence, no sooner than `gap` after the last read. */
-	function wakeSlack(w: Watch, gap = WAKE_GAP_MS) {
+	function wakeSlack(w: Watch, gap = WAKE_GAP_MS): boolean {
 		const at = wakePollAt(Date.now(), w.lastPollAt, w.nextPollAt, gap);
-		if (at === null) return;
+		if (at === null) return false;
 		w.nextPollAt = at;
+		w.changeWake = false; // a banner's; the fast check marks its own
 		if (wakeTimer) clearTimeout(wakeTimer);
 		wakeTimer = setTimeout(
 			() => {
@@ -2160,6 +2176,18 @@ function main(pi: ExtensionAPI) {
 			Math.max(0, at - Date.now()) + 50,
 		);
 		wakeTimer.unref?.();
+		return true;
+	}
+
+	/**
+	 * The cadence mode now. Turning active (after hours or idle -> active) pulls the
+	 * next full poll in to the active floor, instead of waiting out the slow cadence.
+	 */
+	function syncMode(w: Watch): string {
+		const mode = pollInterval(new Date(), lastActive).mode;
+		if (mode === "active" && w.mode !== "active" && w.lastPollAt) w.nextPollAt = Math.min(w.nextPollAt, w.lastPollAt + POLL.activeMs);
+		w.mode = mode;
+		return mode;
 	}
 
 	function appsView(w: Watch | undefined): string {
@@ -2480,11 +2508,29 @@ function main(pi: ExtensionAPI) {
 			return threads.get(k)!;
 		};
 		const readConv = (channel: string) => read(["messages", channel, "--json", "-n", "10", "-w", ws], "messages");
+		// What slk unread/activity said of a DM or thread at its last good read: unchanged means
+		// nothing new to read (a run of change-driven polls would re-read it each time otherwise).
+		const seen = new Set<string>();
+		const unchanged = (key: string, sig: string) => {
+			seen.add(key);
+			const m = w.readMemo.get(key);
+			return !!m && m.sig === sig && Date.now() - m.at < FAST.rereadMs;
+		};
+		const remember = (key: string, sig: string, msgs: SlackMsg[] | null) => {
+			if (msgs) w.readMemo.set(key, { sig, at: Date.now() });
+		};
 
 		// 1. Unread DMs and group DMs: what came in after the user's last word there.
 		const dms = [...(u?.dms ?? []).map((d) => ({ ...d, group: false })), ...(u?.groups ?? []).map((d) => ({ ...d, group: true }))];
-		for (const d of dms.slice(0, MAX_DM_READS)) {
+		let dmReads = 0;
+		for (const d of dms) {
+			if (dmReads >= MAX_DM_READS) break;
+			const key = `dm:${ws}:${d.id}`;
+			const sig = `${d.mentions}|${d.latest ?? ""}`;
+			if (unchanged(key, sig)) continue;
+			dmReads++;
 			const msgs = await readConv(d.id);
+			remember(key, sig, msgs);
 			const lastMine = (msgs ?? []).filter(isMineMsg).map((m) => m.ts).sort(byTs).at(-1);
 			for (const m of msgs ?? []) {
 				if (isMineMsg(m) || m.threadTs || !tsAfter(m.ts, cutoff) || (lastMine && !tsAfter(m.ts, lastMine)) || !fresh(d.id, m.ts)) continue;
@@ -2516,8 +2562,12 @@ function main(pi: ExtensionAPI) {
 		for (const a of acts ?? []) {
 			if (!a.unread || a.channel === FEED_CHANNEL || !tsAfter(a.ts, cutoff) || reads >= MAX_TEXT_READS) continue;
 			if (a.type === "thread_v2" && a.threadTs) {
+				const key = `th:${ws}:${a.channel}:${a.threadTs}`;
+				const sig = `${a.ts}|${a.minUnreadTs ?? ""}`;
+				if (unchanged(key, sig)) continue;
 				reads++;
 				const msgs = await readThread(a.channel, a.threadTs);
+				remember(key, sig, msgs);
 				const parent = msgs?.find((m) => m.ts === a.threadTs);
 				for (const m of msgs ?? []) {
 					if (m.ts === a.threadTs || isMineMsg(m) || (a.minUnreadTs && tsAfter(a.minUnreadTs, m.ts)) || !fresh(a.channel, m.ts)) continue;
@@ -2594,6 +2644,11 @@ function main(pi: ExtensionAPI) {
 					),
 				);
 			}
+		}
+		// Forget what's no longer unread, so it's read afresh if it comes back.
+		for (const k of [...w.readMemo.keys()]) {
+			if (seen.has(k)) continue;
+			if ((u && k.startsWith(`dm:${ws}:`)) || (acts && k.startsWith(`th:${ws}:`))) w.readMemo.delete(k);
 		}
 		// The user's posts: names for ids in "DM with U0…" and in mentions, before the scout sees them.
 		const mine = (sent?.posts ?? []).map((p) => ({ ...p, where: resolveIds(p.where, names), text: plainText(p.text, names) }));
@@ -3068,15 +3123,19 @@ function main(pi: ExtensionAPI) {
 			rollDay(w);
 			await pumpFeed(w, Date.now());
 			if (s !== w) return;
+			syncMode(w);
 			if (Date.now() >= w.nextPollAt) {
 				w.busy = true;
 				render();
 				polling = true;
+				const change = w.changeWake;
+				w.changeWake = false;
 				try {
 					await pollSlack(w);
 				} finally {
 					polling = false;
 				}
+				w.lastPollChange = change;
 				const iv = pollInterval(new Date(), lastActive);
 				w.mode = iv.mode;
 				w.nextPollAt = Date.now() + iv.ms;
@@ -3104,9 +3163,10 @@ function main(pi: ExtensionAPI) {
 			w.busy = false;
 			ticking = false;
 			render();
-			if (kickPending) {
+			// A kick meanwhile, or a new watch whose first loop found this one still running.
+			if (kickPending || (s && s !== w)) {
 				kickPending = false;
-				if (s === w) setTimeout(() => void loop(), 0).unref?.();
+				if (s) setTimeout(() => void loop(), 0).unref?.();
 			}
 		}
 	}

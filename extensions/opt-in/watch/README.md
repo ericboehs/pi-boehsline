@@ -74,7 +74,8 @@ every 15 outside `PI_WATCH_HOURS` (default `7-18`, weekdays). Each read
 runs `slk unread`, `slk activity` and `slk sent --mine` per workspace
 (`watch.workspaces`). While active, a fast check runs `slk unread` alone every
 10 seconds; when its answer changes (something new, or something read), the
-full read comes now, at most every 10 seconds. The bot feed goes through the CLI in `watch.feed`, at
+full read comes now, at most every 10 seconds (30 when changes keep coming), and
+skips DMs and threads unchanged since it last read them. The bot feed goes through the CLI in `watch.feed`, at
 most once a minute. Nothing it runs posts, reacts or
 marks anything read. New items go to a small model (`PI_WATCH_MODEL`,
 default the first of `watch.personalModels`) that sorts each into needs you,
