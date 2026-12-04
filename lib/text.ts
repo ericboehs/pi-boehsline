@@ -18,8 +18,10 @@ export function textOf(content: unknown, sep = "\n"): string {
 		.join(sep);
 }
 
-const INVISIBLE = "[\\u061C\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u2064\\u2066-\\u2069\\uFEFF]";
-const CONTROLS = "[\\u0000-\\u0009\\u000B-\\u001F\\u007F-\\u009F\\u2028\\u2029]";
+/** The two classes, as source strings: events.ts keeps a copy (it imports only node:), and its
+ * test asserts the copy is this one. */
+export const INVISIBLE = "[\\u061C\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u2064\\u2066-\\u2069\\uFEFF]";
+export const CONTROLS = "[\\u0000-\\u0009\\u000B-\\u001F\\u007F-\\u009F\\u2028\\u2029]";
 export const INVISIBLE_CHARS = new RegExp(`${INVISIBLE}+`, "g");
 export const CONTROL_CHARS = new RegExp(`${CONTROLS}+`, "g");
 export const HAS_UNSAFE_CHARS = new RegExp(`(?:${INVISIBLE}|${CONTROLS})`);
@@ -34,6 +36,11 @@ export function sanitize(text: string): string {
 
 export function squash(text: string): string {
 	return text.replace(/[ \t\r\n\f\v]+/g, " ").trim();
+}
+
+/** The first `max` code points: a cut never leaves half a surrogate pair (half an emoji). */
+export function sliceChars(text: string, max: number): string {
+	return [...text].slice(0, Math.max(0, max)).join("");
 }
 
 export function oneLine(value: unknown, max: number): string {

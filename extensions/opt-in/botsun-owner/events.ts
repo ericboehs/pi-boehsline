@@ -1,5 +1,17 @@
 import { randomBytes } from "node:crypto";
-import { HAS_UNSAFE_CHARS, stripUnsafe } from "../../../lib/text.ts";
+
+// This file is copied into Botsun (pi-extension/botsun-core/events.ts), so it imports
+// only node: builtins: no relative import to take with it. The two text classes below
+// must stay equal to lib/text.ts's; test/botsun-owner-events.test.mjs asserts that.
+export const INVISIBLE = "[\\u061C\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u2064\\u2066-\\u2069\\uFEFF]";
+export const CONTROLS = "[\\u0000-\\u0009\\u000B-\\u001F\\u007F-\\u009F\\u2028\\u2029]";
+const INVISIBLE_CHARS = new RegExp(`${INVISIBLE}+`, "g");
+const CONTROL_CHARS = new RegExp(`${CONTROLS}+`, "g");
+const stripUnsafe = (text: string): string => text.replace(INVISIBLE_CHARS, "").replace(CONTROL_CHARS, " ");
+const sanitize = (text: string): string => stripUnsafe(text.replace(/\r\n/g, "\n"));
+// Botsun's Rust counts a cap in code points (take_chars), so a title or body of astral
+// characters is measured the same here: [...s].length, never s.length.
+const codePoints = (s: string): number => [...s].length;
 
 export const EVENT_FEATURE = "events";
 export const EVENT_CUSTOM_TYPE = "botsun-event";
@@ -71,13 +83,13 @@ export function takeEvent(msg: Record<string, unknown>): EventDelivery | null {
 	if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1) return null;
 	if (typeof source !== "string" || !/^[a-z][a-z0-9_]{0,39}$/.test(source)) return null;
 	if (action !== "line" && action !== "wake") return null;
-	if (typeof title !== "string" || typeof body !== "string" || body.length > BODY_MAX) return null;
+	if (typeof title !== "string" || typeof body !== "string" || codePoints(body) > BODY_MAX) return null;
 	const raw = oneLine(title);
-	if (!raw || raw.length > TITLE_MAX) return null;
+	if (!raw || codePoints(raw) > TITLE_MAX) return null;
 	const head = withoutAsked(raw) || UNTITLED;
-	if (note !== undefined && note !== null && (typeof note !== "string" || note.length > NOTE_MAX)) return null;
+	if (note !== undefined && note !== null && (typeof note !== "string" || codePoints(note) > NOTE_MAX)) return null;
 	const asked = typeof note === "string" ? oneLine(note) : "";
-	const text = stripUnsafe(body);
+	const text = sanitize(body);
 	let nonce = randomBytes(4).toString("hex");
 	while (text.includes(nonce)) nonce = randomBytes(4).toString("hex");
 	const content = `[event] ${source}: ${head}${asked ? `\n${ASKED} "${asked}"` : ""}\n\n${BODY_OPEN} ${nonce} ---\n${text}\n${BODY_CLOSE} ${nonce} ---`;
@@ -215,8 +227,11 @@ export function validateSubscribe(params: unknown): Subscription | { error: stri
 	if (p.once !== undefined && typeof p.once !== "boolean") return { error: "once must be true or false" };
 	const once = typeof p.once === "boolean" ? p.once : typeof lifetime === "object";
 	if (typeof p.note !== "string") return { error: "note is required: one line on what to do when it fires" };
-	const note = p.note.trim();
-	if (!note || note.length > NOTE_MAX || HAS_UNSAFE_CHARS.test(note) || note.includes("\n")) {
+	// Invisible marks (a joined emoji's ZWJ, a BOM) are deleted rather than refused: they
+	// don't make it two lines. A newline or a control (a line separator included) does.
+	if (/[\p{Cc}\u2028\u2029]/u.test(p.note)) return { error: `note must be one line of 1 to ${NOTE_MAX} characters` };
+	const note = stripUnsafe(p.note).trim();
+	if (!note || codePoints(note) > NOTE_MAX) {
 		return { error: `note must be one line of 1 to ${NOTE_MAX} characters` };
 	}
 	return { match, action: p.action, lifetime, once, note };
