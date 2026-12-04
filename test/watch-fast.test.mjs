@@ -298,6 +298,16 @@ test("a full poll doesn't re-read a DM or thread unchanged since its last good r
 	await settle(before + 1, "the poll the DM brings");
 	await until(() => dmReads() === 2 && threadReads() === 2, 5000, "the re-reads");
 	assert.deepEqual([dmReads(), threadReads()], [2, 2], "changed: read again, once");
+
+	// Read, then a new message at the same count: a fast check that sees the DM gone forgets it,
+	// so the next poll reads it again even though D1:2 looks like before.
+	state({ channels: [{ id: "C1", mentions: 4 }], dms: [] });
+	await sleep(500); // a few fast ticks see D1 gone
+	const reads = dmReads();
+	const at = polls().length;
+	state(unread(5, 2));
+	await settle(at + 1, "the poll after the DM came back");
+	await until(() => dmReads() === reads + 1, 5000, "the read of the DM that came back at the same count");
 });
 
 test("turning active (after hours -> active) brings the next full poll in to the active floor", async (t) => {

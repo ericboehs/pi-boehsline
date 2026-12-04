@@ -2135,7 +2135,7 @@ function main(pi: ExtensionAPI) {
 				WORKSPACES.map(async (ws) => {
 					const r = await slk(["unread", "--json", "-w", ws]);
 					const u = r.ok ? parseUnread(r.out, ws)?.[ws] : undefined;
-					return { ws, fp: u ? unreadFingerprint(u) : undefined };
+					return { ws, u, fp: u ? unreadFingerprint(u) : undefined };
 				}),
 			);
 			if (s !== w || polling || w.lastPollAt !== pollAt) return; // a full poll ran meanwhile: its answer wins
@@ -2146,6 +2146,8 @@ function main(pi: ExtensionAPI) {
 					w.fastErrors++;
 					continue;
 				}
+				const open = new Set([...(a.u?.dms ?? []), ...(a.u?.groups ?? [])].map((d) => `dm:${a.ws}:${d.id}`));
+				for (const k of [...w.readMemo.keys()]) if (k.startsWith(`dm:${a.ws}:`) && !open.has(k)) w.readMemo.delete(k);
 				if (a.fp !== w.fingerprints[a.ws]) {
 					w.fingerprints[a.ws] = a.fp; // once per change; the full poll stores its own after
 					changed = true;
