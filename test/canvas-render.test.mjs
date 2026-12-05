@@ -1663,7 +1663,7 @@ test("renderWidget's email toolbar falls back to a prompt, and Archive runs a ro
     },
   );
   const archive = direct.querySelector('.cw-mail-tools button[aria-label="Archive"]');
-  assert.ok(archive.querySelector("svg.cw-bolt"), "a direct action shows the bolt");
+  assert.equal(archive.querySelectorAll("svg").length, 1, "a direct action keeps its one icon, no extra marker");
   assert.equal(direct.querySelectorAll(".cw-spec-actions").length, 0, "a role action is not repeated below the card");
   assert.equal(direct.querySelectorAll(".cw-mail-tools button").length, 4, "one Archive button, not two");
   click(archive);
