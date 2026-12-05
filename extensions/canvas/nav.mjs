@@ -834,9 +834,7 @@ function isSectionFileLink(url, session) {
   const m = SECTION_FILE_LINK.exec(url);
   if (!m || !SESSION_ID.test(m[1])) return false;
   if (session && m[1] !== session) return false;
-  const rest = m[2];
-  if (!rest || "/?#".includes(rest[0]) || /\\/.test(rest) || /(^|\/)(\.|%2e){1,2}($|[/?#])/i.test(rest)) return false;
-  return FILE_NAME.test(rest) || /^[^/?#\\]+$/.test(rest);
+  return FILE_NAME.test(m[2]);
 }
 
 /**
@@ -853,14 +851,7 @@ export function canvasUrls(cfg) {
     pageUrl: (url) => {
       if (!cfg.api) return url;
       const text = String(url ?? "");
-      if (cfg.session) {
-        const prefix = `/s/${cfg.session}/f/`;
-        if (!text.startsWith(prefix)) return url;
-        const rest = text.slice(prefix.length);
-        if (!rest || "/?#".includes(rest[0]) || /\\/.test(rest) || /(^|\/)(\.|%2e){1,2}($|[/?#])/i.test(rest)) return url;
-        return `${cfg.api}${text}`;
-      }
-      return isSectionFileLink(text, "") ? `${cfg.api}${text}` : url;
+      return isSectionFileLink(text, cfg.session) ? `${cfg.api}${text}` : url;
     },
     assetUrl: (name) => `${cfg.assets}${String(name).replace(/^\/+/, "")}`,
     bodyUrl: (id, sec, bust = true) => `${cfg.api}/s/${enc(id)}/f/${enc(sec.file)}${bust ? `?v=${enc(sec.at || "")}` : ""}`,
@@ -886,7 +877,10 @@ export const WIDGET_MAX_DIFF_LINES = 400;
 /** One line of text, cut to `max` characters ("…" counted in). */
 const oneText = (v, max) => {
   const s = String(v ?? "").replace(/\s+/g, " ").trim();
-  return s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s;
+  if (s.length <= max) return s;
+  let head = s.slice(0, max - 1).trimEnd();
+  if (/[\uD800-\uDBFF]$/.test(head)) head = head.slice(0, -1);
+  return `${head}…`;
 };
 
 /** A widget prompt, cut to the cap both iOS bridges accept (never mid-surrogate). */
@@ -1044,7 +1038,7 @@ function teamsPrompt(spec, a) {
 function emailPrompt(spec, a) {
   const via = String(a.client ?? spec.client ?? "") === "mail" ? "Mail.app" : "Outlook";
   const subject = oneText(spec.subject, 300);
-  const from = oneText(spec.from?.name || spec.from?.addr, 120);
+  const from = oneText(typeof spec.from === "string" ? spec.from : spec.from?.name || spec.from?.addr, 120);
   if (a.kind === "send" || a.kind === "draft") {
     const head = a.kind === "draft" ? `Create this email as a draft in ${via} (do NOT send)` : `Send this email via ${via}`;
     const cc = oneText(a.cc, 400);
@@ -1071,7 +1065,7 @@ function imessagePrompt(spec, a) {
     return `Send this ${proto} to ${contact}:\n\n${quoted(text)}`;
   }
   if (a.kind === "tapback") return `${a.on ? "Send" : "Remove"} the ${oneText(a.emoji, 8)} Tapback on ${contact}'s message${a.text ? ` "${oneText(a.text, 80)}"` : ""} (${proto}).`;
-  if (a.kind === "draft") return `Draft a ${proto} reply to ${contact}, and show it to me before sending.`;
+  if (a.kind === "draft") return `Draft an ${proto} reply to ${contact}, and show it to me before sending.`;
   return "";
 }
 

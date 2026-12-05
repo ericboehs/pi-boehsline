@@ -111,6 +111,11 @@ const MD_CLEAN = {
   ALLOWED_URI_REGEXP: /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix|botsun):|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i,
 };
 const DATA_IMG = /^data:/i;
+// An email body is untrusted and has no session links: only raster data: images
+// and http(s)/mailto/tel hrefs, never botsun: or an SVG data: URI.
+const EMAIL_CLEAN = { ...MD_CLEAN, ALLOWED_URI_REGEXP: /^(?:https?:|mailto:|tel:|data:image\/(?:png|jpe?g|webp|gif);base64,)/i };
+const EMAIL_IMG = /^data:image\/(png|jpe?g|webp|gif);base64,/i;
+const EMAIL_HREF = /^(?:https?:|mailto:|tel:)/i;
 
 // GFM task items: marked writes a disabled checkbox, which MD_CLEAN's no-<input>
 // rule would drop with its meaning. A span with a box character keeps it, inert.
@@ -151,18 +156,23 @@ function copyButton(getText, opts) {
 /**
  * Sanitize untrusted HTML (e.g. an email body) through the same inert <template>
  * + DOMPurify MD_CLEAN pipeline as renderMarkdown: strips scripts, forms, styles,
- * media fetches and remote <img> tracking pixels (only data:image/* survives).
+ * media fetches and remote <img> tracking pixels (only raster data:image/* survives),
+ * and keeps only http(s)/mailto/tel links (no botsun:, no javascript:).
  * Returns null if DOMPurify isn't loaded so callers can fall back to plain text.
  */
 export function renderSanitizedHtml(rawHtml, opts = {}) {
   if (!window.DOMPurify) return null;
   const el = h("div", { class: "md cw-mail-html" });
   const tpl = document.createElement("template");
-  tpl.innerHTML = window.DOMPurify.sanitize(String(rawHtml ?? ""), MD_CLEAN);
+  tpl.innerHTML = window.DOMPurify.sanitize(String(rawHtml ?? ""), EMAIL_CLEAN);
   for (const bad of tpl.content.querySelectorAll("picture, source, video, audio, track")) bad.remove();
   for (const n of tpl.content.querySelectorAll("[srcset], [background], [poster]")) for (const attr of ["srcset", "background", "poster"]) n.removeAttribute(attr);
-  const imgOk = opts.imgSrc instanceof RegExp ? opts.imgSrc : DATA_IMG;
+  const imgOk = opts.imgSrc instanceof RegExp ? opts.imgSrc : EMAIL_IMG;
   for (const img of tpl.content.querySelectorAll("img")) if (!imgOk.test(img.getAttribute("src") || "")) img.remove();
+  for (const a of tpl.content.querySelectorAll("a")) {
+    const href = a.getAttribute("href") || "";
+    if (!EMAIL_HREF.test(href)) a.replaceWith(...a.childNodes);
+  }
   if (typeof opts.url === "function") {
     for (const n of tpl.content.querySelectorAll("img[src], a[href]")) {
       const attr = n.tagName === "IMG" ? "src" : "href";
@@ -2366,7 +2376,8 @@ function cwPillAction(label, cls, prompt, opts, onSent) {
   btn.addEventListener("click", (e) => {
     e.preventDefault();
     e.stopPropagation();
-    if (armed) return fire(e);
+    if (armed?.isConnected) return fire(e);
+    disarm();
     btn.classList.add("cw-armed");
     armed = h("button", { class: "cw-pill cw-confirm", type: "button", title: prompt() || "Send to pi" }, "Send?");
     armed.addEventListener("click", (ev) => {
@@ -2798,6 +2809,8 @@ function cwSlack(spec, opts) {
   const closeMenu = () => {
     menuPanel.hidden = true;
     menuBtn.setAttribute("aria-expanded", "false");
+    for (const b of menuPanel.querySelectorAll(".cw-armed")) b.classList.remove("cw-armed");
+    for (const b of menuPanel.querySelectorAll(".cw-confirm")) b.remove();
   };
   const menuBtn = h(
     "button",
@@ -2807,9 +2820,9 @@ function cwSlack(spec, opts) {
   menuBtn.addEventListener("click", (e) => {
     e.preventDefault();
     e.stopPropagation();
-    const open = menuPanel.hidden;
-    menuPanel.hidden = !open;
-    menuBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    if (!menuPanel.hidden) return closeMenu();
+    menuPanel.hidden = false;
+    menuBtn.setAttribute("aria-expanded", "true");
   });
   const menuItem = (label, build) =>
     cwPillAction(label, "cw-menu-item", build, opts, closeMenu);
@@ -2852,7 +2865,7 @@ function cwSlack(spec, opts) {
   });
   root.append(list);
 
-  const broadcast = h("input", { class: "cw-check", type: "checkbox" });
+  const broadcast = h("input", { class: "cw-checkbox", type: "checkbox" });
   broadcast.checked = spec.broadcastDefault === true;
   const composer = cwComposer(opts, {
     placeholder: `Reply in thread to ${chan}…`,
@@ -3063,6 +3076,14 @@ function cwEmail(spec, opts) {
     return h("div", { class: "cw-mail-body" }, wrap, expandBtn, quotedWrap, spec.attachments?.length ? attachRow(spec.attachments) : null);
   };
 
+  const mailBodySlot = h("div", { class: "cw-mail-body-slot" });
+  const setBody = () => mailBodySlot.replaceChildren(bodyEl());
+  const setView = (v) => {
+    st.view = v;
+    setBody();
+    if (ui.viewSeg) for (const b of ui.viewSeg.children) b.classList.toggle("active", b.dataset.view === st.view);
+  };
+
   const draftBox = () => {
     const modeBtns = h(
       "div",
@@ -3110,7 +3131,10 @@ function cwEmail(spec, opts) {
       () => (st.body.trim() ? payload("send")() : widgetPrompt("email", spec, { kind: "ai-draft", client: st.client, mode: st.mode, to: st.to })),
       opts,
       () => {
-        if (!st.body.trim()) return;
+        if (!st.body.trim()) {
+          markSent("Sent draft request to pi");
+          return;
+        }
         st.body = "";
         body.value = "";
         refreshSend();
@@ -3123,7 +3147,7 @@ function cwEmail(spec, opts) {
     return h("div", { class: "cw-compose cw-draft" }, head, field("to", "To", "recipient@example.com"), field("cc", "Cc", "(optional)"), field("subject", "Subject", ""), body, foot, status);
   };
 
-  const flagBtn = () => cwPillAction("⚑ Flag", "cw-pill cw-soft", () => widgetPrompt("email", spec, { kind: "flag", client: st.client }), opts);
+  const flagBtn = () => cwPillAction("\u2691 Flag", "cw-pill cw-soft", () => widgetPrompt("email", spec, { kind: "flag", client: st.client }), opts);
   const archiveBtn = () => cwPillAction("Archive", "cw-pill cw-soft", () => widgetPrompt("email", spec, { kind: "archive", client: st.client }), opts);
   const openLink = () => {
     const u = cwHref(spec.url);
@@ -3136,20 +3160,21 @@ function cwEmail(spec, opts) {
       ["plain", "Plain"],
     ];
     if (views.length < 2) return null;
-    return h(
+    const bar = h(
       "div",
       { class: "cw-seg" },
       ...views.map(([v, label]) => {
-        const b = h("button", { class: `cw-seg-btn${st.view === v ? " active" : ""}`, type: "button" }, label);
+        const b = h("button", { class: `cw-seg-btn${st.view === v ? " active" : ""}`, type: "button", "data-view": v }, label);
         b.addEventListener("click", (e) => {
           e.preventDefault();
           e.stopPropagation();
-          st.view = v;
-          draw();
+          setView(v);
         });
         return b;
       }),
     );
+    ui.viewSeg = bar;
+    return bar;
   };
   const clientSeg = () =>
     spec.client
@@ -3172,6 +3197,7 @@ function cwEmail(spec, opts) {
   function draw() {
     const to = cwAddrList(spec.to);
     const cc = cwAddrList(spec.cc);
+    setBody();
     const head =
       st.client === "outlook"
         ? [
@@ -3188,12 +3214,12 @@ function cwEmail(spec, opts) {
                 h("div", { class: "cw-mail-who" }, h("div", { class: "cw-from" }, cwLine(from.name, 120) || cwLine(from.addr, 200) || "Unknown sender", from.addr ? h("span", { class: "cw-dim" }, ` <${cwLine(from.addr, 200)}>`) : null), h("div", { class: "cw-addr" }, to ? `To: ${to}` : "", cc ? ` · Cc: ${cc}` : "")),
                 h("div", { class: "cw-date" }, cwLine(spec.date, 80)),
               ),
-              bodyEl(),
+              mailBodySlot,
             ),
           ]
         : [
             h("div", { class: "cw-top cw-mac" }, h("span", { class: "cw-dots" }, h("i", { class: "r" }), h("i", { class: "y" }), h("i", { class: "g" }), h("span", { class: "cw-mail-app" }, `Mail · ${cwLine(spec.mailbox, 120) || "Inbox"}`)), h("div", { class: "cw-btns" }, flagBtn(), archiveBtn(), viewSeg(), openLink(), clientSeg())),
-            h("div", { class: "cw-mail-card" }, h("div", { class: "cw-mail-head cw-mac-head" }, h("div", {}, h("div", { class: "cw-from" }, cwLine(from.name, 120) || cwLine(from.addr, 200) || "Unknown sender"), h("div", { class: "cw-subject" }, cwLine(spec.subject, 300) || "(no subject)"), h("div", { class: "cw-addr" }, [to ? `To: ${to}` : "", from.addr ? `<${cwLine(from.addr, 200)}>` : ""].filter(Boolean).join(" · "))), h("div", { class: "cw-date" }, cwLine(spec.date, 80))), bodyEl()),
+            h("div", { class: "cw-mail-card" }, h("div", { class: "cw-mail-head cw-mac-head" }, h("div", {}, h("div", { class: "cw-from" }, cwLine(from.name, 120) || cwLine(from.addr, 200) || "Unknown sender"), h("div", { class: "cw-subject" }, cwLine(spec.subject, 300) || "(no subject)"), h("div", { class: "cw-addr" }, [to ? `To: ${to}` : "", from.addr ? `<${cwLine(from.addr, 200)}>` : ""].filter(Boolean).join(" · "))), h("div", { class: "cw-date" }, cwLine(spec.date, 80))), mailBodySlot),
           ];
     root.replaceChildren(...head, draftBox());
   }
@@ -3261,6 +3287,10 @@ function cwIMessage(spec, opts) {
 
   const input = h("textarea", { class: "cw-im-input", rows: 1, placeholder: sms ? "Text Message" : "iMessage" });
   input.value = cwText(spec.draft);
+  if (!cwSendable(opts)) {
+    input.disabled = true;
+    input.placeholder = "Reading only";
+  }
   const sendBtn = h("button", { class: "cw-im-send", type: "button", title: `Send ${sms ? "SMS" : "iMessage"}`, "aria-label": "Send" }, "↑");
   const refresh = () => {
     const empty = !input.value.trim();
@@ -3271,6 +3301,7 @@ function cwIMessage(spec, opts) {
     sendBtn.setAttribute("aria-label", empty ? "Draft for me" : "Send");
   };
   const fire = (e) => {
+    if (!cwSendable(opts)) return;
     const text = input.value.trim();
     if (!text) {
       const p = widgetPrompt("imessage", spec, { kind: "draft" });

@@ -1934,14 +1934,26 @@ const AVATAR_EXTS: [string, string][] = [
 ];
 
 function readCachedAvatar(cacheDir: string, stem: string): string | undefined {
+  try {
+    const dir = lstatSync(cacheDir);
+    if (!dir.isDirectory() || dir.isSymbolicLink()) return undefined;
+  } catch {
+    return undefined;
+  }
   for (const [ext, mime] of AVATAR_EXTS) {
     const file = join(cacheDir, `${stem}.${ext}`);
+    let fd: number | undefined;
     try {
-      const st = lstatSync(file);
-      if (!st.isFile() || st.isSymbolicLink() || st.size <= 0 || st.size > 24 * 1024) continue;
-      const uri = `data:${mime};base64,${readFileSync(file).toString("base64")}`;
+      fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      const st = fstatSync(fd);
+      if (!st.isFile() || st.size <= 0 || st.size > 24 * 1024) continue;
+      const uri = `data:${mime};base64,${readFileSync(fd).toString("base64")}`;
       if (uri.length <= WIDGET_MAX_AVATAR_DATA) return uri;
-    } catch {}
+    } catch {
+      // missing, a symlink, or not a regular file: try the next extension
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
   }
   return undefined;
 }
@@ -2007,14 +2019,14 @@ export function imessageCachedAvatar(
 
   const outFile = join(cacheDir, `avatar-${key}.jpg`);
   const script = `
-import os, re, sqlite3, subprocess, sys, tempfile
+import os, re, sqlite3, subprocess, sys, tempfile, urllib.parse
 handle, out_file, *dbs = sys.argv[1:]
 digits = re.sub(r"\\D", "", handle)
 tail = digits[-10:] if len(digits) >= 7 and "@" not in handle else ""
 low = handle.strip().lower()
 for db in dbs:
     try:
-        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        con = sqlite3.connect(f"file:{urllib.parse.quote(os.path.abspath(db))}?mode=ro", uri=True)
         rows = con.execute("""
             SELECT r.ZFIRSTNAME, r.ZLASTNAME, r.ZTHUMBNAILIMAGEDATA, p.ZFULLNUMBER, e.ZADDRESS
             FROM ZABCDRECORD r
@@ -2042,11 +2054,15 @@ for db in dbs:
         raw = blob[1:] if blob and blob[0] == 1 else blob
         if not raw or raw[:2] not in (b"\\xff\\xd8", b"\\x89P"):
             continue
-        os.makedirs(os.path.dirname(out_file), mode=0o700, exist_ok=True)
+        parent = os.path.dirname(out_file)
+        if os.path.islink(parent):
+            continue
+        os.makedirs(parent, mode=0o700, exist_ok=True)
         with tempfile.NamedTemporaryFile(suffix=".img", delete=False) as tf:
             tf.write(raw)
             src = tf.name
-        tmp = f"{out_file}.tmp.{os.getpid()}"
+        with tempfile.NamedTemporaryFile(dir=parent, prefix=".tmp-", suffix=".jpg", delete=False) as tf:
+            tmp = tf.name
         try:
             subprocess.run(["sips", "-Z", "96", "-s", "format", "jpeg", "-s", "formatOptions", "75", src, "--out", tmp],
                            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -2162,7 +2178,7 @@ export function normalizeWidget(s: any): string {
       if (!c || typeof c !== "object") throw new Error(`inlineComments[${i}] must be an object`);
       return { file: need(c.file, `inlineComments[${i}].file`, 300), line: int(c.line, `inlineComments[${i}].line`) ?? 0, body: body(c.body, `inlineComments[${i}].body`) };
     });
-  const buttons: any = Array.isArray(s.actions) ? actions(s.actions) : [];
+  const buttons: any = s.actions != null ? actions(s.actions) : [];
   const common = {
     type,
     ...(line(s.title, "title", 300) ? { title: oneLine(s.title, 300) } : {}),
@@ -2291,7 +2307,12 @@ export function normalizeWidget(s: any): string {
     const addr = (v: unknown, where: string) => {
       if (v == null) return undefined;
       if (typeof v === "string") return need(v, where, 400);
-      if (typeof v === "object" && !Array.isArray(v)) return { ...(line((v as any).name, `${where}.name`, 120) ? { name: oneLine((v as any).name, 120) } : {}), ...(line((v as any).addr ?? (v as any).address, `${where}.addr`, 200) ? { addr: oneLine((v as any).addr ?? (v as any).address, 200) } : {}) };
+      if (typeof v === "object" && !Array.isArray(v)) {
+        const name = line((v as any).name, `${where}.name`, 120);
+        const address = line((v as any).addr ?? (v as any).address, `${where}.addr`, 200);
+        if (!name && !address) throw new Error(`${where} needs a name or an addr`);
+        return { ...(name ? { name } : {}), ...(address ? { addr: address } : {}) };
+      }
       throw new Error(`${where} must be text or { name, addr }`);
     };
     const addrs = (v: unknown, where: string) => {
@@ -3332,7 +3353,7 @@ export default function canvas(pi: ExtensionAPI) {
       "After verifying UI work with screenshots, post the result as an image section, or a compare section when there is a clear before and after.",
       "Body over ~2 KB: write a file and pass path, keeping it out of your context.",
       "Drafts (Slack post, email, PR or issue comment, reply) go in a markdown blockquote, > on every line, not a code fence.",
-      "When woken by an `[event]` (Slack, Teams, Outlook, GitHub PR/Issue) or asked to inspect/reply to one, post the matching `widget` section directly via the `canvas` tool (never nested in codemode) with real thread/email context (include `summary` + `bodyHtml` + `url` for emails) so Eric can review and reply inline.",
+      "When woken by an `[event]` (Slack, Teams, Outlook, GitHub PR/Issue) or asked to inspect/reply to one, post the matching `widget` section directly via the `canvas` tool (never nested in codemode) with real thread/email context (include `summary` + `bodyHtml` + `url` for emails) so the user can review and reply inline.",
       "Leave auto-* sections alone (Files changed, Screenshots, Tasks, Haiku notes).",
       "Never put secrets, tokens or passwords on the canvas.",
     ],
