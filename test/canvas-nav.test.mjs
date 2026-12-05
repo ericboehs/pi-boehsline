@@ -517,11 +517,11 @@ test("mentionTokens adds @name to code, bold and links, and leaves an email alon
   ]);
   assert.deepEqual(mentionTokens(null), []);
   assert.deepEqual(mentionTokens("no mentions here"), [{ t: "text", v: "no mentions here" }]);
-  assert.deepEqual(mentionTokens("Hey, @Kyle Matheny and @Sarah Wheeler Monthly Review!"), [
+  assert.deepEqual(mentionTokens("Hey, @Alex Rivera and @Samira Patel Monthly Review!"), [
     { t: "text", v: "Hey, " },
-    { t: "mention", v: "@Kyle Matheny" },
+    { t: "mention", v: "@Alex Rivera" },
     { t: "text", v: " and " },
-    { t: "mention", v: "@Sarah Wheeler" },
+    { t: "mention", v: "@Samira Patel" },
     { t: "text", v: " Monthly Review!" },
   ]);
   assert.deepEqual(mentionTokens("@Alex Monthly review, @Sam Please check"), [
@@ -602,6 +602,7 @@ test("widgetPrompt writes the email send, draft, flag, archive and draft request
   assert.equal(widgetPrompt("email", { ...email, client: "mail" }, { kind: "send", to: "x@y.z", subject: "S" }), "Send this email via Mail.app:\nTo: x@y.z\nSubject: S");
   assert.equal(widgetPrompt("email", email, { kind: "send", client: "mail", to: "x@y.z", subject: "S" }), "Send this email via Mail.app:\nTo: x@y.z\nSubject: S", "the UI's client choice wins");
   assert.equal(widgetPrompt("email", email, { kind: "flag" }), 'Flag "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off" from Dana Park in Outlook for follow-up.');
+  assert.equal(widgetPrompt("email", { ...email, from: "dana@example.com" }, { kind: "flag" }), 'Flag "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off" from dana@example.com in Outlook for follow-up.', "a plain-string from is a sender too");
   assert.equal(widgetPrompt("email", email, { kind: "archive" }), 'Archive "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off" from Dana Park in Outlook.');
   assert.equal(widgetPrompt("email", email, { kind: "ai-draft", mode: "reply-all", to: "dana@example.com" }), 'Draft a concise reply all in Outlook to dana@example.com for "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off", and show it to me before sending.');
 });
@@ -612,7 +613,7 @@ test("widgetPrompt writes the iMessage send, Tapback and draft request", () => {
   assert.equal(widgetPrompt("imessage", { ...im, protocol: "sms" }, { kind: "send", text: "On my way" }), "Send this SMS to Jordan:\n\n> On my way");
   assert.equal(widgetPrompt("imessage", im, { kind: "tapback", emoji: "❤️", on: true, text: "Tacos tonight?" }), `Send the ❤️ Tapback on Jordan's message "Tacos tonight?" (iMessage).`);
   assert.equal(widgetPrompt("imessage", im, { kind: "tapback", emoji: "❤️", on: false, text: "Tacos tonight?" }), `Remove the ❤️ Tapback on Jordan's message "Tacos tonight?" (iMessage).`);
-  assert.equal(widgetPrompt("imessage", im, { kind: "draft" }), "Draft a iMessage reply to Jordan, and show it to me before sending.");
+  assert.equal(widgetPrompt("imessage", im, { kind: "draft" }), "Draft an iMessage reply to Jordan, and show it to me before sending.");
   assert.equal(widgetPrompt("imessage", im, { kind: "send", text: "" }), "");
 });
 

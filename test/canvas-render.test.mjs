@@ -301,6 +301,27 @@ test("renderMarkdown keeps botsun: links, and DOMPurify's own URI list besides",
     assert.ok(!uri.test(bad), `${bad} stripped`);
 });
 
+test("renderSanitizedHtml keeps only raster data: images and http(s)/mailto/tel links", () => {
+  stubHost({ html: "" });
+  const el = render.renderSanitizedHtml(
+    [
+      '<img src="data:image/svg+xml;base64,PHN2Zz4=">',
+      '<img src="data:image/png;base64,AA">',
+      '<img src="data:image/webp;base64,AA">',
+      '<img src="https://track.test/p.gif">',
+      '<a href="botsun://canvas/s/s1/f/notes.md">botsun</a>',
+      '<a href="javascript:alert(1)">js</a>',
+      '<a href="https://example.com/x">ok</a>',
+      '<a href="mailto:alice@example.com">mail</a>',
+      '<a href="tel:+15555550100">tel</a>',
+    ].join(""),
+  );
+  assert.deepEqual([...el.querySelectorAll("img")].map((i) => i.getAttribute("src")), ["data:image/png;base64,AA", "data:image/webp;base64,AA"], "an SVG data: URI and a remote pixel are gone");
+  assert.deepEqual([...el.querySelectorAll("a")].map((a) => a.getAttribute("href")), ["https://example.com/x", "mailto:alice@example.com", "tel:+15555550100"], "botsun: and javascript: links are unwrapped");
+  assert.ok([...el.querySelectorAll("a")].every((a) => a.rel === "noopener noreferrer" && a.target === "_blank"));
+  assert.equal(text(el), "botsunjsokmailtel", "an unwrapped link keeps its text");
+});
+
 test("renderMarkdown drops the fetches DOMPurify's defaults keep", () => {
   const html = [
     '<img src="/track.gif" srcset="/x.png 2x"><img src="data:image/png;base64,AA">',
@@ -1252,7 +1273,7 @@ const ISSUE_SPEC = {
 
 const TEAMS_SPEC = {
   type: "teams-thread",
-  tenant: "VA",
+  tenant: "Acme",
   team: "Platform Operations",
   channel: "General",
   subject: "Q4 Maintenance Window Confirmation",
@@ -1417,7 +1438,7 @@ test("renderWidget's slack-thread replies in thread, broadcasts, quick-replies a
   assert.equal(ta.value, "On it (10m)", "a quick reply fills the box");
   assert.equal(send.textContent, "Send reply", "typing flips the button back to Send reply");
   assert.equal(send.disabled, false);
-  const broadcast = el.querySelector(".cw-check");
+  const broadcast = el.querySelector(".cw-checkbox");
   assert.equal(broadcast.checked, true, "the spec asks for the broadcast default");
   click(send);
   assert.equal(ta.value, "", "sending clears the composer");
@@ -1439,6 +1460,13 @@ test("renderWidget's slack-thread replies in thread, broadcasts, quick-replies a
   click(el.querySelector(".cw-menu-btn"));
   assert.equal(menuPanel.hidden, false, "clicking the top-right button opens the dropdown");
   click(buttonWith(el, "Snooze 2h"));
+  assert.ok(buttonWith(el, "Snooze 2h").classList.contains("cw-armed"), "Snooze arms");
+  click(el.querySelector(".cw-menu-btn"));
+  assert.equal(menuPanel.querySelector(".cw-confirm"), null, "closing the dropdown drops the Send? chip");
+  assert.equal(menuPanel.querySelector(".cw-armed"), null, "and disarms the pill");
+  click(el.querySelector(".cw-menu-btn"));
+  click(buttonWith(el, "Snooze 2h"));
+  assert.equal(sent.length, 0, "a disarmed pill arms again instead of firing");
   click(el.querySelector(".cw-confirm"));
   assert.equal(sent.pop()[0], "Snooze the watch item for #platform-dev (thread_ts 1764878120.441900) for 2 hours.");
   assert.equal(menuPanel.hidden, true, "confirming closes the dropdown");
@@ -1452,7 +1480,7 @@ test("renderWidget's teams-thread inserts a mention and sends the reply", () => 
   const opts = {};
   const sent = sends(opts);
   const el = render.renderWidget(TEAMS_SPEC, opts);
-  assert.ok(text(el).includes("Microsoft Teams · VA") && text(el).includes("Q4 Maintenance Window Confirmation"));
+  assert.ok(text(el).includes("Microsoft Teams · Acme") && text(el).includes("Q4 Maintenance Window Confirmation"));
   const ta = el.querySelector(".cw-compose textarea");
   click(el.querySelector(".cw-chip"));
   assert.equal(ta.value, "@Jordan Lee", "the mention chip inserts the handle");
@@ -1468,10 +1496,10 @@ test("renderWidget's teams-thread inserts a mention and sends the reply", () => 
   const selfLast = render.renderWidget(
     {
       ...TEAMS_SPEC,
-      self: "Eric Boehs",
+      self: "Alex Rivera",
       messages: [
         ...TEAMS_SPEC.messages,
-        { name: "Eric Boehs", text: "Checking on this" },
+        { name: "Alex Rivera", text: "Checking on this" },
         { name: "You", text: "One more thought" },
       ],
     },
@@ -1483,6 +1511,12 @@ test("renderWidget's teams-thread inserts a mention and sends the reply", () => 
   const onlySelf = render.renderWidget({ ...TEAMS_SPEC, messages: [{ name: "You", text: "Note to self" }] }, opts);
   click(buttonWith(onlySelf, "Draft for me"));
   assert.equal(sent.pop()[0], 'Draft a reply in Teams in Platform Operations / General ("Q4 Maintenance Window Confirmation"), and show it to me before sending.', "never asks to reply to @You");
+
+  for (const me of [{ name: "Casey Example", self: true, text: "One more" }, { name: "Casey Example", from: "me", text: "One more" }]) {
+    const lastMine = render.renderWidget({ ...TEAMS_SPEC, messages: [...TEAMS_SPEC.messages, me] }, opts);
+    click(buttonWith(lastMine, "Draft for me"));
+    assert.equal(sent.pop()[0], 'Draft a reply to @Jordan Lee in Teams in Platform Operations / General ("Q4 Maintenance Window Confirmation"), and show it to me before sending.', "a self message is never the draft target");
+  }
 });
 
 test("renderWidget's email switches reply mode live and sends what the fields say", () => {
@@ -1512,6 +1546,11 @@ test("renderWidget's email switches reply mode live and sends what the fields sa
   click(el.querySelector(".cw-confirm"));
   assert.equal(sent.pop()[0], 'Archive "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off" from Dana Park in Outlook.');
 
+  const draftMe = render.renderWidget(EMAIL_SPEC, opts);
+  click(buttonWith(draftMe, "Draft for me"));
+  sent.pop();
+  assert.match(text(draftMe.querySelector(".cw-sent-bar")), /^Sent draft request to pi$/, "Draft for me says it handed the request over");
+
   // Full email viewing: expandable long body, collapsible quoted thread, sanitized HTML view, and Open in Outlook link.
   stubHost();
   const longEl = render.renderWidget(
@@ -1520,7 +1559,7 @@ test("renderWidget's email switches reply mode live and sends what the fields sa
       url: "https://outlook.office365.com/owa/?ItemID=abc",
       summary: "TL;DR: Two new features are live.",
       body: "Paragraph ".repeat(120),
-      bodyHtml: '<h2>Update</h2><p>Hello <script>alert(9)</script><img src="https://evil.test/track.gif"><a href="https://va.gov">VA</a></p>',
+      bodyHtml: '<h2>Update</h2><p>Hello <script>alert(9)</script><img src="https://evil.test/track.gif"><a href="https://example.com">Acme</a></p>',
       quoted: "On Mon, Dana wrote: earlier context",
     },
     opts,
@@ -1534,7 +1573,7 @@ test("renderWidget's email switches reply mode live and sends what the fields sa
   assert.ok(longEl.querySelector(".cw-mail-html h2"), "Formatted view renders sanitized HTML");
   assert.equal(longEl.querySelector(".cw-mail-html script"), null, "scripts stripped from bodyHtml");
   assert.equal(longEl.querySelector(".cw-mail-html img"), null, "remote tracking pixels stripped from bodyHtml");
-  assert.equal(longEl.querySelector(".cw-mail-html a")?.getAttribute("href"), "https://va.gov");
+  assert.equal(longEl.querySelector(".cw-mail-html a")?.getAttribute("href"), "https://example.com");
   const content = longEl.querySelector(".cw-mail-content");
   assert.ok(content.classList.contains("collapsed"), "long email starts collapsed");
   const toggle = buttonWith(longEl, "Show full email");
@@ -1547,6 +1586,11 @@ test("renderWidget's email switches reply mode live and sends what the fields sa
   assert.equal(qBody.hidden, false, "Show quoted reveals the quoted thread");
   click(buttonWith(longEl, "Plain"));
   assert.equal(longEl.querySelector(".cw-mail-html"), null, "Plain switches back to plain text");
+  assert.ok(buttonWith(longEl, "Plain").classList.contains("active"), "the view buttons follow the choice");
+  assert.equal(longEl.querySelector(".cw-draft-body").value, "", "switching views keeps the composer");
+  typeInto(longEl.querySelector(".cw-draft-body"), "Keep this draft");
+  click(buttonWith(longEl, "Formatted"));
+  assert.equal(longEl.querySelector(".cw-draft-body").value, "Keep this draft", "a view switch does not rebuild the composer");
 });
 
 test("renderWidget's email offers a client switch when the spec names none, and Mail.app uses it", () => {
@@ -1584,7 +1628,7 @@ test("renderWidget's imessage opens the six Tapbacks and sends the message", () 
   assert.equal(send.textContent, "Draft for me", "empty iMessage composer offers Draft for me");
   assert.equal(send.disabled, false);
   click(send);
-  assert.equal(sent.pop()[0], "Draft a SMS reply to Jordan, and show it to me before sending.");
+  assert.equal(sent.pop()[0], "Draft an SMS reply to Jordan, and show it to me before sending.");
   click(el.querySelector(".cw-chip"));
   assert.equal(input.value, "Heading down in 10!");
   assert.equal(send.textContent, "↑", "typing flips back to the send arrow");
@@ -1594,6 +1638,14 @@ test("renderWidget's imessage opens the six Tapbacks and sends the message", () 
   typeInto(input, "One more");
   input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   assert.equal(sent.pop()[0], "Send this SMS to Jordan:\n\n> One more", "Enter sends in the composer");
+
+  const readOnlyIM = render.renderWidget(IM_SPEC);
+  const roInput = readOnlyIM.querySelector(".cw-im-input");
+  assert.equal(roInput.disabled, true, "a read-only composer is disabled");
+  const rows = readOnlyIM.querySelectorAll(".cw-row").length;
+  roInput.value = "Nope";
+  assert.doesNotThrow(() => roInput.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })), "Enter in a read-only composer is inert");
+  assert.equal(readOnlyIM.querySelectorAll(".cw-row").length, rows, "and adds no message");
 });
 
 test("renderWidget's own actions and the read-only mode", () => {

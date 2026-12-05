@@ -226,7 +226,7 @@ test("parses slk messages, sent and the bot feed", () => {
 
 test("bot-feed addressing follows the team-bot-feed skill", () => {
 	assert.deepEqual(feedAddress("*Ask for Eric Boehs:* can you review?", ME), { addressed: true, ask: true });
-	assert.deepEqual(feedAddress("*Ask for Kyle Matheny and @Eric Boehs:* first pass", ME), { addressed: true, ask: true });
+	assert.deepEqual(feedAddress("*Ask for Alex Rivera and @Eric Boehs:* first pass", ME), { addressed: true, ask: true });
 	assert.deepEqual(feedAddress("*Ask for all:* who owns this?", ME), { addressed: true, ask: true });
 	assert.deepEqual(feedAddress("*Update for all:* deploy done", ME), { addressed: true, ask: false }, "addressed, but not an ask");
 	assert.deepEqual(feedAddress("*Ask for Jordan Blake:* thoughts?", ME), { addressed: false, ask: false });

@@ -48,6 +48,12 @@ test("canvasUrls.pageUrl: a section's /s/<id>/f/<file> link moves under an embed
   }
   assert.equal(host.pageUrl("/s/s1/f/x.png?v=1#top"), "/device/sessions/s1/canvas-live/s/s1/f/x.png?v=1#top", "a query and a fragment still ride along");
   assert.equal(host.pageUrl(null), null);
+  // A configured session narrows the same rule: another session's file, a nested
+  // path, and an encoded slash are not section links at all.
+  const scoped = canvasUrls(canvasConfig(metaOf({ "canvas-api": "/device/sessions/s1/canvas-live", "canvas-session": "s1" })));
+  assert.equal(scoped.pageUrl("/s/s1/f/shot-0123456789ab.png"), "/device/sessions/s1/canvas-live/s/s1/f/shot-0123456789ab.png");
+  for (const u of ["/s/s2/f/shot-0123456789ab.png", "/s/s1/f/sub/x.png", "/s/s1/f/%2f..%2fx.png", "/s/s1/f/x%2F..%2Fy.png", "/s/s1/f/Upper.PNG", "/s/s1/f/x.png%2f..%2f"])
+    assert.equal(scoped.pageUrl(u), u, `${u}: not this session's flat section file`);
 });
 
 test("canvasConfig: an embedding host's tags rewrite the bases, session, liveness and mode", () => {

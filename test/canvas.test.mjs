@@ -1653,7 +1653,7 @@ test("daemon: auto-jobs ticks (body + sections.json with a fresh at) are reporte
     // armed after these writes (and replays nothing from before it was), and under a load
     // spike it can be seconds behind, so keep writing the body until it speaks. The body's
     // own write moves no section's `at`, so `updated` below is where the setup left it.
-    for (let i = 0; i < 40 && !page.events.includes("event: changed"); i++) {
+    for (let i = 0; i < 120 && !page.events.includes("event: changed"); i++) {
       writeFileSync(join(d, "notes.md"), `hi ${i}\n`);
       await new Promise((r) => setTimeout(r, 250));
     }
@@ -1801,7 +1801,7 @@ test("daemon /follow tells pages which session tmux moved to; /focus and /follow
 
 test("daemon follows the Omarchy theme: serves it, and tells pages when it switches", async () => {
   const { root } = tempRoot();
-  const port = 19790 + Math.floor(Math.random() * 1000);
+  const port = await freePort();
   // A fake ~/.local/state/omarchy/current, switched the way omarchy-theme-set
   // does it: stage next-theme, rm the theme folder, mv the stage in, write theme.name.
   const cur = join(root, ".omarchy-current");
@@ -1819,29 +1819,27 @@ test("daemon follows the Omarchy theme: serves it, and tells pages when it switc
   const child = spawn(process.execPath, [join(link, "canvas", "daemon.mjs"), "--port", String(port), "--root", root, "--omarchy", cur, "--version", "t2"], { stdio: "ignore" });
   let stream;
   try {
-    for (let i = 0; i < 50; i++) {
-      await new Promise((r) => setTimeout(r, 100));
-      if (await get(port, "/health").catch(() => undefined)) break;
-    }
+    for (let i = 0; i < 50 && !(await get(port, "/health").catch(() => undefined)); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.equal(JSON.parse(readFileSync(join(root, ".daemon.json"), "utf8")).pid, child.pid, "our daemon is the one on this port");
     const first = JSON.parse((await get(port, "/api/system-theme")).body).theme;
     assert.equal(first.name, "tokyo-night");
     assert.equal(first.colors.background, "#1a1b26");
-    const got = new Promise((resolve, reject) => {
-      stream = request({ host: "127.0.0.1", port, path: "/api/events", headers: { host: `127.0.0.1:${port}` } }, (res) => {
-        let buf = "";
-        res.on("data", (d) => {
-          buf += d;
-          const m = buf.match(/event: system-theme\ndata: (.*)\n/);
-          if (m) resolve(JSON.parse(m[1]));
-        });
-      });
-      stream.on("error", reject);
-      stream.end();
-      setTimeout(() => reject(new Error("no system-theme event")), 4000);
+    let buf = "";
+    stream = request({ host: "127.0.0.1", port, path: "/api/events", headers: { host: `127.0.0.1:${port}` } }, (res) => {
+      res.on("data", (d) => (buf += d));
     });
+    stream.end();
     await new Promise((r) => setTimeout(r, 300));
-    put("flexoki-light", "#fffcf0", "#100f0f");
-    assert.deepEqual(await got, { name: "flexoki-light" });
+    // The watcher may be armed after the stream opens and can lag under load, so
+    // keep switching (the way omarchy-theme-set does) until it speaks.
+    const EVENT = /event: system-theme\ndata: (.*)\n/;
+    for (let i = 0; i < 120 && !EVENT.test(buf); i++) {
+      put("flexoki-light", "#fffcf0", "#100f0f");
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    const m = buf.match(EVENT);
+    assert.ok(m, "no system-theme event");
+    assert.deepEqual(JSON.parse(m[1]), { name: "flexoki-light" });
     assert.equal(JSON.parse((await get(port, "/api/system-theme")).body).theme.colors.background, "#fffcf0");
   } finally {
     stream?.destroy();
@@ -2027,7 +2025,7 @@ test("normalizeWidget takes the six types and keeps only the source's typed fiel
   assert.equal(slack.broadcastDefault, true);
   assert.equal(slack.messages[0].color, "#2b6cb0");
 
-  const teams = JSON.parse(normalizeWidget({ type: "teams-thread", tenant: "VA", team: "Platform Operations", channel: "General", subject: "Q4 maintenance", mentions: ["Jordan Lee"], messages: [{ name: "Jordan Lee", text: "Hi @Eric" }] }));
+  const teams = JSON.parse(normalizeWidget({ type: "teams-thread", tenant: "Acme", team: "Platform Operations", channel: "General", subject: "Q4 maintenance", mentions: ["Jordan Lee"], messages: [{ name: "Jordan Lee", text: "Hi @Sam" }] }));
   assert.equal(teams.team, "Platform Operations");
   assert.deepEqual(teams.mentions, ["Jordan Lee"]);
 
@@ -2063,6 +2061,9 @@ test("normalizeWidget refuses bad types, oversized fields and too many of a thin
   assert.throws(() => normalizeWidget({ type: "github-pr", repo: "a/b", inlineComments: Array.from({ length: 51 }, () => ({ file: "x", line: 1, body: "b" })) }), /at most 50/);
   assert.throws(() => normalizeWidget({ type: "github-issue", title: "T", messages: Array.from({ length: 50 }, () => ({ author: "a", body: "x".repeat(WIDGET_MAX_TEXT - 10) })) }), /at most 256 KB/);
   assert.throws(() => normalizeWidget({ type: "imessage", messages: [] }), /contact is required/);
+  assert.throws(() => normalizeWidget({ type: "imessage", contact: "K", messages: [], actions: {} }), /actions must be an array/);
+  assert.throws(() => normalizeWidget({ type: "email", subject: "s", from: {} }), /from needs a name or an addr/);
+  assert.throws(() => normalizeWidget({ type: "email", subject: "s", cc: [{}] }), /cc\[0\] needs a name or an addr/);
   assert.throws(() => normalizeWidget({ type: "github-issue", messages: [] }), /title is required/);
   assert.throws(() => normalizeWidget({ type: "github-pr", repo: "a/b", additions: 1.5 }), /whole number/);
   assert.throws(() => normalizeWidget("nope"), /JSON object/);
@@ -2080,29 +2081,67 @@ test("normalizeWidget refuses bad types, oversized fields and too many of a thin
   const avDir = mkdtempSync(join(tmpdir(), "canvas-slk-av-"));
   try {
     writeFileSync(join(avDir, "avatar-U0123456789.jpg"), Buffer.from([0xff, 0xd8, 0xff]));
-    writeFileSync(join(avDir, "avatar-1865520c-3730-4fc7-921a-0e308378a85e.jpg"), Buffer.from([0xff, 0xd8, 0xff]));
-    writeFileSync(join(avDir, "avatar-molly_va.gov.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    writeFileSync(join(avDir, "avatar-00000000-0000-4000-8000-000000000001.jpg"), Buffer.from([0xff, 0xd8, 0xff]));
+    writeFileSync(join(avDir, "avatar-alice_example.com.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
     writeFileSync(join(avDir, "avatar-ericboehs.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
     writeFileSync(join(avDir, "octocat.webp"), Buffer.from([0x52, 0x49, 0x46, 0x46]));
     symlinkSync(join(avDir, "avatar-ericboehs.png"), join(avDir, "avatar-symlinked.png"));
+    symlinkSync(avDir, join(avDir, "linked-dir"));
+    writeFileSync(join(avDir, "avatar-big.png"), Buffer.alloc(24 * 1024 + 1));
     assert.equal(slackCachedAvatar("U0123456789", avDir), "data:image/jpeg;base64,/9j/");
+    assert.equal(slackCachedAvatar("U0123456789", join(avDir, "linked-dir")), undefined, "a symlinked cache dir is refused");
     assert.equal(slackCachedAvatar("../etc/passwd", avDir), undefined);
     assert.equal(slackCachedAvatar("U9999999999", avDir), undefined);
 
-    assert.equal(teemsCachedAvatar("1865520C-3730-4FC7-921A-0E308378A85E", avDir), "data:image/jpeg;base64,/9j/");
-    assert.equal(teemsCachedAvatar("Molly@VA.gov", avDir), "data:image/png;base64,iVBORw==");
+    assert.equal(teemsCachedAvatar("00000000-0000-4000-8000-000000000001", avDir), "data:image/jpeg;base64,/9j/");
+    assert.equal(teemsCachedAvatar("alice@example.com", avDir), "data:image/png;base64,iVBORw==");
     assert.equal(teemsCachedAvatar("..", avDir), undefined);
     assert.equal(teemsCachedAvatar("../secret", avDir), undefined);
 
     assert.equal(githubCachedAvatar("@EricBoehs", avDir), "data:image/png;base64,iVBORw==");
     assert.equal(githubCachedAvatar("octocat", avDir), "data:image/webp;base64,UklGRg==");
+    assert.equal(githubCachedAvatar("big", avDir), undefined, "an avatar over 24 KB is refused");
     assert.equal(githubCachedAvatar("symlinked", avDir), undefined, "symlinks are refused");
     assert.equal(githubCachedAvatar("../etc/passwd", avDir), undefined);
 
-    writeFileSync(join(avDir, "avatar-5803349395.jpg"), Buffer.from([0xff, 0xd8, 0xff]));
-    assert.equal(imessageCachedAvatar("+1 (580) 334-9395", { cacheDir: avDir, addressBookRoot: join(avDir, "none") }), "data:image/jpeg;base64,/9j/");
+    writeFileSync(join(avDir, "avatar-5555550100.jpg"), Buffer.from([0xff, 0xd8, 0xff]));
+    assert.equal(imessageCachedAvatar("+1 (555) 555-0100", { cacheDir: avDir, addressBookRoot: join(avDir, "none") }), "data:image/jpeg;base64,/9j/");
     assert.equal(imessageCachedAvatar("../etc/passwd", { cacheDir: avDir, addressBookRoot: join(avDir, "none") }), undefined);
   } finally {
     rmSync(avDir, { recursive: true, force: true });
+  }
+});
+
+test("imessageCachedAvatar reads a Contacts SQLite DB in a weird path and writes an atomic 0600 JPEG", { skip: !(() => { try { execFileSync("python3", ["-c", "import sqlite3"], { stdio: "ignore" }); execFileSync("sips", ["-h"], { stdio: "ignore" }); return true; } catch { return false; } })() }, () => {
+  const { root } = tempRoot();
+  // A path with a space, "#" and "?" only works if the SQLite URI is quoted.
+  const addressBookRoot = join(root, "Address Book #1?");
+  mkdirSync(addressBookRoot, { recursive: true });
+  const db = join(addressBookRoot, "AddressBook-v22.abcddb");
+  const jpeg = Buffer.from("/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==", "base64");
+  try {
+    execFileSync("python3", ["-c", `
+import sqlite3, sys
+db, jpeg = sys.argv[1], bytes.fromhex(sys.argv[2])
+con = sqlite3.connect(db)
+con.executescript("""
+CREATE TABLE ZABCDRECORD (Z_PK INTEGER PRIMARY KEY, ZFIRSTNAME TEXT, ZLASTNAME TEXT, ZTHUMBNAILIMAGEDATA BLOB);
+CREATE TABLE ZABCDPHONENUMBER (ZOWNER INTEGER, ZFULLNUMBER TEXT);
+CREATE TABLE ZABCDEMAILADDRESS (ZOWNER INTEGER, ZADDRESS TEXT);
+""")
+con.execute("INSERT INTO ZABCDRECORD VALUES (1, 'Casey', 'Example', ?)", (jpeg,))
+con.execute("INSERT INTO ZABCDPHONENUMBER VALUES (1, '+1 (555) 555-0100')")
+con.commit()
+con.close()
+`, db, jpeg.toString("hex")]);
+    const cacheDir = join(root, "avatar-cache");
+    const uri = imessageCachedAvatar("+1 (555) 555-0100", { cacheDir, addressBookRoot });
+    assert.match(uri, /^data:image\/jpeg;base64,/);
+    const out = join(cacheDir, "avatar-5555550100.jpg");
+    assert.equal(statSync(out).mode & 0o777, 0o600, "the cached JPEG is private");
+    assert.equal(readdirSync(cacheDir).some((n) => n.startsWith(".tmp-")), false, "no temp file is left behind");
+    assert.equal(imessageCachedAvatar("+1 (555) 555-0199", { cacheDir, addressBookRoot }), undefined, "an unknown handle finds no match");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
