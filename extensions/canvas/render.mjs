@@ -3597,7 +3597,7 @@ function cwLinkLabel(url) {
     return "Open link";
   }
   if (host === "outlook.office.com" || host === "outlook.office365.com" || host === "outlook.live.com") return "Open in Outlook";
-  if (host === "github.com" || host.endsWith(".github.com")) return "Open on GitHub";
+  if (host === "github.com" || host === "www.github.com") return "Open on GitHub";
   if (host === "slack.com" || host.endsWith(".slack.com")) return "Open in Slack";
   if (host === "teams.microsoft.com") return "Open in Teams";
   return "Open link";
@@ -3760,7 +3760,7 @@ function cwMailParts(spec, opts, cfg = {}) {
     const act = cwMailRole(spec, role);
     const prompt = act?.prompt ? () => widgetPrompt("email", spec, { kind: "custom", prompt: act.prompt }) : () => widgetPrompt("email", spec, { kind: role });
     const icon = cwMailIcon(role);
-    const btn = act?.direct && typeof cfg.onDirect === "function"
+    const btn = act?.direct && typeof cfg.onDirect === "function" && typeof opts?.onDirectAction === "function"
       ? cfg.onDirect(icon, title, act)
       : act?.direct
         ? cwDirectBtn(icon, "cw-tool", { opts, direct: act.direct, prompt, itemId: cwLine(spec.id, 40), name: title })
@@ -4068,7 +4068,7 @@ function cwTriageDeck(spec, opts) {
     st.pending.set(it.id, p);
     st.toast = { id: it.id, note: `Handled ${cwLine(it.title, 80)}`, undoable: true };
     collapseRow(it);
-    if (!active().length) drawList();
+    if (!active().some((x) => st.filter === "all" || x.source.key === st.filter)) drawList();
     drawHead();
     drawToast();
   };
@@ -4123,7 +4123,13 @@ function cwTriageDeck(spec, opts) {
     const used = new Set();
     const out = [];
     for (const [match, icon, label] of slots) {
-      const hit = acts.find((a) => a && !used.has(a) && `${String(a.role ?? "")} ${String(a.label ?? "")}`.toLowerCase().includes(match));
+      const want = [match, label.toLowerCase()];
+      const hit = acts.find((a) => {
+        if (!a || used.has(a)) return false;
+        const role = String(a.role ?? "").trim().toLowerCase();
+        const name = String(a.label ?? "").trim().toLowerCase();
+        return want.includes(role) || want.includes(name);
+      });
       if (!hit) continue;
       used.add(hit);
       out.push({ icon, label, act: hit });

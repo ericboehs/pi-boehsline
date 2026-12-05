@@ -2401,6 +2401,30 @@ test("a mail row opens in place into the email card, one at a time, and taps aga
   assert.equal(el.querySelectorAll(".cw-deck-item.open").length, 0, "the card's close control collapses it too");
 });
 
+test("a deck row's inline slots match a role or a whole label, never a word inside another action", () => {
+  const sent = [];
+  const el = render.renderWidget(
+    {
+      type: "triage-deck",
+      items: [
+        { id: "s1", source: "slack", title: "Thread", actions: [{ label: "Open thread", prompt: "Open the thread" }, { role: "read", label: "Mark read", prompt: "Mark it read" }] },
+        { id: "s2", source: "slack", title: "Thread", actions: [{ role: "trash", label: "Discard", prompt: "Discard it" }, { label: "Reply", prompt: "Reply" }] },
+        { id: "s3", source: "email", title: "Note", actions: [{ role: "trash", label: "Delete", prompt: "Delete it" }] },
+      ],
+    },
+    { onSend: (p) => sent.push(p) },
+  );
+  const labels = (r) => [...r.querySelectorAll(".cw-deck-ia-btn")].map((b) => b.getAttribute("aria-label"));
+  const rows = [...el.querySelectorAll(".cw-deck-row")];
+  assert.deepEqual(labels(rows[0]), ["Mark read"]);
+  click(rows[0].querySelector(".cw-deck-ia-btn"));
+  assert.equal(sent.pop(), "Mark it read", "'Open thread' is not the Mark read slot");
+  assert.deepEqual(labels(rows[1]), ["Reply"], "a chat's trash role is not the mail Trash slot");
+  assert.deepEqual(labels(rows[2]), ["Trash"], "a mail trash role still fills it, whatever its label says");
+  click(rows[2].querySelector(".cw-deck-ia-btn"));
+  assert.equal(sent.pop(), "Delete it");
+});
+
 test("the deck keeps no view toggle, no source pill and no always-on reply box", () => {
   stubHost({ html: "<p>Hi</p>" });
   const el = render.renderWidget(DECK_SPEC, { onSend: () => {} });
@@ -2421,6 +2445,8 @@ test("the deck's Open label comes from the host, and an unknown host is a plain 
   assert.equal(label("https://outlook.office365.com/mail/1"), "Open in Outlook");
   assert.equal(label("https://outlook.live.com/mail/1"), "Open in Outlook");
   assert.equal(label("https://github.com/acme/widgets/pull/4"), "Open on GitHub");
+  assert.equal(label("https://www.github.com/acme/widgets"), "Open on GitHub", "www is still GitHub");
+  assert.equal(label("https://gist.github.com/acme/1"), "Open link", "a GitHub subdomain is not github.com");
   assert.equal(label("https://acme.slack.com/archives/C1"), "Open in Slack");
   assert.equal(label("https://teams.microsoft.com/l/message/1"), "Open in Teams");
   assert.equal(label("https://example.test/x"), "Open link", "no item is called Outlook when its link is not");
@@ -2510,6 +2536,22 @@ test("a triage-deck filters, and holds a direct action until its Undo window clo
   assert.deepEqual(seen[1][0], { op: "mail.archive", account: "acme", id: "7" });
   assert.equal(text(el.querySelector(".cw-deck-done")), "All done", "every item done shows the muted line");
   assert.equal(text(el.querySelector(".cw-deck-count")), "");
+});
+
+test("clearing the last row of a filter shows the empty-filter line at once", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const el = render.renderWidget(DECK_SPEC, { onDirectAction: async () => ({ ok: true }) });
+  click(el.querySelectorAll(".cw-deck-filter")[1]);
+  assert.equal(el.querySelectorAll(".cw-deck-item").length, 1, "the Slack row alone");
+  click(el.querySelector('.cw-deck-ia-btn[aria-label="Mark read"]'));
+  assert.equal(text(el.querySelector(".cw-empty")), "Nothing left in this filter.", "drawn at once, not at the next redraw");
+  assert.equal(el.querySelector(".cw-deck-done"), null, "the deck is not empty, so no All done");
+  assert.equal(text(el.querySelector(".cw-deck-count")), "1 left", "the mail item is still there");
+  t.mock.timers.tick(3000);
+  await flush();
+  click(el.querySelectorAll(".cw-deck-filter")[0]);
+  assert.equal(el.querySelectorAll(".cw-deck-item").length, 1, "the mail row stayed in the deck");
+  assert.equal(el.querySelector(".cw-empty"), null);
 });
 
 test("a triage-deck second direct click commits the first queued action instead of dropping it", async (t) => {
@@ -2646,6 +2688,48 @@ test("renderWidget's direct controls fall back to their prompt, or stay disabled
 function clickButStay(el, btn) {
   btn.dispatchEvent(new dom.window.Event("click"));
 }
+
+test("a read-only deck's open mail card disables its direct action, and a live one queues it", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const tool = (el, name) => el.querySelector(`.cw-deck-item.open .cw-mail-tools button[aria-label="${name}"]`);
+
+  const ro = render.renderWidget(DECK_SPEC, {});
+  click(ro.querySelectorAll(".cw-deck-row")[1]);
+  assert.equal(tool(ro, "Archive").disabled, true, "no direct action and no bridge to fall back to");
+  clickButStay(ro, tool(ro, "Archive"));
+  assert.equal(ro.querySelectorAll(".cw-deck-item.open").length, 1, "the card stays open");
+  assert.equal(ro.querySelectorAll(".cw-deck-item").length, 2, "no row left the deck");
+  assert.equal(ro.querySelector(".cw-deck-toast").hidden, true, "nothing was queued");
+  assert.equal(ro.querySelector(".cw-direct-err"), null, "and no raw error chip");
+  assert.equal(text(ro).includes("is not a function"), false);
+
+  const sent = [];
+  const promptOnly = render.renderWidget(DECK_SPEC, { onSend: (p) => sent.push(p) });
+  click(promptOnly.querySelectorAll(".cw-deck-row")[1]);
+  const fallback = tool(promptOnly, "Archive");
+  assert.equal(fallback.disabled, false, "a page with a bridge falls back to the prompt");
+  click(fallback);
+  assert.equal(sent.pop(), 'Archive "Sign-off" from Dana Park in email.');
+
+  const seen = [];
+  const live = render.renderWidget(DECK_SPEC, {
+    onDirectAction: async (d, m) => {
+      seen.push([d, m]);
+      return { ok: true };
+    },
+  });
+  click(live.querySelectorAll(".cw-deck-row")[1]);
+  click(tool(live, "Archive"));
+  assert.equal(seen.length, 0, "the open card's action waits for its Undo window");
+  assert.match(text(live.querySelector(".cw-deck-toast")), /Handled Sign-off/);
+  assert.equal(live.querySelector(".cw-deck-undo").hidden, false);
+  t.mock.timers.tick(3000);
+  await flush();
+  assert.deepEqual(seen[0][0], { op: "mail.archive", account: "acme", id: "7" });
+  assert.equal(seen[0][1].itemId, "ev-2");
+  assert.equal(seen[0][1].label, "Archive");
+  assert.equal(live.querySelectorAll(".cw-deck-item").length, 1, "the handled row is gone");
+});
 
 test("renderWidget's email widget runs a direct action from the spec's own bar", async () => {
   const seen = [];
