@@ -29,11 +29,14 @@ export const UNTITLED = "(untitled event)";
 export const REASONS = Object.freeze([
 	"review_requested", "mention", "team_mention", "comment", "assign", "author", "ci_activity", "ci_failed", "ci_passed",
 ]);
-export const SOURCES = Object.freeze(["github", "teams", "outlook"]);
+export const SOURCES = Object.freeze(["github", "teams", "outlook", "slack"]);
 export const TEAMS_KINDS = Object.freeze(["message", "mention", "meeting", "recap"]);
+export const SLACK_KINDS = Object.freeze(["dm", "group_dm", "mention", "channel_mention", "thread_reply", "reaction", "keyword"]);
 export const CHAT_TYPES = Object.freeze(["oneOnOne", "group", "meeting", "space"]);
 const TEAMS_KEYS = ["source", "kinds", "chat_type", "chat", "who"];
 const OUTLOOK_KEYS = ["source", "from", "subject"];
+const SLACK_KEYS = ["source", "workspace", "kinds", "channel", "who"];
+const WORKSPACE = /^[a-z0-9-]{1,40}$/;
 const WORK_TEXT_MAX = 200;
 
 const TITLE_MAX = 300;
@@ -239,6 +242,22 @@ function outlookMatch(m: Record<string, unknown>): Checked {
 	return match;
 }
 
+function slackMatch(m: Record<string, unknown>): Checked {
+	const match: Record<string, unknown> = { source: "slack" };
+	const extra = extraKey(m, SLACK_KEYS, "a Slack");
+	if (extra) return { error: extra };
+	if (m.workspace !== undefined) {
+		if (typeof m.workspace !== "string" || !WORKSPACE.test(m.workspace)) return { error: "match.workspace must be a workspace name like oddball" };
+		match.workspace = m.workspace;
+	}
+	const error = listed(m, "kinds", SLACK_KINDS, match)
+		?? workText(m, "channel", false, "match.channel must be a channel id (C..., D..., G...) or a channel name glob", match)
+		?? workText(m, "who", true, "match.who must be a name or a glob", match);
+	if (error) return { error };
+	if (match.channel === undefined && match.who === undefined) return { error: "match.channel or match.who is required" };
+	return match;
+}
+
 export function validateSubscribe(params: unknown): Subscription | { error: string } {
 	if (!params || typeof params !== "object" || Array.isArray(params)) return { error: "subscribe takes match, action, lifetime and note" };
 	const p = params as Record<string, unknown>;
@@ -246,10 +265,10 @@ export function validateSubscribe(params: unknown): Subscription | { error: stri
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { error: "match.repo is required (owner/name)" };
 	const m = raw as Record<string, unknown>;
 	if (m.source !== undefined && (typeof m.source !== "string" || !SOURCES.includes(m.source))) {
-		return { error: "match.source must be github, teams or outlook" };
+		return { error: "match.source must be github, teams, outlook or slack" };
 	}
-	if (m.source === "teams" || m.source === "outlook") {
-		const work = m.source === "teams" ? teamsMatch(m) : outlookMatch(m);
+	if (m.source === "teams" || m.source === "outlook" || m.source === "slack") {
+		const work = m.source === "teams" ? teamsMatch(m) : m.source === "slack" ? slackMatch(m) : outlookMatch(m);
 		if (typeof work.error === "string") return { error: work.error };
 		return rest(p, work);
 	}
@@ -312,9 +331,11 @@ function rest(p: Record<string, unknown>, match: Record<string, unknown>): Subsc
 }
 
 export function describeMatch(match: Record<string, unknown>): string {
-	if (match.source === "teams" || match.source === "outlook") {
-		const parts = [match.source === "teams" ? "Teams" : "Outlook"];
+	if (match.source === "teams" || match.source === "outlook" || match.source === "slack") {
+		const parts = [match.source === "teams" ? "Teams" : match.source === "slack" ? "Slack" : "Outlook"];
+		if (match.workspace !== undefined) parts.push(`in ${match.workspace}`);
 		if (match.chat !== undefined) parts.push(`chat ${match.chat}`);
+		if (match.channel !== undefined) parts.push(`channel ${match.channel}`);
 		if (match.who !== undefined) parts.push(`from ${match.who}`);
 		if (match.from !== undefined) parts.push(`from ${match.from}`);
 		if (match.subject !== undefined) parts.push(`subject ${JSON.stringify(match.subject)}`);
@@ -375,9 +396,9 @@ const SUBSCRIBE_PARAMS = {
 	properties: {
 		match: {
 			type: "object",
-			description: "What to wait for. GitHub (the default source): repo is required. Teams: chat or who. Outlook: from or subject.",
+			description: "What to wait for. GitHub (the default source): repo is required. Teams: chat or who. Outlook: from or subject. Slack: channel or who.",
 			properties: {
-				source: { type: "string", enum: [...SOURCES], description: "github (default), teams or outlook" },
+				source: { type: "string", enum: [...SOURCES], description: "github (default), teams, outlook or slack" },
 				repo: { type: "string", description: "GitHub: owner/name" },
 				pr: { type: "integer", description: "GitHub: pull request or issue number" },
 				branch: { type: "string", description: "GitHub" },
@@ -385,10 +406,12 @@ const SUBSCRIBE_PARAMS = {
 				thread: { type: "string", description: "GitHub notification thread id" },
 				author: { type: "string", description: "GitHub login" },
 				host: { type: "string", description: "GitHub host, like github.com (default: any host)" },
-				kinds: { type: "array", items: { type: "string", enum: [...TEAMS_KINDS] }, description: "Teams" },
+				kinds: { type: "array", items: { type: "string", enum: [...new Set([...TEAMS_KINDS, ...SLACK_KINDS])] }, description: "Teams or Slack, from that source's kinds" },
 				chat_type: { type: "array", items: { type: "string", enum: [...CHAT_TYPES] }, description: "Teams" },
 				chat: { type: "string", description: "Teams: a chat id (19:...) or a topic glob" },
-				who: { type: "string", description: "Teams: the sender's name, a glob, any case" },
+				who: { type: "string", description: "Teams or Slack: the sender's name, a glob, any case" },
+				workspace: { type: "string", description: "Slack: a workspace name like oddball (default: any)" },
+				channel: { type: "string", description: "Slack: a channel id (C..., D..., G...) or a channel name glob" },
 				from: { type: "string", description: "Outlook: the sender's address or a glob like *@example.gov" },
 				subject: { type: "string", description: "Outlook: text the subject contains, any case" },
 			},
@@ -413,7 +436,7 @@ export function registerEventTools(pi: { registerTool: (tool: never) => void }, 
 		name: "subscribe",
 		label: "Subscribe",
 		exposure: "deferred",
-		description: "Ask Botsun to tell this session when something happens on GitHub (a review, a comment, CI failing or passing on a PR or branch), in Teams (a chat message, a mention) or in Outlook (mail from someone, or about something), where this Botsun reads them. The event arrives as a message; wake starts a turn.",
+		description: "Ask Botsun to tell this session when something happens on GitHub (a review, a comment, CI failing or passing on a PR or branch), in Teams (a chat message, a mention), in Outlook (mail from someone, or about something) or in Slack (a DM, a mention, a thread reply, a reaction), where this Botsun reads them. The event arrives as a message; wake starts a turn.",
 		parameters: SUBSCRIBE_PARAMS,
 		async execute(_id: string, params: unknown) {
 			const sub = validateSubscribe(params);
