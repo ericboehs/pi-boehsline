@@ -28,6 +28,7 @@ import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { systemTheme, themeDefault } from "./theme.mjs";
 import { run as runDirectAction } from "./actions.mjs";
+import { IMG_HEADERS, createImageProxy, readImageSecret } from "./image-proxy.mjs";
 
 import { MEETING_STATE_DIR, MeetingFeed, notesDirPath, notesFilePath } from "./meeting-feed.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -1182,6 +1183,38 @@ async function focus(req, res, id) {
   );
 }
 
+// ── signed images ─────────────────────────────────────────────────────────────
+
+let imageSecret = "";
+const imageSecretValue = () => (imageSecret || (imageSecret = readImageSecret(ROOT)));
+export let imageProxy = createImageProxy({ secret: imageSecretValue });
+
+/** Tests replace the proxy with injected resolver and fetcher (no network). */
+export function setImageProxy(next) {
+  imageProxy = next || createImageProxy({ secret: imageSecretValue });
+}
+
+/**
+ * GET /s/<id>/img/<sig>/<b64>: one signed remote <img> from a widget body. The
+ * signature is the guard (the page's <img> carries no headers), and the fetch
+ * itself refuses every non-public address (see image-proxy.mjs). One log line
+ * per fetch, with the host only: never the path or the query.
+ */
+async function signedImage(res, id, sig, b64) {
+  if (!SESSION_ID.test(id) || !realSessionDir(id)) {
+    console.log(`${new Date().toISOString()} canvas image 404 -`);
+    return send(res, 404, "not found");
+  }
+  const got = await imageProxy.fetchSigned(id, sig, b64);
+  let host = "-";
+  try {
+    host = new URL(got.url).host || "-";
+  } catch {}
+  console.log(`${new Date().toISOString()} canvas image ${got.status} ${host}`);
+  if (got.status !== 200) return send(res, got.status, got.error || "image failed");
+  return send(res, 200, got.body, { "Content-Type": got.type, ...IMG_HEADERS });
+}
+
 // ── routes ───────────────────────────────────────────────────────────────────────
 
 /**
@@ -1231,7 +1264,7 @@ export function safeHandler(fn) {
   };
 }
 
-function handler(req, res) {
+export function handler(req, res) {
   if (!loopback(req.socket.remoteAddress)) return send(res, 403, "forbidden");
   if (!allowedHost(req.headers.host)) return send(res, 421, "misdirected");
   const url = new URL(req.url || "/", `http://127.0.0.1:${PORT}`);
@@ -1312,6 +1345,8 @@ function handler(req, res) {
     if (parts.length === 4 && parts[3] === "events") return seenSections.set(id, visibleSections(ROOT, id)), subscribe(id, req, res);
     if (parts.length === 4 && parts[3] === "info") return void sessionInfoOf(ROOT, id).then((d) => json(res, d), () => send(res, 500, "info failed"));
   }
+  // Signed remote images from a widget's email body: /s/<id>/img/<sig>/<b64>.
+  if (parts[0] === "s" && parts.length === 5 && parts[2] === "img") return void signedImage(res, parts[1], parts[3], parts[4]);
   // Section bodies: /s/<id>/f/<name>, flat names only, never a path.
   if (parts[0] === "s" && parts.length === 4 && parts[2] === "f" && SESSION_ID.test(parts[1]) && FILE_NAME.test(parts[3])) {
     // A real folder of ROOT's own, not a symlink to someone else's (see realSessionDir),

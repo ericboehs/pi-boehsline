@@ -1077,6 +1077,7 @@ function emailPrompt(spec, a) {
   }
   if (a.kind === "flag") return `Flag "${subject}"${from ? ` from ${from}` : ""} in ${via} for follow-up.`;
   if (a.kind === "archive") return `Archive "${subject}"${from ? ` from ${from}` : ""} in ${via}.`;
+  if (a.kind === "trash") return `Move "${subject}"${from ? ` from ${from}` : ""} to Trash in ${via}.`;
   if (a.kind === "ai-draft") {
     const mode = a.mode === "forward" ? "forward" : a.mode === "reply" ? "reply" : "reply all";
     const to = oneText(a.to, 200);

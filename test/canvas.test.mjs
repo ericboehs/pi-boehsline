@@ -17,6 +17,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import canvasExtension, { ActivityTracker, daemonVersion, STATUS_PROMPT, checkChart, compareOptions, normalizeSpec, parseDelimited, diffSkipReason, fileId, filesMarkdown, refreshFiles, snapshotBase, syncCopies, gitDiff, isSensitivePath, jobsSpec, jobsCard, durableViews, readDurableViews, scheduledSpec, sessionViews, MAX_SCHEDULED, logTail, looksLikeDiff, makePatch, isSectionId, parseExtras, shotsMarkdown, agentTraffic, agentsMarkdown, bashExit, runSpec, streamable, tailLines, readPeers, resolvePeerName, tallyFiles, lastReply, sessionInfo, uniichatInfo, lastTurn, mergeOps, normalizeCode, normalizeOptions, normalizeTracker, normalizeTree, normalizeWidget, slackCachedAvatar, teemsCachedAvatar, githubCachedAvatar, imessageCachedAvatar, WIDGET_TYPES, WIDGET_MAX_TEXT, WIDGET_MAX_EMAIL_BODY, WIDGET_MAX_BYTES, WIDGET_MAX_DECK_ITEMS, WIDGET_MAX_REMINDERS, WIDGET_MAX_EVENTS, parseLineRange, nextSteps, claimInbox, ackInbox, withoutNextSteps, leftHalfBounds, openTodos, parseStatus, tmuxMeta, todoBoard, turnDigest, upsertSection, worthStatus } from "../extensions/canvas/index.ts";
+import { checkImagePath, signBodyHtml } from "../extensions/canvas/image-proxy.mjs";
 import { allowedHost, byteRange, clipTarget, hiddenChange, newestMtime, sectionsChanged, sessionOf, visibleSections, latestClient, listSessions, pageSections, prune, queueMessage, readAcks, readReply, readWatch, replyPreview, sessionForPane, sessionState, tmuxOf, withKit, PLAN_JS, SANDBOXED_SECTION_CSP, scriptableType, parseGitStatus, usageRows, gitInfo, sessionInfoOf } from "../extensions/canvas/daemon.mjs";
 
 const msg = (role, content, extra = {}) => ({ type: "message", message: { role, content, ...extra } });
@@ -2043,6 +2044,25 @@ test("normalizeWidget takes the six types and keeps only the source's typed fiel
 
   const withActions = JSON.parse(normalizeWidget({ type: "imessage", contact: "K", messages: [], actions: [{ label: "Call back", prompt: "Call Jordan back", style: "primary" }] }));
   assert.deepEqual(withActions.actions, [{ label: "Call back", prompt: "Call Jordan back", style: "primary" }]);
+});
+
+test("normalizeWidget signs an email's remote images for its session and keeps a role on a toolbar action", () => {
+  const secret = "a1".repeat(32);
+  const sign = (html) => signBodyHtml(html, "sess-1", secret);
+  const html = '<p>hi</p><img src="https://example.com/a.png" width="1" height="1"><img src="https://example.com/b.png">';
+  const email = JSON.parse(normalizeWidget({ type: "email", subject: "s", bodyHtml: html, folder: "Inbox", actions: [{ label: "Archive", role: "archive", prompt: "Archive it" }, { label: "File away", prompt: "File it" }] }, sign));
+  assert.equal(email.folder, "Inbox", "the new folder label is carried");
+  assert.ok(!email.bodyHtml.includes("example.com/a.png"), "a 1x1 tracking pixel is dropped at write time");
+  const path = /src="(\/s\/sess-1\/img\/[0-9a-f]{32}\/[A-Za-z0-9_-]+)"/.exec(email.bodyHtml)[1];
+  const [, , sessionId, , sig, b64] = path.split("/");
+  assert.equal(checkImagePath(secret, sessionId, sig, b64), "https://example.com/b.png", "the src is a signed path the daemon can verify");
+  assert.deepEqual(email.actions.map((a) => a.role), ["archive", undefined], "a toolbar role survives, and an action without one gains none");
+  assert.equal(JSON.parse(normalizeWidget({ type: "email", subject: "s", bodyHtml: html })).bodyHtml, html, "with no signer the body is left as it was");
+  assert.equal(JSON.parse(normalizeWidget({ type: "email", subject: "s", bodyHtml: html }, () => signBodyHtml(html, "", secret))).bodyHtml, html, "no session, no signing");
+
+  const deck = JSON.parse(normalizeWidget({ type: "triage-deck", items: [{ id: "i1", source: "email", title: "T", bodyHtml: html }] }, sign));
+  assert.ok(deck.items[0].bodyHtml.includes("/s/sess-1/img/"), "a deck item's bodyHtml is signed the same way");
+  assert.ok(!deck.items[0].bodyHtml.includes("example.com/a.png"), "its tracking pixel is gone too");
 });
 
 test("normalizeWidget takes the triage deck, reminders and calendar, and carries direct actions", () => {

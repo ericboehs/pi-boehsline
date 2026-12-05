@@ -39,6 +39,7 @@ import { isClaimStale, isDurableTask, registryPath } from "../../packages/schedu
 import { ActivityTracker } from "../../lib/program-status.ts";
 import { writeAtomic } from "../../lib/fs-util.ts";
 import { oneLine, textOf as joinText } from "../../lib/text.ts";
+import { readImageSecret, signBodyHtml } from "./image-proxy.mjs";
 
 export const PORT = Number(process.env.PI_CANVAS_PORT || 8790);
 export const STATUS_MODEL = process.env.PI_CANVAS_MODEL || "github-copilot/claude-haiku-5.5";
@@ -72,6 +73,14 @@ export function makeRoot(root = canvasRoot()): string {
   mkdirSync(root, { recursive: true, mode: 0o700 });
   chmodSync(root, 0o700);
   return root;
+}
+
+let imageSecret = "";
+const imageKey = () => (imageSecret ||= readImageSecret(makeRoot()));
+
+/** Signs the remote images in an email body for that session's page; nothing to sign without a session. */
+export function imageSigner(sessionId: string) {
+  return (html: string) => (sessionId ? signBodyHtml(html, sessionId, imageKey) : html);
 }
 
 /**
@@ -2102,7 +2111,7 @@ sys.exit(1)
  * canvas limit. A message's own text may keep its newlines; everything that is
  * a label is flattened to one line.
  */
-export function normalizeWidget(s: any): string {
+export function normalizeWidget(s: any, signHtml?: (html: string) => string): string {
   if (!s || typeof s !== "object" || Array.isArray(s)) throw new Error('widget needs a JSON object with a "type"');
   const type = s.type;
   if (typeof type !== "string" || !(WIDGET_TYPES as readonly string[]).includes(type)) throw new Error(`widget.type must be one of ${WIDGET_TYPES.join(", ")}`);
@@ -2200,7 +2209,7 @@ export function normalizeWidget(s: any): string {
       const prompt = body(a.prompt, `${where}[${i}].prompt`);
       const act = a.direct == null ? undefined : direct(a.direct, `${where}[${i}].direct`);
       if (!prompt.trim() && !act) throw new Error(`${where}[${i}] needs a prompt or a direct action`);
-      return { label: need(a.label, `${where}[${i}].label`, 40), prompt: prompt.slice(0, 3800), ...(act ? { direct: act } : {}), style: a.style === "primary" ? "primary" : "plain" };
+      return { label: need(a.label, `${where}[${i}].label`, 40), prompt: prompt.slice(0, 3800), ...(act ? { direct: act } : {}), ...(a.role === "flag" || a.role === "trash" || a.role === "archive" ? { role: a.role } : {}), style: a.style === "primary" ? "primary" : "plain" };
     });
   const diff = (v: unknown) => {
     const one = (f: any, where: string) => {
@@ -2370,11 +2379,13 @@ export function normalizeWidget(s: any): string {
       });
     const from = addr(s.from, "from");
     const draft = s.draft && typeof s.draft === "object" && !Array.isArray(s.draft) ? s.draft : undefined;
+    const emailHtml = body(s.bodyHtml, "bodyHtml", WIDGET_MAX_EMAIL_BODY);
     out = {
       ...common,
       ...(s.client === "outlook" || s.client === "mail" ? { client: s.client } : {}),
       ...(line(s.account, "account", 200) ? { account: oneLine(s.account, 200) } : {}),
       ...(line(s.mailbox, "mailbox", 120) ? { mailbox: oneLine(s.mailbox, 120) } : {}),
+      ...(line(s.folder, "folder", 120) ? { folder: oneLine(s.folder, 120) } : {}),
       subject: need(s.subject, "subject", 300),
       ...(from ? { from } : {}),
       ...(s.to != null ? { to: addrs(s.to, "to") } : {}),
@@ -2382,7 +2393,7 @@ export function normalizeWidget(s: any): string {
       ...(line(s.date, "date", 80) ? { date: oneLine(s.date, 80) } : {}),
       body: body(s.body, "body", WIDGET_MAX_EMAIL_BODY),
       ...(body(s.summary, "summary") ? { summary: body(s.summary, "summary") } : {}),
-      ...(body(s.bodyHtml, "bodyHtml", WIDGET_MAX_EMAIL_BODY) ? { bodyHtml: body(s.bodyHtml, "bodyHtml", WIDGET_MAX_EMAIL_BODY) } : {}),
+      ...(emailHtml ? { bodyHtml: signHtml ? signHtml(emailHtml) : emailHtml } : {}),
       ...(body(s.quoted, "quoted", WIDGET_MAX_EMAIL_BODY) ? { quoted: body(s.quoted, "quoted", WIDGET_MAX_EMAIL_BODY) } : {}),
       ...(s.attachments != null ? { attachments: attachments(s.attachments) } : {}),
       ...(draft
@@ -2414,6 +2425,7 @@ export function normalizeWidget(s: any): string {
       const reply = it.reply && typeof it.reply === "object" && !Array.isArray(it.reply) ? it.reply : undefined;
       const draftPrompt = reply ? body(reply.draftPrompt, `items[${i}].reply.draftPrompt`) : "";
       const sendPrompt = reply ? body(reply.sendPrompt, `items[${i}].reply.sendPrompt`) : "";
+      const itemHtml = body(it.bodyHtml, `items[${i}].bodyHtml`, WIDGET_MAX_EMAIL_BODY);
       return {
         id: need(it.id, `items[${i}].id`, 40),
         source,
@@ -2425,7 +2437,7 @@ export function normalizeWidget(s: any): string {
         title: need(it.title, `items[${i}].title`, 300),
         ...(body(it.summary, `items[${i}].summary`) ? { summary: body(it.summary, `items[${i}].summary`) } : {}),
         ...(body(it.body, `items[${i}].body`, WIDGET_MAX_EMAIL_BODY) ? { body: body(it.body, `items[${i}].body`, WIDGET_MAX_EMAIL_BODY) } : {}),
-        ...(body(it.bodyHtml, `items[${i}].bodyHtml`, WIDGET_MAX_EMAIL_BODY) ? { bodyHtml: body(it.bodyHtml, `items[${i}].bodyHtml`, WIDGET_MAX_EMAIL_BODY) } : {}),
+        ...(itemHtml ? { bodyHtml: signHtml ? signHtml(itemHtml) : itemHtml } : {}),
         ...(httpsHref(it.url, `items[${i}].url`) ? { url: httpsHref(it.url, `items[${i}].url`) } : {}),
         ...(reply
           ? {
@@ -2539,7 +2551,7 @@ export function normalizeWidget(s: any): string {
  * draws. Throws with a message that says what to fix. `ext` is the source
  * file's extension when the body came from a path (.csv/.tsv for tables).
  */
-export function normalizeSpec(kind: string, text: string, ext = ""): string {
+export function normalizeSpec(kind: string, text: string, ext = "", signHtml?: (html: string) => string): string {
   if (kind === "terminal") {
     let s: any;
     try {
@@ -2612,7 +2624,7 @@ export function normalizeSpec(kind: string, text: string, ext = ""): string {
   if (kind === "kanban") return normalizeKanban(parseJson(text, "kanban"));
   if (kind === "tree") return normalizeTree(parseJson(text, "tree"));
   if (kind === "options") return normalizeOptions(parseJson(text, "options"));
-  if (kind === "widget") return normalizeWidget(parseJson(text, "widget"));
+  if (kind === "widget") return normalizeWidget(parseJson(text, "widget"), signHtml);
   if (kind === "timeline") {
     const s = parseJson(text, "timeline");
     const events = Array.isArray(s) ? s : s?.events;
@@ -3588,7 +3600,7 @@ export default function canvas(pi: ExtensionAPI) {
           if (!text.trim() && params.kind !== "terminal") throw new Error("body is empty");
           if (Buffer.byteLength(text) > MAX_BODY) throw new Error("body is over 2 MB; write a file and pass path");
           file = `${id}.${SPEC_EXT[params.kind]}`;
-          const spec = normalizeSpec(params.kind, text, ext);
+          const spec = normalizeSpec(params.kind, text, ext, imageSigner(sessionId));
           if (old && old.file !== file) rmSync(join(d, old.file), { force: true });
           writeAtomic(join(d, file), spec);
         } else if (params.kind === "diff") {

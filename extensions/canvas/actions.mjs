@@ -25,11 +25,13 @@ const ID_RE = /^[0-9]{1,10}$/;
 const OPS = {
   "mail.archive": ["account", "id"],
   "mail.read": ["account", "id"],
+  "mail.trash": ["account", "id"],
 };
 
 const ARGV = {
   "mail.archive": (a) => ["message", "move", "-a", a.account, "Archive", a.id],
   "mail.read": (a) => ["flag", "add", "-a", a.account, a.id, "seen"],
+  "mail.trash": (a) => ["message", "move", "-a", a.account, "Trash", a.id],
 };
 
 /** What the page may see for each failure kind; the detail never leaves the log. */

@@ -301,14 +301,17 @@ test("renderMarkdown keeps botsun: links, and DOMPurify's own URI list besides",
     assert.ok(!uri.test(bad), `${bad} stripped`);
 });
 
-test("renderSanitizedHtml keeps only raster data: images and http(s)/mailto/tel links", () => {
+test("renderSanitizedHtml keeps only raster data: images and signed /s/ image paths, and http(s)/mailto/tel links", () => {
   stubHost({ html: "" });
+  const signed = "/s/s1/img/0123456789abcdef0123456789abcdef/aHR0cHM6Ly9leGFtcGxlLmNvbS9hLnBuZw";
   const el = render.renderSanitizedHtml(
     [
       '<img src="data:image/svg+xml;base64,PHN2Zz4=">',
       '<img src="data:image/png;base64,AA">',
       '<img src="data:image/webp;base64,AA">',
       '<img src="https://track.test/p.gif">',
+      `<img src="${signed}">`,
+      '<img src="/s/s1/img/0123456789abcdef0123456789abcdef/x/../../etc/passwd">',
       '<a href="botsun://canvas/s/s1/f/notes.md">botsun</a>',
       '<a href="javascript:alert(1)">js</a>',
       '<a href="https://example.com/x">ok</a>',
@@ -316,7 +319,7 @@ test("renderSanitizedHtml keeps only raster data: images and http(s)/mailto/tel 
       '<a href="tel:+15555550100">tel</a>',
     ].join(""),
   );
-  assert.deepEqual([...el.querySelectorAll("img")].map((i) => i.getAttribute("src")), ["data:image/png;base64,AA", "data:image/webp;base64,AA"], "an SVG data: URI and a remote pixel are gone");
+  assert.deepEqual([...el.querySelectorAll("img")].map((i) => i.getAttribute("src")), ["data:image/png;base64,AA", "data:image/webp;base64,AA", signed], "an SVG data: URI, a remote pixel and an unsigned same-origin path are gone");
   assert.deepEqual([...el.querySelectorAll("a")].map((a) => a.getAttribute("href")), ["https://example.com/x", "mailto:alice@example.com", "tel:+15555550100"], "botsun: and javascript: links are unwrapped");
   assert.ok([...el.querySelectorAll("a")].every((a) => a.rel === "noopener noreferrer" && a.target === "_blank"));
   assert.equal(text(el), "botsunjsokmailtel", "an unwrapped link keeps its text");
@@ -1519,92 +1522,168 @@ test("renderWidget's teams-thread inserts a mention and sends the reply", () => 
   }
 });
 
-test("renderWidget's email switches reply mode live and sends what the fields say", () => {
+test("renderWidget's email draws the H2 card: mailbox, sender, time, summary then the clipped body", () => {
+  const opts = {};
+  sends(opts);
+  const today = new Date();
+  today.setHours(18, 11, 0, 0);
+  const el = render.renderWidget({ ...EMAIL_SPEC, account: "Personal", folder: "Inbox", date: today.toISOString() }, opts);
+  const src = el.querySelector(".cw-src");
+  assert.ok(src.querySelector("svg.cw-micon"), "the mail app mark");
+  assert.ok(text(src).includes("Personal") && text(src).includes("Inbox"), "the header names the account and folder");
+  assert.ok(text(src).includes("Personal \u00b7 Inbox"), "account, a dot, then the folder");
+  assert.ok(text(el.querySelector(".cw-mail-from")).includes("Dana Park"), "the sender");
+  assert.ok(text(el.querySelector(".cw-mail-to")).includes("to Sam Taylor <sam.taylor@example.com>"), "the recipient");
+  assert.equal(text(el.querySelector(".cw-mail-when")), "Today 6:11 PM", "a friendly time, not the raw date");
+  assert.equal(text(el.querySelector(".cw-mail-subj")), EMAIL_SPEC.subject, "the subject on its own line");
+  assert.equal(el.querySelector(".cw-mail-open"), null, "no Open without a url");
+  assert.deepEqual([...el.querySelectorAll(".cw-seg-btn")].map((b) => b.textContent), ["Reply", "Reply all", "Forward"], "the only segmented control is the composer's: no client, Summary, Formatted or Plain");
+  assert.equal(buttonWith(el, "Outlook"), undefined, "no client toggle");
+  assert.equal(buttonWith(el, "Mail"), undefined, "no client toggle either way");
+
+  const bare = render.renderWidget({ ...EMAIL_SPEC, folder: "Archive", date: "not a date at all" }, {});
+  assert.ok(text(bare.querySelector(".cw-src")).includes("Archive"), "the folder is a field of its own");
+  assert.equal(text(bare.querySelector(".cw-mail-when")), "not a date at all", "a date it can't read stays as written");
+
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  yesterday.setHours(22, 35, 0, 0);
+  const older = new Date(2025, 11, 1, 9, 5, 0);
+  const when = (d) => text(render.renderWidget({ ...EMAIL_SPEC, date: d.toISOString() }, {}).querySelector(".cw-mail-when"));
+  assert.equal(when(yesterday), "Yesterday 10:35 PM");
+  assert.match(when(older), /^Mon Dec 1$/);
+
+  const el2 = render.renderWidget({ ...EMAIL_SPEC, summary: "Depth 4.16 is close.", body: "Paragraph ".repeat(80) }, opts);
+  const summary = el2.querySelector(".cw-mail-sum");
+  assert.equal(text(el2.querySelector(".cw-mail-sum-k")), "Summary", "the summary box leads with its label");
+  assert.ok(text(summary).includes("Depth 4.16 is close."));
+  assert.ok(el2.querySelector(".cw-mail-frame") || el2.querySelector(".cw-mail-plain"), "the message follows the summary");
+  const bd = el2.querySelector(".cw-mail-bd");
+  assert.equal(bd.firstElementChild, summary, "the summary box comes first in the body");
+  assert.ok(bd.children.length, "and the message follows it");
+  assert.equal(el2.classList.contains("cw-mail-exp"), false, "the body starts clipped");
+  const more = buttonWith(el2, "Show more");
+  assert.ok(more, "a Show more control");
+  click(more);
+  assert.ok(el2.classList.contains("cw-mail-exp"), "Show more expands the body");
+  assert.equal(text(more), "Show less", "and relabels itself");
+  click(more);
+  assert.equal(el2.classList.contains("cw-mail-exp"), false, "Show less folds it back");
+});
+
+test("renderWidget's email renders its HTML in a shadow root and keeps only signed images", () => {
+  const signed = "/s/s1/img/0123456789abcdef0123456789abcdef/aHR0cHM6Ly9leGFtcGxlLmNvbS9hLnBuZw";
+  const html = `<h2>Update</h2><script>alert(9)</script><img src="https://evil.test/track.gif"><img src="${signed}"><a href="https://example.com">Acme</a>`;
+  stubHost({ html });
+  const el = render.renderWidget({ ...EMAIL_SPEC, body: "", bodyHtml: html }, {});
+  const host = el.querySelector(".cw-mail-frame");
+  assert.ok(host, "the body sits in its own frame");
+  assert.ok(host.shadowRoot, "the email's HTML is drawn in a shadow root");
+  assert.ok(host.shadowRoot.querySelector("h2"), "the formatted body is drawn");
+  assert.equal(host.shadowRoot.querySelector("script"), null, "scripts are stripped");
+  assert.deepEqual([...host.shadowRoot.querySelectorAll("img")].map((i) => i.getAttribute("src")), [signed], "an unsigned remote image is stripped; a signed same-origin one is kept");
+  assert.equal(host.shadowRoot.querySelector("a")?.getAttribute("href"), "https://example.com", "http(s) links stay");
+  assert.equal(host.shadowRoot.querySelector("a")?.rel, "noopener noreferrer");
+});
+
+test("renderWidget's email toolbar is icon only, in order, and the composer waits for Reply", () => {
   const opts = {};
   const sent = sends(opts);
   const el = render.renderWidget(EMAIL_SPEC, opts);
-  assert.ok(text(el).includes("Outlook") && text(el).includes("Dana Park") && text(el).includes("rollback-plan.pdf (184 KB)"));
-  const fields = () => [...el.querySelectorAll(".cw-field-input")];
-  assert.deepEqual(fields().map((f) => f.value), ["dana.park@example.com", "Alex Rivera <alex.rivera@example.com>", "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off"], "reply all: To the sender, Cc the rest, the subject unchanged");
+  const tools = [...el.querySelectorAll(".cw-mail-tools button")];
+  assert.deepEqual(tools.map((b) => b.getAttribute("aria-label")), ["Flag", "Trash", "Archive", "Reply"], "Flag, Trash, Archive, Reply");
+  for (const b of tools) {
+    assert.equal(b.title, b.getAttribute("aria-label"), "every icon button has a title and an aria-label");
+    assert.equal(text(b), "", "icon only: no words, no glyph");
+    assert.ok(b.querySelector("svg"), "an inline SVG icon");
+  }
+  const cmp = el.querySelector(".cw-mail-cmp");
+  const foot = el.querySelector(".cw-mail-foot");
+  assert.equal(cmp.hidden, true, "the composer is hidden until Reply is tapped");
+  assert.equal(foot.hidden, false);
+  click(el.querySelector(".cw-mail-reply"));
+  assert.equal(cmp.hidden, false, "Reply opens the composer");
+  assert.equal(foot.hidden, true, "which replaces the toolbar row");
+  assert.deepEqual([...cmp.querySelectorAll(".cw-seg-btn")].map((b) => b.textContent), ["Reply", "Reply all", "Forward"], "Reply, Reply all, Forward");
+  assert.equal(cmp.querySelector("textarea").placeholder, "Reply all to Dana Park, or leave it empty and tap Draft for me");
+  const send = () => [...cmp.querySelectorAll("button")].find((b) => b.textContent === "Send");
+  assert.equal(send().disabled, true, "Send waits for text");
+  typeInto(cmp.querySelector("textarea"), "Yes, Thursday works.");
+  assert.equal(send().disabled, false);
+  click(send());
+  assert.deepEqual(sent.pop(), ["Send this email via Outlook:\nTo: dana.park@example.com\nCc: Alex Rivera <alex.rivera@example.com>\nSubject: Re: Release 4.16 Maintenance Window — Pre-Check Sign-off\n\n> Yes, Thursday works.", "click"], "the send payload keeps its fields and never names a client");
 
-  click(buttonWith(el, "Reply"));
-  assert.deepEqual(fields().map((f) => f.value), ["dana.park@example.com", "", "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off"], "Reply drops Cc");
-  click(buttonWith(el, "Forward"));
-  assert.deepEqual(fields().map((f) => f.value), ["", "", "Fwd: Release 4.16 Maintenance Window — Pre-Check Sign-off"], "Forward clears the recipients and prefixes Fwd:");
-  typeInto(fields()[0], "alex.rivera@example.com");
-  typeInto(el.querySelector(".cw-draft-body"), "Sending the rollback plan.");
-  click(buttonWith(el, "Send Forward"));
-  assert.deepEqual(sent.pop(), ["Send this email via Outlook:\nTo: alex.rivera@example.com\nSubject: Fwd: Release 4.16 Maintenance Window — Pre-Check Sign-off\n\n> Sending the rollback plan.", "click"]);
+  click([...cmp.querySelectorAll(".cw-seg-btn")].find((b) => b.textContent === "Reply"));
+  assert.equal(cmp.querySelector("textarea").placeholder, "Reply to Dana Park, or leave it empty and tap Draft for me");
+  typeInto(cmp.querySelector("textarea"), "One thing.");
+  click(send());
+  assert.equal(sent.pop()[0], "Send this email via Outlook:\nTo: dana.park@example.com\nSubject: Re: Release 4.16 Maintenance Window — Pre-Check Sign-off\n\n> One thing.", "Reply drops Cc");
 
-  click(buttonWith(el, "Save draft only"));
-  assert.match(sent.pop()[0], /^Create this email as a draft in Outlook \(do NOT send\):/);
-  click(buttonWith(el, "⚑ Flag"));
+  click([...cmp.querySelectorAll(".cw-seg-btn")].find((b) => b.textContent === "Forward"));
+  typeInto(cmp.querySelector("textarea"), "Sending the rollback plan.");
+  click(send());
+  assert.equal(sent.pop()[0], "Send this email via Outlook:\nTo: (none)\nSubject: Fwd: Release 4.16 Maintenance Window — Pre-Check Sign-off\n\n> Sending the rollback plan.", "Forward clears the recipients and prefixes Fwd:");
+
+  click(buttonWith(cmp, "Draft for me"));
+  assert.match(sent.pop()[0], /^Draft a concise forward in Outlook for "Re: Release 4\.16/, "Draft for me asks pi for a draft");
+  assert.match(text(cmp.querySelector(".cw-sent-bar")), /^Sent draft request to pi$/);
+
+  const close = cmp.querySelector(".cw-mail-x");
+  assert.equal(close.getAttribute("aria-label"), "Close reply");
+  click(close);
+  assert.equal(cmp.hidden, true, "X closes the composer");
+  assert.equal(foot.hidden, false, "X restores the toolbar");
+});
+
+test("renderWidget's email toolbar falls back to a prompt, and Archive runs a role's direct action", async () => {
+  const opts = {};
+  const sent = sends(opts);
+  const el = render.renderWidget(EMAIL_SPEC, opts);
+  const tool = (name) => el.querySelector(`.cw-mail-tools button[aria-label="${name}"]`);
+  click(tool("Flag"));
   assert.equal(sent.length, 0, "Flag arms first");
   click(el.querySelector(".cw-confirm"));
   assert.equal(sent.pop()[0], 'Flag "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off" from Dana Park in Outlook for follow-up.');
-  click(buttonWith(el, "Archive"));
+  click(tool("Trash"));
+  click(el.querySelector(".cw-confirm"));
+  assert.equal(sent.pop()[0], 'Move "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off" from Dana Park to Trash in Outlook.');
+  click(tool("Archive"));
   click(el.querySelector(".cw-confirm"));
   assert.equal(sent.pop()[0], 'Archive "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off" from Dana Park in Outlook.');
 
-  const draftMe = render.renderWidget(EMAIL_SPEC, opts);
-  click(buttonWith(draftMe, "Draft for me"));
-  sent.pop();
-  assert.match(text(draftMe.querySelector(".cw-sent-bar")), /^Sent draft request to pi$/, "Draft for me says it handed the request over");
-
-  // Full email viewing: expandable long body, collapsible quoted thread, sanitized HTML view, and Open in Outlook link.
-  stubHost();
-  const longEl = render.renderWidget(
+  const seen = [];
+  const direct = render.renderWidget(
+    { ...EMAIL_SPEC, id: "mail-1", actions: [{ label: "File away", role: "archive", prompt: "Archive it", direct: { op: "mail.archive", account: "acme", id: "7" } }] },
     {
-      ...EMAIL_SPEC,
-      url: "https://outlook.office365.com/owa/?ItemID=abc",
-      summary: "TL;DR: Two new features are live.",
-      body: "Paragraph ".repeat(120),
-      bodyHtml: '<h2>Update</h2><p>Hello <script>alert(9)</script><img src="https://evil.test/track.gif"><a href="https://example.com">Acme</a></p>',
-      quoted: "On Mon, Dana wrote: earlier context",
+      onSend: () => {},
+      onDirectAction: async (d, m) => {
+        seen.push([d, m]);
+        return { ok: true };
+      },
     },
-    opts,
   );
-  const open = longEl.querySelector("a.cw-mail-open");
-  assert.equal(open.getAttribute("href"), "https://outlook.office365.com/owa/?ItemID=abc");
-  assert.equal(open.textContent, "Open in Outlook ↗");
-  assert.ok(longEl.querySelector(".cw-mail-summary"), "Summary view leads when spec.summary is present");
-  assert.ok(text(longEl.querySelector(".cw-mail-summary")).includes("TL;DR"));
-  click(buttonWith(longEl, "Formatted"));
-  assert.ok(longEl.querySelector(".cw-mail-html h2"), "Formatted view renders sanitized HTML");
-  assert.equal(longEl.querySelector(".cw-mail-html script"), null, "scripts stripped from bodyHtml");
-  assert.equal(longEl.querySelector(".cw-mail-html img"), null, "remote tracking pixels stripped from bodyHtml");
-  assert.equal(longEl.querySelector(".cw-mail-html a")?.getAttribute("href"), "https://example.com");
-  const content = longEl.querySelector(".cw-mail-content");
-  assert.ok(content.classList.contains("collapsed"), "long email starts collapsed");
-  const toggle = buttonWith(longEl, "Show full email");
-  click(toggle);
-  assert.equal(content.classList.contains("collapsed"), false, "Show full email expands the body");
-  assert.equal(toggle.textContent, "Show less");
-  const qBody = longEl.querySelector(".cw-quote");
-  assert.equal(qBody.hidden, true, "quoted thread starts collapsed");
-  click(buttonWith(longEl, "⋯ Show quoted"));
-  assert.equal(qBody.hidden, false, "Show quoted reveals the quoted thread");
-  click(buttonWith(longEl, "Plain"));
-  assert.equal(longEl.querySelector(".cw-mail-html"), null, "Plain switches back to plain text");
-  assert.ok(buttonWith(longEl, "Plain").classList.contains("active"), "the view buttons follow the choice");
-  assert.equal(longEl.querySelector(".cw-draft-body").value, "", "switching views keeps the composer");
-  typeInto(longEl.querySelector(".cw-draft-body"), "Keep this draft");
-  click(buttonWith(longEl, "Formatted"));
-  assert.equal(longEl.querySelector(".cw-draft-body").value, "Keep this draft", "a view switch does not rebuild the composer");
+  const archive = direct.querySelector('.cw-mail-tools button[aria-label="Archive"]');
+  assert.ok(archive.querySelector("svg.cw-bolt"), "a direct action shows the bolt");
+  assert.equal(direct.querySelectorAll(".cw-spec-actions").length, 0, "a role action is not repeated below the card");
+  assert.equal(direct.querySelectorAll(".cw-mail-tools button").length, 4, "one Archive button, not two");
+  click(archive);
+  await tick();
+  assert.deepEqual(seen[0][0], { op: "mail.archive", account: "acme", id: "7" });
+  assert.equal(seen[0][1].itemId, "mail-1");
+  assert.equal(seen[0][1].label, "Archive", "the direct call is labelled by the role's name");
+  assert.ok(archive.classList.contains("cw-done"));
 });
 
-test("renderWidget's email offers a client switch when the spec names none, and Mail.app uses it", () => {
+test("renderWidget's email ignores an old spec's client, quoted and attachments fields", () => {
   const opts = {};
   const sent = sends(opts);
-  const { client, ...bare } = EMAIL_SPEC;
-  const el = render.renderWidget(bare, opts);
-  const mail = buttonWith(el, "Mail");
-  assert.ok(mail, "no client in the spec, so both are offered");
-  click(mail);
-  assert.ok(text(el).includes("Mail ·"), "the macOS chrome now");
+  const el = render.renderWidget({ ...EMAIL_SPEC, client: "mail", quoted: "earlier context", attachments: ["rollback-plan.pdf (184 KB)"] }, opts);
+  assert.deepEqual([...el.querySelectorAll(".cw-seg-btn")].map((b) => b.textContent), ["Reply", "Reply all", "Forward"], "no client or view switch");
+  assert.equal(text(el).includes("rollback-plan.pdf"), false, "attachments are not drawn, and nothing throws");
+  click(el.querySelector(".cw-mail-reply"));
   typeInto(el.querySelector(".cw-draft-body"), "Yes, Thursday works.");
-  click([...el.querySelectorAll("button")].find((b) => b.textContent.startsWith("Send ")));
-  assert.match(sent.pop()[0], /^Send this email via Mail\.app:/, "the chosen client names itself in the prompt");
+  click([...el.querySelectorAll(".cw-mail-cmp button")].find((b) => b.textContent === "Send"));
+  assert.match(sent.pop()[0], /^Send this email via Mail\.app:/, "an old spec's client still names itself in the prompt");
 });
 
 test("renderWidget's imessage opens the six Tapbacks and sends the message", () => {
@@ -1707,7 +1786,7 @@ test("the page draws widgets with render.mjs's renderWidget, styled by render.cs
   assert.match(page, /case "widget":\n\s*return renderWidget\(JSON\.parse\(await \(await fetch\(url\)\)\.text\(\)\), \{ onSend: sendHook\(\(prompt, e\) => sendOrCopy\(prompt, e\)\), onDirectAction: directHook\(\), onCopy: copyText \}\);/);
   assert.match(page, /const directHook = \(\) => \(CFG\.readonly \? undefined : \(direct, meta\) => postDirectAction\(CFG, direct, meta\)\);/, "the page POSTs direct actions through nav.mjs");
   assert.match(page, /sec\.kind === "widget"/, "a widget's body is flush, so its own chrome reaches the card's edge");
-  for (const rule of [".cw", ".cw-head", ".cw-pill", ".cw-tabs", ".cw-diff", ".cw-plus", ".cw-rx", ".cw-confirm", ".cw-tap-picker", ".cw-im-send", ".cw-btn.cw-approve", ".cw-field-row", ".cw-slack .cw-top", ".cw-teams .cw-top", ".cw-mail .cw-top", ".cw-deck", ".cw-deck-filter", ".cw-deck-toast", ".cw-chk", ".cw-due.over", ".cw-rem-add", ".cw-ev", ".cw-ev-bar", ".cw-now", ".cw-rsvp.sel", ".cw-direct-err", ".cw-busy", ".cw-rem-body .cw-direct-err"]) {
+  for (const rule of [".cw", ".cw-head", ".cw-pill", ".cw-tabs", ".cw-diff", ".cw-plus", ".cw-rx", ".cw-confirm", ".cw-tap-picker", ".cw-im-send", ".cw-btn.cw-approve", ".cw-slack .cw-top", ".cw-teams .cw-top", ".cw-mail .cw-src", ".cw-mail-hd", ".cw-mail-sum", ".cw-mail-frame", ".cw-mail-tools", ".cw-mail-cmp", ".cw-deck", ".cw-deck-filter", ".cw-deck-toast", ".cw-chk", ".cw-due.over", ".cw-rem-add", ".cw-ev", ".cw-ev-bar", ".cw-now", ".cw-rsvp.sel", ".cw-direct-err", ".cw-busy", ".cw-rem-body .cw-direct-err"]) {
     assert.ok(css.includes(`\n${rule} {`) || css.includes(`\n${rule}, `), `render.css styles ${rule}`);
   }
   assert.match(css, /@container \(max-width: 500px\) \(\s*min-width: 0\)|@container \(max-width: 500px\)/, "the widget has its own phone breakpoint");

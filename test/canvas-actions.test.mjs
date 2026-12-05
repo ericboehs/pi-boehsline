@@ -60,9 +60,17 @@ test("the allowlist builds an exact argv and refuses anything else before execFi
   assert.deepEqual(await run("mail.read", { account: "acme", id: 7 }, { execFile: exec, bin: "/bin/himalaya" }), { ok: true });
   assert.deepEqual(calls[1].argv, ["flag", "add", "-a", "acme", "7", "seen"], "a numeric id becomes argv text");
 
+  assert.deepEqual(await run("mail.trash", { account: "acme", id: "42" }, { execFile: exec, bin: "/bin/himalaya" }), { ok: true });
+  assert.deepEqual(calls[2].argv, ["message", "move", "-a", "acme", "Trash", "42"], "mail.trash moves to Trash");
+
   const before = calls.length;
   const refused = [
     ["mail.delete", { account: "acme", id: "4" }],
+    ["mail.read", { account: "acme", id: "4", folder: "Trash" }],
+    ["mail.trash", { account: "acme", id: "4", folder: "Archive" }],
+    ["mail.trash", { account: "acme; rm -rf /", id: "4" }],
+    ["mail.trash", { account: "acme", id: "4; rm -rf /" }],
+    ["mail.trash", { account: "acme" }],
     ["mail.archive", { account: "acme", id: "4", folder: "Trash" }],
     ["mail.archive", { account: "acme; rm -rf /", id: "4" }],
     ["mail.archive", { account: "-c", id: "4" }],
@@ -93,12 +101,15 @@ test("the allowlist builds an exact argv and refuses anything else before execFi
     ["mail.archive", { account: "acme", id: "42" }, undefined],
     ["mail.archive", { account: "acme" }, 400],
     ["mail.read", { account: "acme", id: "42" }, undefined],
+    ["mail.trash", { account: "acme", id: "42" }, undefined],
+    ["mail.trash", { account: "acme" }, 400],
   ]) {
     const r = argvFor(op, args);
     if (status) assert.equal(r.status, status);
     else assert.ok(Array.isArray(r.argv), `${op} builds argv`);
   }
   assert.equal(argvFor("mail.read", { account: "acme", id: "42" }).argv.join(" "), "flag add -a acme 42 seen");
+  assert.equal(argvFor("mail.trash", { account: "acme", id: "42" }).argv.join(" "), "message move -a acme Trash 42");
 });
 
 test("a failing or missing himalaya is a fixed line per kind, and the daemon's detail never reaches the page", async () => {
