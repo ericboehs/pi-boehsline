@@ -1670,7 +1670,7 @@ test("a tiny font or a transparent colour only hides when nothing inside paints 
   const shown = text(root);
   assert.ok(shown.includes("Your invoice is ready"), "an MJML column's font-size:0 wrapper keeps its 13px child");
   const column = [...root.querySelectorAll("td")].find((td) => text(td) === "Your invoice is ready");
-  assert.match(column.getAttribute("style") || "", /font-size:0px/, "and the kept wrapper keeps its zero font, so the column sits with no gap");
+  assert.match(column.getAttribute("style") || "", /font-size:0(?:px)?(?:;|$)/, "and the kept wrapper keeps its zero font, so the column sits with no gap");
   assert.equal(render.safeInlineStyle("font-size:0;display:inline-block"), "font-size:0;display:inline-block", "a zero font and an inline-block column both survive the allowlist");
   assert.equal(root.querySelectorAll("img").length, 1, "a font-size:0 image cell keeps its image");
   assert.ok(shown.includes("child colour wins"), "a coloured child paints over a transparent parent");
@@ -1709,6 +1709,30 @@ test("a wrapper only counts the children that paint and that survive the image f
     assert.ok(shown.includes(kept), `${kept} survives its zero-size wrapper`);
   assert.equal(root.querySelectorAll("img").length, 1, "a signed image cell keeps its image");
   assert.ok(!root.innerHTML.includes("track.example.com"), "the tracking pixel is dropped with its wrapper");
+});
+
+test("a kept element writes its resolved font size back as px, the same size the readable check trusted", () => {
+  const html = [
+    '<table><tbody><tr><td style="font-size:0"><div style="font-size:12pt">pt child</div></td></tr></tbody></table>',
+    '<table><tbody><tr><td style="font-size:0"><div style="font-size:small">kw child</div></td></tr></tbody></table>',
+    '<table><tbody><tr><td style="font-size:0"><div style="font-size:1rem">rem child</div></td></tr></tbody></table>',
+    '<table><tbody><tr><td style="font-size:0"><div style="font-size:120px">big child</div></td></tr></tbody></table>',
+    '<div style="font-size:0.1em">PRE em<span style="font-size:13px">x</span></div>',
+    '<div style="font-size:0pt">PRE pt<span style="font-size:13px">y</span></div>',
+    '<div style="font-size:0rem">PRE rem<span style="font-size:13px">z</span></div>',
+    '<div style="font-size:0%">PRE pct<span style="font-size:13px">w</span></div>',
+  ].join("");
+  stubHost({ html, ignoreConfig: true });
+  const root = render.renderWidget({ ...EMAIL_SPEC, body: "", bodyHtml: html }, {}).querySelector(".cw-mail-frame").shadowRoot;
+  const styleOf = (lead) => [...root.querySelectorAll("div[style]")].find((d) => text(d).trim().startsWith(lead))?.getAttribute("style") || "";
+  assert.equal(styleOf("pt child"), "font-size:16px", "12pt keeps its 16px, never the wrapper's zero");
+  assert.equal(styleOf("kw child"), "font-size:13px", "the small keyword lands on 13px");
+  assert.equal(styleOf("rem child"), "font-size:16px", "1rem resolves against the root font");
+  assert.equal(styleOf("big child"), "font-size:96px", "120px clamps to the 96px cap and still draws");
+  for (const lead of ["PRE em", "PRE pt", "PRE rem", "PRE pct"])
+    assert.equal(styleOf(lead), "font-size:0", `${lead} keeps a zero font, so its own text stays hidden while its sized child draws`);
+  assert.equal(render.safeInlineStyle("font-size:12pt", 16), "font-size:16px", "a kept element's computed size is what the allowlist writes");
+  assert.equal(render.safeInlineStyle("font-size:0.1em", 1.6), "font-size:0", "and a computed size under 4px is written as zero");
 });
 
 test("a hostile email's nested tiny wrappers cost one pass, not one subtree scan each", () => {
@@ -1878,7 +1902,7 @@ test("the style allowlist bounds lengths, keeps colours, and drops what distorts
   keep("padding:200px");
   keep("font-size:4px");
   keep("font-size:0");
-  keep("font-size:1px");
+  assert.equal(render.safeInlineStyle("font-size:1px"), "font-size:0", "a size under 4px is written back as zero");
   keep("font-size:96px");
   keep("margin:0 auto");
   keep("margin:12px auto 0");
@@ -1896,9 +1920,9 @@ test("the style allowlist bounds lengths, keeps colours, and drops what distorts
   drop("width:101%");
   drop("padding:99999px");
   drop("padding:-4px");
-  drop("font-size:99999px");
-  drop("font-size:97px");
-  drop("font-size:12em");
+  assert.equal(render.safeInlineStyle("font-size:99999px"), "font-size:96px", "an oversized font clamps to the 96px cap");
+  assert.equal(render.safeInlineStyle("font-size:97px"), "font-size:96px");
+  assert.equal(render.safeInlineStyle("font-size:12em"), "font-size:96px", "and an em font is resolved, then clamped");
   drop("margin-top:-9999px");
   drop("margin:0 -8px");
   drop("line-height:9");
