@@ -2739,25 +2739,52 @@ function cwSlack(spec, opts) {
   const root = h("div", { class: "cw cw-slack" });
   const raw = cwLine(spec.channel, 80) || "channel";
   const chan = raw.startsWith("#") ? raw : `#${raw}`;
-  const thread = cwLine(spec.threadTs, 40);
+  const ws = cwLine(spec.workspace, 80) || "Slack";
 
-  const subMeta = h("div", { class: "cw-sub" });
-  const renderSubMeta = (count) => {
-    subMeta.textContent = [thread ? `ts ${thread}` : "", `${Math.max(0, count - 1)} ${count === 2 ? "reply" : "replies"}`].filter(Boolean).join(" · ");
+  const countEl = h("span", { class: "cw-top-meta" });
+  const renderCount = (count) => {
+    const replies = Math.max(0, count - 1);
+    countEl.textContent = replies ? `${replies} ${replies === 1 ? "reply" : "replies"}` : "Thread";
   };
-  renderSubMeta(messages.length);
+  renderCount(messages.length);
+
+  const menuPanel = h("div", { class: "cw-menu-panel", hidden: true });
+  const closeMenu = () => {
+    menuPanel.hidden = true;
+    menuBtn.setAttribute("aria-expanded", "false");
+  };
+  const menuBtn = h(
+    "button",
+    { class: "cw-menu-btn", type: "button", title: "Thread actions", "aria-label": "Thread actions", "aria-expanded": "false" },
+    "⋯",
+  );
+  menuBtn.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const open = menuPanel.hidden;
+    menuPanel.hidden = !open;
+    menuBtn.setAttribute("aria-expanded", open ? "true" : "false");
+  });
+  const menuItem = (label, build) =>
+    cwPillAction(label, "cw-menu-item", build, opts, closeMenu);
+  menuPanel.append(
+    menuItem("Snooze 2h", () => widgetPrompt("slack-thread", spec, { kind: "snooze" })),
+    menuItem("Mark read", () => widgetPrompt("slack-thread", spec, { kind: "read" })),
+  );
+  const menu = h("div", { class: "cw-menu" }, menuBtn, menuPanel);
+
   root.append(
-    h("div", { class: "cw-top" }, h("span", { class: "cw-ws" }, h("span", { class: "cw-ws-dot" }), cwLine(spec.workspace, 80) || "Slack"), h("span", {}, `Thread in ${chan}`)),
     h(
       "div",
-      { class: "cw-sub-head" },
-      h("div", {}, h("div", { class: "cw-chan" }, chan), subMeta),
+      { class: "cw-top" },
       h(
-        "div",
-        { class: "cw-btns" },
-        cwPillAction("Snooze 2h", "cw-pill cw-soft", () => widgetPrompt("slack-thread", spec, { kind: "snooze" }), opts),
-        cwPillAction("Mark read", "cw-pill cw-soft", () => widgetPrompt("slack-thread", spec, { kind: "read" }), opts),
+        "span",
+        { class: "cw-ws" },
+        h("span", { class: "cw-ws-dot" }),
+        h("span", { class: "cw-top-chan" }, chan),
+        h("span", { class: "cw-top-ws" }, ws),
       ),
+      h("span", { class: "cw-top-right" }, countEl, menu),
     ),
   );
 
@@ -2789,7 +2816,7 @@ function cwSlack(spec, opts) {
     send: (text) => widgetPrompt("slack-thread", spec, { kind: "reply", text, broadcast: broadcast.checked }),
     onSent: (text) => {
       msgCount += 1;
-      renderSubMeta(msgCount);
+      renderCount(msgCount);
       if (msgCount === 2) {
         list.firstElementChild?.classList.add("parent");
         list.append(h("div", { class: "cw-divider" }, "1 reply"));

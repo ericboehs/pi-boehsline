@@ -1402,7 +1402,9 @@ test("renderWidget's slack-thread replies in thread, broadcasts, quick-replies a
   const opts = {};
   const sent = sends(opts);
   const el = render.renderWidget(SLACK_SPEC, opts);
-  assert.ok(text(el).includes("Thread in #platform-dev") && text(el).includes("ts 1764878120.441900 · 1 reply"));
+  assert.ok(text(el.querySelector(".cw-top .cw-ws")).includes("#platform-dev") && text(el.querySelector(".cw-top .cw-ws")).includes("Acme"), "channel leads on the left with workspace beside it");
+  assert.ok(text(el.querySelector(".cw-top-meta")).includes("1 reply"));
+  assert.equal(el.querySelector(".cw-sub-head"), null, "no redundant sub-header row");
   assert.equal(el.querySelectorAll(".cw-msg").length, 2);
   assert.equal(el.querySelector(".cw-mention").textContent, "@sam", "a mention is its own token");
 
@@ -1418,7 +1420,7 @@ test("renderWidget's slack-thread replies in thread, broadcasts, quick-replies a
   assert.equal(ta.value, "", "sending clears the composer");
   assert.equal(el.querySelectorAll(".cw-msg").length, 3, "sent reply appears optimistically in the thread");
   assert.match(text(el.querySelector(".cw-msg.cw-sent")), /On it \(10m\)/);
-  assert.ok(text(el).includes("2 replies"), "reply count updates optimistically");
+  assert.ok(text(el.querySelector(".cw-top-meta")).includes("2 replies"), "reply count updates optimistically");
   assert.deepEqual(sent.pop(), ["Send this Slack reply via slk in #platform-dev (thread_ts 1764878120.441900), and also broadcast it to the channel:\n\n> On it (10m)", "click"]);
 
   click(el.querySelector(".cw-rx"));
@@ -1429,9 +1431,15 @@ test("renderWidget's slack-thread replies in thread, broadcasts, quick-replies a
   click(el.querySelector(".cw-confirm"));
   assert.equal(sent.pop()[0], "Add the ✅ reaction via slk on @Alex Rivera's message in #platform-dev (thread_ts 1764878120.441900).");
 
+  const menuPanel = el.querySelector(".cw-menu-panel");
+  assert.equal(menuPanel.hidden, true, "actions dropdown starts closed");
+  click(el.querySelector(".cw-menu-btn"));
+  assert.equal(menuPanel.hidden, false, "clicking the top-right button opens the dropdown");
   click(buttonWith(el, "Snooze 2h"));
   click(el.querySelector(".cw-confirm"));
   assert.equal(sent.pop()[0], "Snooze the watch item for #platform-dev (thread_ts 1764878120.441900) for 2 hours.");
+  assert.equal(menuPanel.hidden, true, "confirming closes the dropdown");
+  click(el.querySelector(".cw-menu-btn"));
   click(buttonWith(el, "Mark read"));
   click(el.querySelector(".cw-confirm"));
   assert.equal(sent.pop()[0], "Mark #platform-dev (thread_ts 1764878120.441900) done on my watch list.");

@@ -524,8 +524,21 @@ button.cw-pill.cw-armed, button.cw-tap.cw-armed { outline: 2px solid var(--cw-ac
 .cw-chip:hover { border-color: var(--cw-accent); color: var(--cw-accent); }
 /* the app bars: Slack's aubergine, Teams' purple, Outlook's ribbon, Mail's chrome */
 .cw-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 14px; background: var(--cw-soft); color: var(--cw-ink); font-size: 12px; }
-.cw-ws { display: inline-flex; gap: 7px; align-items: center; font-weight: 700; min-width: 0; }
-.cw-ws-dot { width: 8px; height: 8px; border-radius: 50%; background: #2bac76; flex: none; }
+.cw-ws { display: inline-flex; gap: 7px; align-items: baseline; font-weight: 700; min-width: 0; }
+.cw-ws-dot { width: 8px; height: 8px; border-radius: 50%; background: #2bac76; flex: none; align-self: center; }
+.cw-top-chan { font-size: 13.5px; font-weight: 800; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cw-top-ws { font-size: 11.5px; font-weight: 500; opacity: .78; white-space: nowrap; }
+.cw-top-right { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.cw-top-meta { font-size: 11.5px; opacity: .82; white-space: nowrap; }
+.cw-menu { position: relative; display: inline-flex; align-items: center; }
+.cw-menu-btn { display: inline-grid; place-items: center; width: 26px; height: 22px; padding: 0; border: 1px solid rgb(255 255 255 / .24); border-radius: 6px; background: rgb(255 255 255 / .1); color: inherit; font: 700 15px/1 -apple-system, BlinkMacSystemFont, sans-serif; cursor: pointer; }
+.cw-menu-btn:hover { background: rgb(255 255 255 / .2); }
+.cw-menu-panel { position: absolute; top: calc(100% + 5px); right: 0; z-index: 10; min-width: 148px; padding: 5px; display: flex; flex-direction: column; gap: 4px; border: 1px solid var(--cw-line); border-radius: 10px; background: var(--cw-bg); color: var(--cw-ink); box-shadow: 0 6px 18px rgb(0 0 0 / .28); }
+.cw-menu-panel[hidden] { display: none; }
+.cw-menu-item { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 6px 9px; border: 0; border-radius: 6px; background: transparent; color: var(--cw-ink); font-family: inherit; font-size: 12.5px; font-weight: 600; text-align: left; cursor: pointer; white-space: nowrap; }
+.cw-menu-item:hover { background: var(--cw-soft); }
+.cw-menu-item.cw-armed { outline: 2px solid var(--cw-accent); outline-offset: -1px; }
+.cw-menu-panel .cw-confirm { align-self: flex-end; margin: 0 4px 2px; }
 .cw-sub-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--cw-line); background: var(--cw-soft); }
 .cw-chan { font-size: 14.5px; font-weight: 800; }
 .cw-sub { font-size: 12px; color: var(--cw-dim); }
