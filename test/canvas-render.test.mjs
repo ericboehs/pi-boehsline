@@ -1511,6 +1511,38 @@ test("renderWidget's email switches reply mode live and sends what the fields sa
   click(buttonWith(el, "Archive"));
   click(el.querySelector(".cw-confirm"));
   assert.equal(sent.pop()[0], 'Archive "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off" from Dana Park in Outlook.');
+
+  // Full email viewing: expandable long body, collapsible quoted thread, sanitized HTML view, and Open in Outlook link.
+  withDomPurify();
+  const longEl = render.renderWidget(
+    {
+      ...EMAIL_SPEC,
+      url: "https://outlook.office365.com/owa/?ItemID=abc",
+      body: "Paragraph ".repeat(120),
+      bodyHtml: '<h2>Update</h2><p>Hello <script>alert(9)</script><img src="https://evil.test/track.gif"><a href="https://va.gov">VA</a></p>',
+      quoted: "On Mon, Dana wrote: earlier context",
+    },
+    opts,
+  );
+  const open = longEl.querySelector("a.cw-mail-open");
+  assert.equal(open.getAttribute("href"), "https://outlook.office365.com/owa/?ItemID=abc");
+  assert.equal(open.textContent, "Open in Outlook ↗");
+  assert.ok(longEl.querySelector(".cw-mail-html h2"), "Formatted view renders sanitized HTML");
+  assert.equal(longEl.querySelector(".cw-mail-html script"), null, "scripts stripped from bodyHtml");
+  assert.equal(longEl.querySelector(".cw-mail-html img"), null, "remote tracking pixels stripped from bodyHtml");
+  assert.equal(longEl.querySelector(".cw-mail-html a")?.getAttribute("href"), "https://va.gov");
+  const content = longEl.querySelector(".cw-mail-content");
+  assert.ok(content.classList.contains("collapsed"), "long email starts collapsed");
+  const toggle = buttonWith(longEl, "Show full email");
+  click(toggle);
+  assert.equal(content.classList.contains("collapsed"), false, "Show full email expands the body");
+  assert.equal(toggle.textContent, "Show less");
+  const qBody = longEl.querySelector(".cw-quote");
+  assert.equal(qBody.hidden, true, "quoted thread starts collapsed");
+  click(buttonWith(longEl, "⋯ Show quoted"));
+  assert.equal(qBody.hidden, false, "Show quoted reveals the quoted thread");
+  click(buttonWith(longEl, "Plain"));
+  assert.equal(longEl.querySelector(".cw-mail-html"), null, "Plain switches back to plain text");
 });
 
 test("renderWidget's email offers a client switch when the spec names none, and Mail.app uses it", () => {

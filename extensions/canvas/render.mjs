@@ -149,6 +149,35 @@ function copyButton(getText, opts) {
 }
 
 /**
+ * Sanitize untrusted HTML (e.g. an email body) through the same inert <template>
+ * + DOMPurify MD_CLEAN pipeline as renderMarkdown: strips scripts, forms, styles,
+ * media fetches and remote <img> tracking pixels (only data:image/* survives).
+ * Returns null if DOMPurify isn't loaded so callers can fall back to plain text.
+ */
+export function renderSanitizedHtml(rawHtml, opts = {}) {
+  if (!window.DOMPurify) return null;
+  const el = h("div", { class: "md cw-mail-html" });
+  const tpl = document.createElement("template");
+  tpl.innerHTML = window.DOMPurify.sanitize(String(rawHtml ?? ""), MD_CLEAN);
+  for (const bad of tpl.content.querySelectorAll("picture, source, video, audio, track")) bad.remove();
+  for (const n of tpl.content.querySelectorAll("[srcset], [background], [poster]")) for (const attr of ["srcset", "background", "poster"]) n.removeAttribute(attr);
+  const imgOk = opts.imgSrc instanceof RegExp ? opts.imgSrc : DATA_IMG;
+  for (const img of tpl.content.querySelectorAll("img")) if (!imgOk.test(img.getAttribute("src") || "")) img.remove();
+  if (typeof opts.url === "function") {
+    for (const n of tpl.content.querySelectorAll("img[src], a[href]")) {
+      const attr = n.tagName === "IMG" ? "src" : "href";
+      n.setAttribute(attr, opts.url(n.getAttribute(attr)));
+    }
+  }
+  el.append(tpl.content);
+  for (const a of el.querySelectorAll("a[href]")) {
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+  }
+  return el;
+}
+
+/**
  * Markdown as a detached div.md. GFM (tables, strikethrough, autolinks) comes
  * from marked; DOMPurify decides what survives, so a bot's HTML can't script
  * the host page.
@@ -2265,6 +2294,7 @@ const cwHex = (c) => (CW_HEX.test(String(c ?? "")) ? String(c) : "");
 const cwTone = (c) => (CW_TONE.test(String(c ?? "")) ? `var(--${c})` : "");
 const cwLine = (v, max = 120) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 const cwText = (v) => String(v ?? "");
+const cwHref = (v) => (typeof v === "string" && /^https?:\/\/\S+$/i.test(v.trim()) ? v.trim().slice(0, 2000) : "");
 const cwSendable = (opts) => typeof opts?.onSend === "function";
 
 /** Inline text as DOM: `code`, **bold**, [links](https://…), @mentions, text. */
@@ -2952,7 +2982,20 @@ const cwStripPrefix = (s) => cwLine(String(s ?? "").replace(/^\s*((re|fwd|fw):\s
 function cwEmail(spec, opts) {
   const from = spec.from && typeof spec.from === "object" ? spec.from : { name: String(spec.from ?? "") };
   const draft = spec.draft && typeof spec.draft === "object" ? spec.draft : {};
-  const st = { client: spec.client === "mail" ? "mail" : "outlook", mode: "reply-all", to: "", cc: "", subject: "", body: cwText(draft.body) };
+  const hasHtml = Boolean(String(spec.bodyHtml ?? "").trim() && window.DOMPurify);
+  const bodyPlain = cwText(spec.body);
+  const isLong = bodyPlain.length > 650 || bodyPlain.split("\n").length > 10 || String(spec.bodyHtml ?? "").length > 900;
+  const st = {
+    client: spec.client === "mail" ? "mail" : "outlook",
+    mode: "reply-all",
+    to: "",
+    cc: "",
+    subject: "",
+    body: cwText(draft.body),
+    expanded: !isLong,
+    showQuoted: false,
+    view: hasHtml ? "html" : "plain",
+  };
   const ui = {};
   const root = h("div", { class: "cw cw-mail" });
 
@@ -2983,14 +3026,35 @@ function cwEmail(spec, opts) {
       (Array.isArray(attachments) ? attachments : []).map((a) => h("span", { class: "cw-attach-chip" }, "📎 ", cwLine(typeof a === "string" ? a : `${a?.name ?? ""}${a?.size ? ` (${a.size})` : ""}`, 200))),
     );
 
-  const bodyEl = () =>
-    h(
-      "div",
-      { class: "cw-mail-body" },
-      cwParas(spec.body),
-      spec.quoted ? h("div", { class: "cw-quote" }, cwParas(spec.quoted)) : null,
-      spec.attachments?.length ? attachRow(spec.attachments) : null,
-    );
+  const bodyEl = () => {
+    const content = st.view === "html" && hasHtml ? renderSanitizedHtml(spec.bodyHtml, opts) ?? cwParas(spec.body) : cwParas(spec.body);
+    const wrap = h("div", { class: `cw-mail-content${!st.expanded && isLong ? " collapsed" : ""}` }, content);
+    let expandBtn = null;
+    if (isLong) {
+      expandBtn = h("button", { class: "cw-mail-toggle", type: "button" }, st.expanded ? "Show less" : "Show full email");
+      expandBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        st.expanded = !st.expanded;
+        wrap.classList.toggle("collapsed", !st.expanded);
+        expandBtn.textContent = st.expanded ? "Show less" : "Show full email";
+      });
+    }
+    let quotedWrap = null;
+    if (spec.quoted) {
+      const qToggle = h("button", { class: "cw-quote-toggle", type: "button", title: "Toggle quoted thread" }, st.showQuoted ? "Hide quoted" : "⋯ Show quoted");
+      const qBody = h("div", { class: "cw-quote", hidden: !st.showQuoted }, cwParas(spec.quoted));
+      qToggle.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        st.showQuoted = !st.showQuoted;
+        qBody.hidden = !st.showQuoted;
+        qToggle.textContent = st.showQuoted ? "Hide quoted" : "⋯ Show quoted";
+      });
+      quotedWrap = h("div", { class: "cw-quote-wrap" }, qToggle, qBody);
+    }
+    return h("div", { class: "cw-mail-body" }, wrap, expandBtn, quotedWrap, spec.attachments?.length ? attachRow(spec.attachments) : null);
+  };
 
   const draftBox = () => {
     const modeBtns = h(
@@ -3054,6 +3118,27 @@ function cwEmail(spec, opts) {
 
   const flagBtn = () => cwPillAction("⚑ Flag", "cw-pill cw-soft", () => widgetPrompt("email", spec, { kind: "flag", client: st.client }), opts);
   const archiveBtn = () => cwPillAction("Archive", "cw-pill cw-soft", () => widgetPrompt("email", spec, { kind: "archive", client: st.client }), opts);
+  const openLink = () => {
+    const u = cwHref(spec.url);
+    return u ? h("a", { class: "cw-pill cw-soft cw-mail-open", href: u, target: "_blank", rel: "noopener noreferrer" }, `Open in ${via()} ↗`) : null;
+  };
+  const viewSeg = () =>
+    !hasHtml
+      ? null
+      : h(
+          "div",
+          { class: "cw-seg" },
+          ...[["html", "Formatted"], ["plain", "Plain"]].map(([v, label]) => {
+            const b = h("button", { class: `cw-seg-btn${st.view === v ? " active" : ""}`, type: "button" }, label);
+            b.addEventListener("click", (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              st.view = v;
+              draw();
+            });
+            return b;
+          }),
+        );
   const clientSeg = () =>
     spec.client
       ? null
@@ -3079,7 +3164,7 @@ function cwEmail(spec, opts) {
       st.client === "outlook"
         ? [
             h("div", { class: "cw-top" }, h("span", { class: "cw-ws" }, `Outlook · ${cwLine(spec.account, 200) || "Mail"}`), h("span", {}, cwLine(spec.mailbox, 120) || "Inbox")),
-            h("div", { class: "cw-ribbon" }, flagBtn(), archiveBtn(), clientSeg()),
+            h("div", { class: "cw-ribbon" }, flagBtn(), archiveBtn(), viewSeg(), openLink(), clientSeg()),
             h("div", { class: "cw-subject" }, cwLine(spec.subject, 300) || "(no subject)"),
             h(
               "div",
@@ -3095,7 +3180,7 @@ function cwEmail(spec, opts) {
             ),
           ]
         : [
-            h("div", { class: "cw-top cw-mac" }, h("span", { class: "cw-dots" }, h("i", { class: "r" }), h("i", { class: "y" }), h("i", { class: "g" }), h("span", { class: "cw-mail-app" }, `Mail · ${cwLine(spec.mailbox, 120) || "Inbox"}`)), h("div", { class: "cw-btns" }, flagBtn(), archiveBtn(), clientSeg())),
+            h("div", { class: "cw-top cw-mac" }, h("span", { class: "cw-dots" }, h("i", { class: "r" }), h("i", { class: "y" }), h("i", { class: "g" }), h("span", { class: "cw-mail-app" }, `Mail · ${cwLine(spec.mailbox, 120) || "Inbox"}`)), h("div", { class: "cw-btns" }, flagBtn(), archiveBtn(), viewSeg(), openLink(), clientSeg())),
             h("div", { class: "cw-mail-card" }, h("div", { class: "cw-mail-head cw-mac-head" }, h("div", {}, h("div", { class: "cw-from" }, cwLine(from.name, 120) || cwLine(from.addr, 200) || "Unknown sender"), h("div", { class: "cw-subject" }, cwLine(spec.subject, 300) || "(no subject)"), h("div", { class: "cw-addr" }, [to ? `To: ${to}` : "", from.addr ? `<${cwLine(from.addr, 200)}>` : ""].filter(Boolean).join(" · "))), h("div", { class: "cw-date" }, cwLine(spec.date, 80))), bodyEl()),
           ];
     root.replaceChildren(...head, draftBox());

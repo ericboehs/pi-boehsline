@@ -16,7 +16,7 @@ import { basename, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import canvasExtension, { ActivityTracker, daemonVersion, STATUS_PROMPT, checkChart, compareOptions, normalizeSpec, parseDelimited, diffSkipReason, fileId, filesMarkdown, refreshFiles, snapshotBase, syncCopies, gitDiff, isSensitivePath, jobsSpec, jobsCard, durableViews, readDurableViews, scheduledSpec, sessionViews, MAX_SCHEDULED, logTail, looksLikeDiff, makePatch, isSectionId, parseExtras, shotsMarkdown, agentTraffic, agentsMarkdown, bashExit, runSpec, streamable, tailLines, readPeers, resolvePeerName, tallyFiles, lastReply, sessionInfo, uniichatInfo, lastTurn, mergeOps, normalizeCode, normalizeOptions, normalizeTracker, normalizeTree, normalizeWidget, slackCachedAvatar, teemsCachedAvatar, githubCachedAvatar, WIDGET_TYPES, WIDGET_MAX_TEXT, WIDGET_MAX_BYTES, parseLineRange, nextSteps, claimInbox, ackInbox, withoutNextSteps, leftHalfBounds, openTodos, parseStatus, tmuxMeta, todoBoard, turnDigest, upsertSection, worthStatus } from "../extensions/canvas/index.ts";
+import canvasExtension, { ActivityTracker, daemonVersion, STATUS_PROMPT, checkChart, compareOptions, normalizeSpec, parseDelimited, diffSkipReason, fileId, filesMarkdown, refreshFiles, snapshotBase, syncCopies, gitDiff, isSensitivePath, jobsSpec, jobsCard, durableViews, readDurableViews, scheduledSpec, sessionViews, MAX_SCHEDULED, logTail, looksLikeDiff, makePatch, isSectionId, parseExtras, shotsMarkdown, agentTraffic, agentsMarkdown, bashExit, runSpec, streamable, tailLines, readPeers, resolvePeerName, tallyFiles, lastReply, sessionInfo, uniichatInfo, lastTurn, mergeOps, normalizeCode, normalizeOptions, normalizeTracker, normalizeTree, normalizeWidget, slackCachedAvatar, teemsCachedAvatar, githubCachedAvatar, imessageCachedAvatar, WIDGET_TYPES, WIDGET_MAX_TEXT, WIDGET_MAX_EMAIL_BODY, WIDGET_MAX_BYTES, parseLineRange, nextSteps, claimInbox, ackInbox, withoutNextSteps, leftHalfBounds, openTodos, parseStatus, tmuxMeta, todoBoard, turnDigest, upsertSection, worthStatus } from "../extensions/canvas/index.ts";
 import { allowedHost, byteRange, clipTarget, hiddenChange, newestMtime, sectionsChanged, sessionOf, visibleSections, latestClient, listSessions, pageSections, prune, queueMessage, readAcks, readReply, readWatch, replyPreview, sessionForPane, sessionState, tmuxOf, withKit, PLAN_JS, SANDBOXED_SECTION_CSP, scriptableType, parseGitStatus, usageRows, gitInfo, sessionInfoOf } from "../extensions/canvas/daemon.mjs";
 
 const msg = (role, content, extra = {}) => ({ type: "message", message: { role, content, ...extra } });
@@ -2051,7 +2051,12 @@ test("normalizeWidget refuses bad types, oversized fields and too many of a thin
   assert.throws(() => normalizeWidget({ type: "github" }), /type must be one of github-pr, github-issue/);
   assert.throws(() => normalizeWidget({ type: "slack-thread", channel: "#c", messages: [] }), /at least one message/);
   assert.throws(() => normalizeWidget({ type: "slack-thread", channel: "#c", messages: [{ name: "a", text: "x".repeat(WIDGET_MAX_TEXT + 1) }] }), /over 16 KB/);
-  assert.throws(() => normalizeWidget({ type: "email", subject: "s", body: "x".repeat(WIDGET_MAX_TEXT + 1) }), /over 16 KB/);
+  assert.throws(() => normalizeWidget({ type: "email", subject: "s", body: "x".repeat(WIDGET_MAX_EMAIL_BODY + 1) }), /over 64 KB/);
+  assert.throws(() => normalizeWidget({ type: "email", subject: "s", body: "ok", bodyHtml: "x".repeat(WIDGET_MAX_EMAIL_BODY + 1) }), /over 64 KB/);
+  const bigEmail = JSON.parse(normalizeWidget({ type: "email", subject: "s", body: "a".repeat(20_000), bodyHtml: "<p>hi</p>", quoted: "q".repeat(20_000) }));
+  assert.equal(bigEmail.body.length, 20_000);
+  assert.equal(bigEmail.bodyHtml, "<p>hi</p>");
+  assert.equal(bigEmail.quoted.length, 20_000);
   assert.throws(() => normalizeWidget({ type: "github-issue", title: "T", messages: Array.from({ length: 51 }, () => ({ author: "a", body: "b" })) }), /at most 50/);
   assert.throws(() => normalizeWidget({ type: "github-pr", repo: "a/b", comments: Array.from({ length: 51 }, () => ({ author: "a", body: "b" })) }), /at most 50/);
   assert.throws(() => normalizeWidget({ type: "github-pr", repo: "a/b", diff: [{ file: "x", patch: "@@ -1 +1 @@\n-a\n+b\n".repeat(134) }] }), /at most 400 lines/);
@@ -2093,6 +2098,10 @@ test("normalizeWidget refuses bad types, oversized fields and too many of a thin
     assert.equal(githubCachedAvatar("octocat", avDir), "data:image/webp;base64,UklGRg==");
     assert.equal(githubCachedAvatar("symlinked", avDir), undefined, "symlinks are refused");
     assert.equal(githubCachedAvatar("../etc/passwd", avDir), undefined);
+
+    writeFileSync(join(avDir, "avatar-5803349395.jpg"), Buffer.from([0xff, 0xd8, 0xff]));
+    assert.equal(imessageCachedAvatar("+1 (580) 334-9395", { cacheDir: avDir, addressBookRoot: join(avDir, "none") }), "data:image/jpeg;base64,/9j/");
+    assert.equal(imessageCachedAvatar("../etc/passwd", { cacheDir: avDir, addressBookRoot: join(avDir, "none") }), undefined);
   } finally {
     rmSync(avDir, { recursive: true, force: true });
   }

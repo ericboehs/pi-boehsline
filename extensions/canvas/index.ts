@@ -1917,6 +1917,7 @@ export const WIDGET_MAX_MESSAGES = 50;
 export const WIDGET_MAX_COMMENTS = 50;
 export const WIDGET_MAX_REACTIONS = 10;
 export const WIDGET_MAX_TEXT = 16 * 1024;
+export const WIDGET_MAX_EMAIL_BODY = 64 * 1024;
 export const WIDGET_MAX_DIFF_LINES = 400;
 export const WIDGET_MAX_ACTIONS = 8;
 export const WIDGET_MAX_QUICK = 6;
@@ -1967,6 +1968,105 @@ export function githubCachedAvatar(login: unknown, cacheDir = join(homedir(), ".
 }
 
 /**
+ * Resolves a contact avatar for an iMessage handle (phone number, email, or name):
+ * checks ~/.cache/imsg/avatars/ first, then extracts and caches a 96px JPEG thumbnail
+ * from macOS Contacts (AddressBook-v22.abcddb) when available.
+ */
+export function imessageCachedAvatar(
+  handle: unknown,
+  {
+    cacheDir = join(homedir(), ".cache", "imsg", "avatars"),
+    addressBookRoot = join(homedir(), "Library", "Application Support", "AddressBook"),
+  }: { cacheDir?: string; addressBookRoot?: string } = {},
+): string | undefined {
+  if (typeof handle !== "string") return undefined;
+  const trimmed = handle.trim();
+  if (!trimmed || trimmed.length > 160) return undefined;
+  const digits = trimmed.replace(/\D/g, "");
+  const isPhone = digits.length >= 7 && !trimmed.includes("@");
+  const key = isPhone ? digits.slice(-10) : trimmed.toLowerCase().replace(/[^a-z0-9._-]/g, "_");
+  if (!key || key === "." || key === ".." || key.includes("..")) return undefined;
+
+  const cached = readCachedAvatar(cacheDir, `avatar-${key}`);
+  if (cached) return cached;
+
+  if (!existsSync(addressBookRoot)) return undefined;
+  const dbs: string[] = [];
+  const rootDb = join(addressBookRoot, "AddressBook-v22.abcddb");
+  if (existsSync(rootDb)) dbs.push(rootDb);
+  const sourcesDir = join(addressBookRoot, "Sources");
+  if (existsSync(sourcesDir)) {
+    try {
+      for (const entry of readdirSync(sourcesDir)) {
+        const db = join(sourcesDir, entry, "AddressBook-v22.abcddb");
+        if (existsSync(db)) dbs.push(db);
+      }
+    } catch {}
+  }
+  if (!dbs.length) return undefined;
+
+  const outFile = join(cacheDir, `avatar-${key}.jpg`);
+  const script = `
+import os, re, sqlite3, subprocess, sys, tempfile
+handle, out_file, *dbs = sys.argv[1:]
+digits = re.sub(r"\\D", "", handle)
+tail = digits[-10:] if len(digits) >= 7 and "@" not in handle else ""
+low = handle.strip().lower()
+for db in dbs:
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        rows = con.execute("""
+            SELECT r.ZFIRSTNAME, r.ZLASTNAME, r.ZTHUMBNAILIMAGEDATA, p.ZFULLNUMBER, e.ZADDRESS
+            FROM ZABCDRECORD r
+            LEFT JOIN ZABCDPHONENUMBER p ON p.ZOWNER=r.Z_PK
+            LEFT JOIN ZABCDEMAILADDRESS e ON e.ZOWNER=r.Z_PK
+            WHERE r.ZTHUMBNAILIMAGEDATA IS NOT NULL AND length(r.ZTHUMBNAILIMAGEDATA) > 100
+        """).fetchall()
+        con.close()
+    except Exception:
+        continue
+    for fn, ln, blob, ph, em in rows:
+        matched = False
+        if tail and ph:
+            pdig = re.sub(r"\\D", "", ph)
+            if len(pdig) >= 7 and pdig[-10:] == tail:
+                matched = True
+        elif "@" in low and em and em.strip().lower() == low:
+            matched = True
+        elif not tail and "@" not in low:
+            full = f"{fn or ''} {ln or ''}".strip().lower()
+            if full == low or (fn or "").strip().lower() == low:
+                matched = True
+        if not matched:
+            continue
+        raw = blob[1:] if blob and blob[0] == 1 else blob
+        if not raw or raw[:2] not in (b"\\xff\\xd8", b"\\x89P"):
+            continue
+        os.makedirs(os.path.dirname(out_file), mode=0o700, exist_ok=True)
+        with tempfile.NamedTemporaryFile(suffix=".img", delete=False) as tf:
+            tf.write(raw)
+            src = tf.name
+        tmp = f"{out_file}.tmp.{os.getpid()}"
+        try:
+            subprocess.run(["sips", "-Z", "96", "-s", "format", "jpeg", "-s", "formatOptions", "75", src, "--out", tmp],
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, out_file)
+            sys.exit(0)
+        finally:
+            for p in (src, tmp):
+                try: os.unlink(p)
+                except OSError: pass
+sys.exit(1)
+`;
+  try {
+    const r = spawnSync("python3", ["-c", script, trimmed, outFile, ...dbs], { timeout: 4000, stdio: "ignore" });
+    if (r.status === 0) return readCachedAvatar(cacheDir, `avatar-${key}`);
+  } catch {}
+  return undefined;
+}
+
+/**
  * A widget: one JSON object the page draws natively (a GitHub pull request or
  * issue, a Slack or Teams thread, an email, an iMessage thread) with its own
  * composer. A widget never acts: each control hands a short prompt back to pi,
@@ -1993,12 +2093,12 @@ export function normalizeWidget(s: any): string {
     if (!out) throw new Error(`${where} is required`);
     return out;
   };
-  // A body or a message: keeps its lines, capped at WIDGET_MAX_TEXT.
-  const body = (v: unknown, where: string): string => {
+  // A body or a message: keeps its lines, capped at max (default WIDGET_MAX_TEXT).
+  const body = (v: unknown, where: string, max = WIDGET_MAX_TEXT): string => {
     if (v == null || v === "") return "";
     if (typeof v !== "string") throw new Error(`${where} must be a string`);
     const text = v.replace(/\r\n?/g, "\n");
-    if (Buffer.byteLength(text) > WIDGET_MAX_TEXT) throw new Error(`${where} is over ${WIDGET_MAX_TEXT / 1024} KB`);
+    if (Buffer.byteLength(text) > max) throw new Error(`${where} is over ${max / 1024} KB`);
     return text;
   };
   const color = (v: unknown, where: string): string | undefined => {
@@ -2217,8 +2317,9 @@ export function normalizeWidget(s: any): string {
       ...(s.to != null ? { to: addrs(s.to, "to") } : {}),
       ...(s.cc != null ? { cc: addrs(s.cc, "cc") } : {}),
       ...(line(s.date, "date", 80) ? { date: oneLine(s.date, 80) } : {}),
-      body: body(s.body, "body"),
-      ...(body(s.quoted, "quoted") ? { quoted: body(s.quoted, "quoted") } : {}),
+      body: body(s.body, "body", WIDGET_MAX_EMAIL_BODY),
+      ...(body(s.bodyHtml, "bodyHtml", WIDGET_MAX_EMAIL_BODY) ? { bodyHtml: body(s.bodyHtml, "bodyHtml", WIDGET_MAX_EMAIL_BODY) } : {}),
+      ...(body(s.quoted, "quoted", WIDGET_MAX_EMAIL_BODY) ? { quoted: body(s.quoted, "quoted", WIDGET_MAX_EMAIL_BODY) } : {}),
       ...(s.attachments != null ? { attachments: attachments(s.attachments) } : {}),
       ...(draft
         ? {
@@ -2233,7 +2334,7 @@ export function normalizeWidget(s: any): string {
         : {}),
     };
   } else {
-    const img = avatarData(s.avatarData ?? s.avatarUrl, "avatarData");
+    const img = avatarData(s.avatarData ?? s.avatarUrl, "avatarData", () => imessageCachedAvatar(s.handle ?? s.sublabel ?? s.contact));
     out = {
       ...common,
       ...(s.protocol === "sms" || s.protocol === "imessage" ? { protocol: s.protocol } : {}),
