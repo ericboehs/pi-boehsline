@@ -4,6 +4,7 @@ export const IMG_MAX_BYTES: number;
 export const IMG_CACHE_BYTES: number;
 export const IMG_TIMEOUT_MS: number;
 export const IMG_MAX_REDIRECTS: number;
+export const IMG_MAX_INFLIGHT: number;
 export const IMG_TYPES: Set<string>;
 export const IMG_HEADERS: Record<string, string>;
 
@@ -17,16 +18,33 @@ export function signBodyHtml(html: string, sessionId: string, secret: string | (
 
 export type ImageAnswer = { status: number; error?: string; url: string; type?: string; body?: Buffer; cached?: boolean };
 
+export type ImageRequest = {
+  url: URL;
+  address: string;
+  family: number;
+  signal?: AbortSignal;
+  timeout?: number;
+  maxBytes: number;
+};
+
+export type ImageResponse = { status: number; type?: string; headers?: Record<string, string>; body?: Buffer };
+
+export function requestOptions(url: URL, address: string, family: number, signal?: AbortSignal): Record<string, unknown>;
+export function requestOnce(opts: Omit<ImageRequest, "maxBytes"> & { maxBytes?: number }): Promise<ImageResponse>;
+
 export type ImageProxyOptions = {
   secret?: string | (() => string);
   lookup?: (hostname: string) => Promise<Array<{ address: string; family: number }>>;
-  request?: (opts: { url: URL; address: string; family: number; timeout: number; maxBytes: number }) => Promise<{ status: number; type?: string; headers?: Record<string, string>; body?: Buffer }>;
+  request?: (opts: ImageRequest) => Promise<ImageResponse>;
   maxBytes?: number;
   maxCache?: number;
+  deadlineMs?: number;
+  maxInflight?: number;
 };
 
 export function createImageProxy(opts?: ImageProxyOptions): {
   cacheBytes(): number;
+  inFlight(): number;
   fetch(url: string): Promise<ImageAnswer>;
   fetchSigned(sessionId: string, sig: string, b64: string): Promise<ImageAnswer>;
 };
