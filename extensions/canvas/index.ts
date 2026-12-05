@@ -1309,7 +1309,7 @@ export function openTodos(text: string): string[] {
 }
 
 /** The page sorts sections by `at`, newest first; `order` is only in old files. */
-export type Section = { id: string; title: string; kind: string; file: string; at: string; by?: "auto"; order?: number; extra?: string[] };
+export type Section = { id: string; title: string; kind: string; file: string; at: string; by?: "auto"; order?: number; extra?: string[]; done?: { id: string; op?: string }[] };
 
 export function upsertSection(list: Section[], sec: Section): Section[] {
   const out = list.filter((s) => s.id !== sec.id);

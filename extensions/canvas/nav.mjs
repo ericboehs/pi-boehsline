@@ -861,17 +861,31 @@ export function canvasUrls(cfg) {
 // ── widgets ───────────────────────────────────────────────────────────────────
 // A direct action is the one thing a widget control may do without pi: the page
 // POSTs it to the daemon's /s/<id>/action, which runs only an allowlisted op
-// (actions.mjs). Same header and Origin rule as /s/<id>/send, so a cross-site
-// form or fetch can't reach it.
+// (actions.mjs); same header and Origin rule as /s/<id>/send. The section and
+// item id ride along, strictly shaped on both sides, and say what was handled.
+
+const SECTION_REF = /^[A-Za-z0-9_-]{1,64}$/;
+
+const actionMeta = (meta) => ({
+  ...(meta?.itemId ? { itemId: String(meta.itemId).slice(0, 40) } : {}),
+  ...(meta?.label ? { label: String(meta.label).slice(0, 40) } : {}),
+  ...(typeof meta?.section === "string" && SECTION_REF.test(meta.section) ? { section: meta.section } : {}),
+});
 
 export async function postDirectAction(cfg, direct, meta = {}, doFetch = globalThis.fetch) {
   const session = String(cfg?.session ?? "");
   if (!session || !direct || typeof direct !== "object" || typeof doFetch !== "function") return { ok: false, message: "Nothing to run" };
-  const body = {
-    direct,
-    ...(meta?.itemId ? { itemId: String(meta.itemId).slice(0, 40) } : {}),
-    ...(meta?.label ? { label: String(meta.label).slice(0, 40) } : {}),
-  };
+  return postActionBody(cfg, { direct, ...actionMeta(meta) }, doFetch);
+}
+
+export async function postUndone(cfg, meta = {}, doFetch = globalThis.fetch) {
+  const itemId = meta?.itemId ? String(meta.itemId).slice(0, 40) : "";
+  if (!String(cfg?.session ?? "") || !itemId || typeof doFetch !== "function") return { ok: false, message: "Nothing to run" };
+  return postActionBody(cfg, { undone: true, itemId, ...actionMeta({ section: meta?.section }) }, doFetch);
+}
+
+async function postActionBody(cfg, body, doFetch) {
+  const session = String(cfg?.session ?? "");
   try {
     const res = await doFetch(`${cfg.api}/s/${encodeURIComponent(session)}/action`, {
       method: "POST",

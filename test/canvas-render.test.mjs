@@ -2196,7 +2196,7 @@ test("the page draws widgets with render.mjs's renderWidget, styled by render.cs
   const css = read("render.css");
   const renderSrc = read("render.mjs");
   assert.match(page, /import \{[^}]*\brenderWidget\b[^}]*\} from "\.\/render\.mjs"/);
-  assert.match(page, /case "widget":\n\s*return renderWidget\(JSON\.parse\(await \(await fetch\(url\)\)\.text\(\)\), \{ sectionId: sec\.id, onSend: sendHook\(\(prompt, e\) => sendOrCopy\(prompt, e\)\), onDirectAction: directHook\(\), onCopy: copyText \}\);/);
+  assert.match(page, /case "widget":\n\s*return renderWidget\(JSON\.parse\(await \(await fetch\(url\)\)\.text\(\)\), \{ sectionId: sec\.id, done: sec\.done, onSend: sendHook\(\(prompt, e\) => sendOrCopy\(prompt, e\)\), onDirectAction: directHook\(\), onUndone: undoneHook\(\), onCopy: copyText \}\);/);
   assert.match(page, /const directHook = \(\) => \(CFG\.readonly \? undefined : \(direct, meta\) => postDirectAction\(CFG, direct, meta\)\);/, "the page POSTs direct actions through nav.mjs");
   assert.match(page, /sec\.kind === "widget"/, "a widget's body is flush, so its own chrome reaches the card's edge");
   for (const rule of [".cw", ".cw-head", ".cw-pill", ".cw-tabs", ".cw-diff", ".cw-plus", ".cw-rx", ".cw-confirm", ".cw-tap-picker", ".cw-im-send", ".cw-btn.cw-approve", ".cw-slack .cw-top", ".cw-teams .cw-top", ".cw-mail .cw-src", ".cw-mail-hd", ".cw-mail-sum", ".cw-mail-frame", ".cw-mail-tools", ".cw-mail-cmp", ".cw-deck", ".cw-deck-filter", ".cw-deck-toast", ".cw-chk", ".cw-due.over", ".cw-rem-add", ".cw-ev", ".cw-ev-bar", ".cw-now", ".cw-rsvp.sel", ".cw-direct-err", ".cw-busy", ".cw-rem-body .cw-direct-err"]) {
@@ -3421,4 +3421,74 @@ test("a deck's open mail card leaves Mark read to the row and keeps Close on the
   tapEl(foldedClose);
   assert.equal(el.querySelectorAll(".cw-deck-item.open").length, 0, "Close still closes the card");
   assert.equal(el.querySelectorAll(".cw-deck-row").length, 1, "the item is back to its row");
+});
+
+test("a triage-deck leaves out what the daemon recorded done, and counts only the rest", () => {
+  const opts = { sectionId: "s-w2b-deck", onSend: () => {}, onDirectAction: async () => ({ ok: true }) };
+  const some = render.renderWidget(DECK_SPEC, { ...opts, done: [{ id: "ev-1", op: "mail.read" }, "ev-bogus", { id: 5 }, null, { op: "mail.read" }, { id: "" }] });
+  assert.equal(some.querySelectorAll(".cw-deck-item").length, 1, "one of two items is left");
+  assert.doesNotMatch(text(some), /Mentioned @channel on the deploy/);
+  assert.match(text(some.querySelector(".cw-deck-count")), /^1 left$/);
+
+  const none = render.renderWidget(DECK_SPEC, { ...opts, done: ["ev-1", { id: "ev-2", op: "mail.archive" }] });
+  assert.equal(none.querySelectorAll(".cw-deck-item").length, 0, "a plain id and an { id, op } both count");
+  assert.equal(text(none.querySelector(".cw-deck-done")), "All done");
+  assert.equal(text(none.querySelector(".cw-deck-count")), "", "nothing left to count");
+
+  const plain = render.renderWidget(DECK_SPEC, opts);
+  assert.equal(plain.querySelectorAll(".cw-deck-item").length, 2, "no done list at all draws every row, as before");
+});
+
+test("a mail card the daemon recorded done draws folded, with its action's name", () => {
+  const archived = render.renderWidget(MAIL_DIRECT("w2b-arch"), { sectionId: "s-w2b-mail", done: [{ id: "w2b-arch", op: "mail.archive" }] });
+  assert.equal(archived.classList.contains("folded"), true, "it comes back folded");
+  assert.equal(text(archived.querySelector(".cw-mail-fold-done")), "Archived");
+  assert.equal(mailToolOf(archived, "Archive").disabled, true);
+  assert.equal(mailToolOf(archived, "Trash").disabled, true, "the message already left the folder");
+  click(archived.querySelector(".cw-mail-show"));
+  assert.equal(archived.classList.contains("folded"), false, "Show still reads the message");
+
+  const trashed = render.renderWidget(MAIL_DIRECT("w2b-trash"), { sectionId: "s-w2b-mail", done: [{ id: "w2b-trash", op: "mail.trash" }] });
+  assert.equal(text(trashed.querySelector(".cw-mail-fold-done")), "Moved to Trash");
+
+  const bare = render.renderWidget(MAIL_DIRECT("w2b-bare"), { sectionId: "s-w2b-mail", done: [{ id: "w2b-bare" }] });
+  assert.equal(text(bare.querySelector(".cw-mail-fold-done")), "Handled", "an entry with no op still reads as handled");
+
+  const unread = render.renderWidget(MAIL_DIRECT("w2b-read"), { sectionId: "s-w2b-mail", done: [{ id: "w2b-read", op: "mail.read" }] });
+  assert.equal(unread.classList.contains("folded"), false, "mark read never collapses the card");
+  assert.equal(unread.classList.contains("cw-mail-unread"), false, "and the unread dot is gone");
+
+  const other = render.renderWidget(MAIL_DIRECT("w2b-other"), { sectionId: "s-w2b-mail", done: [{ id: "someone-else", op: "mail.archive" }] });
+  assert.equal(other.classList.contains("folded"), false, "another item's entry leaves it open");
+
+  const byMessage = render.renderWidget({ ...MAIL_DIRECT("w2b-msg"), id: undefined, messageId: "sign.off@example.com" }, { sectionId: "s-w2b-mail", done: [{ id: "sign.off@example.com", op: "mail.archive" }] });
+  assert.equal(byMessage.classList.contains("folded"), true, "a card with no id of its own is matched by its message id");
+  assert.equal(text(byMessage.querySelector(".cw-mail-fold-done")), "Archived");
+});
+
+test("a direct action names the section it was drawn in, and Undo asks for the id to be forgotten", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const calls = [];
+  const undone = [];
+  const opts = {
+    sectionId: "s-w2b-undo",
+    onSend: () => {},
+    onDirectAction: async (d, m) => (calls.push(m), { ok: true }),
+    onUndone: (m) => (undone.push(m), Promise.resolve({ ok: true })),
+  };
+  const el = render.renderWidget(DECK_SPEC, opts);
+  click(el.querySelector('.cw-deck-ia-btn[aria-label="Mark read"]'));
+  assert.deepEqual(calls, [], "still inside the Undo window");
+  assert.equal(el.querySelector(".cw-deck-toast").hidden, false);
+  click(el.querySelector(".cw-deck-undo"));
+  await flush();
+  assert.deepEqual(undone, [{ itemId: "ev-1", section: "s-w2b-undo" }], "Undo names the id and the section, so the daemon can forget it");
+  assert.deepEqual(calls, [], "an undone action never runs");
+  assert.equal(el.querySelectorAll(".cw-deck-item").length, 2, "both rows are back");
+  assert.match(text(el.querySelector(".cw-deck-count")), /^2 left$/);
+
+  click(el.querySelector('.cw-deck-ia-btn[aria-label="Mark read"]'));
+  t.mock.timers.tick(3000);
+  await flush();
+  assert.deepEqual(calls, [{ itemId: "ev-1", label: "Mark read", section: "s-w2b-undo" }], "the committed action carries its section too");
 });

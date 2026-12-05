@@ -1,9 +1,9 @@
 // Session canvas page. Served by daemon.mjs at / (index) and /s/<id>.
 // Re-fetches state on each server-sent "changed" event and re-renders only the
-// sections whose timestamp moved, so iframes and scroll position survive.
+// sections whose stamp or done list moved, so iframes and scroll position survive.
 
 import { readPair, readPrefs, prettyName, swatch, themeMode, themeVars } from "./theme.mjs";
-import { asQuote, boardMarks, cardKey, cardPrompt, dismissPipe, optionsText, ownerSession, pipeStripHidden, REVIEW_VERDICTS, reviewLabel, reviewMessage, infoRows, plainText, treeText, matchKeys, mergeOrder, moveAmong, nextSeen, orderSessions, placeBefore, placeTrackers, rankItems, splitPinned, togglePin, topQuotes, unquote, VIM_KEYS, waitingSessions, canvasConfig, canvasUrls, postDirectAction } from "./nav.mjs";
+import { asQuote, boardMarks, cardKey, cardPrompt, dismissPipe, optionsText, ownerSession, pipeStripHidden, REVIEW_VERDICTS, reviewLabel, reviewMessage, infoRows, plainText, treeText, matchKeys, mergeOrder, moveAmong, nextSeen, orderSessions, placeBefore, placeTrackers, rankItems, splitPinned, togglePin, topQuotes, unquote, VIM_KEYS, waitingSessions, canvasConfig, canvasUrls, postDirectAction, postUndone } from "./nav.mjs";
 // The renderers themselves live in render.mjs (with render.css): the page passes
 // what only it has (its copy buttons, highlight.js loading, the kanban modal,
 // owner links, remembered folds, talk-back) through each one's opts.
@@ -38,6 +38,7 @@ const sendHook = (fn) => (canSend() ? fn : undefined);
 // A widget's direct action goes straight to the daemon; a read-only embed has no
 // route to POST to, so its controls fall back to their prompt (or stay disabled).
 const directHook = () => (CFG.readonly ? undefined : (direct, meta) => postDirectAction(CFG, direct, meta));
+const undoneHook = () => (CFG.readonly ? undefined : (meta) => postUndone(CFG, meta));
 
 const CSS = `
 :root { color-scheme: light dark; --bg:#f7f5f0; --card:#fff; --ink:#1c1b19; --dim:#8a8578; --line:#e6e1d6; --soft:#f0ece3; --accent:#b4541f; --ok:#1f7a52; --warn:#a86a00; --bad:#c0392b; --code:#f3f0e8; --tint:#fbf3ec; --hl-kw:#285880; --hl-str:#42632a; --hl-num:#805424; --hl-com:#5b6a7f; --hl-title:#68448b; --c1:#3b7dd8; --c2:#e0703a; --c3:#2f9e72; --c4:#c4475b; --c5:#8a63c9; --c6:#b8901c; --c7:#2e9bb0; --c8:#8c8577; }
@@ -912,7 +913,7 @@ async function sectionBody(id, sec) {
     case "options":
       return renderOptions(JSON.parse(await (await fetch(url)).text()), { onSend: sendHook((prompt, e) => sendOrCopy(prompt, e)) });
     case "widget":
-      return renderWidget(JSON.parse(await (await fetch(url)).text()), { sectionId: sec.id, onSend: sendHook((prompt, e) => sendOrCopy(prompt, e)), onDirectAction: directHook(), onCopy: copyText });
+      return renderWidget(JSON.parse(await (await fetch(url)).text()), { sectionId: sec.id, done: sec.done, onSend: sendHook((prompt, e) => sendOrCopy(prompt, e)), onDirectAction: directHook(), onUndone: undoneHook(), onCopy: copyText });
     case "tracker":
       return renderTracker(JSON.parse(await (await fetch(url)).text()));
     case "pdf":
@@ -1816,6 +1817,8 @@ function holdHeight(el, body, px) {
   if (!waiting) release();
 }
 
+/** What the page draws a section from: its stamp, plus the ids the daemon has marked done (a widget leaves those out). */
+const doneSig = (sec) => `${sec.at || ""}|${(Array.isArray(sec.done) ? sec.done : []).map((d) => (typeof d === "string" ? d : (d?.id ?? ""))).join(",")}`;
 function sectionCard(id, sec, held = 0) {
   const meta = h("span", { class: "meta" });
   if (["markdown", "mermaid", "diff", "chart", "stats", "table", "steps", "pipeline", "kanban", "timeline", "code", "tree", "options"].includes(sec.kind)) {
@@ -2956,7 +2959,7 @@ async function sessionView(id) {
     h("div", { class: "layout" }, h("div", { class: "main-col" }, statusSlot, pinHead, pinSlot, sectionsSlot), h("aside", { class: "side" }, pipeSlot, widgetSlot)),
   );
   loadChoices(id);
-  const cards = new Map(); // section id → { at, el }
+  const cards = new Map(); // keyed by section id: { at, sig, el }
   const wide = matchMedia(WIDE);
   let lastSections = [];
   let lastStatusAt;
@@ -3256,7 +3259,8 @@ async function sessionView(id) {
     for (const [sid, c] of cards) if (!keep.has(sid)) (c.el.remove(), cards.delete(sid));
     for (const sec of sections) {
       let c = cards.get(sec.id);
-      if (!c || c.at !== sec.at) {
+      const sig = doneSig(sec);
+      if (!c || c.sig !== sig) {
         const held = c ? c.el.offsetHeight : 0; // a replaced card keeps its height until its image arrives
         const el = sectionCard(id, sec, held);
         if (c) {
@@ -3273,7 +3277,7 @@ async function sessionView(id) {
           }
           c.el.replaceWith(el);
         }
-        c = { at: sec.at, el, sec };
+        c = { at: sec.at, sig, el, sec };
         cards.set(sec.id, c);
       }
     }

@@ -1085,23 +1085,69 @@ const logAction = (op, args, outcome, detail = "") => {
     (String(typeof v === "string" || typeof v === "number" ? v : "-")
       .replace(/[^A-Za-z0-9_.-]/g, "?")
       .slice(0, 40) || "-");
-  // The failure detail is log-only and one line already cleaned of control
-  // bytes by actions.mjs; no message content and no label ever reaches it.
+  // The failure detail is log-only and already one clean line (actions.mjs); no message content or label ever reaches it.
   const extra = detail ? ` (${safe(detail)})` : "";
   console.error(`${new Date().toISOString()} canvas action: ${safe(op)} ${safe(args?.account)} ${safe(args?.id)} ${outcome}${extra}`);
 };
 
-/** POST /s/<id>/action { direct, itemId?, label? }: one allowlisted action, never a shell and never free text. */
+const SECTION_REF = /^[A-Za-z0-9_-]{1,64}$/;
+const DONE_ITEM = /^[\x20-\x7E]{1,40}$/;
+const DONE_OP = /^[a-z][a-z0-9]*(\.[a-z][a-z0-9_]*){0,3}$/;
+const DONE_KEEP = 500;
+
+const doneId = (d) => (typeof d === "string" ? d : typeof d?.id === "string" ? d.id : "");
+
+export function recordDone(root, id, { section, item, op } = {}) {
+  if (typeof section !== "string" || !SECTION_REF.test(section)) return false;
+  if (typeof item !== "string" || !DONE_ITEM.test(item)) return false;
+  if (!realSessionDir(id)) return false;
+  const path = join(root, id, "sections.json");
+  const list = readJson(path, []);
+  if (!Array.isArray(list)) return false;
+  const at = list.findIndex((s) => s?.id === section);
+  if (at < 0) return false;
+  const sec = list[at];
+  const held = Array.isArray(sec.done) ? sec.done : [];
+  const rest = held.filter((d) => doneId(d) !== item);
+  const keep = op !== null;
+  if (!keep && rest.length === held.length) return false;
+  const done = keep ? [...rest, typeof op === "string" && DONE_OP.test(op) ? { id: item, op } : { id: item }].slice(-DONE_KEEP) : rest;
+  const next = list.slice();
+  next[at] = { ...sec, done };
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(next, null, 2), { mode: 0o600 });
+  renameSync(tmp, path);
+  return true;
+}
+
+/** POST /s/<id>/action { direct, itemId?, label?, section?, undone? }: one allowlisted action, never a shell and never free text. */
 async function directAction(req, res, id) {
   const body = await readBody(req, 8 * 1024);
   if (!body) return;
   const meta = readJson(join(ROOT, id, "meta.json"), null);
   if (!meta) return send(res, 404, "not found");
-  // Same rule as /s/<id>/send: a dead or archived session takes no actions, so
-  // nothing runs for a page whose session has ended.
+  // Same rule as /s/<id>/send: a dead or archived session runs nothing.
   if (meta.ended || !pidAlive(meta.pid)) {
     logAction("-", null, "error 409 ended session");
     return send(res, 409, "that session is not running");
+  }
+  const section = typeof body.section === "string" && SECTION_REF.test(body.section) ? body.section : "";
+  const item = typeof body.itemId === "string" && DONE_ITEM.test(body.itemId) ? body.itemId : "";
+  const settled = (op, undo) => {
+    if (section && item && recordDone(ROOT, id, { section, item, op })) {
+      seenSections.set(id, visibleSections(ROOT, id));
+      publish(id, { id });
+      publish("*", { id });
+    }
+    return json(res, { ok: true, ...(undo ? { undo } : {}) });
+  };
+  // Undo: the id leaves the done list. A mail move already made is W2a's mail.undo.
+  if (body.undone === true) {
+    if (!item) {
+      logAction("-", null, "error bad request");
+      return send(res, 400, "undone needs an itemId");
+    }
+    return settled(null);
   }
   const direct = body.direct && typeof body.direct === "object" && !Array.isArray(body.direct) ? body.direct : null;
   if (!direct) {
@@ -1112,7 +1158,7 @@ async function directAction(req, res, id) {
   const r = await runDirectAction(op, args, { session: id });
   logAction(op, args, r.ok ? "ok" : `error ${r.status || 502}`, r.detail);
   if (!r.ok) return send(res, r.status || 502, r.error);
-  return json(res, { ok: true, ...(r.undo ? { undo: r.undo } : {}) });
+  return settled(op === "mail.undo" ? null : op, r.undo);
 }
 
 export const SEND_MAX = 20_000;

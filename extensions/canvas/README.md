@@ -651,6 +651,15 @@ Files live in `~/.pi/canvas/<session-id>/` (`meta.json`, `status.json`,
 on its first status or section. The daemon deletes folders idle for 30 days
 whose pi process is gone (`PI_CANVAS_RETAIN_DAYS`).
 
+**Handled items.** A widget's direct action (Archive, Trash, Mark read, a deck
+icon) POSTs the section and item id along with the op to `/s/<id>/action`, and
+the daemon adds `{ id, op }` to that section's own entry in `sections.json` as
+`done` once the op succeeds: newest last, at most 500. The page passes it to the
+widget, which leaves a done deck item out (counting only the rest) and draws a
+done email card folded, so the item stays handled on every device and after a
+reload. The spec is never touched, so re-posting a section id writes a new entry
+and starts empty. `{ undone: true, section, itemId }` takes one back out.
+
 **Cleanup.** [`prune.mjs`](prune.mjs) keeps a long-running session's folder from
 piling up thousands of files. The daemon runs it once 10 minutes after it
 starts, then daily at 04:00 local (unref'd `setTimeout`s, no launchd job). It

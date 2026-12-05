@@ -2957,7 +2957,7 @@ function cwDirectBtn(label, cls, { opts, direct = null, prompt = null, itemId = 
     btn.disabled = true;
     let r;
     try {
-      r = await opts.onDirectAction(direct, { itemId, label: cwLine(name || label, 40) });
+      r = await opts.onDirectAction(direct, { itemId, label: cwLine(name || label, 40), section: cwSectionOf(opts) });
     } catch (err) {
       r = { ok: false, message: err?.message };
     }
@@ -3659,6 +3659,20 @@ const CW_MAIL_DONE = { archive: "Archived", trash: "Moved to Trash", read: "Mark
 const CW_MAIL_MEMO = new Map();
 const CW_UNDO_TTL_MS = 10 * 60_000;
 
+const cwSectionOf = (opts) => cwLine(opts?.sectionId, 64);
+function cwDoneOf(list) {
+  const out = new Map();
+  for (const e of Array.isArray(list) ? list : []) {
+    const id = cwLine(typeof e === "string" ? e : e?.id, 40);
+    if (id && !out.has(id)) out.set(id, cwLine(typeof e === "string" ? "" : e?.op, 24));
+  }
+  return out;
+}
+
+const cwMailItemId = (spec) => cwLine(spec?.id, 40) || cwLine(spec?.messageId, 40);
+
+const cwDoneRole = (op) => (op ? cwLine(op.slice(op.lastIndexOf(".") + 1), 16) : "");
+
 function cwMailMemo(spec, opts) {
   const id = cwLine(spec?.id, 80);
   if (!id) return { folded: false, done: "", role: "", undo: "", undoAccount: "", undoUntil: 0 };
@@ -3682,7 +3696,22 @@ function cwMailParts(spec, opts, cfg = {}) {
   const hasBody = hasHtml || Boolean(cwText(spec.body).trim());
   const memo = cwMailMemo(spec, opts);
   const undoLive = memo.undoUntil > Date.now();
-  const st = { mode: "reply-all", to: "", cc: "", subject: "", body: cwText(draft.body), expanded: false, composer: false, folded: memo.folded === true, done: cwLine(memo.done, 24), role: cwLine(memo.role, 16), undo: undoLive ? cwLine(memo.undo, 64) : "", undoAccount: undoLive ? cwLine(memo.undoAccount, 32) : "" };
+  const heldOp = cwDoneOf(opts?.done).get(cwMailItemId(spec));
+  const held = cwDoneRole(heldOp ?? "");
+  const st = {
+    mode: "reply-all",
+    to: "",
+    cc: "",
+    subject: "",
+    body: cwText(draft.body),
+    expanded: false,
+    composer: false,
+    folded: memo.folded === true || (heldOp !== undefined && held !== "read"),
+    done: cwLine(memo.done, 24) || (heldOp !== undefined ? CW_MAIL_DONE[held] || "Handled" : ""),
+    role: cwLine(memo.role, 16) || held || (heldOp !== undefined ? "done" : ""),
+    undo: undoLive ? cwLine(memo.undo, 64) : "",
+    undoAccount: undoLive ? cwLine(memo.undoAccount, 32) : "",
+  };
   const ui = {};
   const root = h("div", { class: cfg.cls || "cw cw-mail" });
 
@@ -3785,7 +3814,7 @@ function cwMailParts(spec, opts, cfg = {}) {
     const btn = act?.direct && typeof cfg.onDirect === "function" && typeof opts?.onDirectAction === "function"
       ? cfg.onDirect(icon, title, act)
       : act?.direct
-        ? cwDirectBtn(icon, "cw-tool", { opts, direct: act.direct, prompt, itemId: cwLine(spec.id, 40), name: title, onDone: live ? (r) => markDone(role, title, r, act.direct) : null })
+        ? cwDirectBtn(icon, "cw-tool", { opts, direct: act.direct, prompt, itemId: cwMailItemId(spec), name: title, onDone: live ? (r) => markDone(role, title, r, act.direct) : null })
         : cwPillAction(icon, "cw-tool", prompt, opts);
     btn.title = title;
     btn.setAttribute("aria-label", title);
@@ -3861,7 +3890,7 @@ function cwMailParts(spec, opts, cfg = {}) {
     undoBtn.disabled = true;
     let r;
     try {
-      r = await opts.onDirectAction({ op: "mail.undo", account: st.undoAccount, token: st.undo }, { itemId: cwLine(spec.id, 40), label: "Undo" });
+      r = await opts.onDirectAction({ op: "mail.undo", account: st.undoAccount, token: st.undo }, { itemId: cwMailItemId(spec), label: "Undo", section: cwSectionOf(opts) });
     } catch (err) {
       r = { ok: false, message: err?.message };
     }
@@ -4189,12 +4218,20 @@ function cwDeckRemember(key) {
   } catch {}
 }
 
+function cwDeckForget(key) {
+  CW_DECK_DONE.delete(key);
+  try {
+    cwDeckStore()?.setItem("cw-deck-done", JSON.stringify([...CW_DECK_DONE]));
+  } catch {}
+}
+
 function cwTriageDeck(spec, opts) {
   const items = (Array.isArray(spec.items) ? spec.items : []).map((it, i) => ({ ...it, id: cwLine(it.id, 40) || `item-${i}`, source: cwSource(it.source) }));
   const undoMs = Number.isFinite(opts?.undoMs) ? Math.max(0, opts.undoMs) : 3000;
   const st = { filter: "all", open: null, hidden: new Set(), toast: null, noteTimer: null, pending: new Map(), rows: new Map() };
   const sectionId = cwLine(opts?.sectionId, 80);
   const done = cwDeckDone();
+  const held = cwDoneOf(opts?.done);
   const itemKey = (id) => `${sectionId}:${cwLine(id, 40)}`;
   const root = h("div", { class: "cw cw-deck" });
   const count = h("span", { class: "cw-deck-count" });
@@ -4216,7 +4253,7 @@ function cwTriageDeck(spec, opts) {
     toast,
   );
 
-  const active = () => items.filter((it) => !st.hidden.has(it.id) && !done.has(itemKey(it.id)) && !CW_DECK_FLIGHT.has(itemKey(it.id)));
+  const active = () => items.filter((it) => !st.hidden.has(it.id) && !held.has(it.id) && !done.has(itemKey(it.id)) && !CW_DECK_FLIGHT.has(itemKey(it.id)));
 
   const clearNoteTimer = () => {
     clearTimeout(st.noteTimer);
@@ -4228,7 +4265,7 @@ function cwTriageDeck(spec, opts) {
     CW_DECK_FLIGHT.add(key);
     let r;
     try {
-      r = await opts.onDirectAction(p.direct, { itemId: p.id, label: p.label });
+      r = await opts.onDirectAction(p.direct, { itemId: p.id, label: p.label, section: cwSectionOf(opts) });
     } catch (e) {
       r = { ok: false, message: e?.message };
     }
@@ -4280,9 +4317,9 @@ function cwTriageDeck(spec, opts) {
   };
 
   /**
-   * A direct action runs only once its 3 s Undo window closes, or at once when the page hides or a
-   * redraw replaces this deck: only Undo cancels. Every item keeps its own window and toast, so a
-   * second click commits the older action at once; a failure brings the card back.
+   * A direct action runs only once its 3 s Undo window closes, or at once when the page hides or a redraw
+   * replaces this deck: only Undo cancels, and it tells the daemon to forget the id too. Every item keeps
+   * its own window and toast, so a second click commits the older action at once; a failure brings the card back.
    */
   const queueDirect = (it, direct, label) => {
     if (st.pending.has(it.id)) return;
@@ -4355,6 +4392,8 @@ function cwTriageDeck(spec, opts) {
         clearTimeout(p.timer);
         st.pending.delete(t.id);
       }
+      if (typeof opts?.onUndone === "function") Promise.resolve(opts.onUndone({ itemId: t.id, section: cwSectionOf(opts) })).catch(() => {});
+      cwDeckForget(itemKey(t.id));
       st.hidden.delete(t.id);
     }
     clearNoteTimer();
@@ -4657,7 +4696,7 @@ function cwReminders(spec, opts) {
       chk.disabled = true;
       let r;
       try {
-        r = await opts.onDirectAction(direct, { itemId: it.id, label: "Complete" });
+        r = await opts.onDirectAction(direct, { itemId: it.id, label: "Complete", section: cwSectionOf(opts) });
       } catch (failure) {
         r = { ok: false, message: failure?.message };
       }

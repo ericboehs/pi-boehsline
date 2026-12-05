@@ -225,6 +225,35 @@ test("page, read-only with a host bridge: Next steps post {text} to it, still no
   assert.ok(fetches.every((f) => f.method === "GET"), "never a POST");
 });
 
+test("page: a section's new done list redraws its card, and the handled item leaves the deck", async () => {
+  const spec = {
+    type: "triage-deck",
+    title: "Triage",
+    items: [
+      { id: "ev-1", source: "email", from: "Dana Park", title: "Sign-off", actions: [{ role: "archive", label: "Archive", direct: { op: "mail.archive", account: "acme", id: "7" } }] },
+      { id: "ev-2", source: "email", from: "Sam Rivera", title: "Standup notes", actions: [{ role: "archive", label: "Archive", direct: { op: "mail.archive", account: "acme", id: "8" } }] },
+    ],
+  };
+  const at = new Date(Date.now() - 60_000).toISOString();
+  const state = { ...STATE, sections: [{ id: "inbox", title: "Inbox", kind: "widget", file: "inbox.widget", at }] };
+  const { doc, intervals } = await runPage({ url: "https://host.test/index.html", metas: EMBED, state, files: { "inbox.widget": JSON.stringify(spec) } });
+  await tick();
+  const card = () => doc.querySelector("#sec-inbox");
+  assert.equal(card().querySelectorAll(".cw-deck-item").length, 2, "both items, from the stored spec");
+
+  state.sections[0].done = [{ id: "ev-1", op: "mail.archive" }];
+  intervals.find((i) => i.ms === 1500).fn();
+  await tick(150);
+  assert.equal(card().querySelectorAll(".cw-deck-item").length, 1, "the same card redraws without the handled item");
+  assert.doesNotMatch(card().textContent, /Sign-off/);
+  assert.match(card().querySelector(".cw-deck-count").textContent, /1 left/);
+
+  state.sections[0].done = [{ id: "ev-1", op: "mail.archive" }, { id: "ev-2", op: "mail.archive" }];
+  intervals.find((i) => i.ms === 1500).fn();
+  await tick(150);
+  assert.equal(card().querySelector(".cw-deck-done")?.textContent, "All done");
+});
+
 test("page, image popup: every screenshot on the page, ‹ › and h/l step, a counter, ? lists the keys, q closes", async () => {
   const { w, doc } = await runPage({ url: "http://127.0.0.1:8790/s/s1" });
   // jsdom has no showModal: open/close with the attribute and fire "close" like a browser.

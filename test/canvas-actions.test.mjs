@@ -16,7 +16,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { argvFor, himalayaBin, resetHimalayaBin, resetUndoStore, run, UNDO_TTL_MS } from "../extensions/canvas/actions.mjs";
-import { postDirectAction } from "../extensions/canvas/nav.mjs";
+import { postDirectAction, postUndone } from "../extensions/canvas/nav.mjs";
 
 const ROOT_DIR = fileURLToPath(new URL("..", import.meta.url));
 const DAEMON = join(ROOT_DIR, "extensions/canvas/daemon.mjs");
@@ -487,6 +487,157 @@ test("POST /s/<id>/action needs the page's header, a real session, and an allowl
   } finally {
     child.kill();
     closeSync(logFd);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("postDirectAction names the section it was drawn in, and postUndone asks for the id to be forgotten", async () => {
+  const seen = [];
+  const okFetch = async (url, init) => {
+    seen.push([url, init]);
+    return { ok: true, status: 200, json: async () => ({ ok: true }) };
+  };
+  const cfg = { api: "", session: "s-1" };
+  await postDirectAction(cfg, { op: "mail.read", account: "acme", id: "4" }, { itemId: "ev-1", label: "Mark read", section: "inbox" }, okFetch);
+  assert.deepEqual(JSON.parse(seen[0][1].body), { direct: { op: "mail.read", account: "acme", id: "4" }, itemId: "ev-1", label: "Mark read", section: "inbox" });
+  for (const bad of ["bad section!", "x".repeat(65), "", "a/b"]) {
+    await postDirectAction(cfg, { op: "mail.read", account: "acme", id: "4" }, { itemId: "ev-1", section: bad }, okFetch);
+    assert.equal(JSON.parse(seen.at(-1)[1].body).section, undefined, `${JSON.stringify(bad)} is not a section the daemon would take`);
+  }
+
+  assert.deepEqual(await postUndone(cfg, { itemId: "ev-1", section: "inbox" }, okFetch), { ok: true });
+  assert.deepEqual(JSON.parse(seen.at(-1)[1].body), { undone: true, itemId: "ev-1", section: "inbox" });
+  const before = seen.length;
+  assert.deepEqual(await postUndone(cfg, { section: "inbox" }, okFetch), { ok: false, message: "Nothing to run" });
+  assert.deepEqual(await postUndone({ api: "", session: "" }, { itemId: "ev-1" }, okFetch), { ok: false, message: "Nothing to run" });
+  assert.equal(seen.length, before, "no item or no session means no request");
+});
+
+const WIDGET_SECTIONS = [{ id: "inbox", title: "Inbox", kind: "widget", file: "inbox.widget", at: "2026-01-01T00:00:00.000Z" }];
+
+function doneRoot() {
+  const root = mkdtempSync(join(tmpdir(), "canvas-done-"));
+  for (const id of ["s-done", "s-other"]) {
+    const dir = join(root, id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "meta.json"), JSON.stringify({ name: id, pid: process.pid, started: new Date().toISOString() }));
+    writeFileSync(join(dir, "sections.json"), JSON.stringify(WIDGET_SECTIONS, null, 2));
+    writeFileSync(join(dir, "inbox.widget"), JSON.stringify({ type: "triage-deck", items: [{ id: "ev-1", source: "email", title: "Sign-off" }] }));
+  }
+  const bin = join(root, "himalaya");
+  writeFileSync(bin, `#!/bin/sh\ncase "$*" in *" 13") exit 3;; esac\nexit 0\n`);
+  chmodSync(bin, 0o755);
+  return { root, bin };
+}
+
+async function daemonOn(root, bin) {
+  const logFd = openSync(join(root, "daemon.log"), "a");
+  const port = await freePort();
+  const child = spawn(process.execPath, [DAEMON, "--port", String(port), "--root", root, "--omarchy", join(root, "none"), "--peers", join(root, "peers"), "--version", "ta"], {
+    stdio: ["ignore", "ignore", logFd],
+    env: { ...process.env, CANVAS_HIMALAYA_BIN: bin },
+  });
+  let up = false;
+  for (let i = 0; i < 60 && !up; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    up = Boolean(await get(port, "/health").catch(() => null));
+  }
+  closeSync(logFd);
+  return { port, up, stop: () => child.kill() };
+}
+
+const doneOf = (root, id) => JSON.parse(readFileSync(join(root, id, "sections.json"), "utf8")).find((s) => s.id === "inbox")?.done;
+const sectionsOf = (root, id) => JSON.parse(readFileSync(join(root, id, "sections.json"), "utf8"));
+
+function waitFor(fn, ms = 3000) {
+  return new Promise((ok) => {
+    const until = Date.now() + ms;
+    const tick = () => {
+      if (fn()) return ok(true);
+      if (Date.now() > until) return ok(false);
+      setTimeout(tick, 50);
+    };
+    tick();
+  });
+}
+test("the daemon records a handled item in its own section, only on success, capped and per session", async () => {
+  const { root, bin } = doneRoot();
+  const d = await daemonOn(root, bin);
+  try {
+    assert.ok(d.up, "the daemon is up");
+    const action = (body) => postJson(d.port, "/s/s-done/action", { direct: { op: "mail.archive", account: "acme", id: "42" }, ...body });
+
+    assert.equal((await action({ itemId: "ev-1", section: "bad section!" })).status, 200);
+    assert.equal(doneOf(root, "s-done"), undefined, "a section id that isn't shaped like one records nothing");
+    assert.equal((await action({ itemId: "ev-1", section: "nope" })).status, 200);
+    assert.equal(doneOf(root, "s-done"), undefined, "a section this session does not have records nothing");
+    assert.equal((await action({ itemId: 7, section: "inbox" })).status, 200);
+    assert.equal(doneOf(root, "s-done"), undefined, "an item id that isn't a string records nothing");
+    assert.equal((await action({ itemId: "x".repeat(41), section: "inbox" })).status, 200);
+    assert.equal(doneOf(root, "s-done"), undefined, "an item id over 40 characters records nothing");
+
+    const failed = await postJson(d.port, "/s/s-done/action", { direct: { op: "mail.archive", account: "acme", id: "13" }, itemId: "ev-2", section: "inbox" });
+    assert.equal(failed.status, 502);
+    assert.equal(doneOf(root, "s-done"), undefined, "a failed action records nothing");
+
+    assert.equal((await action({ itemId: "ev-1", section: "inbox" })).status, 200);
+    assert.deepEqual(doneOf(root, "s-done"), [{ id: "ev-1", op: "mail.archive" }]);
+    assert.deepEqual(JSON.parse(readFileSync(join(root, "s-done", "inbox.widget"), "utf8")).items, [{ id: "ev-1", source: "email", title: "Sign-off" }], "the spec is never touched");
+
+    await action({ itemId: "ev-1", section: "inbox" });
+    assert.deepEqual(doneOf(root, "s-done"), [{ id: "ev-1", op: "mail.archive" }], "the same id is recorded once");
+
+    await postJson(d.port, "/s/s-other/action", { direct: { op: "mail.read", account: "acme", id: "9" }, itemId: "ev-9", section: "inbox" });
+    assert.deepEqual(doneOf(root, "s-other"), [{ id: "ev-9", op: "mail.read" }]);
+    assert.deepEqual(doneOf(root, "s-done"), [{ id: "ev-1", op: "mail.archive" }], "a done item stays with its own session");
+
+    const many = Array.from({ length: 500 }, (_, i) => ({ id: `d-${i}`, op: "mail.read" }));
+    writeFileSync(join(root, "s-done", "sections.json"), JSON.stringify([{ ...WIDGET_SECTIONS[0], done: many }], null, 2));
+    await action({ itemId: "newest", section: "inbox" });
+    const capped = doneOf(root, "s-done");
+    assert.equal(capped.length, 500, "the done list keeps 500 entries");
+    assert.equal(capped[0].id, "d-1", "the oldest makes room for the newest");
+    assert.deepEqual(capped.at(-1), { id: "newest", op: "mail.archive" });
+
+    assert.equal((await postJson(d.port, "/s/s-done/action", { undone: true, section: "inbox" })).status, 400, "undone needs an itemId");
+    assert.equal((await postJson(d.port, "/s/s-done/action", { undone: true, itemId: "newest", section: "inbox" })).status, 200);
+    assert.equal(doneOf(root, "s-done").some((x) => x.id === "newest"), false, "an undone id leaves the list");
+
+    writeFileSync(join(root, "s-done", "sections.json"), JSON.stringify([{ ...WIDGET_SECTIONS[0], at: "2026-01-02T00:00:00.000Z" }], null, 2));
+    await action({ itemId: "again", section: "inbox" });
+    assert.deepEqual(doneOf(root, "s-done"), [{ id: "again", op: "mail.archive" }], "a re-post starts the list empty");
+    assert.equal(sectionsOf(root, "s-done")[0].at, "2026-01-02T00:00:00.000Z", "a done write is not a re-post: it keeps the entry's own stamp");
+  } finally {
+    d.stop();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a recorded item reaches a live page as a section change, once, and an undone one does too", async () => {
+  const { root, bin } = doneRoot();
+  const d = await daemonOn(root, bin);
+  const stream = { said: "", close: () => {} };
+  try {
+    assert.ok(d.up, "the daemon is up");
+    const req = request({ host: "127.0.0.1", port: d.port, path: "/api/s/s-done/events", method: "GET", headers: { host: `127.0.0.1:${d.port}` } }, (res) => {
+      res.setEncoding("utf8");
+      res.on("data", (chunk) => (stream.said += chunk));
+    });
+    req.on("error", () => {});
+    req.end();
+    stream.close = () => req.destroy();
+    assert.ok(await waitFor(() => stream.said.includes("event: hello")), "the page is subscribed");
+
+    await postJson(d.port, "/s/s-done/action", { direct: { op: "mail.archive", account: "acme", id: "42" }, itemId: "ev-1", section: "inbox" });
+    assert.ok(await waitFor(() => stream.said.includes("event: changed")), "the page hears that its section changed");
+    const first = stream.said.split("event: changed").length - 1;
+    assert.equal(first, 1, "one write is one change");
+
+    await postJson(d.port, "/s/s-done/action", { undone: true, itemId: "ev-1", section: "inbox" });
+    assert.ok(await waitFor(() => stream.said.split("event: changed").length - 1 === 2), "undoing it is a change too");
+  } finally {
+    stream.close();
+    d.stop();
     rmSync(root, { recursive: true, force: true });
   }
 });
