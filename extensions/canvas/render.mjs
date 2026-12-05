@@ -3652,6 +3652,21 @@ const cwSrcText = (value) => {
   return h("span", { class: "cw-src-label" }, parts.length > 1 ? h("b", {}, parts[0]) : null, parts.length > 1 ? ` \u00b7 ${parts.slice(1).join(" \u00b7 ")}` : parts[0]);
 };
 
+const CW_MAIL_DONE = { archive: "Archived", trash: "Moved to Trash", read: "Marked read" };
+const CW_MAIL_MEMO = new Map();
+
+function cwMailMemo(spec, opts) {
+  const id = cwLine(spec?.id, 80);
+  if (!id) return { folded: false, done: "", role: "" };
+  const key = `${cwLine(opts?.sectionId, 80)}:${id}`;
+  let memo = CW_MAIL_MEMO.get(key);
+  if (!memo) {
+    memo = { folded: false, done: "", role: "" };
+    CW_MAIL_MEMO.set(key, memo);
+  }
+  return memo;
+}
+
 function cwMailParts(spec, opts, cfg = {}) {
   const from = spec.from && typeof spec.from === "object" ? spec.from : { name: String(spec.from ?? "") };
   const draft = spec.draft && typeof spec.draft === "object" ? spec.draft : {};
@@ -3661,7 +3676,8 @@ function cwMailParts(spec, opts, cfg = {}) {
   const hasSummary = Boolean(cwText(spec.summary).trim());
   const hasHtml = Boolean(String(spec.bodyHtml ?? "").trim() && window.DOMPurify);
   const hasBody = hasHtml || Boolean(cwText(spec.body).trim());
-  const st = { mode: "reply-all", to: "", cc: "", subject: "", body: cwText(draft.body), expanded: false, composer: false };
+  const memo = cwMailMemo(spec, opts);
+  const st = { mode: "reply-all", to: "", cc: "", subject: "", body: cwText(draft.body), expanded: false, composer: false, folded: memo.folded === true, done: cwLine(memo.done, 24), role: cwLine(memo.role, 16) };
   const ui = {};
   const root = h("div", { class: cfg.cls || "cw cw-mail" });
 
@@ -3759,14 +3775,16 @@ function cwMailParts(spec, opts, cfg = {}) {
   const mailTool = (role, title) => {
     const act = cwMailRole(spec, role);
     const prompt = act?.prompt ? () => widgetPrompt("email", spec, { kind: "custom", prompt: act.prompt }) : () => widgetPrompt("email", spec, { kind: role });
-    const icon = cwMailIcon(role);
+    const icon = cwMailIcon(role === "read" ? "check" : role);
+    const live = Boolean(act?.direct) && typeof opts?.onDirectAction === "function";
     const btn = act?.direct && typeof cfg.onDirect === "function" && typeof opts?.onDirectAction === "function"
       ? cfg.onDirect(icon, title, act)
       : act?.direct
-        ? cwDirectBtn(icon, "cw-tool", { opts, direct: act.direct, prompt, itemId: cwLine(spec.id, 40), name: title })
+        ? cwDirectBtn(icon, "cw-tool", { opts, direct: act.direct, prompt, itemId: cwLine(spec.id, 40), name: title, onDone: live ? () => markDone(role, title) : null })
         : cwPillAction(icon, "cw-tool", prompt, opts);
     btn.title = title;
     btn.setAttribute("aria-label", title);
+    (ui.tools ??= new Map()).set(role, btn);
     return btn;
   };
 
@@ -3790,6 +3808,7 @@ function cwMailParts(spec, opts, cfg = {}) {
 
   const tools = [];
   if (cfg.showFlag !== false) tools.push(mailTool("flag", "Flag"));
+  if (cwMailRole(spec, "read")) tools.push(mailTool("read", "Mark read"));
   tools.push(mailTool("trash", "Trash"), mailTool("archive", "Archive"), replyBtn);
   const foot = h("div", { class: "cw-mail-foot" }, hasBody ? moreBtn : h("span"), h("div", { class: "cw-mail-tools" }, ...tools));
 
@@ -3805,12 +3824,18 @@ function cwMailParts(spec, opts, cfg = {}) {
   };
 
   const toLine = cwAddrList(spec.to);
+  const hasRead = Boolean(cwMailRole(spec, "read"));
+  if (hasRead && st.role !== "read") {
+    ui.unread = h("span", { class: "cw-mail-dot", title: "Unread", "aria-label": "Unread" });
+    root.classList.add("cw-mail-unread");
+  }
   const headRow = h(
     "div",
     { class: "cw-mail-hd" },
     h(
       "div",
       { class: "cw-mail-from" },
+      ui.unread ?? null,
       cwAvatar(sender, "#0f6cbd"),
       h("div", { class: "cw-mail-who" }, h("div", { class: "cw-mail-name" }, sender, cwExternal(spec) ? h("span", { class: "cw-mail-ext" }, "External") : null), toLine ? h("div", { class: "cw-mail-to" }, `to ${toLine}`) : null),
       h("div", { class: "cw-mail-when" }, cwMailWhen(spec.date)),
@@ -3818,8 +3843,108 @@ function cwMailParts(spec, opts, cfg = {}) {
     h("div", { class: "cw-mail-subj" }, cwLine(spec.subject, 300) || "(no subject)"),
   );
 
+  const foldDone = h("span", { class: "cw-mail-fold-done", hidden: !st.done }, st.done);
+  const showBtn = h("button", { class: "cw-ib cw-mail-show", type: "button", title: "Show", "aria-label": "Show" }, cwMailIcon("down", 16));
+  const foldRow = h(
+    "div",
+    { class: "cw-mail-foldrow" },
+    cwMailBadgeIcon(),
+    foldDone,
+    h("span", { class: "cw-mail-fold-subj" }, cwLine(spec.subject, 300) || "(no subject)"),
+    h("span", { class: "cw-mail-fold-src" }, cfg.source ? cwLine(cfg.source, 120) : [account, folder].filter(Boolean).join(" \u00b7 ")),
+    showBtn,
+  );
+  let src = null;
+
+  function paint() {
+    root.classList.toggle("folded", st.folded);
+    foldDone.textContent = st.done;
+    foldDone.hidden = !st.done;
+    for (const row of [src, headRow]) {
+      row.setAttribute("role", "button");
+      row.setAttribute("tabindex", "0");
+      row.setAttribute("aria-expanded", String(!st.folded));
+    }
+    showBtn.setAttribute("aria-expanded", String(!st.folded));
+  }
+
+  function setFold(next) {
+    const fold = next === true;
+    if (fold === st.folded) return;
+    const from = root.offsetHeight;
+    st.folded = fold;
+    memo.folded = fold;
+    paint();
+    const to = root.offsetHeight;
+    if (!from || !to || typeof root.animate !== "function") return;
+    root.style.overflow = "hidden";
+    const anim = root.animate([{ height: `${from}px` }, { height: `${to}px` }], { duration: 160, easing: "ease-out" });
+    anim.onfinish = () => {
+      root.style.overflow = "";
+    };
+  }
+
+  function applyDone() {
+    if (!st.role) return;
+    const btn = ui.tools?.get(st.role);
+    if (btn) {
+      btn.classList.add("cw-done");
+      btn.title = st.role === "read" ? "Read" : "Done";
+      if (st.role === "read") btn.setAttribute("aria-label", "Read");
+      btn.disabled = true;
+    }
+    if (st.role === "read") {
+      ui.unread?.remove();
+      ui.unread = null;
+      root.classList.remove("cw-mail-unread");
+      return;
+    }
+    for (const role of ["trash", "archive"]) {
+      const other = ui.tools?.get(role);
+      if (other && other !== btn) {
+        other.disabled = true;
+        other.title = "Done";
+      }
+    }
+  }
+
+  function markDone(role, title) {
+    const key = cwLine(role, 16).toLowerCase();
+    if (!key) return;
+    st.role = key;
+    st.done = CW_MAIL_DONE[key] || cwLine(title, 40) || "Done";
+    memo.role = key;
+    memo.done = st.done;
+    setFold(key !== "read");
+    paint();
+    applyDone();
+  }
+
+  const headerTap = (e) => {
+    if (e.target.closest?.("button, a, input, textarea, select")) return;
+    e.preventDefault();
+    setFold(!st.folded);
+  };
+  const headerKey = (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    setFold(!st.folded);
+  };
+
+  showBtn.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setFold(false);
+  });
+  foldRow.addEventListener("click", headerTap);
+
   function draw() {
-    root.append(sourceRow(), headRow, body(), foot, composer);
+    src = sourceRow();
+    root.append(foldRow, src, headRow, body(), foot, composer);
+    src.addEventListener("click", headerTap);
+    src.addEventListener("keydown", headerKey);
+    headRow.addEventListener("click", headerTap);
+    headRow.addEventListener("keydown", headerKey);
   }
 
   setMode(CW_MAIL_MODES[draft.mode] ? draft.mode : "reply-all");
@@ -3827,7 +3952,9 @@ function cwMailParts(spec, opts, cfg = {}) {
   if (draft.to) st.to = cwAddrList(draft.to);
   if (draft.cc) st.cc = cwAddrList(draft.cc);
   draw();
-  return { root, source: root.firstElementChild };
+  paint();
+  applyDone();
+  return { root, source: src };
 }
 
 function cwEmail(spec, opts) {

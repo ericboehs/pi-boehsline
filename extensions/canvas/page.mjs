@@ -912,7 +912,7 @@ async function sectionBody(id, sec) {
     case "options":
       return renderOptions(JSON.parse(await (await fetch(url)).text()), { onSend: sendHook((prompt, e) => sendOrCopy(prompt, e)) });
     case "widget":
-      return renderWidget(JSON.parse(await (await fetch(url)).text()), { onSend: sendHook((prompt, e) => sendOrCopy(prompt, e)), onDirectAction: directHook(), onCopy: copyText });
+      return renderWidget(JSON.parse(await (await fetch(url)).text()), { sectionId: sec.id, onSend: sendHook((prompt, e) => sendOrCopy(prompt, e)), onDirectAction: directHook(), onCopy: copyText });
     case "tracker":
       return renderTracker(JSON.parse(await (await fetch(url)).text()));
     case "pdf":

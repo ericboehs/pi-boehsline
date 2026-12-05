@@ -590,6 +590,16 @@ button.cw-pill.cw-armed, button.cw-tap.cw-armed { outline: 2px solid var(--cw-ac
 .cw-mail .cw-src { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-bottom: 1px solid var(--cw-line); color: var(--cw-dim); font-size: 13px; }
 .cw-mail .cw-src-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cw-mail .cw-src-label b { color: var(--cw-ink); font-weight: 600; }
+.cw-mail .cw-src[role="button"], .cw-mail .cw-mail-hd[role="button"] { cursor: pointer; }
+.cw-mail .cw-mail-foldrow { display: none; align-items: center; gap: 8px; padding: 9px 12px; cursor: pointer; }
+.cw-mail.folded > :not(.cw-mail-foldrow) { display: none; }
+.cw-mail.folded > .cw-mail-foldrow { display: flex; }
+.cw-mail-fold-done { flex: none; color: var(--cw-ok); font-size: 12px; font-weight: 650; }
+.cw-mail-fold-subj { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; font-weight: 600; color: var(--cw-ink); }
+.cw-mail-fold-src { flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cw-dim); font-size: 12.5px; }
+.cw-mail .cw-mail-show { flex: none; }
+.cw-mail-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--cw-accent); }
+.cw-mail-unread .cw-mail-subj { font-weight: 750; }
 .cw-micon { flex: none; }
 .cw-sp { flex: 1; }
 .cw-ib { display: inline-grid; place-items: center; padding: 2px 4px; border: 0; border-radius: 6px; background: none; color: var(--cw-dim); cursor: pointer; }
@@ -780,6 +790,7 @@ button.cw-pill.cw-armed, button.cw-tap.cw-armed { outline: 2px solid var(--cw-ac
   .cw-mail-hd { padding: 10px 12px 6px; }
   .cw-mail .cw-mail-bd { padding: 4px 12px 10px; }
   .cw-mail .cw-mail-foot { padding: 6px 8px 8px 12px; }
+  .cw-mail .cw-mail-show { min-width: 36px; min-height: 36px; }
   .cw-deck-row { grid-template-columns: 30px minmax(0, 1fr) auto; gap: 8px; padding: 8px 6px 8px 10px; }
   .cw-deck-av { width: 30px; height: 30px; }
   .cw-deck-ia { gap: 0; }

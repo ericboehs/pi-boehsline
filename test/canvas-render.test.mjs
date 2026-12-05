@@ -2195,7 +2195,7 @@ test("the page draws widgets with render.mjs's renderWidget, styled by render.cs
   const css = read("render.css");
   const renderSrc = read("render.mjs");
   assert.match(page, /import \{[^}]*\brenderWidget\b[^}]*\} from "\.\/render\.mjs"/);
-  assert.match(page, /case "widget":\n\s*return renderWidget\(JSON\.parse\(await \(await fetch\(url\)\)\.text\(\)\), \{ onSend: sendHook\(\(prompt, e\) => sendOrCopy\(prompt, e\)\), onDirectAction: directHook\(\), onCopy: copyText \}\);/);
+  assert.match(page, /case "widget":\n\s*return renderWidget\(JSON\.parse\(await \(await fetch\(url\)\)\.text\(\)\), \{ sectionId: sec\.id, onSend: sendHook\(\(prompt, e\) => sendOrCopy\(prompt, e\)\), onDirectAction: directHook\(\), onCopy: copyText \}\);/);
   assert.match(page, /const directHook = \(\) => \(CFG\.readonly \? undefined : \(direct, meta\) => postDirectAction\(CFG, direct, meta\)\);/, "the page POSTs direct actions through nav.mjs");
   assert.match(page, /sec\.kind === "widget"/, "a widget's body is flush, so its own chrome reaches the card's edge");
   for (const rule of [".cw", ".cw-head", ".cw-pill", ".cw-tabs", ".cw-diff", ".cw-plus", ".cw-rx", ".cw-confirm", ".cw-tap-picker", ".cw-im-send", ".cw-btn.cw-approve", ".cw-slack .cw-top", ".cw-teams .cw-top", ".cw-mail .cw-src", ".cw-mail-hd", ".cw-mail-sum", ".cw-mail-frame", ".cw-mail-tools", ".cw-mail-cmp", ".cw-deck", ".cw-deck-filter", ".cw-deck-toast", ".cw-chk", ".cw-due.over", ".cw-rem-add", ".cw-ev", ".cw-ev-bar", ".cw-now", ".cw-rsvp.sel", ".cw-direct-err", ".cw-busy", ".cw-rem-body .cw-direct-err"]) {
@@ -2950,4 +2950,169 @@ test("the new widget renderers keep render.mjs ASCII-only", () => {
   const src = readFileSync(new URL("../extensions/canvas/render.mjs", import.meta.url), "utf8").slice(readFileSync(new URL("../extensions/canvas/render.mjs", import.meta.url), "utf8").indexOf("// -- triage-deck --"));
   assert.doesNotMatch(src, /[^\x00-\x7F]/, "no literal emoji or non-ASCII glyph in the new widget code");
   assert.doesNotMatch(src, /innerHTML/);
+});
+
+const MAIL_DIRECT = (id, extra = {}) => ({
+  ...EMAIL_SPEC,
+  id,
+  account: "Personal",
+  folder: "Inbox",
+  url: "https://mail.example.com/m/7",
+  actions: [
+    { label: "Mark read", role: "read", direct: { op: "mail.read", account: "acme", id: "7" } },
+    { label: "Move to Trash", role: "trash", direct: { op: "mail.archive", account: "acme", id: "7", folder: "Trash" } },
+    { label: "Archive", role: "archive", direct: { op: "mail.archive", account: "acme", id: "7" } },
+  ],
+  ...extra,
+});
+const mailToolOf = (el, name) => el.querySelector(`.cw-mail-tools button[aria-label="${name}"]`);
+const tapEl = (el) => el.dispatchEvent(new dom.window.Event("click", { bubbles: true }));
+
+test("a mail card folds to its done row after a direct Archive, and Show is read-only", async () => {
+  const seen = [];
+  const el = render.renderWidget(MAIL_DIRECT("w1e-archive"), {
+    onDirectAction: async (d, m) => {
+      seen.push([d, m]);
+      return { ok: true };
+    },
+  });
+  assert.equal(el.classList.contains("folded"), false, "a fresh card is open");
+  assert.equal(el.querySelector(".cw-mail-foldrow"), el.firstElementChild, "the compact row is drawn first, hidden until it folds");
+  click(mailToolOf(el, "Archive"));
+  await tick();
+  assert.equal(seen.length, 1);
+  assert.equal(el.classList.contains("folded"), true, "a successful direct action folds the card");
+  const row = el.querySelector(".cw-mail-foldrow");
+  assert.ok(row.querySelector("svg.cw-micon"), "the Mail source mark");
+  assert.equal(text(row.querySelector(".cw-mail-fold-done")), "Archived", "the past-tense done line");
+  assert.ok(text(row).includes("Re: Release 4.16 Maintenance Window"), "the subject on the one row");
+  assert.ok(text(row).includes("Personal \u00b7 Inbox"), "the account and folder, muted");
+  assert.equal(row.querySelector(".cw-mail-show").getAttribute("aria-label"), "Show");
+  assert.equal(el.querySelector(".cw-mail-hd").getAttribute("aria-expanded"), "false");
+
+  click(el.querySelector(".cw-mail-show"));
+  assert.equal(el.classList.contains("folded"), false, "Show expands the card again");
+  const archive = mailToolOf(el, "Archive");
+  assert.equal(archive.disabled, true, "the acted-on action stays disabled");
+  assert.equal(archive.title, "Done");
+  assert.equal(mailToolOf(el, "Trash").disabled, true, "the other move action too: the message left the folder");
+  assert.equal(mailToolOf(el, "Trash").title, "Done");
+  click(archive);
+  await tick();
+  assert.equal(seen.length, 1, "nothing re-runs");
+});
+
+test("a mail card's done line names the action: Moved to Trash, and a failure only shows the chip", async () => {
+  const trash = render.renderWidget(MAIL_DIRECT("w1e-trash"), { onDirectAction: async () => ({ ok: true }) });
+  click(mailToolOf(trash, "Trash"));
+  await tick();
+  assert.equal(trash.classList.contains("folded"), true);
+  assert.equal(text(trash.querySelector(".cw-mail-fold-done")), "Moved to Trash");
+
+  const failed = render.renderWidget(MAIL_DIRECT("w1e-fail"), { onDirectAction: async () => ({ ok: false, message: "himalaya said no" }) });
+  click(mailToolOf(failed, "Archive"));
+  await tick();
+  assert.equal(failed.classList.contains("folded"), false, "a failure leaves the card as it was");
+  assert.match(text(failed.querySelector(".cw-direct-err")), /himalaya said no/);
+  assert.equal(mailToolOf(failed, "Archive").disabled, false, "and the action can be tried again");
+  assert.equal(failed.querySelector(".cw-mail-fold-done").hidden, true, "no done line");
+});
+
+test("a mail card's Mark read leaves it open, shows Read on the button and drops the unread dot", async () => {
+  const el = render.renderWidget(MAIL_DIRECT("w1e-read"), { onDirectAction: async () => ({ ok: true }) });
+  assert.ok(el.classList.contains("cw-mail-unread"), "an unread card says so");
+  assert.ok(el.querySelector(".cw-mail-dot"));
+  assert.equal(mailToolOf(el, "Mark read").querySelector("svg").classList.contains("cw-ico-check"), true, "a check mark, not a glyph");
+  click(mailToolOf(el, "Mark read"));
+  await tick();
+  assert.equal(el.classList.contains("folded"), false, "mark read never collapses the card");
+  assert.equal(el.classList.contains("cw-mail-unread"), false, "the unread look is gone");
+  assert.equal(el.querySelector(".cw-mail-dot"), null);
+  const btn = mailToolOf(el, "Read");
+  assert.ok(btn && btn.classList.contains("cw-done"), "the button reads Read");
+  assert.equal(btn.disabled, true);
+  assert.equal(btn.title, "Read");
+});
+
+test("a mail card's header folds it, by tap or Enter and Space, and its own buttons never fold", () => {
+  const el = render.renderWidget(MAIL_DIRECT("w1e-header"), { onSend: () => {} });
+  const hd = el.querySelector(".cw-mail-hd");
+  const src = el.querySelector(".cw-src");
+  assert.equal(hd.getAttribute("role"), "button");
+  assert.equal(hd.getAttribute("tabindex"), "0");
+  assert.equal(src.getAttribute("aria-expanded"), "true");
+
+  tapEl(hd);
+  assert.equal(el.classList.contains("folded"), true, "a tap on the sender header folds the card");
+  assert.equal(hd.getAttribute("aria-expanded"), "false");
+  assert.equal(text(el.querySelector(".cw-mail-fold-done")), "", "no done line for a plain fold");
+
+  tapEl(el.querySelector(".cw-mail-show"));
+  assert.equal(el.classList.contains("folded"), false, "Show expands it");
+
+  hd.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  assert.equal(el.classList.contains("folded"), true, "Enter folds");
+  src.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: " ", bubbles: true }));
+  assert.equal(el.classList.contains("folded"), false, "Space on the source row unfolds");
+
+  const link = el.querySelector(".cw-mail-open");
+  link.addEventListener("click", (e) => e.preventDefault());
+  tapEl(link);
+  assert.equal(el.classList.contains("folded"), false, "the Open link keeps its own action");
+  tapEl(el.querySelector(".cw-mail-more"));
+  assert.equal(el.classList.contains("folded"), false, "and so does Show more");
+  assert.ok(el.classList.contains("cw-mail-exp"), "Show more still expands the body");
+  tapEl(src);
+  assert.equal(el.classList.contains("folded"), true, "a tap on the source row folds it too");
+});
+
+test("a mail card's fold and done line survive a redraw of the same section", async () => {
+  const opts = { sectionId: "s-w1e-redraw", onDirectAction: async () => ({ ok: true }) };
+  const first = render.renderWidget(MAIL_DIRECT("w1e-redraw"), opts);
+  click(mailToolOf(first, "Archive"));
+  await tick();
+  assert.equal(first.classList.contains("folded"), true);
+
+  const again = render.renderWidget(MAIL_DIRECT("w1e-redraw"), opts);
+  assert.equal(again.classList.contains("folded"), true, "the redraw draws the same folded card");
+  assert.equal(text(again.querySelector(".cw-mail-fold-done")), "Archived");
+  click(again.querySelector(".cw-mail-show"));
+  assert.equal(mailToolOf(again, "Archive").disabled, true, "and it is still read-only");
+  assert.equal(mailToolOf(again, "Archive").title, "Done");
+
+  const elsewhere = render.renderWidget(MAIL_DIRECT("w1e-redraw"), { sectionId: "s-w1e-other", onDirectAction: async () => ({ ok: true }) });
+  assert.equal(elsewhere.classList.contains("folded"), false, "another section's card is its own");
+
+  const folded = render.renderWidget(MAIL_DIRECT("w1e-redraw-fold"), opts);
+  tapEl(folded.querySelector(".cw-mail-hd"));
+  assert.equal(folded.classList.contains("folded"), true);
+  assert.equal(render.renderWidget(MAIL_DIRECT("w1e-redraw-fold"), opts).classList.contains("folded"), true, "a plain header fold survives a redraw too");
+});
+
+test("a deck's open mail card folds on a header tap and still leaves the list on its own action", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const spec = { type: "triage-deck", items: [{ id: "w1e-deck-mail", source: "email", host: "Personal \u00b7 Inbox", from: "Dana Park", title: "Sign-off", summary: "Two items", actions: [{ label: "Archive", role: "archive", direct: { op: "mail.archive", account: "acme", id: "7" } }] }] };
+  const seen = [];
+  const el = render.renderWidget(spec, {
+    onDirectAction: async (d) => {
+      seen.push(d);
+      return { ok: true };
+    },
+  });
+  click(el.querySelector(".cw-deck-row"));
+  const card = el.querySelector(".cw-deck-item.open");
+  tapEl(card.querySelector(".cw-mail-hd"));
+  assert.equal(card.querySelector(".cw-mail").classList.contains("folded"), true, "the open card folds in place");
+  assert.ok(text(card.querySelector(".cw-mail-foldrow")).includes("Personal \u00b7 Inbox"));
+  tapEl(card.querySelector(".cw-mail-show"));
+  assert.equal(card.querySelector(".cw-mail").classList.contains("folded"), false);
+
+  click(card.querySelector('.cw-mail-tools button[aria-label="Archive"]'));
+  assert.equal(seen.length, 0, "the deck keeps its own Undo window");
+  assert.match(text(el.querySelector(".cw-deck-toast")), /Handled Sign-off/);
+  assert.equal(el.querySelectorAll(".cw-deck-item").length, 0, "the card's row leaves the deck as before");
+  t.mock.timers.tick(3000);
+  await flush();
+  assert.equal(seen.length, 1);
+  assert.deepEqual(seen[0], { op: "mail.archive", account: "acme", id: "7" });
 });
