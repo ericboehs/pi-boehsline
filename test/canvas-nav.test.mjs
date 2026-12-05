@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { asQuote, boardMarks, boardMoves, boardSnapshot, cardPrompt, dismissPipe, pipeStripHidden, plainText, fuzzyScore, inlineTokens, matchKeys, mergeOrder, moveAmong, nextSeen, orderSessions, ownerSession, pipeRows, placeBefore, placeTrackers, trackerTone, rankItems, splitPinned, togglePin, topQuotes, unquote, VIM_KEYS, waitingSessions, wrapLabel, buildTree, codeFromText, codeLayout, lineLabel, optionPrompt, optionsText, treeText, fenceFor, reviewLabel, reviewMessage, fmtBytes, fmtCount, gitSummary, infoRows, uniichatSummary } from "../extensions/canvas/nav.mjs";
+import { asQuote, boardMarks, boardMoves, boardSnapshot, cardPrompt, dismissPipe, pipeStripHidden, plainText, fuzzyScore, inlineTokens, matchKeys, mergeOrder, moveAmong, nextSeen, orderSessions, ownerSession, pipeRows, placeBefore, placeTrackers, trackerTone, rankItems, splitPinned, togglePin, topQuotes, unquote, VIM_KEYS, waitingSessions, wrapLabel, buildTree, codeFromText, codeLayout, lineLabel, optionPrompt, optionsText, treeText, fenceFor, reviewLabel, reviewMessage, mentionTokens, capPrompt, widgetPrompt, WIDGET_TYPES, WIDGET_PROMPT_MAX, fmtBytes, fmtCount, gitSummary, infoRows, uniichatSummary } from "../extensions/canvas/nav.mjs";
 import { mix, prettyName, readPair, readPrefs, swatch, systemTheme, themeDefault, themeMode, themeVars } from "../extensions/canvas/theme.mjs";
 import { parseColors } from "../extensions/canvas/build-themes.mjs";
 
@@ -489,4 +489,127 @@ test("infoRows: the panel's rows from /info", () => {
   assert.equal(bare[3].value, "not a git repo");
   assert.equal(bare[4].value, "off (/uniichat on to start)");
   assert.deepEqual(infoRows({ live: true, info: null, git: null }).map((r) => r.key), ["repo"]);
+});
+
+// ── widgets ──────────────────────────────────────────────────────────────────
+
+test("mentionTokens adds @name to code, bold and links, and leaves an email alone", () => {
+  assert.deepEqual(mentionTokens("hi @alex, mail me@example.com"), [
+    { t: "text", v: "hi " },
+    { t: "mention", v: "@alex" },
+    { t: "text", v: ", mail me@example.com" },
+  ]);
+  assert.deepEqual(mentionTokens("(@alex.rivera) and @sam_2 and @bob."), [
+    { t: "text", v: "(" },
+    { t: "mention", v: "@alex.rivera" },
+    { t: "text", v: ") and " },
+    { t: "mention", v: "@sam_2" },
+    { t: "text", v: " and " },
+    { t: "mention", v: "@bob" },
+    { t: "text", v: "." },
+  ]);
+  assert.deepEqual(mentionTokens("`@code` **@bold** [@link](https://x.test/@path)"), [
+    { t: "code", v: "@code" },
+    { t: "text", v: " " },
+    { t: "b", v: "@bold" },
+    { t: "text", v: " " },
+    { t: "a", v: "@link", href: "https://x.test/@path" },
+  ]);
+  assert.deepEqual(mentionTokens(null), []);
+  assert.deepEqual(mentionTokens("no mentions here"), [{ t: "text", v: "no mentions here" }]);
+});
+
+test("capPrompt keeps a prompt inside both iOS bridges' 4,000-character cap", () => {
+  assert.equal(WIDGET_PROMPT_MAX, 3800);
+  assert.equal(capPrompt("short"), "short");
+  const long = capPrompt(`abc${"x".repeat(5000)}`);
+  assert.equal(long.length, WIDGET_PROMPT_MAX);
+  assert.ok(long.endsWith("…"));
+  // Never split a surrogate pair at the cut.
+  const emoji = capPrompt("a".repeat(WIDGET_PROMPT_MAX - 1) + "😀😀");
+  assert.equal([...emoji].at(-1), "…");
+  assert.ok(!/[\uD800-\uDBFF]$/.test(emoji.slice(0, -1)));
+  const reply = widgetPrompt("slack-thread", { channel: "platform-dev", threadTs: "1.2" }, { kind: "reply", text: "line\n".repeat(2000) });
+  assert.ok(reply.length <= WIDGET_PROMPT_MAX && reply.length > WIDGET_PROMPT_MAX - 4, "a long reply is cut to the cap");
+  assert.ok(reply.endsWith("…"));
+  assert.ok(reply.startsWith("Send this Slack reply via slk in #platform-dev"), "the action and where survive the cut");
+});
+
+test("widgetPrompt writes the PR review, the inline comments and the merge", () => {
+  const pr = { type: "github-pr", repo: "acme/widgets", number: 418, head: "fix/watchdog-tls-roots" };
+  assert.equal(widgetPrompt("github-pr", pr, { kind: "approve" }), "On PR #418 (acme/widgets), submit an APPROVE review");
+  assert.equal(
+    widgetPrompt("github-pr", pr, { kind: "approve", summary: "LGTM", comments: [{ file: "a.rs", line: 101, body: "rename this" }, { file: "b.rs", line: 4, body: "" }] }),
+    "On PR #418 (acme/widgets), submit an APPROVE review with this summary:\n\n> LGTM\n\nInline review comments:\n- `a.rs:101`: rename this",
+    "an empty comment is left out",
+  );
+  assert.equal(widgetPrompt("github-pr", pr, { kind: "changes", summary: "One thing:\n\nsee inline" }), "On PR #418 (acme/widgets), request changes with this summary:\n\n> One thing:\n>\n> see inline");
+  assert.equal(widgetPrompt("github-pr", pr, { kind: "comment", summary: "Nice" }), "On PR #418 (acme/widgets), post a review comment:\n\n> Nice");
+  assert.equal(widgetPrompt("github-pr", pr, { kind: "merge" }), "Squash-merge PR #418 (acme/widgets) once its checks pass, then delete the branch `fix/watchdog-tls-roots`.");
+  assert.equal(widgetPrompt("github-pr", pr, { kind: "reaction", emoji: "👍", on: true, author: "@alex-rivera" }), "Add the 👍 reaction on @alex-rivera's comment on PR #418 (acme/widgets).");
+  assert.equal(widgetPrompt("github-pr", pr, { kind: "reaction", emoji: "👍", on: false, author: "alex" }), "Remove the 👍 reaction on @alex's comment on PR #418 (acme/widgets).");
+});
+
+test("widgetPrompt writes the issue comment, state change, label, fix and reaction", () => {
+  const issue = { type: "github-issue", repo: "acme/widgets", number: 392, title: "Watchdog APNs fails with OSStatus -36" };
+  assert.equal(widgetPrompt("github-issue", issue, { kind: "comment", text: "Fixed in #400" }), "Post this comment on issue #392 (acme/widgets):\n\n> Fixed in #400");
+  assert.equal(widgetPrompt("github-issue", issue, { kind: "close", text: "Fixed in #400" }), "Close issue #392 (acme/widgets) with this comment:\n\n> Fixed in #400");
+  assert.equal(widgetPrompt("github-issue", issue, { kind: "close" }), "Close issue #392 (acme/widgets).");
+  assert.equal(widgetPrompt("github-issue", issue, { kind: "reopen" }), "Reopen issue #392 (acme/widgets).");
+  assert.equal(widgetPrompt("github-issue", issue, { kind: "label", label: "bug", on: true }), "Add the label `bug` to issue #392 (acme/widgets).");
+  assert.equal(widgetPrompt("github-issue", issue, { kind: "label", label: "p1", on: false }), "Remove the label `p1` from issue #392 (acme/widgets).");
+  assert.equal(widgetPrompt("github-issue", issue, { kind: "reaction", emoji: "👀", on: true, author: "sam" }), "Add the 👀 reaction on @sam's comment on issue #392 (acme/widgets).");
+  assert.equal(widgetPrompt("github-issue", issue, { kind: "fix" }), 'Fix issue #392 (acme/widgets), "Watchdog APNs fails with OSStatus -36": work in a git worktree, make the fix, run the tests, then open a PR.');
+  assert.equal(widgetPrompt("github-issue", issue, { kind: "comment", text: "  " }), "", "no text, no prompt");
+});
+
+test("widgetPrompt writes the Slack reply, broadcast, reactions, snooze and read", () => {
+  const slack = { type: "slack-thread", channel: "platform-dev", threadTs: "1764878120.441900" };
+  assert.equal(widgetPrompt("slack-thread", slack, { kind: "reply", text: "On it" }), "Send this Slack reply via slk in #platform-dev (thread_ts 1764878120.441900):\n\n> On it");
+  assert.equal(widgetPrompt("slack-thread", { ...slack, channel: "#platform-dev" }, { kind: "reply", text: "On it", broadcast: true }), "Send this Slack reply via slk in #platform-dev (thread_ts 1764878120.441900), and also broadcast it to the channel:\n\n> On it");
+  assert.equal(widgetPrompt("slack-thread", slack, { kind: "reply", text: "" }), "");
+  assert.equal(widgetPrompt("slack-thread", slack, { kind: "reaction", emoji: "✅", on: true, author: "Alex Rivera" }), "Add the ✅ reaction via slk on @Alex Rivera's message in #platform-dev (thread_ts 1764878120.441900).");
+  assert.equal(widgetPrompt("slack-thread", slack, { kind: "snooze" }), "Snooze the watch item for #platform-dev (thread_ts 1764878120.441900) for 2 hours.");
+  assert.equal(widgetPrompt("slack-thread", slack, { kind: "read" }), "Mark #platform-dev (thread_ts 1764878120.441900) done on my watch list.");
+  assert.equal(widgetPrompt("slack-thread", slack, { kind: "draft" }), "Draft a concise reply in #platform-dev (thread_ts 1764878120.441900) to the last message, and show it to me before sending.");
+});
+
+test("widgetPrompt writes the Teams reply, reaction, draft and follow-up", () => {
+  const teams = { type: "teams-thread", team: "Platform Operations", channel: "General", subject: "Q4 platform maintenance" };
+  assert.equal(widgetPrompt("teams-thread", teams, { kind: "reply", text: "Tuesday works" }), 'Post this reply to the Teams thread in Platform Operations / General ("Q4 platform maintenance"):\n\n> Tuesday works');
+  assert.equal(widgetPrompt("teams-thread", teams, { kind: "reaction", emoji: "👍", on: true, author: "Jordan Lee" }), 'Add the 👍 reaction on @Jordan Lee\'s Teams message in Platform Operations / General ("Q4 platform maintenance").');
+  assert.equal(widgetPrompt("teams-thread", teams, { kind: "draft", author: "Jordan Lee" }), 'Draft a reply to @Jordan Lee in Teams in Platform Operations / General ("Q4 platform maintenance"), and show it to me before sending.');
+  assert.equal(widgetPrompt("teams-thread", teams, { kind: "followup", author: "Jordan Lee" }), 'Remind me tomorrow at 8:30 AM to follow up on @Jordan Lee\'s Teams thread in Platform Operations / General ("Q4 platform maintenance").');
+});
+
+test("widgetPrompt writes the email send, draft, flag, archive and draft request", () => {
+  const email = { type: "email", client: "outlook", subject: "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off", from: { name: "Dana Park", addr: "dana@example.com" } };
+  assert.equal(widgetPrompt("email", email, { kind: "send", to: "dana@example.com", cc: "alex@example.com", subject: "Re: Release 4.16 CR", body: "Hi Dana,\n\nConfirmed." }), "Send this email via Outlook after my confirmation:\nTo: dana@example.com\nCc: alex@example.com\nSubject: Re: Release 4.16 CR\n\n> Hi Dana,\n>\n> Confirmed.");
+  assert.equal(widgetPrompt("email", email, { kind: "draft", to: "dana@example.com", subject: "Re: Release 4.16 CR", body: "" }), "Create this email as a draft in Outlook (do NOT send):\nTo: dana@example.com\nSubject: Re: Release 4.16 CR");
+  assert.equal(widgetPrompt("email", { ...email, client: "mail" }, { kind: "send", to: "x@y.z", subject: "S" }), "Send this email via Mail.app after my confirmation:\nTo: x@y.z\nSubject: S");
+  assert.equal(widgetPrompt("email", email, { kind: "send", client: "mail", to: "x@y.z", subject: "S" }), "Send this email via Mail.app after my confirmation:\nTo: x@y.z\nSubject: S", "the UI's client choice wins");
+  assert.equal(widgetPrompt("email", email, { kind: "flag" }), 'Flag "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off" from Dana Park in Outlook for follow-up.');
+  assert.equal(widgetPrompt("email", email, { kind: "archive" }), 'Archive "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off" from Dana Park in Outlook.');
+  assert.equal(widgetPrompt("email", email, { kind: "ai-draft", mode: "reply-all", to: "dana@example.com" }), 'Draft a concise reply all in Outlook to dana@example.com for "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off", and show it to me before sending.');
+});
+
+test("widgetPrompt writes the iMessage send, Tapback and draft request", () => {
+  const im = { type: "imessage", contact: "Jordan" };
+  assert.equal(widgetPrompt("imessage", im, { kind: "send", text: "Heading down in 10!" }), "Send this iMessage to Jordan from my phone, after my confirmation:\n\n> Heading down in 10!");
+  assert.equal(widgetPrompt("imessage", { ...im, protocol: "sms" }, { kind: "send", text: "On my way" }), "Send this SMS to Jordan from my phone, after my confirmation:\n\n> On my way");
+  assert.equal(widgetPrompt("imessage", im, { kind: "tapback", emoji: "❤️", on: true, text: "Tacos tonight?" }), `Send the ❤️ Tapback on Jordan's message "Tacos tonight?" (iMessage).`);
+  assert.equal(widgetPrompt("imessage", im, { kind: "tapback", emoji: "❤️", on: false, text: "Tacos tonight?" }), `Remove the ❤️ Tapback on Jordan's message "Tacos tonight?" (iMessage).`);
+  assert.equal(widgetPrompt("imessage", im, { kind: "draft" }), "Draft a iMessage reply to Jordan, and show it to me before sending.");
+  assert.equal(widgetPrompt("imessage", im, { kind: "send", text: "" }), "");
+});
+
+test("widgetPrompt takes a spec's own action and refuses an unknown type", () => {
+  assert.equal(widgetPrompt("imessage", {}, { kind: "custom", prompt: "Call Jordan back" }), "Call Jordan back");
+  assert.equal(widgetPrompt("imessage", {}, { kind: "custom", prompt: "x".repeat(5000) }).length, WIDGET_PROMPT_MAX);
+  assert.equal(widgetPrompt("jira", {}, { kind: "reply" }), "");
+  assert.equal(widgetPrompt("email", {}, { kind: "nope" }), "");
+  assert.equal(widgetPrompt("slack-thread", {}, null), "");
+  // The types the prompt builders cover are the ones index.ts validates.
+  const index = readFileSync(new URL("../extensions/canvas/index.ts", import.meta.url), "utf8");
+  assert.match(index, new RegExp(`WIDGET_TYPES = \\["${WIDGET_TYPES.join('", "')}"\\]`), "index.ts and nav.mjs list the same widget types");
 });

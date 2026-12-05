@@ -59,6 +59,7 @@ test("render.mjs exports the shared renderers, with no DOM at import time", () =
     "renderTree",
     "renderOptions",
     "renderKanban",
+    "renderWidget",
     "renderTracker",
     "renderTerminal",
     "renderPipeline",
@@ -1188,4 +1189,378 @@ test("mermaidWidth fits a diagram but keeps it readable past the floor", () => {
   assert.deepEqual(render.mermaidWidth(400, 0.5), { width: "100%", maxWidth: "400px", minWidth: "200px" });
   assert.equal(render.mermaidWidth(0), null);
   assert.equal(render.mermaidWidth(NaN), null);
+});
+
+// ── widgets ──────────────────────────────────────────────────────────────────
+
+const click = (el) => el.dispatchEvent(new dom.window.Event("click"));
+const typeInto = (el, value) => {
+  el.value = value;
+  el.dispatchEvent(new dom.window.Event("input"));
+};
+const buttonWith = (el, text) => [...el.querySelectorAll("button")].find((b) => b.textContent.trim() === text);
+const sends = (opts) => {
+  const sent = [];
+  opts.onSend = (prompt, e) => sent.push([prompt, e?.type ?? "none"]);
+  return sent;
+};
+
+const PR_SPEC = {
+  type: "github-pr",
+  repo: "acme/widgets",
+  number: 418,
+  title: "fix(watchdog): only pin leaf cert on self-signed hosts",
+  state: "open",
+  author: "sam",
+  head: "fix/watchdog-tls-roots",
+  base: "main",
+  additions: 55,
+  deletions: 3,
+  body: "On CA-signed hosts `roots` pinned the leaf.",
+  checks: [
+    { name: "cargo test --workspace", status: "ok", detail: "59 suites passed" },
+    { name: "contract-replay", status: "warn", detail: "running" },
+  ],
+  comments: [{ id: "c1", author: "alex-rivera", at: "12m ago", body: "Does `watchdog_probes.rs` cover both?", reactions: [{ e: "👍", n: 2, on: true }, { e: "👀", n: 1, on: false }] }],
+  diff: [{ file: "rust/watchdog/http.rs", patch: "--- a/rust/watchdog/http.rs\n+++ b/rust/watchdog/http.rs\n@@ -96,3 +96,4 @@ fn roots() {\n ctx\n-old\n+new\n+extra\n" }],
+};
+
+const SLACK_SPEC = {
+  type: "slack-thread",
+  workspace: "Acme",
+  channel: "platform-dev",
+  threadTs: "1764878120.441900",
+  broadcastDefault: true,
+  messages: [
+    { id: "m0", name: "Alex Rivera", color: "#2b6cb0", badge: "Lead", at: "2:14 PM", text: "<span>@sam</span> did the CR get drafted?", reactions: [{ e: "👀", n: 1, on: true }] },
+    { id: "m1", name: "Samira Patel", color: "#805ad5", at: "2:19 PM", text: "Attached the rollback steps to `#214`." },
+  ],
+  quickReplies: ["On it (10m)", "LGTM, cut CR"],
+};
+
+const ISSUE_SPEC = {
+  type: "github-issue",
+  repo: "acme/widgets",
+  number: 392,
+  title: "Watchdog APNs fails with OSStatus -36",
+  state: "open",
+  author: "sam",
+  assignees: ["sam"],
+  labels: [{ name: "bug", color: "#cf222e", on: true }, { name: "p1", on: false }],
+  messages: [{ id: "m0", author: "sam", at: "1h ago", role: "Author", body: "During load, `watchdog` logged OSStatus -36.", reactions: [{ e: "👀", n: 1 }] }],
+};
+
+const TEAMS_SPEC = {
+  type: "teams-thread",
+  tenant: "VA",
+  team: "Platform Operations",
+  channel: "General",
+  subject: "Q4 Maintenance Window Confirmation",
+  mentions: ["Jordan Lee", "Alex Rivera"],
+  messages: [{ id: "t0", name: "Jordan Lee", color: "#5b5fc7", at: "Today 1:42 PM", text: "Confirming Tuesday 22:00 works.", reactions: [{ e: "👍", n: 2, on: true }] }],
+};
+
+const EMAIL_SPEC = {
+  type: "email",
+  subject: "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off",
+  from: { name: "Dana Park", addr: "dana.park@example.com" },
+  to: ["Sam Taylor <sam.taylor@example.com>"],
+  cc: ["Alex Rivera <alex.rivera@example.com>"],
+  body: "Hi Sam,\n\nCan you confirm two quick items?",
+  quoted: "On Dec 3, Sam Taylor wrote:\n> export limit is 0 kW",
+  attachments: ["rollback-plan.pdf (184 KB)", { name: "evidence.txt", size: "12 KB" }],
+};
+
+const IM_SPEC = { type: "imessage", protocol: "sms", contact: "Jordan", messages: [{ id: "i1", from: "them", text: "Tacos tonight?" }, { id: "i2", from: "me", text: "Thai sounds good", delivered: "Delivered", tapback: "❤️" }], quickReplies: ["Heading down in 10!"] };
+
+test("renderWidget draws each source natively and disables every send when there is no bridge", () => {
+  assert.equal(tag(render.renderWidget({ type: "nope" })), "div");
+  assert.match(text(render.renderWidget({ type: "nope" })), /unknown widget type/);
+  const cases = [
+    [PR_SPEC, "cw-pr", "GitHub PR · acme/widgets"],
+    [ISSUE_SPEC, "cw-issue", "GitHub Issue · acme/widgets"],
+    [SLACK_SPEC, "cw-slack", "#platform-dev"],
+    [TEAMS_SPEC, "cw-teams", "Platform Operations · General"],
+    [EMAIL_SPEC, "cw-mail", "Dana Park"],
+    [IM_SPEC, "cw-im", "Jordan"],
+  ];
+  for (const [spec, cls, says] of cases) {
+    const el = render.renderWidget(spec);
+    assert.ok(el.classList.contains("cw") && el.classList.contains(cls), cls);
+    assert.ok(text(el).includes(says), `${cls} says ${says}`);
+    for (const b of el.querySelectorAll("button.cw-btn")) assert.equal(b.disabled, true, `${cls}: ${b.textContent} is disabled without onSend`);
+    assert.equal(el.querySelector(".cw-plus"), null, `${cls}: no inline comment buttons without onSend`);
+    for (const rx of el.querySelectorAll(".cw-rx")) assert.equal(tag(rx), "span", `${cls}: a reaction is a plain pill without onSend`);
+    // Nothing a tab or a bubble opens can send either.
+    click(el.querySelector(".cw-tab") ?? el.querySelector(".cw-bubble") ?? el);
+    assert.equal(el.querySelector(".cw-confirm"), null, `${cls}: no armed pill without onSend`);
+  }
+});
+
+test("renderWidget's github-pr queues inline review comments and sends the whole review", () => {
+  const opts = {};
+  const sent = sends(opts);
+  const el = render.renderWidget(PR_SPEC, opts);
+  assert.ok(text(el).includes("● Open") && text(el).includes("fix/watchdog-tls-roots → main") && text(el).includes("1/2 checks") && text(el).includes("+55"));
+  assert.equal(el.querySelectorAll(".cw-diff tr.cw-diff").length, 0);
+  assert.ok(el.querySelectorAll(".cw-diff td.cw-code").length >= 3, "the diff rows are drawn");
+
+  // + on a line opens a box; Add comment queues it for the review prompt.
+  click(el.querySelector(".cw-plus"));
+  const ta = el.querySelector(".cw-thread-box textarea");
+  assert.ok(ta, "the inline composer opens");
+  typeInto(ta, "rename this");
+  click(buttonWith(el, "Add comment"));
+  assert.equal(el.querySelectorAll(".cw-note-card").length, 1);
+  assert.match(text(el.querySelector(".cw-pending")), /1 inline comment queued/);
+
+  typeInto(el.querySelector(".cw-summary"), "LGTM");
+  click(buttonWith(el, "✓ Approve"));
+  assert.deepEqual(sent.pop(), [
+    "On PR #418 (acme/widgets), submit an APPROVE review with this summary:\n\n> LGTM\n\nInline review comments:\n- `rust/watchdog/http.rs:96`: rename this",
+    "click",
+  ]);
+
+  click(buttonWith(el, "✕ Request changes"));
+  assert.match(sent.pop()[0], /request changes with this summary/);
+  click(buttonWith(el, "Comment"));
+  assert.match(sent.pop()[0], /post a review comment/);
+  click(buttonWith(el, "Squash & merge"));
+  assert.equal(sent.pop()[0], "Squash-merge PR #418 (acme/widgets) once its checks pass, then delete the branch `fix/watchdog-tls-roots`.");
+
+  // A queued comment can be removed again.
+  click(el.querySelector(".cw-rm"));
+  assert.equal(el.querySelectorAll(".cw-note-card").length, 0);
+  assert.equal(text(el.querySelector(".cw-pending")), "");
+
+  // Conversation: the body and each comment with a two-tap reaction.
+  click([...el.querySelectorAll(".cw-tab")].find((b) => b.textContent.startsWith("Conversation")));
+  assert.match(text(el), /Does watchdog_probes\.rs cover both\?/);
+  const rx = el.querySelector(".cw-rx");
+  click(rx);
+  assert.equal(sent.length, 0, "the first tap only arms the reaction");
+  assert.ok(rx.classList.contains("cw-armed"));
+  click(el.querySelector(".cw-confirm"));
+  assert.equal(sent.pop()[0], "Remove the 👍 reaction on @alex-rivera's comment on PR #418 (acme/widgets).", "the reaction was already on, so the second tap removes it");
+  assert.equal(el.querySelector(".cw-confirm"), null, "the confirm chip is gone");
+
+  // Checks: each check with its status dot.
+  click([...el.querySelectorAll(".cw-tab")].find((b) => b.textContent.startsWith("Checks")));
+  assert.equal(el.querySelectorAll(".cw-check").length, 2);
+  assert.ok(el.querySelector(".cw-dot.warn") && el.querySelector(".cw-dot.ok"), "each check carries its status");
+});
+
+test("renderWidget's github-issue posts, closes with the comment, and toggles a label on a second tap", () => {
+  const opts = {};
+  const sent = sends(opts);
+  const el = render.renderWidget(ISSUE_SPEC, opts);
+  assert.ok(text(el).includes("● Open") && text(el).includes("✓ bug") && text(el).includes("+ p1"));
+
+  const p1 = [...el.querySelectorAll(".cw-label")].find((b) => b.textContent.includes("p1"));
+  click(p1);
+  assert.equal(sent.length, 0, "a label never changes on the first tap");
+  assert.ok(p1.classList.contains("cw-armed"));
+  click(el.querySelector(".cw-confirm"));
+  assert.equal(sent.pop()[0], "Add the label `p1` to issue #392 (acme/widgets).");
+  assert.ok(p1.textContent.includes("✓ p1"), "the pill flips once the prompt is handed over");
+  assert.ok(!p1.classList.contains("off"));
+
+  click(buttonWith(el, "Comment & Close"));
+  assert.equal(sent.pop()[0], "Close issue #392 (acme/widgets).", "a close with no comment needs none");
+  assert.ok(text(el).includes("✓ Closed"), "the state pill flips");
+  assert.ok(buttonWith(el, "Comment & Reopen"));
+
+  const ta = el.querySelector(".cw-compose textarea");
+  typeInto(ta, "Fixed in #400");
+  click(buttonWith(el, "Post comment"));
+  assert.equal(sent.pop()[0], "Post this comment on issue #392 (acme/widgets):\n\n> Fixed in #400");
+  click(buttonWith(el, "Comment & Reopen"));
+  assert.equal(sent.pop()[0], "Reopen issue #392 (acme/widgets) with this comment:\n\n> Fixed in #400");
+  click(buttonWith(el, "Ask pi to draft fix"));
+  assert.match(sent.pop()[0], /^Fix issue #392 \(acme\/widgets\), "Watchdog APNs fails/);
+});
+
+test("renderWidget's slack-thread replies in thread, broadcasts, quick-replies and reacts", () => {
+  const opts = {};
+  const sent = sends(opts);
+  const el = render.renderWidget(SLACK_SPEC, opts);
+  assert.ok(text(el).includes("Thread in #platform-dev") && text(el).includes("ts 1764878120.441900 · 1 reply"));
+  assert.equal(el.querySelectorAll(".cw-msg").length, 2);
+  assert.equal(el.querySelector(".cw-mention").textContent, "@sam", "a mention is its own token");
+
+  const ta = el.querySelector(".cw-compose textarea");
+  const send = buttonWith(el, "Send reply");
+  assert.equal(send.disabled, true, "nothing to send yet");
+  click(el.querySelector(".cw-chip"));
+  assert.equal(ta.value, "On it (10m)", "a quick reply fills the box");
+  assert.equal(send.disabled, false);
+  const broadcast = el.querySelector(".cw-check");
+  assert.equal(broadcast.checked, true, "the spec asks for the broadcast default");
+  click(send);
+  assert.deepEqual(sent.pop(), ["Send this Slack reply via slk in #platform-dev (thread_ts 1764878120.441900), and also broadcast it to the channel:\n\n> On it (10m)", "click"]);
+
+  click(el.querySelector(".cw-rx"));
+  assert.equal(sent.length, 0, "a reaction arms first");
+  click(el.querySelector(".cw-confirm"));
+  assert.equal(sent.pop()[0], "Remove the 👀 reaction via slk on @Alex Rivera's message in #platform-dev (thread_ts 1764878120.441900).", "the reaction was already on, so the second tap removes it");
+  click([...el.querySelectorAll(".cw-rx")].find((b) => b.textContent.startsWith("+ ✅")));
+  click(el.querySelector(".cw-confirm"));
+  assert.equal(sent.pop()[0], "Add the ✅ reaction via slk on @Alex Rivera's message in #platform-dev (thread_ts 1764878120.441900).");
+
+  click(buttonWith(el, "Snooze 2h"));
+  click(el.querySelector(".cw-confirm"));
+  assert.equal(sent.pop()[0], "Snooze the watch item for #platform-dev (thread_ts 1764878120.441900) for 2 hours.");
+  click(buttonWith(el, "Mark read"));
+  click(el.querySelector(".cw-confirm"));
+  assert.equal(sent.pop()[0], "Mark #platform-dev (thread_ts 1764878120.441900) done on my watch list.");
+});
+
+test("renderWidget's teams-thread inserts a mention and sends the reply", () => {
+  const opts = {};
+  const sent = sends(opts);
+  const el = render.renderWidget(TEAMS_SPEC, opts);
+  assert.ok(text(el).includes("Microsoft Teams · VA") && text(el).includes("Q4 Maintenance Window Confirmation"));
+  const ta = el.querySelector(".cw-compose textarea");
+  click(el.querySelector(".cw-chip"));
+  assert.equal(ta.value, "@Jordan Lee", "the mention chip inserts the handle");
+  click([...el.querySelectorAll(".cw-chip")][1]);
+  assert.equal(ta.value, "@Jordan Lee @Alex Rivera");
+  typeInto(ta, `${ta.value} Tuesday works`);
+  click(buttonWith(el, "Send reply"));
+  assert.equal(sent.pop()[0], 'Post this reply to the Teams thread in Platform Operations / General ("Q4 Maintenance Window Confirmation"):\n\n> @Jordan Lee @Alex Rivera Tuesday works');
+  click(buttonWith(el, "Follow up tomorrow"));
+  click(el.querySelector(".cw-confirm"));
+  assert.equal(sent.pop()[0], 'Remind me tomorrow at 8:30 AM to follow up on @Jordan Lee\'s Teams thread in Platform Operations / General ("Q4 Maintenance Window Confirmation").');
+});
+
+test("renderWidget's email switches reply mode live and sends what the fields say", () => {
+  const opts = {};
+  const sent = sends(opts);
+  const el = render.renderWidget(EMAIL_SPEC, opts);
+  assert.ok(text(el).includes("Outlook") && text(el).includes("Dana Park") && text(el).includes("rollback-plan.pdf (184 KB)"));
+  const fields = () => [...el.querySelectorAll(".cw-field-input")];
+  assert.deepEqual(fields().map((f) => f.value), ["dana.park@example.com", "Alex Rivera <alex.rivera@example.com>", "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off"], "reply all: To the sender, Cc the rest, the subject unchanged");
+
+  click(buttonWith(el, "Reply"));
+  assert.deepEqual(fields().map((f) => f.value), ["dana.park@example.com", "", "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off"], "Reply drops Cc");
+  click(buttonWith(el, "Forward"));
+  assert.deepEqual(fields().map((f) => f.value), ["", "", "Fwd: Release 4.16 Maintenance Window — Pre-Check Sign-off"], "Forward clears the recipients and prefixes Fwd:");
+  typeInto(fields()[0], "alex.rivera@example.com");
+  typeInto(el.querySelector(".cw-draft-body"), "Sending the rollback plan.");
+  click(buttonWith(el, "Send Forward"));
+  assert.deepEqual(sent.pop(), ["Send this email via Outlook after my confirmation:\nTo: alex.rivera@example.com\nSubject: Fwd: Release 4.16 Maintenance Window — Pre-Check Sign-off\n\n> Sending the rollback plan.", "click"]);
+
+  click(buttonWith(el, "Save draft only"));
+  assert.match(sent.pop()[0], /^Create this email as a draft in Outlook \(do NOT send\):/);
+  click(buttonWith(el, "⚑ Flag"));
+  assert.equal(sent.length, 0, "Flag arms first");
+  click(el.querySelector(".cw-confirm"));
+  assert.equal(sent.pop()[0], 'Flag "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off" from Dana Park in Outlook for follow-up.');
+  click(buttonWith(el, "Archive"));
+  click(el.querySelector(".cw-confirm"));
+  assert.equal(sent.pop()[0], 'Archive "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off" from Dana Park in Outlook.');
+});
+
+test("renderWidget's email offers a client switch when the spec names none, and Mail.app uses it", () => {
+  const opts = {};
+  const sent = sends(opts);
+  const { client, ...bare } = EMAIL_SPEC;
+  const el = render.renderWidget(bare, opts);
+  const mail = buttonWith(el, "Mail");
+  assert.ok(mail, "no client in the spec, so both are offered");
+  click(mail);
+  assert.ok(text(el).includes("Mail ·"), "the macOS chrome now");
+  typeInto(el.querySelector(".cw-draft-body"), "Yes, Thursday works.");
+  click([...el.querySelectorAll("button")].find((b) => b.textContent.startsWith("Send ")));
+  assert.match(sent.pop()[0], /^Send this email via Mail\.app after my confirmation:/, "the chosen client names itself in the prompt");
+});
+
+test("renderWidget's imessage opens the six Tapbacks and sends the message", () => {
+  const opts = {};
+  const sent = sends(opts);
+  const el = render.renderWidget(IM_SPEC, opts);
+  assert.ok(text(el).includes("Text Message · SMS") && text(el).includes("Delivered"));
+  assert.equal(el.querySelector(".cw-tap-picker"), null, "no picker until a bubble is tapped");
+  click(el.querySelector(".cw-bubble"));
+  assert.equal(el.querySelectorAll(".cw-tap").length, 6, "the six Tapbacks");
+  const tap = el.querySelector(".cw-tap");
+  click(tap);
+  assert.equal(sent.length, 0, "a Tapback arms first");
+  click(el.querySelector(".cw-confirm"));
+  assert.equal(sent.pop()[0], `Send the ❤️ Tapback on Jordan's message "Tacos tonight?" (SMS).`);
+  assert.equal(el.querySelector(".cw-tap-picker"), null, "the picker closes after sending");
+  assert.ok(text(el.querySelector(".cw-row.them .cw-tap-badge")), "the chosen Tapback shows on the bubble");
+
+  const input = el.querySelector(".cw-im-input");
+  const send = el.querySelector(".cw-im-send");
+  assert.equal(send.disabled, true);
+  click(el.querySelector(".cw-chip"));
+  assert.equal(input.value, "Heading down in 10!");
+  assert.equal(send.disabled, false);
+  click(send);
+  assert.equal(sent.pop()[0], "Send this SMS to Jordan from my phone, after my confirmation:\n\n> Heading down in 10!");
+  typeInto(input, "One more");
+  input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  assert.equal(sent.pop()[0], "Send this SMS to Jordan from my phone, after my confirmation:\n\n> One more", "Enter sends in the composer");
+});
+
+test("renderWidget's own actions and the read-only mode", () => {
+  const opts = {};
+  const sent = sends(opts);
+  const el = render.renderWidget({ ...IM_SPEC, actions: [{ label: "Call back", prompt: "Call Jordan back", style: "primary" }] }, opts);
+  const call = buttonWith(el, "Call back");
+  assert.ok(call.classList.contains("cw-primary"), "the spec's style is carried");
+  click(call);
+  assert.equal(sent.pop()[0], "Call Jordan back");
+  // A message button is a plain arm + Send? pill.
+  const readOnly = render.renderWidget({ ...IM_SPEC, actions: [{ label: "Call back", prompt: "x" }] });
+  assert.equal(buttonWith(readOnly, "Call back").disabled, true);
+});
+
+test("renderWidget keeps hostile fields as text: no script, no inline handlers, no javascript: links, no unsafe colours", () => {
+  const evil = '<img src=x onerror="alert(1)"><script>alert(2)</script>';
+  const specs = [
+    { ...PR_SPEC, title: evil, body: `[click](javascript:alert(1)) ${evil}`, author: evil, comments: [{ author: evil, body: evil, reactions: [{ e: evil, n: 1 }] }] },
+    { ...ISSUE_SPEC, title: evil, labels: [{ name: evil, color: "red;background:url(https://evil.test/x)" }, { name: "ok", color: "#ff0000" }], messages: [{ author: evil, body: evil }] },
+    { ...SLACK_SPEC, workspace: evil, channel: `#${evil}`, messages: [{ name: evil, text: evil, color: "red;background:url(x)" }, { name: "b", text: "@onerror" }] },
+    { ...TEAMS_SPEC, subject: evil, messages: [{ name: evil, text: evil }] },
+    { ...EMAIL_SPEC, subject: evil, from: { name: evil, addr: evil }, body: evil, quoted: evil, attachments: [evil] },
+    { ...IM_SPEC, contact: evil, messages: [{ id: "i9", from: "them", text: evil }] },
+  ];
+  for (const spec of specs) {
+    const opts = {};
+    sends(opts);
+    const el = render.renderWidget(spec, opts);
+    assert.equal(el.querySelector("script, img, iframe, object, embed, style"), null, `${spec.type}: nothing becomes markup`);
+    for (const n of el.querySelectorAll("*")) {
+      for (const a of n.attributes) {
+        assert.ok(!a.name.startsWith("on"), `${spec.type}: ${a.name} is an inline handler`);
+        if (a.name === "style") assert.doesNotMatch(a.value, /url\(|expression|javascript:/i, `${spec.type}: style ${a.value}`);
+        if (a.name === "href") assert.match(a.value, /^https?:\/\//, `${spec.type}: ${a.value} is a link`);
+      }
+    }
+    assert.ok(text(el).includes("<script>alert(2)</script>"), `${spec.type}: the hostile text is shown, as text`);
+  }
+  // A javascript: markdown link never becomes an anchor; a safe one does.
+  const links = render.renderWidget({ ...IM_SPEC, messages: [{ from: "them", text: "[bad](javascript:alert(1)) [good](https://example.test/x)" }] }, {});
+  assert.equal(links.querySelectorAll("a").length, 1);
+  assert.equal(links.querySelector("a").getAttribute("href"), "https://example.test/x");
+});
+
+test("the page draws widgets with render.mjs's renderWidget, styled by render.css, with no innerHTML", () => {
+  const read = (f) => readFileSync(new URL(`../extensions/canvas/${f}`, import.meta.url), "utf8");
+  const page = read("page.mjs");
+  const css = read("render.css");
+  const renderSrc = read("render.mjs");
+  assert.match(page, /import \{[^}]*\brenderWidget\b[^}]*\} from "\.\/render\.mjs"/);
+  assert.match(page, /case "widget":\n\s*return renderWidget\(JSON\.parse\(await \(await fetch\(url\)\)\.text\(\)\), \{ onSend: sendHook\(\(prompt, e\) => sendOrCopy\(prompt, e\)\), onCopy: copyText \}\);/);
+  assert.match(page, /sec\.kind === "widget"/, "a widget's body is flush, so its own chrome reaches the card's edge");
+  for (const rule of [".cw", ".cw-head", ".cw-pill", ".cw-tabs", ".cw-diff", ".cw-plus", ".cw-rx", ".cw-confirm", ".cw-tap-picker", ".cw-im-send", ".cw-btn.cw-approve", ".cw-field-row", ".cw-slack .cw-top", ".cw-teams .cw-top", ".cw-mail .cw-top"]) {
+    assert.ok(css.includes(`\n${rule} {`) || css.includes(`\n${rule}, `), `render.css styles ${rule}`);
+  }
+  assert.match(css, /@container \(max-width: 500px\) \(\s*min-width: 0\)|@container \(max-width: 500px\)/, "the widget has its own phone breakpoint");
+  const widgetSrc = renderSrc.slice(renderSrc.indexOf("// ── widgets"));
+  assert.ok(widgetSrc.length > 5000, "the widget renderer is its own section of render.mjs");
+  assert.doesNotMatch(widgetSrc, /innerHTML/, "no untrusted text ever goes through innerHTML");
+  assert.doesNotMatch(widgetSrc, /document\.(write|createElement\("iframe"\))/);
 });

@@ -7,7 +7,7 @@ import { asQuote, boardMarks, cardKey, cardPrompt, dismissPipe, optionsText, own
 // The renderers themselves live in render.mjs (with render.css): the page passes
 // what only it has (its copy buttons, highlight.js loading, the kanban modal,
 // owner links, remembered folds, talk-back) through each one's opts.
-import { clock, counts, dayLabel, diffBlock, diffFileList, elapsedText, fullDate, h, highlightInto, HL_CLEAN, inline, jobDot, jobLog, jobTime, langFor, noteParas, parsePatch, pipelineChips, pipelineNow, pipelineRunning, renderChart, renderCode, renderJobs, renderJson, renderKanban, renderMarkdown as renderMd, renderMermaid, renderOptions, renderPipeline, renderStats, renderSteps, renderTable, renderTerminal, renderTimeline, renderTracker, renderTree, svg, tilde, tip, toneVar } from "./render.mjs";
+import { clock, counts, dayLabel, diffBlock, diffFileList, elapsedText, fullDate, h, highlightInto, HL_CLEAN, inline, jobDot, jobLog, jobTime, langFor, noteParas, parsePatch, pipelineChips, pipelineNow, pipelineRunning, renderChart, renderCode, renderJobs, renderJson, renderKanban, renderMarkdown as renderMd, renderMermaid, renderOptions, renderPipeline, renderStats, renderSteps, renderTable, renderTerminal, renderTimeline, renderTracker, renderTree, renderWidget, svg, tilde, tip, toneVar } from "./render.mjs";
 
 // The embedding seam (README, "Embedding the page"): read once from the shell's
 // <meta> tags. The daemon's shell sets none, so these are its own routes.
@@ -908,6 +908,8 @@ async function sectionBody(id, sec) {
       return sectionTree(JSON.parse(await (await fetch(url)).text()), sec.id);
     case "options":
       return renderOptions(JSON.parse(await (await fetch(url)).text()), { onSend: sendHook((prompt, e) => sendOrCopy(prompt, e)) });
+    case "widget":
+      return renderWidget(JSON.parse(await (await fetch(url)).text()), { onSend: sendHook((prompt, e) => sendOrCopy(prompt, e)), onCopy: copyText });
     case "tracker":
       return renderTracker(JSON.parse(await (await fetch(url)).text()));
     case "pdf":
@@ -1825,7 +1827,7 @@ function sectionCard(id, sec, held = 0) {
   }
   if (sec.file && sec.kind !== "jobs" && sec.kind !== "tracker" && !CFG.readonly) meta.append(clipButton(() => rawUrl(id, sec, false), "Copy the file (yy)", "clip"));
   if (sec.file) meta.append(h("a", { class: "btn ico", href: rawUrl(id, sec, false), target: "_blank", title: "Open in a new tab", "aria-label": "Open in a new tab" }, icon("open")));
-  const flush = sec.kind === "html" || sec.kind === "html-plan";
+  const flush = sec.kind === "html" || sec.kind === "html-plan" || sec.kind === "widget";
   const bd = h("div", { class: `bd${flush ? " flush" : ""}` });
   const el = h("section", { class: "card", id: `sec-${sec.id}`, "data-kind": sec.kind, "data-at": sec.at || "" }, h("h2", {}, h("span", { class: "title", title: sec.title || sec.id }, sec.title || sec.id), pinButton(sec.id), meta), bd);
   // The age's tooltip: the kind, whether the canvas keeps it up to date, when, and the last-turn mark.

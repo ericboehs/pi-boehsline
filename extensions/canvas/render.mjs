@@ -33,7 +33,7 @@
 //   .stats, .steps, .tlw, .jsonv, .code, .tree, .opts, .kanban, .tracker,
 //   .term, .pipe, .jobs, .diffview, .mmd   the rest; their rules are in render.css
 
-import { buildTree, cardKey, cardPrompt, codeFromText, codeLayout, inlineTokens, lineLabel, optionLetter, optionPrompt, pipeRows, trackerTone, wrapLabel } from "./nav.mjs";
+import { buildTree, cardKey, cardPrompt, codeFromText, codeLayout, inlineTokens, lineLabel, mentionTokens, optionLetter, optionPrompt, pipeRows, trackerTone, widgetPrompt, wrapLabel } from "./nav.mjs";
 
 export const h = (tag, attrs = {}, ...kids) => {
   const el = document.createElement(tag);
@@ -2242,4 +2242,793 @@ function floorMermaid(svg) {
   if (!style) return;
   svg.removeAttribute("width");
   Object.assign(svg.style, style);
+}
+
+// ── widgets ───────────────────────────────────────────────────────────────────
+// A `widget` section draws one source natively — a GitHub pull request or issue,
+// a Slack or Teams thread, an email, an iMessage thread — with that source's own
+// chrome and composer. A widget never acts: each control builds a short prompt
+// with nav.mjs's widgetPrompt and hands it to the host through opts.onSend, the
+// same bridge every other button on the page uses. Big actions (Send reply,
+// Approve, Merge) send on one tap; small pills (a reaction, a label, Snooze,
+// Flag, a Tapback) arm on the first tap and send on a "Send?" chip, so a phone
+// scroll that grazes one can't fire a prompt.
+//
+// Nothing here builds HTML: every string is a text node (at most inline or
+// mentionTokens) and only http(s) links, #rrggbb colours and tone names reach an
+// attribute, so a hostile body, title, subject or patch stays text.
+
+const CW_HEX = /^#[0-9a-f]{6}$/i;
+const CW_TONE = /^(ok|warn|bad|accent|dim|c[1-8])$/;
+const CW_TAPS = ["❤️", "👍", "👎", "😂", "‼️", "❓"];
+const cwHex = (c) => (CW_HEX.test(String(c ?? "")) ? String(c) : "");
+const cwTone = (c) => (CW_TONE.test(String(c ?? "")) ? `var(--${c})` : "");
+const cwLine = (v, max = 120) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+const cwText = (v) => String(v ?? "");
+const cwSendable = (opts) => typeof opts?.onSend === "function";
+
+/** Inline text as DOM: `code`, **bold**, [links](https://…), @mentions, text. */
+const cwRich = (text) =>
+  mentionTokens(text).map((t) =>
+    t.t === "code" ? h("code", {}, t.v)
+    : t.t === "b" ? h("b", {}, t.v)
+    : t.t === "mention" ? h("span", { class: "cw-mention" }, t.v)
+    : t.t === "a" ? h("a", { href: t.href, target: "_blank", rel: "noopener noreferrer" }, t.v)
+    : t.v,
+  );
+
+/** A body as paragraphs, split on blank lines, each with inline markdown. */
+const cwParas = (text) => cwText(text).split(/\n\s*\n/).map((p) => h("p", {}, cwRich(p)));
+
+const cwInitials = (name) => {
+  const words = cwLine(name, 60).replace(/[^\p{L}\p{N} ]/gu, " ").split(/\s+/).filter(Boolean);
+  return `${(words[0] || "?")[0] ?? "?"}${(words[1] || "")[0] ?? ""}`.toUpperCase();
+};
+
+/** A square (Slack) or round (Teams, mail, iMessage) initial, tinted if the spec's colour is safe. */
+function cwAvatar(name, color, cls = "") {
+  const bg = cwHex(color) || cwTone(color);
+  return h("span", { class: `cw-av${cls ? ` ${cls}` : ""}`, ...(bg ? { style: `background:${bg}` } : {}) }, cwInitials(name));
+}
+
+/** A primary action: one tap sends the prompt it builds right now. */
+function cwAction(label, cls, prompt, opts, onSent) {
+  if (!cwSendable(opts)) return h("button", { class: `cw-btn${cls ? ` ${cls}` : ""}`, type: "button", disabled: true, title: "This canvas can't send to pi" }, label);
+  const b = h("button", { class: `cw-btn${cls ? ` ${cls}` : ""}`, type: "button" }, label);
+  b.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const p = prompt();
+    if (!p) return;
+    opts.onSend(p, e);
+    onSent?.(e);
+  });
+  return b;
+}
+
+/**
+ * A small pill that sends only on a second tap: the first arms it and puts a
+ * "Send?" chip beside it (the prompt itself is the chip's tooltip, a preview
+ * with no debug box). Returns the pill, which onSent may relabel.
+ */
+function cwPillAction(label, cls, prompt, opts, onSent) {
+  if (!cwSendable(opts)) return h("span", { class: `${cls} cw-ro`, title: "Reading only: this canvas can't send to pi" }, label);
+  const btn = h("button", { class: cls, type: "button" }, label);
+  let armed = null;
+  const disarm = () => {
+    armed?.remove();
+    armed = null;
+    btn.classList.remove("cw-armed");
+  };
+  const fire = (e) => {
+    disarm();
+    const p = prompt();
+    if (!p) return;
+    opts.onSend(p, e);
+    onSent?.(e);
+  };
+  btn.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (armed) return fire(e);
+    btn.classList.add("cw-armed");
+    armed = h("button", { class: "cw-pill cw-confirm", type: "button", title: prompt() || "Send to pi" }, "Send?");
+    armed.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      fire(ev);
+    });
+    btn.after(armed);
+  });
+  return btn;
+}
+
+/** A row of reaction pills; a tap asks the host to add or remove it. */
+function cwReactionRow(reactions, build, opts) {
+  const row = h("div", { class: "cw-rx-row" });
+  for (const r of (Array.isArray(reactions) ? reactions : []).slice(0, 12)) {
+    const item = { e: cwLine(r?.e, 8), n: Number(r?.n) || 0, on: r?.on === true };
+    const face = () => `${item.e}${item.n ? ` ${item.n}` : ""}`;
+    const pill = cwPillAction(face(), `cw-pill cw-rx${item.on ? " on" : ""}`, () => build(item, !item.on), opts, () => {
+      item.on = !item.on;
+      item.n = Math.max(0, item.n + (item.on ? 1 : -1));
+      pill.textContent = face();
+      pill.classList.toggle("on", item.on);
+    });
+    row.append(pill);
+  }
+  return row;
+}
+
+/** A composer: a textarea, an optional row of extras, and one send button (disabled while empty). */
+function cwComposer(opts, { placeholder, label, send, cls = "", fill = "", extras = null }) {
+  const ta = h("textarea", { class: "cw-input", rows: 3, placeholder });
+  ta.value = fill;
+  const btn = h("button", { class: `cw-btn${cls ? ` ${cls}` : ""}`, type: "button", disabled: true }, label);
+  if (!cwSendable(opts)) btn.title = "This canvas can't send to pi";
+  const refresh = () => {
+    btn.disabled = !cwSendable(opts) || !ta.value.trim();
+  };
+  ta.addEventListener("input", refresh);
+  btn.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const text = ta.value.trim();
+    if (!text) return;
+    const p = send(text);
+    if (p) opts.onSend(p, e);
+  });
+  refresh();
+  const btns = h("div", { class: "cw-btns" }, btn);
+  return { el: h("div", { class: "cw-compose" }, ta, h("div", { class: "cw-compose-foot" }, extras ?? h("span"), btns)), ta, btn, btns, refresh };
+}
+
+/** A spec's own actions (the envelope's actions[]), as buttons beside the built-in ones. */
+function cwSpecActions(spec, opts) {
+  return (Array.isArray(spec.actions) ? spec.actions : []).map((a) =>
+    cwAction(cwLine(a?.label, 40) || "Send", a?.style === "primary" ? "cw-primary" : "", () => widgetPrompt(spec.type, spec, { kind: "custom", prompt: a?.prompt }), opts),
+  );
+}
+
+function cwQuickReplies(list, composer) {
+  const row = h("div", { class: "cw-quick" });
+  for (const q of Array.isArray(list) ? list : []) {
+    const chip = h("button", { class: "cw-chip", type: "button" }, cwLine(q, 200));
+    chip.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      composer.ta.value = String(q);
+      composer.refresh();
+      composer.ta.focus();
+    });
+    row.append(chip);
+  }
+  return row;
+}
+
+// ── the diff a PR widget carries ──
+// A + in the gutter of a new-side line opens a box under it; what you write is
+// queued for the review prompt (Approve / Request changes / Comment), not sent.
+
+function cwReviewThread(mine, open, path, line, ctx) {
+  const box = h("div", { class: "cw-thread-box" });
+  for (const c of mine) {
+    const rm = h("button", { class: "cw-rm", type: "button", title: "Remove this pending comment" }, "Remove");
+    rm.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      ctx.st.inline = ctx.st.inline.filter((x) => x !== c);
+      ctx.redraw();
+    });
+    box.append(h("div", { class: "cw-note-card" }, h("div", { class: "cw-note-head" }, h("span", {}, `Pending inline comment · line ${c.line}`), rm), h("div", { class: "cw-note-body" }, cwRich(c.body))));
+  }
+  if (open) {
+    const ta = h("textarea", { class: "cw-input", rows: 2, placeholder: `Draft an inline comment on line ${line}…` });
+    ta.value = ctx.st.draft;
+    ta.addEventListener("input", () => (ctx.st.draft = ta.value));
+    const save = h("button", { class: "cw-btn cw-primary", type: "button" }, "Add comment");
+    save.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const body = ta.value.trim();
+      if (!body) return;
+      ctx.st.inline.push({ id: `n${Date.now()}`, file: path, line, body });
+      ctx.st.open = null;
+      ctx.st.draft = "";
+      ctx.redraw();
+    });
+    const cancel = h("button", { class: "cw-btn", type: "button" }, "Cancel");
+    cancel.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      ctx.st.open = null;
+      ctx.st.draft = "";
+      ctx.redraw();
+    });
+    box.append(h("div", { class: "cw-inline-compose" }, h("div", { class: "cw-hint" }, "Queued into your review prompt"), ta, h("div", { class: "cw-btns" }, cancel, save)));
+  }
+  return box;
+}
+
+function cwDiff(entry, ctx) {
+  const out = [];
+  const parsed = parsePatch(cwText(entry?.patch));
+  const name = cwLine(entry?.file, 300) || "patch";
+  if (!parsed.length) return [h("div", { class: "cw-empty" }, `${name}: no hunks to show.`)];
+  for (const f of parsed) {
+    const path = f.path || name;
+    const tbody = h("tbody");
+    for (const hunk of f.hunks) {
+      tbody.append(h("tr", { class: "cw-hunk" }, h("td", { colspan: 3 }, hunk.head)));
+      for (const r of hunk.rows) {
+        if (r.t === "note") {
+          tbody.append(h("tr", { class: "cw-note" }, h("td", { class: "cw-gut" }), h("td", { class: "cw-ln" }), h("td", { class: "cw-code" }, r.text)));
+          continue;
+        }
+        const line = r.t === "del" ? null : r.b;
+        const gut = h("td", { class: "cw-gut" });
+        if (line != null && cwSendable(ctx.opts)) {
+          const plus = h("button", { class: "cw-plus", type: "button", title: `Comment on line ${line}`, "aria-label": `Comment on line ${line}` }, "+");
+          plus.addEventListener("click", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            ctx.st.open = { file: path, line };
+            ctx.st.draft = "";
+            ctx.redraw();
+          });
+          gut.append(plus);
+        }
+        tbody.append(h("tr", { class: `cw-${r.t}` }, gut, h("td", { class: "cw-ln" }, r.t === "del" ? r.a : r.b), h("td", { class: "cw-code" }, r.text)));
+        const mine = line == null ? [] : ctx.st.inline.filter((c) => c.file === path && c.line === line);
+        const open = line != null && ctx.st.open && ctx.st.open.file === path && ctx.st.open.line === line;
+        if (mine.length || open) tbody.append(h("tr", { class: "cw-thread" }, h("td", { colspan: 3 }, cwReviewThread(mine, open, path, line, ctx))));
+      }
+    }
+    out.push(h("div", { class: "cw-diff-file" }, h("div", { class: "cw-diff-head" }, h("span", { class: "cw-mono" }, path), h("span", { class: "cw-n" }, f.binary ? "binary" : counts(f.adds, f.dels))), h("table", { class: "cw-diff" }, tbody)));
+  }
+  return out;
+}
+
+// ── github-pr ──
+// GitHub's own chrome: repo and number, state and branch pills, Files /
+// Conversation / Checks tabs, the diff with inline comments, and a review bar
+// whose buttons hand the whole review (summary + inline comments) to pi.
+
+const CW_PR_STATE = { open: ["● Open", "open"], draft: ["● Draft", "draft"], merged: ["✓ Merged", "merged"], closed: ["✗ Closed", "closed"] };
+
+function cwGithubPr(spec, opts) {
+  const comments = Array.isArray(spec.comments) ? spec.comments : [];
+  const checks = Array.isArray(spec.checks) ? spec.checks : [];
+  const files = Array.isArray(spec.diff) ? spec.diff : [];
+  const st = {
+    tab: "files",
+    summary: cwText(spec.draft),
+    open: null,
+    draft: "",
+    inline: (Array.isArray(spec.inlineComments) ? spec.inlineComments : []).map((c, i) => ({ id: c.id || `i${i}`, file: cwLine(c.file, 300), line: Number(c.line) || 0, body: cwText(c.body) })),
+  };
+  const root = h("div", { class: "cw cw-gh cw-pr" });
+
+  const ok = checks.filter((c) => c.status === "ok").length;
+  const [stateLabel, stateCls] = CW_PR_STATE[spec.state] || CW_PR_STATE.open;
+  root.append(
+    h(
+      "div",
+      { class: "cw-head" },
+      h("div", { class: "cw-repo-row" }, h("span", { class: "cw-mono" }, `GitHub PR · ${cwLine(spec.repo, 140) || "repository"}`), spec.author ? h("span", {}, `@${cwLine(spec.author, 80)}`) : null),
+      h("div", { class: "cw-title-row" }, h("h3", { class: "cw-title" }, cwLine(spec.title, 300) || "(untitled)"), spec.number != null ? h("span", { class: "cw-num" }, `#${spec.number}`) : null),
+      h(
+        "div",
+        { class: "cw-pill-row" },
+        h("span", { class: `cw-pill cw-state ${stateCls}` }, stateLabel),
+        spec.head || spec.base ? h("span", { class: "cw-pill cw-branch" }, `${cwLine(spec.head, 160) || "?"} → ${cwLine(spec.base, 160) || "?"}`) : null,
+        checks.length ? h("span", { class: `cw-pill cw-checks ${checks.some((c) => c.status === "bad") ? "bad" : ok === checks.length ? "ok" : "warn"}` }, `${ok}/${checks.length} checks`) : null,
+        spec.additions != null || spec.deletions != null ? h("span", { class: "cw-pill cw-diffstat" }, h("span", { class: "a" }, `+${spec.additions || 0}`), " ", h("span", { class: "d" }, `−${spec.deletions || 0}`)) : null,
+      ),
+    ),
+  );
+
+  const tabs = h("div", { class: "cw-tabs", role: "tablist" });
+  const pane = h("div", { class: "cw-pane" });
+  const pending = h("span", { class: "cw-pending" });
+  const summary = h("textarea", { class: "cw-input cw-summary", rows: 2, placeholder: "Optional review summary or general comment…" });
+  summary.value = st.summary;
+  summary.addEventListener("input", () => (st.summary = summary.value));
+
+  const promptFor = (kind) => widgetPrompt("github-pr", spec, { kind, summary: st.summary, comments: st.inline.map(({ file, line, body }) => ({ file, line, body })) });
+
+  const convPane = () => {
+    const out = [];
+    if (spec.body) out.push(h("div", { class: "cw-card" }, h("div", { class: "cw-card-head" }, h("span", {}, h("b", {}, `@${cwLine(spec.author, 80) || "author"}`), " opened this pull request"), h("span", { class: "cw-dim" }, "Author")), h("div", { class: "cw-card-body cw-pre" }, cwRich(spec.body))));
+    for (const c of comments) {
+      const author = cwLine(c.author, 80) || "someone";
+      out.push(
+        h(
+          "div",
+          { class: "cw-card" },
+          h("div", { class: "cw-card-head" }, h("span", {}, h("b", {}, `@${author}`), c.at ? ` commented ${cwLine(c.at, 60)}` : " commented")),
+          h("div", { class: "cw-card-body cw-pre" }, cwRich(c.body)),
+          c.reactions?.length ? cwReactionRow(c.reactions, (item, on) => widgetPrompt("github-pr", spec, { kind: "reaction", emoji: item.e, on, author }), opts) : null,
+        ),
+      );
+    }
+    if (!out.length) out.push(h("div", { class: "cw-empty" }, "No conversation in this widget."));
+    return out;
+  };
+  const checksPane = () =>
+    checks.length
+      ? checks.map((c) => h("div", { class: "cw-check" }, h("span", { class: `cw-dot ${c.status === "ok" ? "ok" : c.status === "bad" ? "bad" : "warn"}` }), h("b", {}, cwLine(c.name, 140)), c.detail ? h("span", { class: "cw-dim" }, cwLine(c.detail, 160)) : null))
+      : [h("div", { class: "cw-empty" }, "No checks in this widget.")];
+  const filesPane = () => {
+    if (!files.length) return [h("div", { class: "cw-empty" }, "No diff in this widget.")];
+    const wrap = h("div", { class: "cw-diffs" });
+    for (const entry of files) wrap.append(...cwDiff(entry, { opts, st, redraw: draw }));
+    return [wrap];
+  };
+
+  const tabBtn = (id, label, badge) => {
+    const b = h("button", { class: `cw-tab${st.tab === id ? " active" : ""}`, type: "button", role: "tab", "aria-selected": String(st.tab === id), "data-tab": id }, label, badge ? h("span", { class: "cw-cnt" }, badge) : null);
+    b.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      st.tab = id;
+      draw();
+    });
+    return b;
+  };
+  function draw() {
+    tabs.replaceChildren(tabBtn("files", "Files", files.length ? String(files.length) : ""), tabBtn("conv", "Conversation", comments.length ? String(comments.length) : ""), tabBtn("checks", "Checks", checks.length ? `${ok}/${checks.length}` : ""));
+    pane.replaceChildren(...(st.tab === "conv" ? convPane() : st.tab === "checks" ? checksPane() : filesPane()));
+    const n = st.inline.length;
+    pending.textContent = n ? `${n} inline comment${n === 1 ? "" : "s"} queued` : "";
+  }
+
+  root.append(
+    tabs,
+    pane,
+    h(
+      "div",
+      { class: "cw-actions" },
+      summary,
+      pending,
+      h(
+        "div",
+        { class: "cw-btns" },
+        cwAction("✓ Approve", "cw-approve", () => promptFor("approve"), opts),
+        cwAction("✕ Request changes", "cw-changes", () => promptFor("changes"), opts),
+        cwAction("Comment", "", () => promptFor("comment"), opts),
+        cwAction("Squash & merge", "cw-merge", () => promptFor("merge"), opts),
+        ...cwSpecActions(spec, opts),
+      ),
+    ),
+  );
+  draw();
+  return root;
+}
+
+// ── github-issue ──
+// An issue's header with toggleable labels, the comment thread, and a composer
+// with Post comment, Comment & Close (or Reopen) and a fix request.
+
+function cwGithubIssue(spec, opts) {
+  const messages = Array.isArray(spec.messages) ? spec.messages : [];
+  const labels = (Array.isArray(spec.labels) ? spec.labels : []).map((l) => ({ ...l, on: l?.on !== false }));
+  const st = { open: spec.state !== "closed" };
+  const root = h("div", { class: "cw cw-gh cw-issue" });
+  const stateEl = h("span", { class: `cw-pill cw-state ${st.open ? "open" : "closed"}` }, st.open ? "● Open" : "✓ Closed");
+
+  const labelPills = labels.map((l) => {
+    const face = () => `${l.on ? "✓" : "+"} ${cwLine(l.name, 60)}`;
+    const tint = cwHex(l.color) || cwTone(l.color);
+    const pill = cwPillAction(face(), `cw-pill cw-label${l.on ? "" : " off"}${tint ? " toned" : ""}`, () => widgetPrompt("github-issue", spec, { kind: "label", label: l.name, on: !l.on }), opts, () => {
+      l.on = !l.on;
+      pill.textContent = face();
+      pill.classList.toggle("off", !l.on);
+    });
+    if (tint) pill.setAttribute("style", `--cw-label:${tint}`);
+    return pill;
+  });
+
+  root.append(
+    h(
+      "div",
+      { class: "cw-head" },
+      h("div", { class: "cw-repo-row" }, h("span", { class: "cw-mono" }, `GitHub Issue · ${cwLine(spec.repo, 140) || "repository"}`), spec.assignees?.length ? h("span", {}, `Assigned: ${spec.assignees.map((a) => `@${cwLine(a, 80)}`).join(", ")}`) : null),
+      h("div", { class: "cw-title-row" }, h("h3", { class: "cw-title" }, cwLine(spec.title, 300) || "(untitled)"), spec.number != null ? h("span", { class: "cw-num" }, `#${spec.number}`) : null),
+      h("div", { class: "cw-pill-row" }, stateEl, ...labelPills),
+    ),
+  );
+
+  const thread = h("div", { class: "cw-thread-list" });
+  if (!messages.length) thread.append(h("div", { class: "cw-empty" }, "No comments yet."));
+  for (const m of messages) {
+    const author = cwLine(m.author, 80) || "someone";
+    thread.append(
+      h(
+        "div",
+        { class: "cw-card" },
+        h("div", { class: "cw-card-head" }, h("span", {}, h("b", {}, `@${author}`), m.at ? h("span", {}, ` · ${cwLine(m.at, 60)}`) : null), m.role ? h("span", { class: "cw-dim" }, cwLine(m.role, 40)) : null),
+        h("div", { class: "cw-card-body cw-pre" }, cwRich(m.body)),
+        m.reactions?.length ? cwReactionRow(m.reactions, (item, on) => widgetPrompt("github-issue", spec, { kind: "reaction", emoji: item.e, on, author }), opts) : null,
+      ),
+    );
+  }
+
+  const composer = cwComposer(opts, { placeholder: `Reply to issue${spec.number != null ? ` #${spec.number}` : ""}…`, label: "Post comment", cls: "cw-primary", fill: cwText(spec.draft), send: (text) => widgetPrompt("github-issue", spec, { kind: "comment", text }), extras: cwAction("Ask pi to draft fix", "", () => widgetPrompt("github-issue", spec, { kind: "fix" }), opts) });
+  const stateBtn = cwAction("", "cw-close", () => widgetPrompt("github-issue", spec, { kind: st.open ? "close" : "reopen", text: composer.ta.value.trim() }), opts, () => {
+    st.open = !st.open;
+    stateEl.textContent = st.open ? "● Open" : "✓ Closed";
+    stateEl.className = `cw-pill cw-state ${st.open ? "open" : "closed"}`;
+    stateBtn.textContent = st.open ? "Comment & Close" : "Comment & Reopen";
+  });
+  stateBtn.textContent = st.open ? "Comment & Close" : "Comment & Reopen";
+  composer.btns.append(stateBtn);
+
+  root.append(thread, composer.el);
+  const more = cwSpecActions(spec, opts);
+  if (more.length) root.append(h("div", { class: "cw-actions" }, h("div", { class: "cw-btns" }, ...more)));
+  return root;
+}
+
+// ── slack-thread ──
+// Slack's aubergine header, square avatars, @mentions, reactions (+ ✅), quick
+// replies and a reply box with the broadcast checkbox.
+
+function cwSlack(spec, opts) {
+  const messages = Array.isArray(spec.messages) ? spec.messages : [];
+  const root = h("div", { class: "cw cw-slack" });
+  const raw = cwLine(spec.channel, 80) || "channel";
+  const chan = raw.startsWith("#") ? raw : `#${raw}`;
+  const thread = cwLine(spec.threadTs, 40);
+
+  root.append(
+    h("div", { class: "cw-top" }, h("span", { class: "cw-ws" }, h("span", { class: "cw-ws-dot" }), cwLine(spec.workspace, 80) || "Slack"), h("span", {}, `Thread in ${chan}`)),
+    h(
+      "div",
+      { class: "cw-sub-head" },
+      h("div", {}, h("div", { class: "cw-chan" }, chan), h("div", { class: "cw-sub" }, [thread ? `ts ${thread}` : "", `${Math.max(0, messages.length - 1)} ${messages.length === 2 ? "reply" : "replies"}`].filter(Boolean).join(" · "))),
+      h(
+        "div",
+        { class: "cw-btns" },
+        cwPillAction("Snooze 2h", "cw-pill cw-soft", () => widgetPrompt("slack-thread", spec, { kind: "snooze" }), opts),
+        cwPillAction("Mark read", "cw-pill cw-soft", () => widgetPrompt("slack-thread", spec, { kind: "read" }), opts),
+      ),
+    ),
+  );
+
+  const list = h("div", { class: "cw-msgs" });
+  messages.forEach((m, i) => {
+    const name = cwLine(m.name, 80) || "someone";
+    const rx = cwReactionRow(m.reactions, (item, on) => widgetPrompt("slack-thread", spec, { kind: "reaction", emoji: item.e, on, author: name }), opts);
+    rx.append(cwPillAction("+ ✅", "cw-pill cw-rx add", () => widgetPrompt("slack-thread", spec, { kind: "reaction", emoji: "✅", on: true, author: name }), opts));
+    list.append(
+      h(
+        "div",
+        { class: `cw-msg${i === 0 && messages.length > 1 ? " parent" : ""}` },
+        cwAvatar(name, m.color, "cw-square"),
+        h("div", { class: "cw-msg-main" }, h("div", { class: "cw-who" }, h("span", { class: "cw-name" }, name), m.badge ? h("span", { class: "cw-badge" }, cwLine(m.badge, 24)) : null, m.at ? h("span", { class: "cw-time" }, cwLine(m.at, 60)) : null), h("div", { class: "cw-text cw-pre" }, cwRich(m.text)), rx),
+      ),
+    );
+    if (i === 0 && messages.length > 1) list.append(h("div", { class: "cw-divider" }, `${messages.length - 1} ${messages.length === 2 ? "reply" : "replies"}`));
+  });
+  root.append(list);
+
+  const broadcast = h("input", { class: "cw-check", type: "checkbox" });
+  broadcast.checked = spec.broadcastDefault === true;
+  const composer = cwComposer(opts, {
+    placeholder: `Reply in thread to ${chan}…`,
+    label: "Send reply",
+    cls: "cw-send",
+    fill: cwText(spec.draft),
+    send: (text) => widgetPrompt("slack-thread", spec, { kind: "reply", text, broadcast: broadcast.checked }),
+    extras: h("label", { class: "cw-chk" }, broadcast, ` Also send to ${chan}`),
+  });
+  if (spec.quickReplies?.length) root.append(cwQuickReplies(spec.quickReplies, composer));
+  root.append(composer.el);
+  return root;
+}
+
+// ── teams-thread ──
+// Teams' purple bar, a carded post with its subject, round avatars, Fluent
+// reactions, @mention chips and a reply box.
+
+function cwTeams(spec, opts) {
+  const messages = Array.isArray(spec.messages) ? spec.messages : [];
+  const root = h("div", { class: "cw cw-teams" });
+  const team = cwLine(spec.team, 80);
+  const channel = cwLine(spec.channel, 80);
+  const subject = cwLine(spec.subject, 160);
+  const last = messages[messages.length - 1];
+
+  root.append(
+    h("div", { class: "cw-top" }, h("span", { class: "cw-ws" }, `Microsoft Teams${spec.tenant ? ` · ${cwLine(spec.tenant, 80)}` : ""}`), h("span", {}, "Channel post")),
+    h(
+      "div",
+      { class: "cw-sub-head" },
+      h("div", {}, h("div", { class: "cw-chan" }, [team, channel].filter(Boolean).join(" · ") || "Channel"), h("div", { class: "cw-sub" }, subject)),
+      h("div", { class: "cw-btns" }, cwPillAction("Follow up tomorrow", "cw-pill cw-soft", () => widgetPrompt("teams-thread", spec, { kind: "followup", author: last?.name }), opts)),
+    ),
+  );
+
+  const post = h("div", { class: "cw-post" }, h("div", { class: "cw-subject" }, subject || "(no subject)"));
+  for (const m of messages) {
+    const name = cwLine(m.name, 80) || "someone";
+    post.append(
+      h(
+        "div",
+        { class: "cw-entry" },
+        cwAvatar(name, m.color),
+        h("div", { class: "cw-entry-main" }, h("div", { class: "cw-who" }, h("span", { class: "cw-name" }, name), m.at ? h("span", { class: "cw-time" }, cwLine(m.at, 60)) : null), h("div", { class: "cw-text cw-pre" }, cwRich(m.text)), m.reactions?.length ? cwReactionRow(m.reactions, (item, on) => widgetPrompt("teams-thread", spec, { kind: "reaction", emoji: item.e, on, author: name }), opts) : null),
+      ),
+    );
+  }
+  const wrap = h("div", { class: "cw-post-wrap" }, post);
+  root.append(wrap);
+
+  const mentions = (Array.isArray(spec.mentions) ? spec.mentions : []).map((name) => {
+    const chip = h("button", { class: "cw-chip", type: "button" }, `+ @${cwLine(String(name).replace(/^@/, ""), 80)}`);
+    chip.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const handle = `@${cwLine(String(name).replace(/^@/, ""), 80)}`;
+      composer.ta.value = composer.ta.value ? `${composer.ta.value} ${handle}` : handle;
+      composer.refresh();
+      composer.ta.focus();
+    });
+    return chip;
+  });
+  const extras = h("div", { class: "cw-btns" }, ...mentions, cwAction("Ask pi to draft", "", () => widgetPrompt("teams-thread", spec, { kind: "draft", author: last?.name }), opts));
+  const composer = cwComposer(opts, { placeholder: "Reply to this Teams thread…", label: "Send reply", cls: "cw-send", fill: cwText(spec.draft), send: (text) => widgetPrompt("teams-thread", spec, { kind: "reply", text }), extras });
+  post.append(composer.el);
+  return root;
+}
+
+// ── email ──
+// Outlook (blue ribbon) or Apple Mail (macOS chrome) around the message, with a
+// reply composer: Reply / Reply All / Forward rewrite To, Cc and Subject live,
+// and Save draft / Send hand the edited message to pi.
+
+const CW_MAIL_MODES = { reply: "Reply", "reply-all": "Reply All", forward: "Forward" };
+const cwAddrText = (a) => (typeof a === "string" ? a : [cwLine(a?.name, 120), a?.addr ? `<${cwLine(a.addr, 200)}>` : ""].filter(Boolean).join(" "));
+const cwAddrList = (v) => (Array.isArray(v) ? v : v ? [v] : []).map(cwAddrText).filter(Boolean).join(", ");
+const cwStripPrefix = (s) => cwLine(String(s ?? "").replace(/^\s*((re|fwd|fw):\s*)+/i, ""), 280);
+
+function cwEmail(spec, opts) {
+  const from = spec.from && typeof spec.from === "object" ? spec.from : { name: String(spec.from ?? "") };
+  const draft = spec.draft && typeof spec.draft === "object" ? spec.draft : {};
+  const st = { client: spec.client === "mail" ? "mail" : "outlook", mode: "reply-all", to: "", cc: "", subject: "", body: cwText(draft.body) };
+  const ui = {};
+  const root = h("div", { class: "cw cw-mail" });
+
+  const via = () => (st.client === "mail" ? "Mail.app" : "Outlook");
+  const setMode = (next) => {
+    st.mode = CW_MAIL_MODES[next] ? next : "reply-all";
+    if (st.mode === "forward") {
+      st.to = "";
+      st.cc = "";
+      st.subject = `Fwd: ${cwStripPrefix(draft.subject || spec.subject)}`;
+    } else {
+      st.to = cwAddrList(draft.to) || cwLine(from.addr, 200) || cwLine(from.name, 120);
+      st.cc = st.mode === "reply-all" ? cwAddrList(draft.cc) || cwAddrList(spec.cc) : "";
+      st.subject = `Re: ${cwStripPrefix(draft.subject || spec.subject)}`;
+    }
+    if (ui.to) ui.to.value = st.to;
+    if (ui.cc) ui.cc.value = st.cc;
+    if (ui.subject) ui.subject.value = st.subject;
+    if (ui.send) ui.send.textContent = `Send ${CW_MAIL_MODES[st.mode]}`;
+    if (ui.head) ui.head.textContent = `${CW_MAIL_MODES[st.mode]} draft`;
+    if (ui.modes) for (const b of ui.modes.children) b.classList.toggle("active", b.dataset.mode === st.mode);
+  };
+
+  const attachRow = (attachments) =>
+    h(
+      "div",
+      { class: "cw-attach" },
+      (Array.isArray(attachments) ? attachments : []).map((a) => h("span", { class: "cw-attach-chip" }, "📎 ", cwLine(typeof a === "string" ? a : `${a?.name ?? ""}${a?.size ? ` (${a.size})` : ""}`, 200))),
+    );
+
+  const bodyEl = () =>
+    h(
+      "div",
+      { class: "cw-mail-body" },
+      cwParas(spec.body),
+      spec.quoted ? h("div", { class: "cw-quote" }, cwParas(spec.quoted)) : null,
+      spec.attachments?.length ? attachRow(spec.attachments) : null,
+    );
+
+  const draftBox = () => {
+    const modeBtns = h(
+      "div",
+      { class: "cw-seg" },
+      ...Object.entries(CW_MAIL_MODES).map(([m, label]) => {
+        const b = h("button", { class: `cw-seg-btn${st.mode === m ? " active" : ""}`, type: "button", "data-mode": m }, label);
+        b.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setMode(m);
+        });
+        return b;
+      }),
+    );
+    ui.modes = modeBtns;
+    const field = (key, label, holder) => {
+      const inp = h("input", { class: "cw-field-input", type: "text", value: st[key], placeholder: holder });
+      inp.addEventListener("input", () => (st[key] = inp.value));
+      ui[key] = inp;
+      return h("div", { class: "cw-field-row" }, h("label", {}, label), inp);
+    };
+    const head = h("div", { class: "cw-compose-head" }, h("span", {}, `${CW_MAIL_MODES[st.mode]} draft`), modeBtns);
+    ui.head = head.firstChild;
+    const body = h("textarea", { class: "cw-input cw-draft-body", rows: 5, placeholder: `Write your ${CW_MAIL_MODES[st.mode].toLowerCase()}…` });
+    body.value = st.body;
+    body.addEventListener("input", () => (st.body = body.value));
+    const payload = (kind) => () => widgetPrompt("email", spec, { kind, client: st.client, mode: st.mode, to: st.to, cc: st.cc, subject: st.subject, body: st.body });
+    ui.send = cwAction(`Send ${CW_MAIL_MODES[st.mode]}`, "cw-primary", payload("send"), opts);
+    const save = cwAction("Save draft only", "", payload("draft"), opts);
+    const foot = h("div", { class: "cw-compose-foot" }, cwAction("Ask pi to draft", "", () => widgetPrompt("email", spec, { kind: "ai-draft", client: st.client, mode: st.mode, to: st.to }), opts), h("div", { class: "cw-btns" }, ui.send, save));
+    return h("div", { class: "cw-compose cw-draft" }, head, field("to", "To", "recipient@example.com"), field("cc", "Cc", "(optional)"), field("subject", "Subject", ""), body, foot);
+  };
+
+  const flagBtn = () => cwPillAction("⚑ Flag", "cw-pill cw-soft", () => widgetPrompt("email", spec, { kind: "flag", client: st.client }), opts);
+  const archiveBtn = () => cwPillAction("Archive", "cw-pill cw-soft", () => widgetPrompt("email", spec, { kind: "archive", client: st.client }), opts);
+  const clientSeg = () =>
+    spec.client
+      ? null
+      : h(
+          "div",
+          { class: "cw-seg" },
+          ...[["outlook", "Outlook"], ["mail", "Mail"]].map(([c, label]) => {
+            const b = h("button", { class: `cw-seg-btn${st.client === c ? " active" : ""}`, type: "button" }, label);
+            b.addEventListener("click", (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              st.client = c;
+              draw();
+            });
+            return b;
+          }),
+        );
+
+  function draw() {
+    const to = cwAddrList(spec.to);
+    const cc = cwAddrList(spec.cc);
+    const head =
+      st.client === "outlook"
+        ? [
+            h("div", { class: "cw-top" }, h("span", { class: "cw-ws" }, `Outlook · ${cwLine(spec.account, 200) || "Mail"}`), h("span", {}, cwLine(spec.mailbox, 120) || "Inbox")),
+            h("div", { class: "cw-ribbon" }, flagBtn(), archiveBtn(), clientSeg()),
+            h("div", { class: "cw-subject" }, cwLine(spec.subject, 300) || "(no subject)"),
+            h(
+              "div",
+              { class: "cw-mail-card" },
+              h(
+                "div",
+                { class: "cw-mail-head" },
+                cwAvatar(from.name || from.addr, "#0f6cbd"),
+                h("div", { class: "cw-mail-who" }, h("div", { class: "cw-from" }, cwLine(from.name, 120) || cwLine(from.addr, 200) || "Unknown sender", from.addr ? h("span", { class: "cw-dim" }, ` <${cwLine(from.addr, 200)}>`) : null), h("div", { class: "cw-addr" }, to ? `To: ${to}` : "", cc ? ` · Cc: ${cc}` : "")),
+                h("div", { class: "cw-date" }, cwLine(spec.date, 80)),
+              ),
+              bodyEl(),
+            ),
+          ]
+        : [
+            h("div", { class: "cw-top cw-mac" }, h("span", { class: "cw-dots" }, h("i", { class: "r" }), h("i", { class: "y" }), h("i", { class: "g" }), h("span", { class: "cw-mail-app" }, `Mail · ${cwLine(spec.mailbox, 120) || "Inbox"}`)), h("div", { class: "cw-btns" }, flagBtn(), archiveBtn(), clientSeg())),
+            h("div", { class: "cw-mail-card" }, h("div", { class: "cw-mail-head cw-mac-head" }, h("div", {}, h("div", { class: "cw-from" }, cwLine(from.name, 120) || cwLine(from.addr, 200) || "Unknown sender"), h("div", { class: "cw-subject" }, cwLine(spec.subject, 300) || "(no subject)"), h("div", { class: "cw-addr" }, [to ? `To: ${to}` : "", from.addr ? `<${cwLine(from.addr, 200)}>` : ""].filter(Boolean).join(" · "))), h("div", { class: "cw-date" }, cwLine(spec.date, 80))), bodyEl()),
+          ];
+    root.replaceChildren(...head, draftBox());
+  }
+
+  setMode(CW_MAIL_MODES[draft.mode] ? draft.mode : "reply-all");
+  if (draft.subject) st.subject = cwLine(draft.subject, 300);
+  if (draft.to) st.to = cwAddrList(draft.to);
+  if (draft.cc) st.cc = cwAddrList(draft.cc);
+  draw();
+  return root;
+}
+
+// ── imessage ──
+// iMessage (blue) or SMS (green) bubbles, a Tapback picker on a tap, quick
+// replies, and a rounded composer with a circular send.
+
+function cwIMessage(spec, opts) {
+  const sms = spec.protocol === "sms";
+  const msgs = (Array.isArray(spec.messages) ? spec.messages : []).map((m) => ({ ...m }));
+  const st = { picker: null };
+  const root = h("div", { class: `cw cw-im${sms ? " sms" : ""}` });
+
+  const head = h("div", { class: "cw-im-head" }, spec.avatar ? h("span", { class: "cw-av cw-im-av" }, cwLine(spec.avatar, 4)) : cwAvatar(spec.contact, null, "cw-im-av"), h("div", { class: "cw-im-name" }, cwLine(spec.contact, 80) || "Messages"), h("div", { class: "cw-im-sub" }, `${sms ? "Text Message · SMS" : "iMessage · Mobile"}${spec.sublabel ? ` · ${cwLine(spec.sublabel, 80)}` : ""}`));
+  root.append(head);
+
+  const stream = h("div", { class: "cw-im-stream" });
+  const pickerFor = (m) => {
+    const picker = h("div", { class: "cw-tap-picker" });
+    for (const e of CW_TAPS) {
+      const on = m.tapback === e;
+      picker.append(
+        cwPillAction(e, `cw-tap${on ? " on" : ""}`, () => widgetPrompt("imessage", spec, { kind: "tapback", emoji: e, on: !on, text: m.text }), opts, () => {
+          m.tapback = on ? "" : e;
+          st.picker = null;
+          draw();
+        }),
+      );
+    }
+    return picker;
+  };
+  function draw() {
+    stream.replaceChildren();
+    if (!msgs.length) stream.append(h("div", { class: "cw-empty" }, "No messages yet."));
+    msgs.forEach((m, i) => {
+      const mine = m.from === "me";
+      const row = h("div", { class: `cw-row ${mine ? "me" : "them"}` });
+      const bubble = h("div", { class: "cw-bubble", role: "button", tabindex: "0" }, m.tapback ? h("span", { class: "cw-tap-badge" }, cwLine(m.tapback, 8)) : null, cwRich(m.text));
+      const toggle = (e) => {
+        e?.preventDefault?.();
+        e?.stopPropagation?.();
+        if (!cwSendable(opts)) return;
+        st.picker = st.picker === i ? null : i;
+        draw();
+      };
+      bubble.addEventListener("click", toggle);
+      bubble.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") toggle(e);
+      });
+      row.append(bubble);
+      if (st.picker === i) row.append(pickerFor(m));
+      if (mine && i === msgs.length - 1 && m.delivered) row.append(h("div", { class: "cw-delivered" }, cwLine(m.delivered, 40)));
+      stream.append(row);
+    });
+  }
+
+  const input = h("textarea", { class: "cw-im-input", rows: 1, placeholder: sms ? "Text Message" : "iMessage" });
+  input.value = cwText(spec.draft);
+  const sendBtn = h("button", { class: "cw-im-send", type: "button", title: `Send ${sms ? "SMS" : "iMessage"}`, "aria-label": "Send" }, "↑");
+  const refresh = () => {
+    sendBtn.disabled = !cwSendable(opts) || !input.value.trim();
+  };
+  const fire = (e) => {
+    const text = input.value.trim();
+    if (!text) return;
+    const p = widgetPrompt("imessage", spec, { kind: "send", text });
+    if (p) opts.onSend(p, e);
+  };
+  input.addEventListener("input", refresh);
+  sendBtn.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    fire(e);
+  });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      fire(e);
+    }
+  });
+  refresh();
+
+  const composer = { ta: input, refresh };
+  if (spec.quickReplies?.length) root.append(cwQuickReplies(spec.quickReplies, composer));
+  root.append(stream, h("div", { class: "cw-im-compose" }, h("div", { class: "cw-im-input-wrap" }, input, sendBtn)));
+  draw();
+  return root;
+}
+
+const CW_MAKERS = { "github-pr": cwGithubPr, "github-issue": cwGithubIssue, "slack-thread": cwSlack, "teams-thread": cwTeams, email: cwEmail, imessage: cwIMessage };
+
+/**
+ * A widget section, drawn natively from its spec. opts.onSend(prompt, e) hands
+ * a control's message to the host (the page's sendOrCopy, a bubble's app);
+ * opts.onCopy is accepted for parity and unused. Without onSend every control is
+ * disabled, so a read-only render can't pretend to send.
+ */
+export function renderWidget(spec, opts = {}) {
+  const s = spec && typeof spec === "object" ? spec : {};
+  const make = CW_MAKERS[s.type];
+  if (!make) return h("div", { class: "cw cw-unknown" }, h("div", { class: "empty" }, `unknown widget type ${cwLine(s.type, 40) || "(none)"}`));
+  const el = make(s, opts);
+  // The GitHub makers put a spec's own actions in their action bars; the other
+  // sources get one compact row under their composer.
+  if (s.type !== "github-pr" && s.type !== "github-issue" && s.actions?.length) {
+    el.append(h("div", { class: "cw-actions cw-spec-actions" }, h("div", { class: "cw-btns" }, ...cwSpecActions(s, opts))));
+  }
+  return el;
 }

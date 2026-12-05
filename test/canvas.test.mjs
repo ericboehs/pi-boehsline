@@ -16,7 +16,7 @@ import { basename, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import canvasExtension, { ActivityTracker, daemonVersion, STATUS_PROMPT, checkChart, compareOptions, normalizeSpec, parseDelimited, diffSkipReason, fileId, filesMarkdown, refreshFiles, snapshotBase, syncCopies, gitDiff, isSensitivePath, jobsSpec, jobsCard, durableViews, readDurableViews, scheduledSpec, sessionViews, MAX_SCHEDULED, logTail, looksLikeDiff, makePatch, isSectionId, parseExtras, shotsMarkdown, agentTraffic, agentsMarkdown, bashExit, runSpec, streamable, tailLines, readPeers, resolvePeerName, tallyFiles, lastReply, sessionInfo, uniichatInfo, lastTurn, mergeOps, normalizeCode, normalizeOptions, normalizeTracker, normalizeTree, parseLineRange, nextSteps, claimInbox, ackInbox, withoutNextSteps, leftHalfBounds, openTodos, parseStatus, tmuxMeta, todoBoard, turnDigest, upsertSection, worthStatus } from "../extensions/canvas/index.ts";
+import canvasExtension, { ActivityTracker, daemonVersion, STATUS_PROMPT, checkChart, compareOptions, normalizeSpec, parseDelimited, diffSkipReason, fileId, filesMarkdown, refreshFiles, snapshotBase, syncCopies, gitDiff, isSensitivePath, jobsSpec, jobsCard, durableViews, readDurableViews, scheduledSpec, sessionViews, MAX_SCHEDULED, logTail, looksLikeDiff, makePatch, isSectionId, parseExtras, shotsMarkdown, agentTraffic, agentsMarkdown, bashExit, runSpec, streamable, tailLines, readPeers, resolvePeerName, tallyFiles, lastReply, sessionInfo, uniichatInfo, lastTurn, mergeOps, normalizeCode, normalizeOptions, normalizeTracker, normalizeTree, normalizeWidget, WIDGET_TYPES, WIDGET_MAX_TEXT, WIDGET_MAX_BYTES, parseLineRange, nextSteps, claimInbox, ackInbox, withoutNextSteps, leftHalfBounds, openTodos, parseStatus, tmuxMeta, todoBoard, turnDigest, upsertSection, worthStatus } from "../extensions/canvas/index.ts";
 import { allowedHost, byteRange, clipTarget, hiddenChange, newestMtime, sectionsChanged, sessionOf, visibleSections, latestClient, listSessions, pageSections, prune, queueMessage, readAcks, readReply, readWatch, replyPreview, sessionForPane, sessionState, tmuxOf, withKit, PLAN_JS, SANDBOXED_SECTION_CSP, scriptableType, parseGitStatus, usageRows, gitInfo, sessionInfoOf } from "../extensions/canvas/daemon.mjs";
 
 const msg = (role, content, extra = {}) => ({ type: "message", message: { role, content, ...extra } });
@@ -1445,10 +1445,12 @@ test("daemon serves pages, state and sections, and refuses bad hosts and paths",
       { id: "a", kind: "html", file: "a.html", order: 1, at: "t" },
       { id: "p", kind: "html-plan", file: "p.html", order: 2, at: "t" },
       { id: "c", kind: "chart", file: "c.chart", order: 3, at: "t" },
+      { id: "w", kind: "widget", file: "w.widget", order: 4, at: "t" },
     ]),
     "a.html": "<p>hi</p>",
     "p.html": "<!doctype html><p>plan</p>",
     "c.chart": '{"type":"bar","labels":["a"],"series":[{"data":[1]}]}',
+    "w.widget": '{"type":"imessage","contact":"Jordan","messages":[{"from":"them","text":"<script>alert(1)</script>"}]}',
     "t.term": '{"output":"ok"}',
     "j.jsonv": '{"a":1}',
     "s.steps": '{"steps":[]}',
@@ -1509,7 +1511,14 @@ test("daemon serves pages, state and sections, and refuses bad hosts and paths",
     const png = await get(port, "/s/s1/f/k-before.png");
     assert.equal(png.headers["content-type"], "image/png", "compare images are served");
     assert.doesNotMatch(png.headers["content-security-policy"], /sandbox/, "images can't script, so no sandbox");
-    for (const f of ["x.code", "x.tree", "x.options"]) assert.equal((await get(port, `/s/s1/f/${f}`)).headers["content-type"], "application/json; charset=utf-8", f);
+    for (const f of ["x.code", "x.tree", "x.options", "w.widget"]) assert.equal((await get(port, `/s/s1/f/${f}`)).headers["content-type"], "application/json; charset=utf-8", f);
+    // A widget's JSON is data: the daemon hands it over as application/json, so a
+    // <script> a message carries is text the renderer draws, never markup it runs.
+    const widget = await get(port, "/s/s1/f/w.widget");
+    assert.equal(widget.body, JSON.parse(widget.body) && JSON.stringify(JSON.parse(widget.body)), "served as JSON, not HTML");
+    assert.equal(JSON.parse(widget.body).messages[0].text, "<script>alert(1)</script>", "the payload is untouched");
+    assert.match(widget.headers["content-security-policy"], /connect-src 'none'/, "the section CSP");
+    assert.doesNotMatch(widget.headers["content-security-policy"], /sandbox/, "JSON can't script, so it never needs the sandbox");
     const vid = await get(port, "/s/s1/f/v.mp4");
     assert.equal(vid.headers["content-type"], "video/mp4");
     assert.equal(vid.headers["accept-ranges"], "bytes");
@@ -1970,4 +1979,90 @@ test("gitInfo and sessionInfoOf: a real repo, a plain folder, a missing one", as
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// ── widgets ──────────────────────────────────────────────────────────────────
+
+test("normalizeWidget takes the six types and keeps only the source's typed fields", () => {
+  assert.deepEqual([...WIDGET_TYPES], ["github-pr", "github-issue", "slack-thread", "teams-thread", "email", "imessage"]);
+  assert.equal(normalizeSpec("widget", JSON.stringify({ type: "email", subject: "Hi", body: "b" })).includes('"type":"email"'), true, "widget is a spec kind");
+
+  const pr = JSON.parse(
+    normalizeWidget({
+      type: "github-pr",
+      repo: "acme/widgets",
+      number: "#418",
+      title: "fix(watchdog): pin the leaf cert",
+      state: "OPEN",
+      author: "sam",
+      head: "fix/x",
+      base: "main",
+      additions: 55,
+      deletions: 3,
+      body: "On CA-signed hosts `roots` pinned the leaf.",
+      checks: [{ name: "cargo test", status: "ok", detail: "59 suites" }, { name: "clippy", status: "odd" }],
+      comments: [{ id: "c1", author: "@alex", at: "12m ago", body: "Does `x` cover **both**?", reactions: [{ e: "👍", n: 2, on: true }, { e: "👀", n: "1" }] }],
+      diff: "--- a/x.rs\n+++ b/x.rs\n@@ -1 +1 @@\n-a\n+b\n",
+      inlineComments: [{ file: "x.rs", line: 1, body: "why?" }],
+      draft: "Looking now",
+    }),
+  );
+  assert.equal(pr.type, "github-pr");
+  assert.equal(pr.number, 418, "a #418 string becomes the number");
+  assert.equal(pr.state, "open", "state is lowercased");
+  assert.equal(pr.diff[0].file, "changes.patch", "a bare patch gets a name");
+  assert.equal(pr.checks[1].status, "warn", "an unknown check status reads as warn");
+  assert.deepEqual(pr.comments[0].reactions[1], { e: "👀", n: 1, on: false });
+  assert.equal(pr.inlineComments[0].line, 1);
+  assert.equal(pr.draft, "Looking now");
+
+  const issue = JSON.parse(normalizeWidget({ type: "github-issue", repo: "a/b", number: 392, title: "APNs fails", state: "closed", assignees: ["eric"], labels: [{ name: "bug", color: "#cf222e", on: true }, { name: "p1", on: false }, "rust"], messages: [{ id: "m0", author: "sam", role: "Author", at: "1h ago", body: "OSStatus -36", reactions: [{ e: "👀", n: 1 }] }] }));
+  assert.equal(issue.state, "closed");
+  assert.deepEqual(issue.labels, [{ name: "bug", color: "#cf222e", on: true }, { name: "p1", on: false }, { name: "rust", on: true }], "a label string is an on label");
+  assert.equal(issue.messages[0].role, "Author");
+
+  const slack = JSON.parse(normalizeWidget({ type: "slack-thread", workspace: "Acme", channel: "platform-dev", threadTs: "1764878120.441900", messages: [{ name: "Alex Rivera", color: "#2b6cb0", badge: "Lead", at: "2:14 PM", text: "did the CR get drafted?" }, { name: "Samira Patel", text: "attached to `#214`" }], quickReplies: ["On it", "LGTM"], broadcastDefault: true }));
+  assert.equal(slack.channel, "platform-dev");
+  assert.deepEqual(slack.quickReplies, ["On it", "LGTM"]);
+  assert.equal(slack.broadcastDefault, true);
+  assert.equal(slack.messages[0].color, "#2b6cb0");
+
+  const teams = JSON.parse(normalizeWidget({ type: "teams-thread", tenant: "VA", team: "Platform Operations", channel: "General", subject: "Q4 maintenance", mentions: ["Jordan Lee"], messages: [{ name: "Jordan Lee", text: "Hi @Eric" }] }));
+  assert.equal(teams.team, "Platform Operations");
+  assert.deepEqual(teams.mentions, ["Jordan Lee"]);
+
+  const email = JSON.parse(normalizeWidget({ type: "email", client: "outlook", account: "sam@example.com", subject: "Re: Release 4.16 CR", from: { name: "Dana Park", addr: "dana@example.com" }, to: "Sam Taylor <sam@example.com>", cc: [{ name: "Alex" }], date: "Fri 2:41 PM", body: "Hi Sam,\n\nTwo items.", quoted: "On Dec 3, Sam wrote:", attachments: ["plan.pdf (184 KB)", { name: "evidence.txt", size: "12 KB" }], draft: { mode: "reply-all", to: ["dana@example.com"], subject: "Re: Release 4.16 CR", body: "Will do." } }));
+  assert.equal(email.client, "outlook");
+  assert.equal(email.to[0], "Sam Taylor <sam@example.com>", "a string recipient is kept as one");
+  assert.deepEqual(email.attachments, [{ name: "plan.pdf (184 KB)" }, { name: "evidence.txt", size: "12 KB" }]);
+  assert.equal(email.draft.mode, "reply-all");
+  assert.equal(JSON.parse(normalizeWidget({ type: "email", subject: "s", client: "gmail" })).client, undefined, "an unknown client is left out, so the page picks");
+
+  const im = JSON.parse(normalizeWidget({ type: "imessage", protocol: "sms", contact: "Jordan", sublabel: "Mobile", messages: [{ id: "i1", from: "them", text: "Tacos tonight?" }, { id: "i2", from: "me", text: "Thai!", tapback: "❤️", delivered: "Delivered" }], quickReplies: ["Heading down in 10!"] }));
+  assert.equal(im.protocol, "sms");
+  assert.equal(im.messages[1].tapback, "❤️");
+  assert.equal(im.messages[1].from, "me");
+
+  const withActions = JSON.parse(normalizeWidget({ type: "imessage", contact: "K", messages: [], actions: [{ label: "Call back", prompt: "Call Jordan back", style: "primary" }] }));
+  assert.deepEqual(withActions.actions, [{ label: "Call back", prompt: "Call Jordan back", style: "primary" }]);
+});
+
+test("normalizeWidget refuses bad types, oversized fields and too many of a thing", () => {
+  assert.throws(() => normalizeWidget({ type: "github" }), /type must be one of github-pr, github-issue/);
+  assert.throws(() => normalizeWidget({ type: "slack-thread", channel: "#c", messages: [] }), /at least one message/);
+  assert.throws(() => normalizeWidget({ type: "slack-thread", channel: "#c", messages: [{ name: "a", text: "x".repeat(WIDGET_MAX_TEXT + 1) }] }), /over 16 KB/);
+  assert.throws(() => normalizeWidget({ type: "email", subject: "s", body: "x".repeat(WIDGET_MAX_TEXT + 1) }), /over 16 KB/);
+  assert.throws(() => normalizeWidget({ type: "github-issue", title: "T", messages: Array.from({ length: 51 }, () => ({ author: "a", body: "b" })) }), /at most 50/);
+  assert.throws(() => normalizeWidget({ type: "github-pr", repo: "a/b", comments: Array.from({ length: 51 }, () => ({ author: "a", body: "b" })) }), /at most 50/);
+  assert.throws(() => normalizeWidget({ type: "github-pr", repo: "a/b", diff: [{ file: "x", patch: "@@ -1 +1 @@\n-a\n+b\n".repeat(134) }] }), /at most 400 lines/);
+  assert.throws(() => normalizeWidget({ type: "github-pr", repo: "a/b", inlineComments: Array.from({ length: 51 }, () => ({ file: "x", line: 1, body: "b" })) }), /at most 50/);
+  assert.throws(() => normalizeWidget({ type: "github-issue", title: "T", messages: Array.from({ length: 50 }, () => ({ author: "a", body: "x".repeat(WIDGET_MAX_TEXT - 10) })) }), /at most 256 KB/);
+  assert.throws(() => normalizeWidget({ type: "imessage", messages: [] }), /contact is required/);
+  assert.throws(() => normalizeWidget({ type: "github-issue", messages: [] }), /title is required/);
+  assert.throws(() => normalizeWidget({ type: "github-pr", repo: "a/b", additions: 1.5 }), /whole number/);
+  assert.throws(() => normalizeWidget("nope"), /JSON object/);
+  // An unsafe colour or link is dropped, never carried into an attribute.
+  const safe = JSON.parse(normalizeWidget({ type: "github-issue", title: "T", url: "javascript:alert(1)", labels: [{ name: "bad", color: "red;background:url(x)" }, { name: "ok", color: "#AbCdEf" }, { name: "tone", color: "ok" }], messages: [] }));
+  assert.equal(safe.url, undefined);
+  assert.deepEqual(safe.labels.map((l) => l.color), [undefined, "#AbCdEf", "ok"]);
 });

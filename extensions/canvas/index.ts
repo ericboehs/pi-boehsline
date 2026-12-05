@@ -1492,11 +1492,11 @@ type Registry = {
   complete?: (model: unknown, req: unknown, opts: Record<string, unknown>) => Promise<CompleteResult>;
 };
 
-const KINDS = ["markdown", "html", "html-plan", "image", "mermaid", "chart", "terminal", "stats", "table", "compare", "steps", "pipeline", "kanban", "json", "timeline", "diff", "code", "tree", "options", "pdf", "video", "tracker"] as const;
+const KINDS = ["markdown", "html", "html-plan", "image", "mermaid", "chart", "terminal", "stats", "table", "compare", "steps", "pipeline", "kanban", "json", "timeline", "diff", "code", "tree", "options", "widget", "pdf", "video", "tracker"] as const;
 
 // Kinds whose body is a JSON spec the page draws, and the extension each is stored under.
 // (Not .json for the json kind: a section called "meta" or "sections" would overwrite the page's own files.)
-const SPEC_EXT: Record<string, string> = { terminal: "term", stats: "stats", table: "table", steps: "steps", pipeline: "pipe", kanban: "kanban", json: "jsonv", timeline: "timeline", tree: "tree", options: "options", tracker: "tracker", jobs: "jobs" }; // jobs: the Background jobs card only, not a tool kind
+const SPEC_EXT: Record<string, string> = { terminal: "term", stats: "stats", table: "table", steps: "steps", pipeline: "pipe", kanban: "kanban", json: "jsonv", timeline: "timeline", tree: "tree", options: "options", widget: "widget", tracker: "tracker", jobs: "jobs" }; // jobs: the Background jobs card only, not a tool kind
 const VIDEO_EXT = new Set([".mp4", ".m4v", ".webm", ".mov"]);
 const VIDEO_MAX = 200 * 1024 * 1024;
 const PDF_MAX = 50 * 1024 * 1024;
@@ -1911,6 +1911,286 @@ export function normalizeTracker(s: any): string {
   });
 }
 
+export const WIDGET_TYPES = ["github-pr", "github-issue", "slack-thread", "teams-thread", "email", "imessage"] as const;
+export const WIDGET_MAX_BYTES = 256 * 1024;
+export const WIDGET_MAX_MESSAGES = 50;
+export const WIDGET_MAX_COMMENTS = 50;
+export const WIDGET_MAX_REACTIONS = 10;
+export const WIDGET_MAX_TEXT = 16 * 1024;
+export const WIDGET_MAX_DIFF_LINES = 400;
+export const WIDGET_MAX_ACTIONS = 8;
+export const WIDGET_MAX_QUICK = 6;
+
+/**
+ * A widget: one JSON object the page draws natively (a GitHub pull request or
+ * issue, a Slack or Teams thread, an email, an iMessage thread) with its own
+ * composer. A widget never acts: each control hands a short prompt back to pi,
+ * where the usual approvals still apply.
+ *
+ * The body is checked and trimmed here, so the page only ever sees strings it
+ * renders as text: a colour must be #rrggbb or a tone name, a link http(s), and
+ * the caps keep one spec inside both the 2 MB body limit and Botsun's 256 KB
+ * canvas limit. A message's own text may keep its newlines; everything that is
+ * a label is flattened to one line.
+ */
+export function normalizeWidget(s: any): string {
+  if (!s || typeof s !== "object" || Array.isArray(s)) throw new Error('widget needs a JSON object with a "type"');
+  const type = s.type;
+  if (typeof type !== "string" || !(WIDGET_TYPES as readonly string[]).includes(type)) throw new Error(`widget.type must be one of ${WIDGET_TYPES.join(", ")}`);
+
+  // A label: one line, cut to max, optional.
+  const line = (v: unknown, where: string, max: number): string | undefined => {
+    optString(v, where);
+    return typeof v === "string" && v.trim() ? oneLine(v, max) : undefined;
+  };
+  const need = (v: unknown, where: string, max: number): string => {
+    const out = line(v, where, max);
+    if (!out) throw new Error(`${where} is required`);
+    return out;
+  };
+  // A body or a message: keeps its lines, capped at WIDGET_MAX_TEXT.
+  const body = (v: unknown, where: string): string => {
+    if (v == null || v === "") return "";
+    if (typeof v !== "string") throw new Error(`${where} must be a string`);
+    const text = v.replace(/\r\n?/g, "\n");
+    if (Buffer.byteLength(text) > WIDGET_MAX_TEXT) throw new Error(`${where} is over ${WIDGET_MAX_TEXT / 1024} KB`);
+    return text;
+  };
+  const color = (v: unknown, where: string): string | undefined => {
+    optString(v, where);
+    if (typeof v !== "string") return undefined;
+    if (/^#[0-9a-f]{6}$/i.test(v)) return v;
+    if (TONES.includes(v)) return v;
+    return undefined; // never carried into a style
+  };
+  const href = (v: unknown, where: string): string | undefined => {
+    optString(v, where);
+    return typeof v === "string" && /^https?:\/\/\S+$/i.test(v) && v.length <= 2000 ? v : undefined;
+  };
+  const int = (v: unknown, where: string, max = Number.MAX_SAFE_INTEGER): number | undefined => {
+    if (v == null || v === "") return undefined;
+    const n = typeof v === "string" && /^\s*\d+\s*$/.test(v) ? Number(v.trim()) : v;
+    if (!isNum(n) || !Number.isInteger(n) || n < 0) throw new Error(`${where} must be a whole number`);
+    if (n > max) throw new Error(`${where} is over ${max}`);
+    return n;
+  };
+  const issueNumber = (v: unknown, where: string): number | undefined => (typeof v === "string" ? int(v.replace(/^\s*#/, "").trim(), where) : int(v, where));
+  const list = (v: unknown, where: string, max: number): any[] => {
+    if (v == null) return [];
+    if (!Array.isArray(v)) throw new Error(`${where} must be an array`);
+    if (v.length > max) throw new Error(`${where} takes at most ${max}`);
+    return v;
+  };
+  const reactions = (v: unknown, where: string) =>
+    list(v, where, WIDGET_MAX_REACTIONS).map((r: any, i: number) => {
+      if (!r || typeof r !== "object") throw new Error(`${where}[${i}] must be an object`);
+      return { e: need(r.e ?? r.emoji, `${where}[${i}].e`, 16), n: int(r.n, `${where}[${i}].n`, 100000) ?? 0, on: r.on === true };
+    });
+  const mentions = (v: unknown, where: string) => list(v, where, 10).map((m: unknown, i: number) => need(m, `${where}[${i}]`, 80));
+  const quick = (v: unknown, where: string) => list(v, where, WIDGET_MAX_QUICK).map((q: unknown, i: number) => need(q, `${where}[${i}]`, 200));
+  const actions = (v: unknown) =>
+    list(v, "actions", WIDGET_MAX_ACTIONS).map((a: any, i: number) => {
+      if (!a || typeof a !== "object") throw new Error(`actions[${i}] must be an object`);
+      const prompt = body(a.prompt, `actions[${i}].prompt`);
+      if (!prompt.trim()) throw new Error(`actions[${i}] needs a prompt`);
+      return { label: need(a.label, `actions[${i}].label`, 40), prompt: prompt.slice(0, 3800), style: a.style === "primary" ? "primary" : "plain" };
+    });
+  const diff = (v: unknown) => {
+    const one = (f: any, where: string) => {
+      if (typeof f === "string") return { file: "changes.patch", patch: body(f, where) };
+      if (!f || typeof f !== "object" || Array.isArray(f)) throw new Error(`${where} must be { file, patch } or a patch string`);
+      return { file: need(f.file ?? f.path, `${where}.file`, 300), patch: body(f.patch, `${where}.patch`) };
+    };
+    const entries = v == null ? [] : typeof v === "string" || !Array.isArray(v) ? [one(v, "diff")] : v.map((f: unknown, i: number) => one(f, `diff[${i}]`));
+    if (entries.length > 20) throw new Error("widget.diff takes at most 20 files");
+    const lines = entries.reduce((n, f) => n + f.patch.split("\n").length, 0);
+    if (lines > WIDGET_MAX_DIFF_LINES) throw new Error(`a widget diff takes at most ${WIDGET_MAX_DIFF_LINES} lines`);
+    return entries;
+  };
+  const inlineComments = (v: unknown) =>
+    list(v, "inlineComments", WIDGET_MAX_COMMENTS).map((c: any, i: number) => {
+      if (!c || typeof c !== "object") throw new Error(`inlineComments[${i}] must be an object`);
+      return { file: need(c.file, `inlineComments[${i}].file`, 300), line: int(c.line, `inlineComments[${i}].line`) ?? 0, body: body(c.body, `inlineComments[${i}].body`) };
+    });
+  const buttons: any = Array.isArray(s.actions) ? actions(s.actions) : [];
+  const common = {
+    type,
+    ...(line(s.title, "title", 300) ? { title: oneLine(s.title, 300) } : {}),
+    ...(href(s.url, "url") ? { url: s.url } : {}),
+    ...(buttons.length ? { actions: buttons } : {}),
+  };
+
+  let out: Record<string, unknown>;
+  if (type === "github-pr") {
+    out = {
+      ...common,
+      ...(line(s.repo, "repo", 140) ? { repo: oneLine(s.repo, 140) } : {}),
+      ...(issueNumber(s.number, "number") != null ? { number: issueNumber(s.number, "number") } : {}),
+      ...(line(s.state, "state", 20) ? { state: oneLine(s.state, 20).toLowerCase() } : {}),
+      ...(line(s.author, "author", 80) ? { author: oneLine(s.author, 80) } : {}),
+      ...(line(s.head, "head", 160) ? { head: oneLine(s.head, 160) } : {}),
+      ...(line(s.base, "base", 160) ? { base: oneLine(s.base, 160) } : {}),
+      ...(int(s.additions, "additions", 1000000) != null ? { additions: int(s.additions, "additions", 1000000) } : {}),
+      ...(int(s.deletions, "deletions", 1000000) != null ? { deletions: int(s.deletions, "deletions", 1000000) } : {}),
+      ...(body(s.body, "body") ? { body: body(s.body, "body") } : {}),
+      ...(Array.isArray(s.checks) ? { checks: list(s.checks, "checks", 30).map((c: any, i: number) => ({ name: need(c?.name, `checks[${i}].name`, 140), status: c?.status === "ok" || c?.status === "bad" ? c.status : "warn", ...(c?.detail ? { detail: line(c.detail, `checks[${i}].detail`, 160) } : {}) })) } : {}),
+      ...(Array.isArray(s.comments)
+        ? {
+            comments: list(s.comments, "comments", WIDGET_MAX_COMMENTS).map((c: any, i: number) => ({
+              ...(line(c?.id, `comments[${i}].id`, 40) ? { id: oneLine(c.id, 40) } : {}),
+              author: need(c?.author, `comments[${i}].author`, 80),
+              ...(line(c?.at, `comments[${i}].at`, 60) ? { at: oneLine(c.at, 60) } : {}),
+              body: body(c?.body, `comments[${i}].body`),
+              reactions: reactions(c?.reactions, `comments[${i}].reactions`),
+            })),
+          }
+        : {}),
+      ...(s.diff != null ? { diff: diff(s.diff) } : {}),
+      ...(s.inlineComments != null ? { inlineComments: inlineComments(s.inlineComments) } : {}),
+      ...(body(s.draft, "draft") ? { draft: body(s.draft, "draft") } : {}),
+    };
+  } else if (type === "github-issue") {
+    if (!line(s.title, "title", 300)) throw new Error("title is required");
+    out = {
+      ...common,
+      ...(line(s.repo, "repo", 140) ? { repo: oneLine(s.repo, 140) } : {}),
+      ...(issueNumber(s.number, "number") != null ? { number: issueNumber(s.number, "number") } : {}),
+      ...(s.state != null ? { state: s.state === "closed" ? "closed" : "open" } : {}),
+      ...(line(s.author, "author", 80) ? { author: oneLine(s.author, 80) } : {}),
+      ...(s.assignees != null ? { assignees: mentions(s.assignees, "assignees") } : {}),
+      ...(s.labels != null
+        ? {
+            labels: list(s.labels, "labels", 12).map((l: any, i: number) => {
+              const name = typeof l === "string" ? need(l, `labels[${i}]`, 60) : need(l?.name, `labels[${i}].name`, 60);
+              const tone = typeof l === "object" ? color(l?.color, `labels[${i}].color`) : undefined;
+              return { name, ...(tone ? { color: tone } : {}), on: typeof l === "object" ? l.on !== false : true };
+            }),
+          }
+        : {}),
+      messages: list(s.messages, "messages", WIDGET_MAX_MESSAGES).map((m: any, i: number) => {
+        if (!m || typeof m !== "object") throw new Error(`messages[${i}] must be an object`);
+        return {
+          ...(line(m.id, `messages[${i}].id`, 40) ? { id: oneLine(m.id, 40) } : {}),
+          author: need(m.author, `messages[${i}].author`, 80),
+          ...(line(m.role, `messages[${i}].role`, 40) ? { role: oneLine(m.role, 40) } : {}),
+          ...(line(m.at, `messages[${i}].at`, 60) ? { at: oneLine(m.at, 60) } : {}),
+          body: body(m.body, `messages[${i}].body`),
+          reactions: reactions(m.reactions, `messages[${i}].reactions`),
+        };
+      }),
+      ...(body(s.draft, "draft") ? { draft: body(s.draft, "draft") } : {}),
+    };
+  } else if (type === "slack-thread" || type === "teams-thread") {
+    const messages = list(s.messages, "messages", WIDGET_MAX_MESSAGES).map((m: any, i: number) => {
+      if (!m || typeof m !== "object") throw new Error(`messages[${i}] must be an object`);
+      return {
+        ...(line(m.id, `messages[${i}].id`, 40) ? { id: oneLine(m.id, 40) } : {}),
+        name: need(m.name ?? m.author, `messages[${i}].name`, 80),
+        ...(line(m.avatar, `messages[${i}].avatar`, 4) ? { avatar: oneLine(m.avatar, 4) } : {}),
+        ...(color(m.color, `messages[${i}].color`) ? { color: color(m.color, `messages[${i}].color`) } : {}),
+        ...(line(m.badge, `messages[${i}].badge`, 24) ? { badge: oneLine(m.badge, 24) } : {}),
+        ...(line(m.at, `messages[${i}].at`, 60) ? { at: oneLine(m.at, 60) } : {}),
+        text: body(m.text ?? m.body, `messages[${i}].text`),
+        reactions: reactions(m.reactions ?? m.rx, `messages[${i}].reactions`),
+      };
+    });
+    if (!messages.length) throw new Error("messages needs at least one message");
+    if (type === "slack-thread") {
+      out = {
+        ...common,
+        ...(line(s.workspace, "workspace", 80) ? { workspace: oneLine(s.workspace, 80) } : {}),
+        channel: need(s.channel, "channel", 80),
+        ...(line(s.threadTs, "threadTs", 40) ? { threadTs: oneLine(s.threadTs, 40) } : {}),
+        messages,
+        ...(s.quickReplies != null ? { quickReplies: quick(s.quickReplies, "quickReplies") } : {}),
+        ...(body(s.draft, "draft") ? { draft: body(s.draft, "draft") } : {}),
+        ...(s.broadcastDefault != null ? { broadcastDefault: s.broadcastDefault === true } : {}),
+      };
+    } else {
+      out = {
+        ...common,
+        ...(line(s.tenant, "tenant", 80) ? { tenant: oneLine(s.tenant, 80) } : {}),
+        team: need(s.team, "team", 80),
+        channel: need(s.channel, "channel", 80),
+        subject: need(s.subject, "subject", 160),
+        messages,
+        ...(s.mentions != null ? { mentions: mentions(s.mentions, "mentions") } : {}),
+        ...(body(s.draft, "draft") ? { draft: body(s.draft, "draft") } : {}),
+      };
+    }
+  } else if (type === "email") {
+    const addr = (v: unknown, where: string) => {
+      if (v == null) return undefined;
+      if (typeof v === "string") return need(v, where, 400);
+      if (typeof v === "object" && !Array.isArray(v)) return { ...(line((v as any).name, `${where}.name`, 120) ? { name: oneLine((v as any).name, 120) } : {}), ...(line((v as any).addr ?? (v as any).address, `${where}.addr`, 200) ? { addr: oneLine((v as any).addr ?? (v as any).address, 200) } : {}) };
+      throw new Error(`${where} must be text or { name, addr }`);
+    };
+    const addrs = (v: unknown, where: string) => {
+      if (v == null) return [];
+      if (typeof v === "string") return [need(v, where, 400)];
+      return list(v, where, 10).map((a: unknown, i: number) => addr(a, `${where}[${i}]`));
+    };
+    const attachments = (v: unknown) =>
+      list(v, "attachments", 10).map((a: any, i: number) => {
+        if (typeof a === "string") return { name: need(a, `attachments[${i}]`, 200) };
+        if (!a || typeof a !== "object") throw new Error(`attachments[${i}] must be text or { name, size }`);
+        return { name: need(a.name, `attachments[${i}].name`, 200), ...(a.size != null ? { size: need(a.size, `attachments[${i}].size`, 40) } : {}) };
+      });
+    const from = addr(s.from, "from");
+    const draft = s.draft && typeof s.draft === "object" && !Array.isArray(s.draft) ? s.draft : undefined;
+    out = {
+      ...common,
+      ...(s.client === "outlook" || s.client === "mail" ? { client: s.client } : {}),
+      ...(line(s.account, "account", 200) ? { account: oneLine(s.account, 200) } : {}),
+      ...(line(s.mailbox, "mailbox", 120) ? { mailbox: oneLine(s.mailbox, 120) } : {}),
+      subject: need(s.subject, "subject", 300),
+      ...(from ? { from } : {}),
+      ...(s.to != null ? { to: addrs(s.to, "to") } : {}),
+      ...(s.cc != null ? { cc: addrs(s.cc, "cc") } : {}),
+      ...(line(s.date, "date", 80) ? { date: oneLine(s.date, 80) } : {}),
+      body: body(s.body, "body"),
+      ...(body(s.quoted, "quoted") ? { quoted: body(s.quoted, "quoted") } : {}),
+      ...(s.attachments != null ? { attachments: attachments(s.attachments) } : {}),
+      ...(draft
+        ? {
+            draft: {
+              ...(draft.mode === "reply" || draft.mode === "reply-all" || draft.mode === "forward" ? { mode: draft.mode } : {}),
+              ...(draft.to != null ? { to: addrs(draft.to, "draft.to") } : {}),
+              ...(draft.cc != null ? { cc: addrs(draft.cc, "draft.cc") } : {}),
+              ...(line(draft.subject, "draft.subject", 300) ? { subject: oneLine(draft.subject, 300) } : {}),
+              ...(body(draft.body, "draft.body") ? { body: body(draft.body, "draft.body") } : {}),
+            },
+          }
+        : {}),
+    };
+  } else {
+    out = {
+      ...common,
+      ...(s.protocol === "sms" || s.protocol === "imessage" ? { protocol: s.protocol } : {}),
+      contact: need(s.contact, "contact", 80),
+      ...(line(s.sublabel, "sublabel", 80) ? { sublabel: oneLine(s.sublabel, 80) } : {}),
+      ...(line(s.avatar, "avatar", 4) ? { avatar: oneLine(s.avatar, 4) } : {}),
+      messages: list(s.messages, "messages", WIDGET_MAX_MESSAGES).map((m: any, i: number) => {
+        if (!m || typeof m !== "object") throw new Error(`messages[${i}] must be an object`);
+        return {
+          ...(line(m.id, `messages[${i}].id`, 40) ? { id: oneLine(m.id, 40) } : {}),
+          from: m.from === "me" ? "me" : "them",
+          text: body(m.text, `messages[${i}].text`),
+          ...(line(m.at, `messages[${i}].at`, 60) ? { at: oneLine(m.at, 60) } : {}),
+          ...(line(m.delivered, `messages[${i}].delivered`, 40) ? { delivered: oneLine(m.delivered, 40) } : {}),
+          ...(line(m.tapback, `messages[${i}].tapback`, 16) ? { tapback: oneLine(m.tapback, 16) } : {}),
+        };
+      }),
+      ...(s.quickReplies != null ? { quickReplies: quick(s.quickReplies, "quickReplies") } : {}),
+      ...(body(s.draft, "draft") ? { draft: body(s.draft, "draft") } : {}),
+    };
+  }
+
+  const json = JSON.stringify(out);
+  if (Buffer.byteLength(json) > WIDGET_MAX_BYTES) throw new Error(`a widget spec is at most ${WIDGET_MAX_BYTES / 1024} KB`);
+  return json;
+}
+
 /**
  * A terminal, stats, table or tracker body checked and normalised to the JSON the page
  * draws. Throws with a message that says what to fix. `ext` is the source
@@ -1989,6 +2269,7 @@ export function normalizeSpec(kind: string, text: string, ext = ""): string {
   if (kind === "kanban") return normalizeKanban(parseJson(text, "kanban"));
   if (kind === "tree") return normalizeTree(parseJson(text, "tree"));
   if (kind === "options") return normalizeOptions(parseJson(text, "options"));
+  if (kind === "widget") return normalizeWidget(parseJson(text, "widget"));
   if (kind === "timeline") {
     const s = parseJson(text, "timeline");
     const events = Array.isArray(s) ? s : s?.events;
@@ -2860,6 +3141,7 @@ export default function canvas(pi: ExtensionAPI) {
       "- tree: a repo layout or the files a change touches. {root?,caption?,entries:{path: added|changed|deleted|renamed|moved|note|{tag,note}}}|[paths]; trailing / = folder",
       "- diff: a change. Patch in body/path, or git makes it from ref/paths",
       "- options: a decision between approaches (not a pros/cons table). {question?,options:[{label,summary?,pros?,cons?,cost?,scores?:{Effort:0-5},recommended?(one),pick?(prompt for its Pick button)}]}, 2-6",
+      "- widget: a source you are replying to, drawn natively with its own composer. {type:github-pr|github-issue|slack-thread|teams-thread|email|imessage, plus that source's fields: repo/number/title/body/diff/comments or channel/messages or subject/from/to/body or contact/messages, actions?:[{label,prompt,style?}]}; every button hands a short editable prompt back to pi and never acts itself",
       "- video: a screen recording of a UI flow or bug, via path",
       "- pdf: a document, via path",
       "- html-plan: a packed /html-plan file, via path",

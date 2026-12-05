@@ -95,7 +95,7 @@ const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 // daemon.mjs's FILE_NAME). The extension list is the daemon's, minus `txt`:
 // section bodies are never .txt (only cur-<id>.txt, its own pattern below), so
 // a stray .txt in the folder is somebody else's and stays.
-const SECTION_RE = /^[a-z0-9][a-z0-9-]{0,63}\.(md|mmd|html|png|jpe?g|gif|webp|svg|patch|chart|term|stats|table|compare|steps|pipe|kanban|jsonv|timeline|jobs|code|tree|options|tracker|pdf|mp4|m4v|webm|mov)$/;
+const SECTION_RE = /^[a-z0-9][a-z0-9-]{0,63}\.(md|mmd|html|png|jpe?g|gif|webp|svg|patch|chart|term|stats|table|compare|steps|pipe|kanban|jsonv|timeline|jobs|code|tree|options|widget|tracker|pdf|mp4|m4v|webm|mov)$/;
 // index.ts's fileId(): the first 12 hex of sha1(path).
 const HEX = "[0-9a-f]{12}";
 const BASE_RE = new RegExp(`^base-${HEX}$`);
@@ -286,7 +286,7 @@ function trackedTime(dir, abs, files, diffs, copies) {
  * shot- copy or an image, which would spend the budget without naming
  * anything.
  */
-export const TEXT_SECTION_RE = /\.(md|mmd|html|htm|svg|chart|term|stats|table|compare|steps|pipe|kanban|jsonv|timeline|jobs|code|tree|options|tracker)$/i;
+export const TEXT_SECTION_RE = /\.(md|mmd|html|htm|svg|chart|term|stats|table|compare|steps|pipe|kanban|jsonv|timeline|jobs|code|tree|options|widget|tracker)$/i;
 
 /**
  * Every file name a surviving section or tracking entry points at, and whether

@@ -851,3 +851,209 @@ export function canvasUrls(cfg) {
     bodyUrl: (id, sec, bust = true) => `${cfg.api}/s/${enc(id)}/f/${enc(sec.file)}${bust ? `?v=${enc(sec.at || "")}` : ""}`,
   };
 }
+
+// ── widgets ───────────────────────────────────────────────────────────────────
+// A `widget` section draws one source natively (a GitHub pull request or issue,
+// a Slack or Teams thread, an email, an iMessage thread) and every control on it
+// hands one short message back to pi. The builders here are pure, so the page,
+// botsun's bubble and the tests agree on the wording, and each is capped at
+// WIDGET_PROMPT_MAX: both iOS bridges accept 4,000 characters (CanvasPageRules
+// .sendText), so 3,800 leaves room for the app's own envelope.
+
+export const WIDGET_TYPES = ["github-pr", "github-issue", "slack-thread", "teams-thread", "email", "imessage"];
+export const WIDGET_PROMPT_MAX = 3800;
+export const WIDGET_MAX_BYTES = 256 * 1024;
+export const WIDGET_MAX_MESSAGES = 50;
+export const WIDGET_MAX_COMMENTS = 50;
+export const WIDGET_MAX_TEXT = 16 * 1024;
+export const WIDGET_MAX_DIFF_LINES = 400;
+
+/** One line of text, cut to `max` characters ("…" counted in). */
+const oneText = (v, max) => {
+  const s = String(v ?? "").replace(/\s+/g, " ").trim();
+  return s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s;
+};
+
+/** A widget prompt, cut to the cap both iOS bridges accept (never mid-surrogate). */
+export function capPrompt(text, max = WIDGET_PROMPT_MAX) {
+  const s = String(text ?? "");
+  if (s.length <= max) return s;
+  let head = s.slice(0, Math.max(0, max - 1));
+  if (/[\uD800-\uDBFF]$/.test(head)) head = head.slice(0, -1);
+  return `${head.trimEnd()}…`;
+}
+
+/** A reply as a markdown blockquote ("Drafts go in a blockquote", the canvas tool's rule). */
+const quoted = (text) =>
+  String(text ?? "")
+    .replace(/\r\n?/g, "\n")
+    .trim()
+    .split("\n")
+    .map((l) => (l.trim() ? `> ${l}` : ">"))
+    .join("\n");
+
+/**
+ * Inline text as tokens the way inlineTokens does, plus a mention token for an
+ * @handle: `code`, **bold**, [text](https://url), @name, then plain text. A
+ * mention is an @ at a word boundary or after punctuation, a letter or digit,
+ * then up to 38 more of letters, digits, . _ - (trailing punctuation is not
+ * part of it). An @ inside a word (an email address) stays text.
+ */
+export function mentionTokens(text) {
+  const out = [];
+  for (const t of inlineTokens(text)) {
+    if (t.t !== "text") {
+      out.push(t);
+      continue;
+    }
+    const s = t.v;
+    let last = 0;
+    for (const m of s.matchAll(/@([A-Za-z0-9][A-Za-z0-9._-]{0,38})/g)) {
+      const before = m.index === 0 ? "" : s[m.index - 1];
+      if (before && /[A-Za-z0-9._-]/.test(before)) continue; // an email address, or a word
+      const name = m[1].replace(/[._-]+$/, "");
+      if (!name) continue;
+      if (m.index > last) out.push({ t: "text", v: s.slice(last, m.index) });
+      out.push({ t: "mention", v: `@${name}` });
+      last = m.index + 1 + name.length;
+    }
+    if (last < s.length) out.push({ t: "text", v: s.slice(last) });
+  }
+  return out;
+}
+
+const issueWhere = (spec) => {
+  const repo = oneText(spec.repo, 120);
+  const num = spec.number != null && spec.number !== "" ? `#${oneText(spec.number, 20)}` : "";
+  return `issue${num ? ` ${num}` : ""}${repo ? ` (${repo})` : ""}`;
+};
+
+const prWhere = (spec) => {
+  const repo = oneText(spec.repo, 120);
+  const num = spec.number != null && spec.number !== "" ? `#${oneText(spec.number, 20)}` : "";
+  return `PR${num ? ` ${num}` : ""}${repo ? ` (${repo})` : ""}`;
+};
+
+const who = (name, fallback = "someone") => `@${oneText(String(name ?? "").replace(/^@/, ""), 60) || fallback}`;
+
+/**
+ * The prompt an action on a GitHub PR sends: the review's verdict and summary
+ * plus every inline comment (file:line and its body), or the merge.
+ */
+function prPrompt(spec, a) {
+  const where = prWhere(spec);
+  const summary = String(a.summary ?? "").trim();
+  const comments = (Array.isArray(a.comments) ? a.comments : [])
+    .filter((c) => c && String(c.body ?? "").trim())
+    .map((c) => `- \`${oneText(c.file, 120) || "code"}:${oneText(c.line, 10) || "?"}\`: ${String(c.body).trim()}`);
+  const inline = comments.length ? `\n\nInline review comments:\n${comments.join("\n")}` : "";
+  if (a.kind === "approve") return `On ${where}, submit an APPROVE review${summary ? ` with this summary:\n\n${quoted(summary)}` : ""}${inline}`;
+  if (a.kind === "changes") return `On ${where}, request changes${summary ? ` with this summary:\n\n${quoted(summary)}` : ""}${inline}`;
+  if (a.kind === "comment") return `On ${where}, post a review comment${summary ? `:\n\n${quoted(summary)}` : ""}${inline}`;
+  if (a.kind === "merge") return `Squash-merge ${where} once its checks pass${spec.head ? `, then delete the branch \`${oneText(spec.head, 80)}\`` : ""}.`;
+  if (a.kind === "reaction") return `${a.on ? "Add" : "Remove"} the ${oneText(a.emoji, 8)} reaction on ${who(a.author)}'s comment on ${where}.`;
+  return "";
+}
+
+/** The prompt an action on a GitHub issue sends: a comment, a state change, a label, a fix. */
+function issuePrompt(spec, a) {
+  const where = issueWhere(spec);
+  const text = String(a.text ?? "").trim();
+  if (a.kind === "comment") return text ? `Post this comment on ${where}:\n\n${quoted(text)}` : "";
+  if (a.kind === "close" || a.kind === "reopen") {
+    const verb = a.kind === "close" ? "Close" : "Reopen";
+    return text ? `${verb} ${where} with this comment:\n\n${quoted(text)}` : `${verb} ${where}.`;
+  }
+  if (a.kind === "label") return `${a.on ? "Add" : "Remove"} the label \`${oneText(a.label, 60)}\` ${a.on ? "to" : "from"} ${where}.`;
+  if (a.kind === "reaction") return `${a.on ? "Add" : "Remove"} the ${oneText(a.emoji, 8)} reaction on ${who(a.author)}'s comment on ${where}.`;
+  if (a.kind === "fix") {
+    const title = String(spec.title ?? "").trim();
+    return `Fix ${where}${title ? `, "${oneText(title, 140)}"` : ""}: work in a git worktree, make the fix, run the tests, then open a PR.`;
+  }
+  return "";
+}
+
+/** The prompt a Slack thread action sends: a reply (optionally broadcast), a reaction, snooze, read. */
+function slackPrompt(spec, a) {
+  const raw = oneText(spec.channel, 80) || "channel";
+  const channel = raw.startsWith("#") ? raw : `#${raw}`;
+  const thread = oneText(spec.threadTs, 40);
+  const inThread = thread ? ` (thread_ts ${thread})` : "";
+  if (a.kind === "reply") {
+    const text = String(a.text ?? "").trim();
+    if (!text) return "";
+    return `Send this Slack reply via slk in ${channel}${inThread}${a.broadcast ? ", and also broadcast it to the channel" : ""}:\n\n${quoted(text)}`;
+  }
+  if (a.kind === "reaction") return `${a.on ? "Add" : "Remove"} the ${oneText(a.emoji, 8)} reaction via slk on ${who(a.author, "the message")}'s message in ${channel}${inThread}.`;
+  if (a.kind === "snooze") return `Snooze the watch item for ${channel}${inThread} for 2 hours.`;
+  if (a.kind === "read") return `Mark ${channel}${inThread} done on my watch list.`;
+  if (a.kind === "draft") return `Draft a concise reply in ${channel}${inThread} to the last message, and show it to me before sending.`;
+  return "";
+}
+
+/** The prompt a Teams thread action sends: a reply, a reaction, a draft request, a reminder. */
+function teamsPrompt(spec, a) {
+  const where = [oneText(spec.team, 80), oneText(spec.channel, 80)].filter(Boolean).join(" / ");
+  const subject = oneText(spec.subject, 160);
+  const there = `${where || "the channel"}${subject ? ` ("${subject}")` : ""}`;
+  if (a.kind === "reply") {
+    const text = String(a.text ?? "").trim();
+    if (!text) return "";
+    return `Post this reply to the Teams thread in ${there}:\n\n${quoted(text)}`;
+  }
+  if (a.kind === "reaction") return `${a.on ? "Add" : "Remove"} the ${oneText(a.emoji, 8)} reaction on ${who(a.author)}'s Teams message in ${there}.`;
+  if (a.kind === "draft") return `Draft a reply to ${who(a.author)} in Teams in ${there}, and show it to me before sending.`;
+  if (a.kind === "followup") return `Remind me tomorrow at 8:30 AM to follow up on ${who(a.author)}'s Teams thread in ${there}.`;
+  return "";
+}
+
+/** The prompt an email action sends: send, save as draft, flag, archive, or ask pi to draft it. */
+function emailPrompt(spec, a) {
+  const via = String(a.client ?? spec.client ?? "") === "mail" ? "Mail.app" : "Outlook";
+  const subject = oneText(spec.subject, 300);
+  const from = oneText(spec.from?.name || spec.from?.addr, 120);
+  if (a.kind === "send" || a.kind === "draft") {
+    const head = a.kind === "draft" ? `Create this email as a draft in ${via} (do NOT send)` : `Send this email via ${via} after my confirmation`;
+    const cc = oneText(a.cc, 400);
+    const body = String(a.body ?? "").trim();
+    return `${head}:\nTo: ${oneText(a.to, 400) || "(none)"}${cc ? `\nCc: ${cc}` : ""}\nSubject: ${oneText(a.subject, 300)}${body ? `\n\n${quoted(body)}` : ""}`;
+  }
+  if (a.kind === "flag") return `Flag "${subject}"${from ? ` from ${from}` : ""} in ${via} for follow-up.`;
+  if (a.kind === "archive") return `Archive "${subject}"${from ? ` from ${from}` : ""} in ${via}.`;
+  if (a.kind === "ai-draft") {
+    const mode = a.mode === "forward" ? "forward" : a.mode === "reply" ? "reply" : "reply all";
+    const to = oneText(a.to, 200);
+    return `Draft a concise ${mode} in ${via}${to ? ` to ${to}` : ""} for "${subject}", and show it to me before sending.`;
+  }
+  return "";
+}
+
+/** The prompt an iMessage action sends: a message, a Tapback, or a draft request. */
+function imessagePrompt(spec, a) {
+  const proto = String(spec.protocol ?? "") === "sms" ? "SMS" : "iMessage";
+  const contact = oneText(spec.contact, 80) || "the contact";
+  if (a.kind === "send") {
+    const text = String(a.text ?? "").trim();
+    if (!text) return "";
+    return `Send this ${proto} to ${contact} from my phone, after my confirmation:\n\n${quoted(text)}`;
+  }
+  if (a.kind === "tapback") return `${a.on ? "Send" : "Remove"} the ${oneText(a.emoji, 8)} Tapback on ${contact}'s message${a.text ? ` "${oneText(a.text, 80)}"` : ""} (${proto}).`;
+  if (a.kind === "draft") return `Draft a ${proto} reply to ${contact}, and show it to me before sending.`;
+  return "";
+}
+
+const WIDGET_PROMPTS = { "github-pr": prPrompt, "github-issue": issuePrompt, "slack-thread": slackPrompt, "teams-thread": teamsPrompt, email: emailPrompt, imessage: imessagePrompt };
+
+/**
+ * The message a widget control hands to pi. `action` names the control's act
+ * ({ kind: "approve", summary, comments } for a PR review, { kind: "reply",
+ * text, broadcast } for a thread, and so on); { kind: "custom", prompt } sends
+ * a spec's own action verbatim. Always a string, never over the cap.
+ */
+export function widgetPrompt(type, spec = {}, action = {}) {
+  const a = action && typeof action === "object" ? action : {};
+  if (a.kind === "custom") return capPrompt(a.prompt);
+  const build = WIDGET_PROMPTS[type];
+  if (!build) return "";
+  return capPrompt(build(spec && typeof spec === "object" ? spec : {}, a));
+}
