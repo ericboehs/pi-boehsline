@@ -1012,8 +1012,16 @@ function teamsPrompt(spec, a) {
     return `Post this reply to the Teams thread in ${there}:\n\n${quoted(text)}`;
   }
   if (a.kind === "reaction") return `${a.on ? "Add" : "Remove"} the ${oneText(a.emoji, 8)} reaction on ${who(a.author)}'s Teams message in ${there}.`;
-  if (a.kind === "draft") return `Draft a reply to ${who(a.author)} in Teams in ${there}, and show it to me before sending.`;
-  if (a.kind === "followup") return `Remind me tomorrow at 8:30 AM to follow up on ${who(a.author)}'s Teams thread in ${there}.`;
+  if (a.kind === "draft") {
+    const target = oneText(a.author, 80);
+    const to = target && !/^(you|me|self)$/i.test(target) ? ` to ${who(target)}` : "";
+    return `Draft a reply${to} in Teams in ${there}, and show it to me before sending.`;
+  }
+  if (a.kind === "followup") {
+    const target = oneText(a.author, 80);
+    const owner = target && !/^(you|me|self)$/i.test(target) ? `${who(target)}'s ` : "the ";
+    return `Remind me tomorrow at 8:30 AM to follow up on ${owner}Teams thread in ${there}.`;
+  }
   return "";
 }
 

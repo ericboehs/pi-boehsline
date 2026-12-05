@@ -2119,6 +2119,8 @@ export function normalizeWidget(s: any): string {
       return {
         ...(line(m.id, `messages[${i}].id`, 40) ? { id: oneLine(m.id, 40) } : {}),
         name: need(m.name ?? m.author, `messages[${i}].name`, 80),
+        ...(m.self === true ? { self: true } : {}),
+        ...(m.from === "me" ? { from: "me" } : {}),
         ...(line(m.avatar, `messages[${i}].avatar`, 4) ? { avatar: oneLine(m.avatar, 4) } : {}),
         ...(img ? { avatarData: img } : {}),
         ...(color(m.color, `messages[${i}].color`) ? { color: color(m.color, `messages[${i}].color`) } : {}),
@@ -2144,6 +2146,7 @@ export function normalizeWidget(s: any): string {
       out = {
         ...common,
         ...(line(s.tenant, "tenant", 80) ? { tenant: oneLine(s.tenant, 80) } : {}),
+        ...(line(s.self, "self", 80) ? { self: oneLine(s.self, 80) } : {}),
         team: need(s.team, "team", 80),
         channel: need(s.channel, "channel", 80),
         subject: need(s.subject, "subject", 160),

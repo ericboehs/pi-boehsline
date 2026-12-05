@@ -1464,6 +1464,25 @@ test("renderWidget's teams-thread inserts a mention and sends the reply", () => 
   click(buttonWith(el, "Follow up tomorrow"));
   click(el.querySelector(".cw-confirm"));
   assert.equal(sent.pop()[0], 'Remind me tomorrow at 8:30 AM to follow up on @Jordan Lee\'s Teams thread in Platform Operations / General ("Q4 Maintenance Window Confirmation").');
+
+  const selfLast = render.renderWidget(
+    {
+      ...TEAMS_SPEC,
+      self: "Eric Boehs",
+      messages: [
+        ...TEAMS_SPEC.messages,
+        { name: "Eric Boehs", text: "Checking on this" },
+        { name: "You", text: "One more thought" },
+      ],
+    },
+    opts,
+  );
+  click(buttonWith(selfLast, "Draft for me"));
+  assert.equal(sent.pop()[0], 'Draft a reply to @Jordan Lee in Teams in Platform Operations / General ("Q4 Maintenance Window Confirmation"), and show it to me before sending.', "Draft for me targets the last non-self participant");
+
+  const onlySelf = render.renderWidget({ ...TEAMS_SPEC, messages: [{ name: "You", text: "Note to self" }] }, opts);
+  click(buttonWith(onlySelf, "Draft for me"));
+  assert.equal(sent.pop()[0], 'Draft a reply in Teams in Platform Operations / General ("Q4 Maintenance Window Confirmation"), and show it to me before sending.', "never asks to reply to @You");
 });
 
 test("renderWidget's email switches reply mode live and sends what the fields say", () => {

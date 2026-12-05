@@ -2867,7 +2867,15 @@ function cwTeams(spec, opts) {
   const team = cwLine(spec.team, 80);
   const channel = cwLine(spec.channel, 80);
   const subject = cwLine(spec.subject, 160);
-  const last = messages[messages.length - 1];
+  const selfName = cwLine(spec.self, 80).toLowerCase();
+  const isSelf = (m) => {
+    if (!m) return true;
+    if (m.self === true || m.from === "me") return true;
+    const n = cwLine(m.name, 80).toLowerCase();
+    if (!n || n === "you" || n === "me") return true;
+    return Boolean(selfName && n === selfName);
+  };
+  const replyTarget = [...messages].reverse().find((m) => !isSelf(m));
 
   root.append(
     h("div", { class: "cw-top" }, h("span", { class: "cw-ws" }, `Microsoft Teams${spec.tenant ? ` · ${cwLine(spec.tenant, 80)}` : ""}`), h("span", {}, "Channel post")),
@@ -2875,7 +2883,7 @@ function cwTeams(spec, opts) {
       "div",
       { class: "cw-sub-head" },
       h("div", {}, h("div", { class: "cw-chan" }, [team, channel].filter(Boolean).join(" · ") || "Channel"), h("div", { class: "cw-sub" }, subject)),
-      h("div", { class: "cw-btns" }, cwPillAction("Follow up tomorrow", "cw-pill cw-soft", () => widgetPrompt("teams-thread", spec, { kind: "followup", author: last?.name }), opts)),
+      h("div", { class: "cw-btns" }, cwPillAction("Follow up tomorrow", "cw-pill cw-soft", () => widgetPrompt("teams-thread", spec, { kind: "followup", author: replyTarget?.name }), opts)),
     ),
   );
 
@@ -2913,7 +2921,7 @@ function cwTeams(spec, opts) {
     cls: "cw-send",
     fill: cwText(spec.draft),
     send: (text) => widgetPrompt("teams-thread", spec, { kind: "reply", text }),
-    draft: () => widgetPrompt("teams-thread", spec, { kind: "draft", author: last?.name }),
+    draft: () => widgetPrompt("teams-thread", spec, { kind: "draft", author: replyTarget?.name }),
     onSent: (text) => {
       post.insertBefore(
         h(
