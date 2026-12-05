@@ -299,9 +299,8 @@ export function styleValueOk(prop, value) {
     case "font-family":
       return /^[a-z0-9\s,"'-]{1,120}$/i.test(v) && balancedQuotes(v);
     case "font-size": {
-      if (!/^(?:\d+|\d*\.\d+)px$/.test(v)) return false;
-      const n = Number.parseFloat(v);
-      return n >= 4 && n <= 96;
+      if (!/^(?:\d+|\d*\.\d+)(?:px)?$/.test(v)) return false;
+      return Number.parseFloat(v) <= 96;
     }
     case "letter-spacing":
       return v === "normal" || (PX.test(v) && pxOf(v) <= 200);
@@ -360,54 +359,133 @@ const sizePx = (value) => {
 
 const clips = (value) => /^(?:hidden|scroll|auto|clip)$/.test(String(value ?? ""));
 
-const ownStyle = (el, prop) => String(styleDecls(el.getAttribute("style")).get(prop) ?? "");
+const SIZE_WORDS = new Map([
+  ["xx-small", 9],
+  ["x-small", 10],
+  ["small", 13],
+  ["medium", 16],
+  ["large", 18],
+  ["x-large", 24],
+  ["xx-large", 32],
+  ["xxx-large", 48],
+]);
+const FONT_SIZE_ATTR = new Map([
+  ["1", 10],
+  ["2", 13],
+  ["3", 16],
+  ["4", 18],
+  ["5", 24],
+  ["6", 32],
+  ["7", 48],
+]);
+const ROOT_FONT = { size: 16, color: "black" };
+const NO_KIDS = { read: false, paint: false };
 
-const readableInside = (el) => {
-  if (!el) return false;
-  for (const d of el.querySelectorAll("*")) {
-    if (d.tagName === "IMG" || d.tagName === "TABLE") return true;
-    const size = sizePx(ownStyle(d, "font-size"));
-    if (Number.isFinite(size) && size >= 4) return true;
-  }
-  return false;
+const sizeFrom = (value, base) => {
+  const v = String(value ?? "").trim().toLowerCase();
+  if (v === "smaller") return base * 0.8333;
+  if (v === "larger") return base * 1.2;
+  if (SIZE_WORDS.has(v)) return SIZE_WORDS.get(v);
+  const m = /^(\d+(?:\.\d+)?|\.\d+)(px|pt|em|rem|%)$/.exec(v);
+  if (!m) return /^(?:\d+(?:\.\d+)?|\.\d+)$/.test(v) ? Number.parseFloat(v) : NaN;
+  const n = Number.parseFloat(m[1]);
+  if (m[2] === "pt") return (n * 4) / 3;
+  if (m[2] === "em") return base * n;
+  if (m[2] === "rem") return 16 * n;
+  if (m[2] === "%") return (base * n) / 100;
+  return n;
 };
 
-const colourInside = (el) => {
-  if (!el) return false;
-  for (const d of el.querySelectorAll("*")) {
-    const c = ownStyle(d, "color");
-    if (c && c !== "transparent") return true;
+const fontOf = (el, d, base) => {
+  const size = sizeFrom(d.get("font-size"), base.size);
+  const attr = FONT_SIZE_ATTR.get(String(el.getAttribute("size") ?? ""));
+  const color = d.get("color");
+  return {
+    size: Number.isFinite(size) ? size : el.tagName === "FONT" && attr ? attr : base.size,
+    color: color && color !== "inherit" ? color : base.color,
+  };
+};
+
+const paintsSelf = (el, imgOk) =>
+  el.tagName === "IMG" ? imgOk.test(el.getAttribute("src") || "") : el.tagName === "TABLE" ? !!el.firstElementChild || el.textContent.trim() !== "" : false;
+
+const elementFacts = (root, imgOk) => {
+  const facts = new Map();
+  if (!root) return facts;
+  const els = root.querySelectorAll("*");
+  const base = root.nodeType === 1 ? fontOf(root, styleDecls(root.getAttribute("style")), ROOT_FONT) : ROOT_FONT;
+  for (const el of els) {
+    const d = styleDecls(el.getAttribute("style"));
+    const next = (el.parentElement && facts.get(el.parentElement)?.eff) || base;
+    const eff = fontOf(el, d, next);
+    const painted = paintsSelf(el, imgOk);
+    facts.set(el, { d, eff, self: painted || eff.size >= 4, wash: painted || eff.color !== "transparent", kids: { read: false, paint: false }, desc: { read: false, paint: false }, text: false, hidden: false });
+  }
+  for (let i = els.length - 1; i >= 0; i--) {
+    const el = els[i];
+    const f = facts.get(el);
+    let text = false;
+    for (const c of el.childNodes) {
+      if (c.nodeType === 3) {
+        if (String(c.nodeValue).trim()) text = true;
+        continue;
+      }
+      const cf = c.nodeType === 1 ? facts.get(c) : null;
+      if (!cf || cf.hidden) continue;
+      if (cf.desc.read) f.kids.read = true;
+      if (cf.desc.paint) f.kids.paint = true;
+      if (cf.text) text = true;
+    }
+    f.text = text;
+    f.desc = { read: f.self || f.kids.read, paint: f.wash || f.kids.paint };
+    f.hidden = el.hasAttribute("hidden") || hidesWith(f.d, text, f.kids);
+  }
+  return facts;
+};
+
+const kidsFlags = (facts, el) => {
+  const kids = { read: false, paint: false };
+  for (let c = el.firstElementChild; c; c = c.nextElementSibling) {
+    const cf = facts.get(c);
+    if (!cf || cf.hidden) continue;
+    if (cf.desc.read) kids.read = true;
+    if (cf.desc.paint) kids.paint = true;
+  }
+  return kids;
+};
+
+const hidesWith = (d, shown, kids) => {
+  const get = (p) => String(d.get(p) ?? "");
+  const overflow = clips(get("overflow")) || clips(get("overflow-x")) || clips(get("overflow-y"));
+  const flat = PP_HIDE.test(get("height")) || PP_HIDE.test(get("max-height"));
+  const tiny = sizeFrom(get("font-size"), 16);
+  if (get("display") === "none") return true;
+  if (/^(?:hidden|collapse)$/.test(get("visibility"))) return true;
+  if (PP_HIDE.test(get("opacity"))) return true;
+  if (get("mso-hide") === "all") return true;
+  if (get("color") === "transparent" && !kids.paint) return true;
+  if (Number.isFinite(tiny) && tiny < 4 && !kids.read) return true;
+  if (flat && (overflow || !shown)) return true;
+  if (overflow && (sizePx(get("height")) <= 2 || sizePx(get("max-height")) <= 2)) return true;
+  if (/^(?:0(?:px|em|rem|pt)?|1px)$/.test(get("font-size")) && !kids.read) {
+    for (const p of ["line-height", "max-height", "height", "overflow", "display", "visibility", "mso-hide", "color", "width"]) if (d.has(p)) return true;
   }
   return false;
 };
 
 export function styleHides(raw, content = "", el = null) {
-  const d = styleDecls(raw);
-  const get = (p) => String(d.get(p) ?? "");
-  const shown = String(content ?? "").trim();
-  const overflow = clips(get("overflow")) || clips(get("overflow-x")) || clips(get("overflow-y"));
-  const flat = PP_HIDE.test(get("height")) || PP_HIDE.test(get("max-height"));
-  const tiny = sizePx(get("font-size"));
-  if (get("display") === "none") return true;
-  if (/^(?:hidden|collapse)$/.test(get("visibility"))) return true;
-  if (PP_HIDE.test(get("opacity"))) return true;
-  if (get("mso-hide") === "all") return true;
-  if (get("color") === "transparent" && !colourInside(el)) return true;
-  if (Number.isFinite(tiny) && tiny < 4 && !readableInside(el)) return true;
-  if (flat && (overflow || !shown)) return true;
-  if (overflow && (sizePx(get("height")) <= 2 || sizePx(get("max-height")) <= 2)) return true;
-  if (/^(?:0(?:px|em|rem|pt)?|1px)$/.test(get("font-size")) && !readableInside(el)) {
-    for (const p of ["line-height", "max-height", "height", "overflow", "display", "visibility", "mso-hide", "color", "width"]) if (d.has(p)) return true;
-  }
-  return false;
+  return hidesWith(styleDecls(raw), String(content ?? "").trim() !== "", el ? kidsFlags(elementFacts(el, EMAIL_IMG), el) : NO_KIDS);
 }
 
-export function stripHiddenContent(root) {
-  const doomed = [];
+export function stripHiddenContent(root, opts = {}) {
+  const imgOk = opts.imgSrc instanceof RegExp ? opts.imgSrc : EMAIL_IMG;
+  const facts = elementFacts(root, imgOk);
+  const gone = new Set();
   for (const el of root.querySelectorAll("*")) {
-    if (el.hasAttribute("hidden") || styleHides(el.getAttribute("style"), el.textContent, el)) doomed.push(el);
+    if (!el.hasAttribute("hidden") && !facts.get(el)?.hidden) continue;
+    gone.add(el);
+    if (!gone.has(el.parentElement)) el.remove();
   }
-  for (const el of doomed) el.remove();
   return root;
 }
 
@@ -506,12 +584,12 @@ export function renderSanitizedHtml(rawHtml, opts = {}) {
   const el = h("div", { class: "md cw-mail-html" });
   const tpl = document.createElement("template");
   tpl.innerHTML = window.DOMPurify.sanitize(String(rawHtml ?? ""), EMAIL_CLEAN);
-  stripHiddenContent(tpl.content);
+  const imgOk = opts.imgSrc instanceof RegExp ? opts.imgSrc : EMAIL_IMG;
+  stripHiddenContent(tpl.content, { imgSrc: imgOk });
   stripExternalBanner(tpl.content);
   safeStyleAttributes(tpl.content);
   for (const bad of tpl.content.querySelectorAll("svg, math, picture, source, video, audio, track")) bad.remove();
   for (const n of tpl.content.querySelectorAll("[srcset], [background], [poster]")) for (const attr of ["srcset", "background", "poster"]) n.removeAttribute(attr);
-  const imgOk = opts.imgSrc instanceof RegExp ? opts.imgSrc : EMAIL_IMG;
   for (const img of tpl.content.querySelectorAll("img")) if (!imgOk.test(img.getAttribute("src") || "")) img.remove();
   for (const a of tpl.content.querySelectorAll("a")) {
     const href = a.getAttribute("href") || "";

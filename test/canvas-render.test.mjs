@@ -1669,6 +1669,9 @@ test("a tiny font or a transparent colour only hides when nothing inside paints 
   const root = render.renderWidget({ ...EMAIL_SPEC, body: "", bodyHtml: html }, {}).querySelector(".cw-mail-frame").shadowRoot;
   const shown = text(root);
   assert.ok(shown.includes("Your invoice is ready"), "an MJML column's font-size:0 wrapper keeps its 13px child");
+  const column = [...root.querySelectorAll("td")].find((td) => text(td) === "Your invoice is ready");
+  assert.match(column.getAttribute("style") || "", /font-size:0px/, "and the kept wrapper keeps its zero font, so the column sits with no gap");
+  assert.equal(render.safeInlineStyle("font-size:0;display:inline-block"), "font-size:0;display:inline-block", "a zero font and an inline-block column both survive the allowlist");
   assert.equal(root.querySelectorAll("img").length, 1, "a font-size:0 image cell keeps its image");
   assert.ok(shown.includes("child colour wins"), "a coloured child paints over a transparent parent");
   assert.ok(!shown.includes("this preview text is hidden"), "a font-size:0 text-only preheader still goes");
@@ -1680,9 +1683,54 @@ test("a tiny font or a transparent colour only hides when nothing inside paints 
     return box.firstElementChild;
   };
   assert.equal(render.styleHides("font-size:0px", "Your invoice is ready", el('<div style="font-size:0px"><b style="font-size:13px">Hi</b></div>')), false, "a readable child overrides a tiny parent font");
-  assert.equal(render.styleHides("font-size:0px", "", el('<div style="font-size:0;line-height:0"><img src="x"></div>')), false, "an image cell is not hidden by its zero font and line-height");
+  assert.equal(render.styleHides("font-size:0px", "", el(`<div style="font-size:0;line-height:0"><img src="${img}"></div>`)), false, "an image cell is not hidden by its zero font and line-height");
   assert.equal(render.styleHides("font-size:0px", "text", el('<div style="font-size:0px">text</div>')), true, "with nothing inside that sets its own size, it is hidden");
   assert.equal(render.styleHides("color:transparent", "child colour wins", el('<div style="color:transparent"><p style="color:#000000">x</p></div>')), false, "a visible child colour overrides transparent");
+});
+
+test("a wrapper only counts the children that paint and that survive the image filter", () => {
+  const signed = "/s/s1/img/0123456789abcdef0123456789abcdef/aHR0cHM6Ly9leGFtcGxlLmNvbS9hLnBuZw";
+  const html = [
+    '<div style="font-size:1px;line-height:1px;color:#ffffff">pixel only<img src="https://track.example.com/o.gif" width="1" height="1"></div>',
+    '<div style="font-size:0">hidden child only<span style="display:none;font-size:13px">x</span></div>',
+    '<div style="font-size:0;color:#ffffff">empty table only<table></table></div>',
+    '<table><tbody><tr><td style="font-size:0"><div style="font-size:12pt">a point size child</div></td></tr></tbody></table>',
+    '<table><tbody><tr><td style="font-size:0"><font size="3">a font tag child</font></td></tr></tbody></table>',
+    '<table><tbody><tr><td style="font-size:0"><div style="font-size:1.5em">an em child stays zero</div></td></tr></tbody></table>',
+    '<table><tbody><tr><td style="font-size:0"><div style="font-size:13px">a px child</div></td></tr></tbody></table>',
+    `<table><tbody><tr><td style="font-size:0"><img src="${signed}"></td></tr></tbody></table>`,
+  ].join("");
+  stubHost({ html, ignoreConfig: true });
+  const root = render.renderWidget({ ...EMAIL_SPEC, body: "", bodyHtml: html }, {}).querySelector(".cw-mail-frame").shadowRoot;
+  const shown = text(root);
+  for (const gone of ["pixel only", "hidden child only", "empty table only", "an em child stays zero"])
+    assert.ok(!shown.includes(gone), `${gone} is not revealed by a wrapper that only looks readable`);
+  for (const kept of ["a point size child", "a font tag child", "a px child"])
+    assert.ok(shown.includes(kept), `${kept} survives its zero-size wrapper`);
+  assert.equal(root.querySelectorAll("img").length, 1, "a signed image cell keeps its image");
+  assert.ok(!root.innerHTML.includes("track.example.com"), "the tracking pixel is dropped with its wrapper");
+});
+
+test("a hostile email's nested tiny wrappers cost one pass, not one subtree scan each", () => {
+  const chain = (open, depth) => open.repeat(depth) + "x" + "</div>".repeat(depth);
+  const cost = (html, stripped) => {
+    const tpl = dom.window.document.createElement("template");
+    tpl.innerHTML = html;
+    const at = performance.now();
+    render.stripHiddenContent(tpl.content);
+    const took = performance.now() - at;
+    if (stripped) assert.equal(tpl.content.querySelector("div"), null, "every hidden chain is stripped");
+    return took;
+  };
+  const chains = 128;
+  const sized = chain('<div style="font-size:0">', 255).repeat(chains);
+  const plain = chain("<div>", 255).repeat(chains);
+  assert.ok(sized.length >= 1_000_000, "the styled shape is a 1 MB body");
+  const base = Math.min(cost(plain, false), cost(plain, false), cost(plain, false));
+  const styled = Math.min(cost(sized, true), cost(sized, true), cost(sized, true));
+  assert.ok(styled < Math.max(base * 3, 250), `1 MB of tiny wrappers costs ${styled.toFixed(0)}ms against a ${base.toFixed(0)}ms unstyled baseline`);
+  const deep = cost(chain('<div style="font-size:0">', 2000), true);
+  assert.ok(deep < 1500, `a 2000-deep chain finishes in ${deep.toFixed(0)}ms`);
 });
 
 test("an external-sender banner is stripped from the email body and tagged External by the sender", () => {
@@ -1829,6 +1877,8 @@ test("the style allowlist bounds lengths, keeps colours, and drops what distorts
   keep("min-width:220px");
   keep("padding:200px");
   keep("font-size:4px");
+  keep("font-size:0");
+  keep("font-size:1px");
   keep("font-size:96px");
   keep("margin:0 auto");
   keep("margin:12px auto 0");
@@ -1847,8 +1897,7 @@ test("the style allowlist bounds lengths, keeps colours, and drops what distorts
   drop("padding:99999px");
   drop("padding:-4px");
   drop("font-size:99999px");
-  drop("font-size:2px");
-  drop("font-size:0");
+  drop("font-size:97px");
   drop("font-size:12em");
   drop("margin-top:-9999px");
   drop("margin:0 -8px");
