@@ -3,8 +3,9 @@
 //
 //   node daemon.mjs --port 8790 --root ~/.pi/canvas --version <hash>
 //
-// It only reads, apart from three POSTs: /s/<id>/clip (put a file on the
-// clipboard), /follow and /s/<id>/focus (tmux follow mode). Writers (canvas.ts
+// It only reads, apart from four POSTs: /s/<id>/clip (put a file on the
+// clipboard), /s/<id>/action (one allowlisted zero-LLM action, see actions.mjs),
+// /follow and /s/<id>/focus (tmux follow mode). Writers (canvas.ts
 // in each pi process) put files in
 // <root>/<session-id>/ and this process watches the tree, serves a page per
 // session and pushes "changed" over server-sent events.
@@ -26,6 +27,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { systemTheme, themeDefault } from "./theme.mjs";
+import { run as runDirectAction } from "./actions.mjs";
 
 import { MEETING_STATE_DIR, MeetingFeed, notesDirPath, notesFilePath } from "./meeting-feed.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -1077,6 +1079,31 @@ async function sendToPi(req, res, id) {
   json(res, { id: r.id });
 }
 
+const logAction = (op, args, outcome) => {
+  const safe = (v) =>
+    (String(typeof v === "string" || typeof v === "number" ? v : "-")
+      .replace(/[^A-Za-z0-9_.-]/g, "?")
+      .slice(0, 40) || "-");
+  console.error(`${new Date().toISOString()} canvas action: ${safe(op)} ${safe(args?.account)} ${safe(args?.id)} ${outcome}`);
+};
+
+/** POST /s/<id>/action { direct, itemId?, label? }: one allowlisted action, never a shell and never free text. */
+async function directAction(req, res, id) {
+  const body = await readBody(req, 8 * 1024);
+  if (!body) return;
+  if (!existsSync(join(ROOT, id, "meta.json"))) return send(res, 404, "not found");
+  const direct = body.direct && typeof body.direct === "object" && !Array.isArray(body.direct) ? body.direct : null;
+  if (!direct) {
+    logAction("-", null, "error bad request");
+    return send(res, 400, "direct must be an object");
+  }
+  const { op, ...args } = direct;
+  const r = await runDirectAction(op, args);
+  logAction(op, args, r.ok ? "ok" : `error ${r.status || 502}`);
+  if (!r.ok) return send(res, r.status || 502, r.error);
+  return json(res, { ok: true });
+}
+
 export const SEND_MAX = 20_000;
 const INBOX_MAX = 20;
 // claimInbox sorts names. Two writes in one millisecond would otherwise order
@@ -1158,6 +1185,7 @@ function postRoute(name, fn, header = "x-canvas") {
 postRoute("follow", follow);
 postRoute("s/focus", focus);
 postRoute("s/send", sendToPi);
+postRoute("s/action", directAction);
 // Only this page may ask: a cross-site form or fetch can't send this header
 // without a preflight the daemon never answers, and its Origin won't match.
 postRoute("s/clip", clip, "x-canvas-clip");

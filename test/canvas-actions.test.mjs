@@ -1,0 +1,186 @@
+/**
+ * Zero-LLM direct actions: the allowlist in actions.mjs (exact argv, nothing
+ * refused ever reaches execFile), nav.mjs's postDirectAction, and the daemon's
+ * POST /s/<id>/action on a spare port with a temp root and a fake himalaya.
+ * Synthetic accounts and ids only.
+ */
+
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { chmodSync, closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { request } from "node:http";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { argvFor, himalayaBin, resetHimalayaBin, run } from "../extensions/canvas/actions.mjs";
+import { postDirectAction } from "../extensions/canvas/nav.mjs";
+
+const ROOT_DIR = fileURLToPath(new URL("..", import.meta.url));
+const DAEMON = join(ROOT_DIR, "extensions/canvas/daemon.mjs");
+
+async function freePort() {
+  const s = createServer();
+  await new Promise((r) => s.listen(0, "127.0.0.1", r));
+  const { port } = s.address();
+  await new Promise((r) => s.close(r));
+  return port;
+}
+
+function http(port, method, path, body, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const req = request({ host: "127.0.0.1", port, path, method, headers: { host: `127.0.0.1:${port}`, ...headers } }, (res) => {
+      let said = "";
+      res.on("data", (d) => (said += d));
+      res.on("end", () => resolve({ status: res.statusCode, body: said }));
+    });
+    req.on("error", reject);
+    if (body != null) req.end(body);
+    else req.end();
+  });
+}
+
+const get = (port, path) => http(port, "GET", path);
+const postJson = (port, path, value, headers = { "x-canvas": "1" }) => http(port, "POST", path, JSON.stringify(value), headers);
+
+test("the allowlist builds an exact argv and refuses anything else before execFile", async () => {
+  const calls = [];
+  const exec = (path, argv, opts, cb) => {
+    calls.push({ path, argv, opts });
+    cb(null, "", "");
+  };
+  assert.deepEqual(await run("mail.archive", { account: "acme", id: "42" }, { execFile: exec, bin: "/bin/himalaya" }), { ok: true });
+  assert.deepEqual(calls[0].argv, ["message", "move", "-a", "acme", "Archive", "42"]);
+  assert.equal(calls[0].path, "/bin/himalaya");
+  assert.equal(calls[0].opts.timeout, 15_000);
+  assert.equal(calls[0].opts.maxBuffer, 8 * 1024);
+
+  assert.deepEqual(await run("mail.read", { account: "acme", id: 7 }, { execFile: exec, bin: "/bin/himalaya" }), { ok: true });
+  assert.deepEqual(calls[1].argv, ["flag", "add", "-a", "acme", "7", "seen"], "a numeric id becomes argv text");
+
+  const before = calls.length;
+  const refused = [
+    ["mail.delete", { account: "acme", id: "4" }],
+    ["mail.archive", { account: "acme", id: "4", folder: "Trash" }],
+    ["mail.archive", { account: "acme; rm -rf /", id: "4" }],
+    ["mail.archive", { account: "acme", id: "4; rm -rf /" }],
+    ["mail.archive", { account: "acme", id: "$(id)" }],
+    ["mail.archive", { account: "acme", id: "4 5" }],
+    ["mail.archive", { account: "acme", id: "12345678901" }],
+    ["mail.archive", { account: "", id: "4" }],
+    ["mail.archive", { account: "acme", id: "-1" }],
+    ["mail.archive", "acme"],
+    ["mail.archive", null],
+    [undefined, { account: "acme", id: "4" }],
+  ];
+  for (const [op, args] of refused) {
+    const r = await run(op, args, { execFile: exec, bin: "/bin/himalaya" });
+    assert.equal(r.status, 400, `${op} ${JSON.stringify(args)}`);
+    assert.equal(typeof r.error, "string");
+  }
+  assert.equal(calls.length, before, "a refused op never reached execFile");
+
+  for (const [op, args, status] of [
+    ["mail.archive", { account: "acme", id: "42" }, undefined],
+    ["mail.archive", { account: "acme" }, 400],
+    ["mail.read", { account: "acme", id: "42" }, undefined],
+  ]) {
+    const r = argvFor(op, args);
+    if (status) assert.equal(r.status, status);
+    else assert.ok(Array.isArray(r.argv), `${op} builds argv`);
+  }
+  assert.equal(argvFor("mail.read", { account: "acme", id: "42" }).argv.join(" "), "flag add -a acme 42 seen");
+});
+
+test("a failing or missing himalaya is a status and a short line, never a hang", async () => {
+  const failed = Object.assign(new Error("Command failed: himalaya"), { code: 1 });
+  assert.deepEqual(await run("mail.read", { account: "acme", id: "1" }, { execFile: (_p, _a, _o, cb) => cb(failed, "", "No such folder:  Archive\n"), bin: "/bin/himalaya" }), { status: 502, error: "No such folder: Archive" });
+
+  const killed = Object.assign(new Error("killed by SIGTERM"), { killed: true });
+  assert.deepEqual(await run("mail.read", { account: "acme", id: "1" }, { execFile: (_p, _a, _o, cb) => cb(killed, "", ""), bin: "/bin/himalaya" }), { status: 504, error: "himalaya timed out" });
+
+  const old = process.env.CANVAS_HIMALAYA_BIN;
+  process.env.CANVAS_HIMALAYA_BIN = join(tmpdir(), "no-such-himalaya-for-tests");
+  resetHimalayaBin();
+  assert.equal(himalayaBin(), "");
+  assert.deepEqual(await run("mail.read", { account: "acme", id: "1" }), { status: 503, error: "himalaya not found" });
+  if (old === undefined) delete process.env.CANVAS_HIMALAYA_BIN;
+  else process.env.CANVAS_HIMALAYA_BIN = old;
+  resetHimalayaBin();
+});
+
+test("postDirectAction POSTs to /s/<session>/action with the page's header and reports the answer", async () => {
+  const seen = [];
+  const okFetch = async (url, init) => {
+    seen.push([url, init]);
+    return { ok: true, status: 200, json: async () => ({ ok: true }) };
+  };
+  assert.deepEqual(await postDirectAction({ api: "", session: "s-1" }, { op: "mail.read", account: "acme", id: "4" }, { itemId: "ev-1", label: "Mark read" }, okFetch), { ok: true });
+  assert.equal(seen[0][0], "/s/s-1/action");
+  assert.equal(seen[0][1].method, "POST");
+  assert.deepEqual(seen[0][1].headers, { "x-canvas": "1", "content-type": "application/json" });
+  assert.deepEqual(JSON.parse(seen[0][1].body), { direct: { op: "mail.read", account: "acme", id: "4" }, itemId: "ev-1", label: "Mark read" });
+
+  const bad = async () => ({ ok: false, status: 400, text: async () => "unknown action" });
+  assert.deepEqual(await postDirectAction({ api: "", session: "s-1" }, { op: "no.op" }, {}, bad), { ok: false, message: "unknown action" });
+  const down = async () => {
+    throw new Error("socket closed");
+  };
+  assert.deepEqual(await postDirectAction({ api: "", session: "s-1" }, { op: "no.op" }, {}, down), { ok: false, message: "socket closed" });
+  assert.deepEqual(await postDirectAction({ api: "", session: "" }, { op: "no.op" }, {}, okFetch), { ok: false, message: "Nothing to run" });
+  assert.equal(seen.length, 1, "no session means no request");
+});
+
+test("POST /s/<id>/action needs the page's header, a real session, and an allowlisted op", async () => {
+  const root = mkdtempSync(join(tmpdir(), "canvas-action-"));
+  const session = join(root, "s-act");
+  mkdirSync(session, { recursive: true });
+  writeFileSync(join(session, "meta.json"), JSON.stringify({ name: "act", pid: process.pid, started: new Date().toISOString() }));
+  const argsLog = join(root, "himalaya-args.txt");
+  const bin = join(root, "himalaya");
+  writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsLog}'\n`);
+  chmodSync(bin, 0o755);
+  const daemonLog = join(root, "daemon.log");
+  const logFd = openSync(daemonLog, "a");
+  const port = await freePort();
+  const child = spawn(process.execPath, [DAEMON, "--port", String(port), "--root", root, "--omarchy", join(root, "none"), "--peers", join(root, "peers"), "--version", "ta"], {
+    stdio: ["ignore", "ignore", logFd],
+    env: { ...process.env, CANVAS_HIMALAYA_BIN: bin },
+  });
+  try {
+    let up = false;
+    for (let i = 0; i < 60 && !up; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      up = Boolean(await get(port, "/health").catch(() => null));
+    }
+    assert.ok(up, "the daemon is up");
+
+    assert.equal((await postJson(port, "/s/s-act/action", { direct: { op: "mail.read", account: "acme", id: "4" } }, {})).status, 403);
+    assert.equal((await postJson(port, "/s/nope/action", { direct: { op: "mail.read", account: "acme", id: "4" } })).status, 404);
+    assert.equal((await postJson(port, "/s/s-act/action", { direct: { op: "mail.delete", account: "acme", id: "4" } })).status, 400);
+    assert.equal((await postJson(port, "/s/s-act/action", { direct: { op: "mail.archive", account: "acme", id: "4; rm -rf /" } })).status, 400);
+    assert.equal((await postJson(port, "/s/s-act/action", { direct: "mail.read" })).status, 400);
+    assert.equal((await postJson(port, "/s/s-act/action", {})).status, 400);
+
+    const good = await postJson(port, "/s/s-act/action", { direct: { op: "mail.archive", account: "acme", id: "42" }, itemId: "ev-1", label: "Archive" });
+    assert.equal(good.status, 200);
+    assert.deepEqual(JSON.parse(good.body), { ok: true });
+    assert.deepEqual(readFileSync(argsLog, "utf8").trim().split("\n"), ["message", "move", "-a", "acme", "Archive", "42"]);
+
+    const read = await postJson(port, "/s/s-act/action", { direct: { op: "mail.read", account: "acme", id: "7" } });
+    assert.equal(read.status, 200);
+    assert.deepEqual(readFileSync(argsLog, "utf8").trim().split("\n"), ["flag", "add", "-a", "acme", "7", "seen"]);
+
+    const said = readFileSync(daemonLog, "utf8");
+    assert.match(said, /canvas action: mail\.archive acme 42 ok/);
+    assert.match(said, /canvas action: mail\.read acme 7 ok/);
+    assert.match(said, /canvas action: mail\.delete acme 4 error 400/);
+    assert.doesNotMatch(said, /rm -rf/, "a refused value never reaches the log as typed");
+  } finally {
+    child.kill();
+    closeSync(logFd);
+    rmSync(root, { recursive: true, force: true });
+  }
+});

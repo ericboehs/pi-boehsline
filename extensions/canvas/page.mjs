@@ -3,7 +3,7 @@
 // sections whose timestamp moved, so iframes and scroll position survive.
 
 import { readPair, readPrefs, prettyName, swatch, themeMode, themeVars } from "./theme.mjs";
-import { asQuote, boardMarks, cardKey, cardPrompt, dismissPipe, optionsText, ownerSession, pipeStripHidden, REVIEW_VERDICTS, reviewLabel, reviewMessage, infoRows, plainText, treeText, matchKeys, mergeOrder, moveAmong, nextSeen, orderSessions, placeBefore, placeTrackers, rankItems, splitPinned, togglePin, topQuotes, unquote, VIM_KEYS, waitingSessions, canvasConfig, canvasUrls } from "./nav.mjs";
+import { asQuote, boardMarks, cardKey, cardPrompt, dismissPipe, optionsText, ownerSession, pipeStripHidden, REVIEW_VERDICTS, reviewLabel, reviewMessage, infoRows, plainText, treeText, matchKeys, mergeOrder, moveAmong, nextSeen, orderSessions, placeBefore, placeTrackers, rankItems, splitPinned, togglePin, topQuotes, unquote, VIM_KEYS, waitingSessions, canvasConfig, canvasUrls, postDirectAction } from "./nav.mjs";
 // The renderers themselves live in render.mjs (with render.css): the page passes
 // what only it has (its copy buttons, highlight.js loading, the kanban modal,
 // owner links, remembered folds, talk-back) through each one's opts.
@@ -35,6 +35,9 @@ const sendBridge = () => window.webkit?.messageHandlers?.canvasSend || null;
 /** Whether Send / Pick buttons do anything: always on the daemon; read-only, only through a host bridge. */
 const canSend = () => !CFG.readonly || Boolean(sendBridge());
 const sendHook = (fn) => (canSend() ? fn : undefined);
+// A widget's direct action goes straight to the daemon; a read-only embed has no
+// route to POST to, so its controls fall back to their prompt (or stay disabled).
+const directHook = () => (CFG.readonly ? undefined : (direct, meta) => postDirectAction(CFG, direct, meta));
 
 const CSS = `
 :root { color-scheme: light dark; --bg:#f7f5f0; --card:#fff; --ink:#1c1b19; --dim:#8a8578; --line:#e6e1d6; --soft:#f0ece3; --accent:#b4541f; --ok:#1f7a52; --warn:#a86a00; --bad:#c0392b; --code:#f3f0e8; --tint:#fbf3ec; --hl-kw:#285880; --hl-str:#42632a; --hl-num:#805424; --hl-com:#5b6a7f; --hl-title:#68448b; --c1:#3b7dd8; --c2:#e0703a; --c3:#2f9e72; --c4:#c4475b; --c5:#8a63c9; --c6:#b8901c; --c7:#2e9bb0; --c8:#8c8577; }
@@ -909,7 +912,7 @@ async function sectionBody(id, sec) {
     case "options":
       return renderOptions(JSON.parse(await (await fetch(url)).text()), { onSend: sendHook((prompt, e) => sendOrCopy(prompt, e)) });
     case "widget":
-      return renderWidget(JSON.parse(await (await fetch(url)).text()), { onSend: sendHook((prompt, e) => sendOrCopy(prompt, e)), onCopy: copyText });
+      return renderWidget(JSON.parse(await (await fetch(url)).text()), { onSend: sendHook((prompt, e) => sendOrCopy(prompt, e)), onDirectAction: directHook(), onCopy: copyText });
     case "tracker":
       return renderTracker(JSON.parse(await (await fetch(url)).text()));
     case "pdf":
