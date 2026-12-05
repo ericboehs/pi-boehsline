@@ -684,6 +684,7 @@ button.cw-pill.cw-armed, button.cw-tap.cw-armed { outline: 2px solid var(--cw-ac
 .cw-deck-sum { margin-top: 2px; color: var(--cw-dim); font-size: 12.5px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .cw-deck-detail { display: flex; flex-direction: column; gap: 8px; padding: 0 14px 12px 56px; }
 .cw-deck-body { font-size: 12.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.cw-deck-html, .cw-deck-body { overflow: hidden; contain: paint; }
 .cw-deck-body p { margin: 0 0 8px; }
 .cw-deck-body p:last-child { margin-bottom: 0; }
 .cw-deck-seg { align-self: flex-start; }

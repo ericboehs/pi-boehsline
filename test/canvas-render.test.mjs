@@ -1618,6 +1618,15 @@ test("an expanded email body stays clipped, so its HTML cannot cover the toolbar
   assert.doesNotMatch(css.slice(css.indexOf(".cw-mail-frame {"), css.indexOf("}", css.indexOf(".cw-mail-frame {"))), /overflow: visible/, "the clipped frame never allows overflow");
 });
 
+test("a triage-deck's formatted body is clipped like the mail frame", () => {
+  const css = readFileSync(new URL("../extensions/canvas/render.css", import.meta.url), "utf8");
+  const at = css.search(/\.cw-deck-html,\s*\.cw-deck-body\s*\{/);
+  assert.ok(at !== -1, "the deck body and its shadow host share a rule");
+  const rule = css.slice(at, css.indexOf("}", at));
+  assert.match(rule, /overflow: hidden/, "nothing spills out of the card");
+  assert.match(rule, /contain: paint/, "and the deck body paints inside its own box");
+});
+
 test("the email's shadow body receives the host's url rewrite", () => {
   const signed = "/s/s1/img/0123456789abcdef0123456789abcdef/aHR0cHM6Ly9leGFtcGxlLmNvbS9hLnBuZw";
   const html = `<p><img src="${signed}"><a href="https://example.com">Acme</a></p>`;

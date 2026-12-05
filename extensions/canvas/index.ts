@@ -2153,7 +2153,9 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string): st
   // A mail Open link: https, or the app scheme a mail client hands out. Never plain http.
   const openHref = (v: unknown, where: string): string | undefined => {
     optString(v, where);
-    return typeof v === "string" && /^(?:https:\/\/\S+|(?:message|ms-outlook):\S*)$/i.test(v.trim()) && v.length <= 2000 ? v : undefined;
+    if (typeof v !== "string") return undefined;
+    const out = v.trim();
+    return out.length <= 2000 && /^(?:https:\/\/\S+|(?:message|ms-outlook):\S*)$/i.test(out) ? out : undefined;
   };
   const avatarData = (v: unknown, where: string, fallback?: () => string | undefined): string | undefined => {
     optString(v, where);

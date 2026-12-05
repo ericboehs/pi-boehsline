@@ -72,6 +72,64 @@ test("signBodyHtml caps a body at 60 images and does nothing without a session",
   assert.equal(signBodyHtml("no images here", "sess-1", () => assert.fail("never asked for the key")), "no images here", "the key is only read once an image needs it");
 });
 
+test("signBodyHtml decodes an attribute before it escapes it, so entities round-trip once", () => {
+  const html = '<img alt="Tom &amp; Jerry" title="a &amp;amp; b" src="https://example.com/e.png">';
+  const out = signBodyHtml(html, "sess-1", SECRET);
+  assert.ok(out.includes('alt="Tom &amp; Jerry"'), "an entity in alt is not escaped a second time");
+  assert.ok(out.includes('title="a &amp;amp; b"'), "a doubly encoded value is left as it was written");
+  assert.ok(!out.includes("&amp;amp; Jerry"), "nothing gains an extra &amp;");
+});
+
+test("signBodyHtml leaves exactly one src: the signed one", () => {
+  const out = signBodyHtml('<img alt="x" src="https://example.com/1.png" src="https://example.com/2.png">', "sess-1", SECRET);
+  assert.equal((out.match(/\bsrc=/g) || []).length, 1, "the duplicate src is dropped, not re-serialized raw");
+  const m = /src="(\/s\/sess-1\/img\/[0-9a-f]{32}\/[A-Za-z0-9_-]+)"/.exec(out);
+  const parts = signedPath(m[1]);
+  assert.equal(checkImagePath(SECRET, "sess-1", parts.sig, parts.b64), "https://example.com/1.png", "the first src is the one signed");
+  assert.ok(!out.includes("2.png"), "the second url is gone from the body");
+});
+
+test("signBodyHtml matches its tags on the text itself, so a two-unit lowercase can't desync it", () => {
+  const out = signBodyHtml('\u0130\u0130<img src="https://example.com/i.png">\u0130<img src="https://example.com/j.png">', "sess-1", SECRET);
+  const urls = [...out.matchAll(/\/img\/[0-9a-f]{32}\/([A-Za-z0-9_-]+)/g)].map((m) => {
+    const url = Buffer.from(m[1], "base64url").toString("utf8");
+    return url;
+  });
+  assert.deepEqual(urls, ["https://example.com/i.png", "https://example.com/j.png"], "every image after the dotted capital I is still signed");
+});
+
+test("signBodyHtml skips comments, raw-text elements and other tags' attributes", () => {
+  const html = [
+    '<!-- <img src="https://example.com/commented.png"> -->',
+    '<script>var s = \'<img src="https://example.com/script.png">\';</script>',
+    '<style>/* <img src="https://example.com/style.png"> */</style>',
+    '<textarea><img src="https://example.com/textarea.png"></textarea>',
+    '<title><img src="https://example.com/title.png"></title>',
+    '<a title="<img src=https://example.com/attr.png>">link</a>',
+    '<img src="https://example.com/real.png">',
+  ].join("");
+  const out = signBodyHtml(html, "sess-1", SECRET);
+  assert.equal((out.match(/\/img\//g) || []).length, 1, "only the real image is signed");
+  assert.ok(out.includes('title="<img src=https://example.com/attr.png>"'), "an image written inside an attribute stays text");
+  assert.ok(out.includes("<!-- <img src=\"https://example.com/commented.png\"> -->"), "a commented image is left alone");
+  assert.ok(out.includes('<script>var s = \'<img src="https://example.com/script.png">\';</script>'), "script text is not markup");
+  assert.ok(out.includes("<style>/* <img src=\"https://example.com/style.png\"> */</style>"));
+  assert.ok(out.includes("<textarea><img src=\"https://example.com/textarea.png\"></textarea>"));
+  assert.ok(out.includes("<title><img src=\"https://example.com/title.png\"></title>"));
+  const m = /src="(\/s\/sess-1\/img\/[0-9a-f]{32}\/[A-Za-z0-9_-]+)"/.exec(out);
+  assert.equal(Buffer.from(signedPath(m[1]).b64, "base64url").toString("utf8"), "https://example.com/real.png");
+
+  const commented = `${'<!--<img src="https://example.com/c.png">-->'.repeat(IMG_MAX_PER_BODY)}<img src="https://example.com/only.png">`;
+  const capped = signBodyHtml(commented, "sess-1", SECRET);
+  assert.equal((capped.match(/\/img\//g) || []).length, 1, "commented images never count toward the cap");
+});
+
+test("signBodyHtml trims an unquoted trailing slash only when the tag ends there", () => {
+  const out = signBodyHtml('<img src=https://example.com/p/ alt="x"><img src=https://example.com/q/>', "sess-1", SECRET);
+  const urls = [...out.matchAll(/src="\/s\/sess-1\/img\/[0-9a-f]{32}\/([A-Za-z0-9_-]+)"/g)].map((m) => Buffer.from(m[1], "base64url").toString("utf8"));
+  assert.deepEqual(urls, ["https://example.com/p/", "https://example.com/q"], "a / before whitespace is part of the url, a / before > is not");
+});
+
 test("readImageSecret makes one 0600 key and keeps it", () => {
   const root = mkdtempSync(join(tmpdir(), "canvas-img-"));
   try {
@@ -95,6 +153,18 @@ test("readImageSecret refuses a symlink and never writes through it", () => {
     assert.throws(() => readImageSecret(root), /not a plain file/, "a planted symlink is refused");
     assert.equal(readFileSync(join(root, "elsewhere"), "utf8"), "e".repeat(64), "and nothing was written through it");
     assert.equal(statSync(join(root, "elsewhere")).mode & 0o777, 0o600, "its target is untouched");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("readImageSecret links its temp file into place, so an existing key is never overwritten", () => {
+  const root = mkdtempSync(join(tmpdir(), "canvas-img-race-"));
+  try {
+    writeFileSync(join(root, "image-secret"), "not-a-key", { mode: 0o600 });
+    assert.throws(() => readImageSecret(root), /not a valid key/, "a file that is already there is not replaced");
+    assert.equal(readFileSync(join(root, "image-secret"), "utf8"), "not-a-key", "the file is left exactly as it was");
+    assert.deepEqual(readdirSync(root).filter((n) => n.endsWith(".tmp")), [], "and no temp file is left behind");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -268,6 +338,38 @@ test("the proxy runs at most twelve fetches at once and queues the rest", async 
   assert.deepEqual(got.map((g) => g.status), [200, 200, 200, 200, 200, 200, 200, 200, 200]);
   assert.equal(peak, 3, "three at a time, the rest queued");
   assert.equal(proxy.inFlight(), 0, "every slot is given back");
+});
+
+test("a stalled DNS answer is cut by the deadline instead of holding the slot", async () => {
+  const proxy = createImageProxy({
+    secret: SECRET,
+    lookup: () => new Promise((r) => setTimeout(() => r([{ address: "93.184.216.34", family: 4 }]), 1500)),
+    request: async () => ({ status: 200, type: "image/png", headers: {}, body: PNG }),
+    deadlineMs: 40,
+  });
+  const started = Date.now();
+  const got = await fetchSignedUrl(proxy, "sess-1", "https://cdn.example.com/slow.png");
+  assert.equal(got.status, 504, "a resolver slower than the deadline is a timed out fetch");
+  assert.ok(Date.now() - started < 500, "the deadline ended it, nothing waited on getaddrinfo");
+  assert.equal(proxy.inFlight(), 0, "the slot is given back before the resolver answers");
+});
+
+test("the wait queue is capped, and past it a request is a 503", async () => {
+  const proxy = createImageProxy({
+    secret: SECRET,
+    lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+    request: async () => {
+      await new Promise((r) => setTimeout(r, 5));
+      return { status: 200, type: "image/png", headers: {}, body: PNG };
+    },
+    maxInflight: 1,
+    maxQueue: 2,
+  });
+  const urls = Array.from({ length: 4 }, (_, i) => `https://cdn.example.com/q${i}.png`);
+  const got = await Promise.all(urls.map((u) => fetchSignedUrl(proxy, "sess-1", u)));
+  assert.deepEqual(got.map((g) => g.status), [200, 200, 200, 503], "one runs, two wait, the fourth is refused");
+  assert.equal(got[3].error, "image queue is full");
+  assert.equal(proxy.inFlight(), 0);
 });
 
 test("the fetch deadline is one wall clock across all hops, not a socket idle timeout", async () => {

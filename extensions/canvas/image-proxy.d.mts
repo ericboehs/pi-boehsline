@@ -5,6 +5,7 @@ export const IMG_CACHE_BYTES: number;
 export const IMG_TIMEOUT_MS: number;
 export const IMG_MAX_REDIRECTS: number;
 export const IMG_MAX_INFLIGHT: number;
+export const IMG_MAX_QUEUE: number;
 export const IMG_TYPES: Set<string>;
 export const IMG_HEADERS: Record<string, string>;
 
@@ -40,6 +41,7 @@ export type ImageProxyOptions = {
   maxCache?: number;
   deadlineMs?: number;
   maxInflight?: number;
+  maxQueue?: number;
 };
 
 export function createImageProxy(opts?: ImageProxyOptions): {

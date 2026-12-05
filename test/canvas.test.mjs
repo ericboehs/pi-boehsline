@@ -2042,6 +2042,7 @@ test("normalizeWidget takes the six types and keeps only the source's typed fiel
   assert.equal(openUrl("ms-outlook://emails/1"), "ms-outlook://emails/1", "an Outlook app link is kept");
   assert.equal(openUrl("http://mail.example.com/m/1"), undefined, "plain http is never an email Open link");
   assert.equal(openUrl("javascript:alert(1)"), undefined);
+  assert.equal(openUrl(" https://mail.example.com/m/1 "), "https://mail.example.com/m/1", "an Open link is trimmed, so no whitespace is carried");
 
   const im = JSON.parse(normalizeWidget({ type: "imessage", protocol: "sms", contact: "Jordan", sublabel: "Mobile", messages: [{ id: "i1", from: "them", text: "Tacos tonight?" }, { id: "i2", from: "me", text: "Thai!", tapback: "❤️", delivered: "Delivered" }], quickReplies: ["Heading down in 10!"] }));
   assert.equal(im.protocol, "sms");
