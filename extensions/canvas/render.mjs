@@ -2285,8 +2285,14 @@ const cwInitials = (name) => {
   return `${(words[0] || "?")[0] ?? "?"}${(words[1] || "")[0] ?? ""}`.toUpperCase();
 };
 
-/** A square (Slack) or round (Teams, mail, iMessage) initial, tinted if the spec's colour is safe. */
-function cwAvatar(name, color, cls = "") {
+const CW_AVATAR_DATA = /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+
+/** A square (Slack) or round (Teams, mail, iMessage) avatar: photo data URI when valid, else tinted initials. */
+function cwAvatar(name, color, cls = "", avatarData = "") {
+  const src = typeof avatarData === "string" && avatarData.length <= 32 * 1024 && CW_AVATAR_DATA.test(avatarData) ? avatarData : "";
+  if (src) {
+    return h("img", { class: `cw-av cw-av-img${cls ? ` ${cls}` : ""}`, src, alt: cwLine(name, 80) || "" });
+  }
   const bg = cwHex(color) || cwTone(color);
   return h("span", { class: `cw-av${cls ? ` ${cls}` : ""}`, ...(bg ? { style: `background:${bg}` } : {}) }, cwInitials(name));
 }
@@ -2557,7 +2563,7 @@ function cwGithubPr(spec, opts) {
         h(
           "div",
           { class: "cw-card" },
-          h("div", { class: "cw-card-head" }, h("span", {}, h("b", {}, `@${author}`), c.at ? ` commented ${cwLine(c.at, 60)}` : " commented")),
+          h("div", { class: "cw-card-head" }, h("span", { class: "cw-card-author" }, c.avatarData ? cwAvatar(author, null, "cw-av-sm", c.avatarData) : null, h("b", {}, `@${author}`), c.at ? ` commented ${cwLine(c.at, 60)}` : " commented")),
           h("div", { class: "cw-card-body cw-pre" }, cwRich(c.body)),
           c.reactions?.length ? cwReactionRow(c.reactions, (item, on) => widgetPrompt("github-pr", spec, { kind: "reaction", emoji: item.e, on, author }), opts) : null,
         ),
@@ -2682,7 +2688,7 @@ function cwGithubIssue(spec, opts) {
       h(
         "div",
         { class: "cw-card" },
-        h("div", { class: "cw-card-head" }, h("span", {}, h("b", {}, `@${author}`), m.at ? h("span", {}, ` · ${cwLine(m.at, 60)}`) : null), m.role ? h("span", { class: "cw-dim" }, cwLine(m.role, 40)) : null),
+        h("div", { class: "cw-card-head" }, h("span", { class: "cw-card-author" }, m.avatarData ? cwAvatar(author, null, "cw-av-sm", m.avatarData) : null, h("b", {}, `@${author}`), m.at ? h("span", {}, ` · ${cwLine(m.at, 60)}`) : null), m.role ? h("span", { class: "cw-dim" }, cwLine(m.role, 40)) : null),
         h("div", { class: "cw-card-body cw-pre" }, cwRich(m.body)),
         m.reactions?.length ? cwReactionRow(m.reactions, (item, on) => widgetPrompt("github-issue", spec, { kind: "reaction", emoji: item.e, on, author }), opts) : null,
       ),
@@ -2798,7 +2804,7 @@ function cwSlack(spec, opts) {
       h(
         "div",
         { class: `cw-msg${i === 0 && messages.length > 1 ? " parent" : ""}` },
-        cwAvatar(name, m.color, "cw-square"),
+        cwAvatar(name, m.color, "cw-square", m.avatarData),
         h("div", { class: "cw-msg-main" }, h("div", { class: "cw-who" }, h("span", { class: "cw-name" }, name), m.badge ? h("span", { class: "cw-badge" }, cwLine(m.badge, 24)) : null, m.at ? h("span", { class: "cw-time" }, cwLine(m.at, 60)) : null), h("div", { class: "cw-text cw-pre" }, cwRich(m.text)), rx),
       ),
     );
@@ -2869,7 +2875,7 @@ function cwTeams(spec, opts) {
       h(
         "div",
         { class: "cw-entry" },
-        cwAvatar(name, m.color),
+        cwAvatar(name, m.color, "", m.avatarData),
         h("div", { class: "cw-entry-main" }, h("div", { class: "cw-who" }, h("span", { class: "cw-name" }, name), m.at ? h("span", { class: "cw-time" }, cwLine(m.at, 60)) : null), h("div", { class: "cw-text cw-pre" }, cwRich(m.text)), m.reactions?.length ? cwReactionRow(m.reactions, (item, on) => widgetPrompt("teams-thread", spec, { kind: "reaction", emoji: item.e, on, author: name }), opts) : null),
       ),
     );
@@ -3075,7 +3081,7 @@ function cwIMessage(spec, opts) {
   const st = { picker: null };
   const root = h("div", { class: `cw cw-im${sms ? " sms" : ""}` });
 
-  const head = h("div", { class: "cw-im-head" }, spec.avatar ? h("span", { class: "cw-av cw-im-av" }, cwLine(spec.avatar, 4)) : cwAvatar(spec.contact, null, "cw-im-av"), h("div", { class: "cw-im-name" }, cwLine(spec.contact, 80) || "Messages"), h("div", { class: "cw-im-sub" }, `${sms ? "Text Message · SMS" : "iMessage · Mobile"}${spec.sublabel ? ` · ${cwLine(spec.sublabel, 80)}` : ""}`));
+  const head = h("div", { class: "cw-im-head" }, spec.avatarData ? cwAvatar(spec.contact, null, "cw-im-av", spec.avatarData) : spec.avatar ? h("span", { class: "cw-av cw-im-av" }, cwLine(spec.avatar, 4)) : cwAvatar(spec.contact, null, "cw-im-av"), h("div", { class: "cw-im-name" }, cwLine(spec.contact, 80) || "Messages"), h("div", { class: "cw-im-sub" }, `${sms ? "Text Message · SMS" : "iMessage · Mobile"}${spec.sublabel ? ` · ${cwLine(spec.sublabel, 80)}` : ""}`));
   root.append(head);
 
   const stream = h("div", { class: "cw-im-stream" });

@@ -16,7 +16,7 @@ import { basename, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import canvasExtension, { ActivityTracker, daemonVersion, STATUS_PROMPT, checkChart, compareOptions, normalizeSpec, parseDelimited, diffSkipReason, fileId, filesMarkdown, refreshFiles, snapshotBase, syncCopies, gitDiff, isSensitivePath, jobsSpec, jobsCard, durableViews, readDurableViews, scheduledSpec, sessionViews, MAX_SCHEDULED, logTail, looksLikeDiff, makePatch, isSectionId, parseExtras, shotsMarkdown, agentTraffic, agentsMarkdown, bashExit, runSpec, streamable, tailLines, readPeers, resolvePeerName, tallyFiles, lastReply, sessionInfo, uniichatInfo, lastTurn, mergeOps, normalizeCode, normalizeOptions, normalizeTracker, normalizeTree, normalizeWidget, WIDGET_TYPES, WIDGET_MAX_TEXT, WIDGET_MAX_BYTES, parseLineRange, nextSteps, claimInbox, ackInbox, withoutNextSteps, leftHalfBounds, openTodos, parseStatus, tmuxMeta, todoBoard, turnDigest, upsertSection, worthStatus } from "../extensions/canvas/index.ts";
+import canvasExtension, { ActivityTracker, daemonVersion, STATUS_PROMPT, checkChart, compareOptions, normalizeSpec, parseDelimited, diffSkipReason, fileId, filesMarkdown, refreshFiles, snapshotBase, syncCopies, gitDiff, isSensitivePath, jobsSpec, jobsCard, durableViews, readDurableViews, scheduledSpec, sessionViews, MAX_SCHEDULED, logTail, looksLikeDiff, makePatch, isSectionId, parseExtras, shotsMarkdown, agentTraffic, agentsMarkdown, bashExit, runSpec, streamable, tailLines, readPeers, resolvePeerName, tallyFiles, lastReply, sessionInfo, uniichatInfo, lastTurn, mergeOps, normalizeCode, normalizeOptions, normalizeTracker, normalizeTree, normalizeWidget, slackCachedAvatar, WIDGET_TYPES, WIDGET_MAX_TEXT, WIDGET_MAX_BYTES, parseLineRange, nextSteps, claimInbox, ackInbox, withoutNextSteps, leftHalfBounds, openTodos, parseStatus, tmuxMeta, todoBoard, turnDigest, upsertSection, worthStatus } from "../extensions/canvas/index.ts";
 import { allowedHost, byteRange, clipTarget, hiddenChange, newestMtime, sectionsChanged, sessionOf, visibleSections, latestClient, listSessions, pageSections, prune, queueMessage, readAcks, readReply, readWatch, replyPreview, sessionForPane, sessionState, tmuxOf, withKit, PLAN_JS, SANDBOXED_SECTION_CSP, scriptableType, parseGitStatus, usageRows, gitInfo, sessionInfoOf } from "../extensions/canvas/daemon.mjs";
 
 const msg = (role, content, extra = {}) => ({ type: "message", message: { role, content, ...extra } });
@@ -2065,4 +2065,20 @@ test("normalizeWidget refuses bad types, oversized fields and too many of a thin
   const safe = JSON.parse(normalizeWidget({ type: "github-issue", title: "T", url: "javascript:alert(1)", labels: [{ name: "bad", color: "red;background:url(x)" }, { name: "ok", color: "#AbCdEf" }, { name: "tone", color: "ok" }], messages: [] }));
   assert.equal(safe.url, undefined);
   assert.deepEqual(safe.labels.map((l) => l.color), [undefined, "#AbCdEf", "ok"]);
+
+  // Avatar data URIs: raster data:image/* survives; http(s)/svg dropped; slackCachedAvatar resolves cached user ids.
+  const px = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const av = JSON.parse(normalizeWidget({ type: "slack-thread", channel: "c", messages: [{ name: "A", avatarData: px, text: "hi" }, { name: "B", avatarUrl: "https://example.test/a.png", text: "no" }, { name: "C", avatarData: "data:image/svg+xml;base64,PHN2Zz4=", text: "no" }] }));
+  assert.equal(av.messages[0].avatarData, px);
+  assert.equal(av.messages[1].avatarData, undefined);
+  assert.equal(av.messages[2].avatarData, undefined);
+  const avDir = mkdtempSync(join(tmpdir(), "canvas-slk-av-"));
+  try {
+    writeFileSync(join(avDir, "avatar-U0123456789.jpg"), Buffer.from([0xff, 0xd8, 0xff]));
+    assert.equal(slackCachedAvatar("U0123456789", avDir), "data:image/jpeg;base64,/9j/");
+    assert.equal(slackCachedAvatar("../etc/passwd", avDir), undefined);
+    assert.equal(slackCachedAvatar("U9999999999", avDir), undefined);
+  } finally {
+    rmSync(avDir, { recursive: true, force: true });
+  }
 });

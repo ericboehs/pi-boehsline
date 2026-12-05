@@ -1575,6 +1575,13 @@ test("renderWidget keeps hostile fields as text: no script, no inline handlers, 
   const links = render.renderWidget({ ...IM_SPEC, messages: [{ from: "them", text: "[bad](javascript:alert(1)) [good](https://example.test/x)" }] }, {});
   assert.equal(links.querySelectorAll("a").length, 1);
   assert.equal(links.querySelector("a").getAttribute("href"), "https://example.test/x");
+
+  // A safe data:image/* avatar renders as an img; remote/javascript/svg URIs fall back to initials.
+  const px = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const withPhoto = render.renderWidget({ ...SLACK_SPEC, messages: [{ name: "Alex Rivera", avatarData: px, text: "hi" }, { name: "Bad", avatarData: "https://evil.test/x.png", text: "no" }, { name: "Svg", avatarData: "data:image/svg+xml;base64,PHN2Zz4=", text: "no" }] }, {});
+  const imgs = withPhoto.querySelectorAll("img.cw-av-img");
+  assert.equal(imgs.length, 1, "only the safe raster data:image URI becomes an img");
+  assert.equal(imgs[0].getAttribute("src"), px);
 });
 
 test("the page draws widgets with render.mjs's renderWidget, styled by render.css, with no innerHTML", () => {

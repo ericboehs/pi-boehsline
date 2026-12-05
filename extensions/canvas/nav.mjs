@@ -908,11 +908,17 @@ export function mentionTokens(text) {
     }
     const s = t.v;
     let last = 0;
-    for (const m of s.matchAll(/@([A-Za-z0-9][A-Za-z0-9._-]{0,38})/g)) {
+    for (const m of s.matchAll(/@([A-Za-z0-9][A-Za-z0-9._-]{0,38})(?: ([A-Z][a-z]{1,24}(?:[-'][A-Z][a-z]{1,24})?))?/g)) {
       const before = m.index === 0 ? "" : s[m.index - 1];
       if (before && /[A-Za-z0-9._-]/.test(before)) continue; // an email address, or a word
-      const name = m[1].replace(/[._-]+$/, "");
-      if (!name) continue;
+      const first = m[1].replace(/[._-]+$/, "");
+      if (!first) continue;
+      const keepSecond =
+        Boolean(m[2]) &&
+        /^[A-Z][a-z]+$/.test(first) &&
+        first === m[1] &&
+        !/^(Monthly|Weekly|Daily|Team|All|Here|Channel|Please|Thanks|Thank|Great|Good|Hey|Hi|Hello|FYI|FYSA|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|January|February|March|April|May|June|July|August|September|October|November|December)$/.test(m[2]);
+      const name = keepSecond ? `${first} ${m[2]}` : first;
       if (m.index > last) out.push({ t: "text", v: s.slice(last, m.index) });
       out.push({ t: "mention", v: `@${name}` });
       last = m.index + 1 + name.length;

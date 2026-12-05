@@ -1920,6 +1920,30 @@ export const WIDGET_MAX_TEXT = 16 * 1024;
 export const WIDGET_MAX_DIFF_LINES = 400;
 export const WIDGET_MAX_ACTIONS = 8;
 export const WIDGET_MAX_QUICK = 6;
+export const WIDGET_MAX_AVATAR_DATA = 32 * 1024;
+const WIDGET_AVATAR_DATA_RE = /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+const SLACK_USER_ID_RE = /^[UWBA][A-Z0-9]{7,15}$/;
+
+export function slackCachedAvatar(userId: unknown, cacheDir = join(homedir(), ".cache", "slk", "images")): string | undefined {
+  if (typeof userId !== "string" || !SLACK_USER_ID_RE.test(userId)) return undefined;
+  const exts: [string, string][] = [
+    ["jpg", "image/jpeg"],
+    ["jpeg", "image/jpeg"],
+    ["png", "image/png"],
+    ["webp", "image/webp"],
+    ["gif", "image/gif"],
+  ];
+  for (const [ext, mime] of exts) {
+    const file = join(cacheDir, `avatar-${userId}.${ext}`);
+    try {
+      const st = statSync(file);
+      if (!st.isFile() || st.size <= 0 || st.size > 24 * 1024) continue;
+      const uri = `data:${mime};base64,${readFileSync(file).toString("base64")}`;
+      if (uri.length <= WIDGET_MAX_AVATAR_DATA) return uri;
+    } catch {}
+  }
+  return undefined;
+}
 
 /**
  * A widget: one JSON object the page draws natively (a GitHub pull request or
@@ -1966,6 +1990,11 @@ export function normalizeWidget(s: any): string {
   const href = (v: unknown, where: string): string | undefined => {
     optString(v, where);
     return typeof v === "string" && /^https?:\/\/\S+$/i.test(v) && v.length <= 2000 ? v : undefined;
+  };
+  const avatarData = (v: unknown, where: string, fallbackUserId?: unknown): string | undefined => {
+    optString(v, where);
+    if (typeof v === "string" && v.length <= WIDGET_MAX_AVATAR_DATA && WIDGET_AVATAR_DATA_RE.test(v)) return v;
+    return slackCachedAvatar(fallbackUserId);
   };
   const int = (v: unknown, where: string, max = Number.MAX_SAFE_INTEGER): number | undefined => {
     if (v == null || v === "") return undefined;
@@ -2039,6 +2068,7 @@ export function normalizeWidget(s: any): string {
             comments: list(s.comments, "comments", WIDGET_MAX_COMMENTS).map((c: any, i: number) => ({
               ...(line(c?.id, `comments[${i}].id`, 40) ? { id: oneLine(c.id, 40) } : {}),
               author: need(c?.author, `comments[${i}].author`, 80),
+              ...(avatarData(c?.avatarData ?? c?.avatarUrl, `comments[${i}].avatarData`) ? { avatarData: avatarData(c?.avatarData ?? c?.avatarUrl, `comments[${i}].avatarData`) } : {}),
               ...(line(c?.at, `comments[${i}].at`, 60) ? { at: oneLine(c.at, 60) } : {}),
               body: body(c?.body, `comments[${i}].body`),
               reactions: reactions(c?.reactions, `comments[${i}].reactions`),
@@ -2069,9 +2099,11 @@ export function normalizeWidget(s: any): string {
         : {}),
       messages: list(s.messages, "messages", WIDGET_MAX_MESSAGES).map((m: any, i: number) => {
         if (!m || typeof m !== "object") throw new Error(`messages[${i}] must be an object`);
+        const img = avatarData(m.avatarData ?? m.avatarUrl, `messages[${i}].avatarData`);
         return {
           ...(line(m.id, `messages[${i}].id`, 40) ? { id: oneLine(m.id, 40) } : {}),
           author: need(m.author, `messages[${i}].author`, 80),
+          ...(img ? { avatarData: img } : {}),
           ...(line(m.role, `messages[${i}].role`, 40) ? { role: oneLine(m.role, 40) } : {}),
           ...(line(m.at, `messages[${i}].at`, 60) ? { at: oneLine(m.at, 60) } : {}),
           body: body(m.body, `messages[${i}].body`),
@@ -2083,10 +2115,12 @@ export function normalizeWidget(s: any): string {
   } else if (type === "slack-thread" || type === "teams-thread") {
     const messages = list(s.messages, "messages", WIDGET_MAX_MESSAGES).map((m: any, i: number) => {
       if (!m || typeof m !== "object") throw new Error(`messages[${i}] must be an object`);
+      const img = avatarData(m.avatarData ?? m.avatarUrl, `messages[${i}].avatarData`, type === "slack-thread" ? m.userId ?? m.user_id : undefined);
       return {
         ...(line(m.id, `messages[${i}].id`, 40) ? { id: oneLine(m.id, 40) } : {}),
         name: need(m.name ?? m.author, `messages[${i}].name`, 80),
         ...(line(m.avatar, `messages[${i}].avatar`, 4) ? { avatar: oneLine(m.avatar, 4) } : {}),
+        ...(img ? { avatarData: img } : {}),
         ...(color(m.color, `messages[${i}].color`) ? { color: color(m.color, `messages[${i}].color`) } : {}),
         ...(line(m.badge, `messages[${i}].badge`, 24) ? { badge: oneLine(m.badge, 24) } : {}),
         ...(line(m.at, `messages[${i}].at`, 60) ? { at: oneLine(m.at, 60) } : {}),
@@ -2164,12 +2198,14 @@ export function normalizeWidget(s: any): string {
         : {}),
     };
   } else {
+    const img = avatarData(s.avatarData ?? s.avatarUrl, "avatarData");
     out = {
       ...common,
       ...(s.protocol === "sms" || s.protocol === "imessage" ? { protocol: s.protocol } : {}),
       contact: need(s.contact, "contact", 80),
       ...(line(s.sublabel, "sublabel", 80) ? { sublabel: oneLine(s.sublabel, 80) } : {}),
       ...(line(s.avatar, "avatar", 4) ? { avatar: oneLine(s.avatar, 4) } : {}),
+      ...(img ? { avatarData: img } : {}),
       messages: list(s.messages, "messages", WIDGET_MAX_MESSAGES).map((m: any, i: number) => {
         if (!m || typeof m !== "object") throw new Error(`messages[${i}] must be an object`);
         return {

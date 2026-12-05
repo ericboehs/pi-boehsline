@@ -517,6 +517,19 @@ test("mentionTokens adds @name to code, bold and links, and leaves an email alon
   ]);
   assert.deepEqual(mentionTokens(null), []);
   assert.deepEqual(mentionTokens("no mentions here"), [{ t: "text", v: "no mentions here" }]);
+  assert.deepEqual(mentionTokens("Hey, @Kyle Matheny and @Sarah Wheeler Monthly Review!"), [
+    { t: "text", v: "Hey, " },
+    { t: "mention", v: "@Kyle Matheny" },
+    { t: "text", v: " and " },
+    { t: "mention", v: "@Sarah Wheeler" },
+    { t: "text", v: " Monthly Review!" },
+  ]);
+  assert.deepEqual(mentionTokens("@Alex Monthly review, @Sam Please check"), [
+    { t: "mention", v: "@Alex" },
+    { t: "text", v: " Monthly review, " },
+    { t: "mention", v: "@Sam" },
+    { t: "text", v: " Please check" },
+  ]);
 });
 
 test("capPrompt keeps a prompt inside both iOS bridges' 4,000-character cap", () => {

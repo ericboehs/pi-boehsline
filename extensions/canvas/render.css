@@ -558,6 +558,9 @@ button.cw-pill.cw-armed, button.cw-tap.cw-armed { outline: 2px solid var(--cw-ac
 .cw-msg.parent { border-bottom: 1px solid var(--cw-line); }
 .cw-msg-main, .cw-entry-main { min-width: 0; }
 .cw-av { flex: none; width: 36px; height: 36px; border-radius: 50%; display: inline-grid; place-items: center; background: var(--cw-accent); color: #fff; font-size: 13px; font-weight: 700; }
+.cw-av-img { display: block; object-fit: cover; background: var(--cw-soft); }
+.cw-av-sm { width: 20px; height: 20px; font-size: 9px; }
+.cw-card-author { display: inline-flex; align-items: center; gap: 6px; }
 .cw-who { display: flex; align-items: baseline; gap: 7px; flex-wrap: wrap; }
 .cw-name { font-size: 13.5px; font-weight: 800; }
 .cw-time { color: var(--cw-dim); font-size: 11.5px; }
