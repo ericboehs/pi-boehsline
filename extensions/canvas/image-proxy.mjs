@@ -9,7 +9,7 @@
 
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { lookup as dnsLookup } from "node:dns/promises";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
@@ -21,6 +21,7 @@ export const IMG_MAX_BYTES = 5 * 1024 * 1024;
 export const IMG_CACHE_BYTES = 50 * 1024 * 1024;
 export const IMG_TIMEOUT_MS = 10_000;
 export const IMG_MAX_REDIRECTS = 3;
+export const IMG_MAX_INFLIGHT = 12;
 export const IMG_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp", "image/x-icon", "image/vnd.microsoft.icon"]);
 export const IMG_HEADERS = {
   "X-Content-Type-Options": "nosniff",
@@ -33,13 +34,24 @@ const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const SIG_RE = /^[0-9a-f]{32}$/;
 const B64_RE = /^[A-Za-z0-9_-]{8,8192}$/;
 const REMOTE = /^https?:\/\//i;
-const IMG_TAG = /<img\b[^>]*>/gi;
+const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15";
 
-/** The canvas-wide signing key, 32 random bytes as hex, created once with mode 0600. */
+/**
+ * The canvas-wide signing key, 32 random bytes as hex, created once with mode
+ * 0600. The file is never a symlink and is replaced by an atomic rename, so a
+ * link planted in the canvas root can neither be read through nor written to.
+ */
 export function readImageSecret(root) {
   const path = join(root, IMG_SECRET_FILE);
   const existing = () => {
+    let st;
+    try {
+      st = lstatSync(path);
+    } catch {
+      return "";
+    }
+    if (!st.isFile()) return "";
     try {
       const hex = readFileSync(path, "utf8").trim();
       return /^[0-9a-f]{64}$/.test(hex) ? hex : "";
@@ -49,18 +61,27 @@ export function readImageSecret(root) {
   };
   const had = existing();
   if (had) return had;
+  let planted = null;
+  try {
+    planted = lstatSync(path);
+  } catch (e) {
+    if (e?.code !== "ENOENT") throw e;
+  }
+  if (planted && !planted.isFile()) throw Object.assign(new Error("the image secret is not a plain file"), { code: "EINVAL" });
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const hex = randomBytes(32).toString("hex");
+  const temp = join(root, `${IMG_SECRET_FILE}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`);
+  writeFileSync(temp, hex, { mode: 0o600, flag: "wx" });
   try {
-    writeFileSync(path, hex, { mode: 0o600, flag: "wx" });
+    renameSync(temp, path);
   } catch (e) {
-    if (e?.code !== "EEXIST") throw e;
-    const won = existing();
-    if (won) return won;
-    writeFileSync(path, hex, { mode: 0o600 });
+    try {
+      unlinkSync(temp);
+    } catch {}
+    throw e;
   }
   chmodSync(path, 0o600);
-  return hex;
+  return existing() || hex;
 }
 
 export function imageSig(secret, sessionId, url) {
@@ -82,62 +103,144 @@ export function checkImagePath(secret, sessionId, sig, b64) {
   return got.length === want.length && timingSafeEqual(got, want) ? url : null;
 }
 
-const attrRe = (name) => new RegExp(`(\\s${name}\\s*=\\s*)(?:"([^"]*)"|'([^']*)'|([^\\s"'\`>]+))`, "i");
-
-function attrValue(tag, name) {
-  const m = attrRe(name).exec(tag);
-  return m ? (m[2] ?? m[3] ?? m[4] ?? "") : null;
-}
-
-const setAttrValue = (tag, name, value) => tag.replace(attrRe(name), (_all, head) => `${head}"${value}"`);
-
 const tiny = (v) => typeof v === "string" && /^\s*[01]\s*(px)?\s*$/i.test(v);
 
-function srcsetRemote(value) {
-  return String(value)
-    .split(",")
-    .some((part) => REMOTE.test(part.trim().split(/\s+/, 1)[0] || ""));
+const isWs = (c) => c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f";
+
+const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0" };
+
+/** An attribute value as a browser decodes it, so `&amp;` in a URL signs as `&`. */
+function decodeEntities(value) {
+  return String(value).replace(/&(?:#([0-9]{1,7})|#[xX]([0-9a-fA-F]{1,6})|([a-zA-Z][a-zA-Z0-9]{1,9}));/g, (all, dec, hex, named) => {
+    if (dec || hex) {
+      const code = dec ? parseInt(dec, 10) : parseInt(hex, 16);
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : all;
+    }
+    return ENTITIES[named.toLowerCase()] ?? all;
+  });
 }
 
-function signSrcset(value, sign) {
-  return String(value)
-    .split(",")
-    .map((part) => {
-      const m = /^(\s*)(\S+)([\s\S]*)$/.exec(part);
-      return m && REMOTE.test(m[2]) ? `${m[1]}${sign(m[2])}${m[3]}` : part;
-    })
-    .join(",");
+const escapeAttr = (value) => String(value).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/**
+ * One <img ...> from `start`, tokenized the way a browser reads it: a quoted
+ * attribute may hold `>` and whitespace, an unquoted one ends at whitespace or
+ * `>` (and never keeps a trailing `/`). Null when the tag never closes.
+ */
+function parseImg(text, start) {
+  let i = start + 4;
+  const attrs = [];
+  for (;;) {
+    while (i < text.length && isWs(text[i])) i += 1;
+    if (i >= text.length) return null;
+    if (text[i] === ">") return { end: i + 1, attrs };
+    if (text[i] === "/") {
+      i += 1;
+      continue;
+    }
+    const nameAt = i;
+    while (i < text.length && !isWs(text[i]) && text[i] !== "=" && text[i] !== ">" && text[i] !== "/") i += 1;
+    const name = text.slice(nameAt, i).toLowerCase();
+    if (!name) {
+      i += 1;
+      continue;
+    }
+    while (i < text.length && isWs(text[i])) i += 1;
+    let value = null;
+    if (text[i] === "=") {
+      i += 1;
+      while (i < text.length && isWs(text[i])) i += 1;
+      if (text[i] === '"' || text[i] === "'") {
+        const quote = text[i];
+        const at = i + 1;
+        i = text.indexOf(quote, at);
+        if (i === -1) return null;
+        value = text.slice(at, i);
+        i += 1;
+      } else {
+        const at = i;
+        while (i < text.length && !isWs(text[i]) && text[i] !== ">") i += 1;
+        const unquoted = text.slice(at, i);
+        value = unquoted.endsWith("/") ? unquoted.slice(0, -1) : unquoted;
+        if (unquoted.endsWith("/")) i -= 1;
+      }
+    }
+    attrs.push({ name, value });
+  }
+}
+
+const serializeImg = (attrs) => `<img${attrs.map(({ name, value }) => (value == null ? ` ${name}` : ` ${name}="${escapeAttr(value)}"`)).join("")}>`;
+
+const attrOf = (attrs, name) => attrs.find((a) => a.name === name);
+
+/**
+ * The first srcset candidate, when it is remote. A signed srcset is more
+ * trouble than it is worth (the sanitizer drops the attribute, and its commas
+ * are ambiguous with data: URIs), so signing drops srcset and promotes its
+ * first remote candidate to src instead.
+ */
+function srcsetFirst(value) {
+  const first = String(value).split(",")[0].trim().split(/\s+/)[0] || "";
+  return REMOTE.test(first) ? first : "";
 }
 
 /**
- * Sign every remote <img src> and srcset entry in an email body, drop 1x1
- * tracking pixels and anything past IMG_MAX_PER_BODY, and leave cid:/data:
- * srcs exactly as they are. `secret` may be a function so the key is only
- * read once a body actually carries a remote image.
+ * Sign every remote <img src> in an email body, promote a remote srcset's first
+ * candidate to src (and drop the srcset), drop 1x1 tracking pixels and anything
+ * past IMG_MAX_PER_BODY, and leave cid:/data: srcs exactly as they are.
+ * `secret` may be a function so the key is only read once a body actually
+ * carries a remote image.
  */
 export function signBodyHtml(html, sessionId, secret) {
   const text = String(html ?? "");
-  if (typeof sessionId !== "string" || !SESSION_ID.test(sessionId)) return text;
+  const lower = text.toLowerCase();
+  if (typeof sessionId !== "string" || !SESSION_ID.test(sessionId) || !lower.includes("<img")) return text;
   let key = "";
   const sign = (url) => {
     if (!key) key = typeof secret === "function" ? secret() : String(secret ?? "");
     return signedImageUrl(key, sessionId, url);
   };
   let count = 0;
-  return text.replace(IMG_TAG, (tag) => {
-    if (tiny(attrValue(tag, "width")) || tiny(attrValue(tag, "height"))) return "";
-    const src = attrValue(tag, "src");
-    const srcset = attrValue(tag, "srcset");
-    const remoteSrc = typeof src === "string" && REMOTE.test(src);
-    const remoteSet = srcset != null && srcsetRemote(srcset);
-    if (!remoteSrc && !remoteSet) return tag;
-    if (count >= IMG_MAX_PER_BODY) return "";
+  const rewrite = (attrs) => {
+    const width = attrOf(attrs, "width")?.value;
+    const height = attrOf(attrs, "height")?.value;
+    if (tiny(decodeEntities(width ?? "")) || tiny(decodeEntities(height ?? ""))) return null;
+    const src = attrOf(attrs, "src")?.value;
+    const srcset = attrOf(attrs, "srcset")?.value;
+    const srcUrl = src == null ? "" : decodeEntities(src).trim();
+    const promoted = srcset == null ? "" : srcsetFirst(decodeEntities(srcset));
+    const target = REMOTE.test(srcUrl) ? srcUrl : promoted;
+    if (!target) return undefined;
+    if (count >= IMG_MAX_PER_BODY) return null;
     count += 1;
-    let out = tag;
-    if (remoteSrc) out = setAttrValue(out, "src", sign(src));
-    if (remoteSet) out = setAttrValue(out, "srcset", signSrcset(srcset, sign));
-    return out;
-  });
+    const kept = attrs.filter((a) => a.name !== "srcset");
+    const signed = sign(target);
+    const at = attrOf(kept, "src");
+    if (at) at.value = signed;
+    else kept.push({ name: "src", value: signed });
+    return kept;
+  };
+  const out = [];
+  let i = 0;
+  while (i < text.length) {
+    let at = lower.indexOf("<img", i);
+    while (at !== -1 && !/[\s/>]/.test(text[at + 4] ?? ">")) at = lower.indexOf("<img", at + 4);
+    if (at === -1) {
+      out.push(text.slice(i));
+      break;
+    }
+    const tag = parseImg(text, at);
+    if (!tag) {
+      out.push(text.slice(i, at + 4));
+      i = at + 4;
+      continue;
+    }
+    out.push(text.slice(i, at));
+    const attrs = rewrite(tag.attrs);
+    out.push(attrs === null ? "" : attrs === undefined ? text.slice(at, tag.end) : serializeImg(attrs));
+    i = tag.end;
+  }
+  return out.join("");
 }
 
 function ipv4Number(address) {
@@ -174,7 +277,12 @@ const V4_BLOCKED = [
   [0x7f000000, 0xff000000],
   [0xa9fe0000, 0xffff0000],
   [0xac100000, 0xfff00000],
+  [0xc0000000, 0xffffff00],
+  [0xc0000200, 0xffffff00],
   [0xc0a80000, 0xffff0000],
+  [0xc6120000, 0xfffe0000],
+  [0xc6336400, 0xffffff00],
+  [0xcb007100, 0xffffff00],
   [0xe0000000, 0xf0000000],
   [0xf0000000, 0xf0000000],
 ];
@@ -184,7 +292,14 @@ function blocked4(n) {
   return V4_BLOCKED.some(([base, mask]) => ((n & mask) >>> 0) === base);
 }
 
-/** True for loopback, private, link-local, CGNAT, multicast, unspecified and IPv4-mapped forms of them. */
+const groupsZero = (g, n) => g.slice(0, n).every((x) => x === 0);
+const embedded4 = (g, at) => ((g[at] << 16) | g[at + 1]) >>> 0;
+
+/**
+ * True for loopback, private, link-local, CGNAT, multicast, unspecified, the
+ * IPv6 forms that carry or tunnel an IPv4 address (mapped, translated,
+ * compatible, NAT64, 6to4, Teredo) and IPv4 special-use ranges.
+ */
 export function addressBlocked(address) {
   const ip = String(address ?? "").trim().replace(/^\[|\]$/g, "");
   const version = isIP(ip);
@@ -192,12 +307,18 @@ export function addressBlocked(address) {
   if (version !== 6) return true;
   const g = ipv6Groups(ip);
   if (!g) return true;
-  if (g.every((x) => x === 0)) return true;
-  if (g.slice(0, 7).every((x) => x === 0) && g[7] === 1) return true;
-  if (g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff) return blocked4(((g[6] << 16) | g[7]) >>> 0);
-  if (g.slice(0, 4).every((x) => x === 0) && g[4] === 0xffff && g[5] === 0) return blocked4(g[7]);
-  if ((g[0] & 0xfe00) === 0xfe00) return true;
+  if (groupsZero(g, 8)) return true;
+  if (groupsZero(g, 7) && g[7] === 1) return true;
+  if (groupsZero(g, 5) && g[5] === 0xffff) return blocked4(embedded4(g, 6));
+  if (groupsZero(g, 4) && g[4] === 0xffff && g[5] === 0) return blocked4(embedded4(g, 6));
+  if (groupsZero(g, 6)) return blocked4(embedded4(g, 6));
+  if (g[0] === 0x64 && g[1] === 0xff9b) return groupsZero(g.slice(2), 4) ? blocked4(embedded4(g, 6)) : true;
+  if (g[0] === 0x2002) return blocked4(embedded4(g, 1));
+  if (g[0] === 0x2001 && g[1] === 0) return true;
+  if (g[0] === 0x2001 && g[1] === 0xdb8) return true;
+  if (g[0] === 0x0100 && groupsZero(g.slice(1), 3)) return true;
   if ((g[0] & 0xfe00) === 0xfc00) return true;
+  if ((g[0] & 0xfe00) === 0xfe00) return true;
   if ((g[0] & 0xff00) === 0xff00) return true;
   return false;
 }
@@ -207,49 +328,56 @@ async function lookupHost(hostname) {
   return (await dnsLookup(hostname, { all: true, verbatim: true })).map((e) => ({ address: e.address, family: e.family }));
 }
 
-/** One GET, pinned to `address`: the client resolves nothing, and reads at most `maxBytes`. */
-export function requestOnce({ url, address, family, timeout = IMG_TIMEOUT_MS, maxBytes = IMG_MAX_BYTES }) {
+/**
+ * One GET, pinned to `address`: the client resolves nothing, and reads at most
+ * `maxBytes`. SNI is only sent for a real name (an IP literal is not a valid
+ * RFC 6066 server name). `signal` aborts the request from anywhere, which is
+ * how one wall-clock deadline covers every redirect hop.
+ */
+export function requestOptions(url, address, family, signal) {
+  const secure = url.protocol === "https:";
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  return {
+    protocol: url.protocol,
+    hostname: host,
+    port: url.port ? Number(url.port) : secure ? 443 : 80,
+    path: `${url.pathname}${url.search}`,
+    method: "GET",
+    headers: { "user-agent": UA, accept: "image/*,*/*;q=0.5", "accept-encoding": "identity" },
+    lookup: (_name, opts, cb) => (opts && opts.all ? cb(null, [{ address, family }]) : cb(null, address, family)),
+    ...(secure && !isIP(host) ? { servername: host } : {}),
+    ...(signal ? { signal } : {}),
+  };
+}
+
+export function requestOnce({ url, address, family, signal, timeout = IMG_TIMEOUT_MS, maxBytes = IMG_MAX_BYTES }) {
   return new Promise((resolve, reject) => {
     const secure = url.protocol === "https:";
-    const host = url.hostname.replace(/^\[|\]$/g, "");
-    const req = (secure ? httpsRequest : httpRequest)(
-      {
-        protocol: url.protocol,
-        hostname: host,
-        port: url.port ? Number(url.port) : secure ? 443 : 80,
-        path: `${url.pathname}${url.search}`,
-        method: "GET",
-        headers: { "user-agent": UA, accept: "image/*,*/*;q=0.5", "accept-encoding": "identity" },
-        lookup: (_name, opts, cb) => (opts && opts.all ? cb(null, [{ address, family }]) : cb(null, address, family)),
-        ...(secure ? { servername: host } : {}),
-        timeout,
-      },
-      (res) => {
-        const chunks = [];
-        let size = 0;
-        let done = false;
-        const fail = (e) => {
-          if (done) return;
-          done = true;
-          res.destroy();
-          reject(e);
-        };
-        res.on("data", (chunk) => {
-          size += chunk.length;
-          if (size > maxBytes) {
-            fail(Object.assign(new Error("image over 5 MB"), { tooLarge: true }));
-            return;
-          }
-          chunks.push(chunk);
-        });
-        res.on("end", () => {
-          if (done) return;
-          done = true;
-          resolve({ status: res.statusCode || 0, type: String(res.headers["content-type"] || ""), headers: res.headers, body: Buffer.concat(chunks) });
-        });
-        res.on("error", fail);
-      },
-    );
+    const req = (secure ? httpsRequest : httpRequest)({ ...requestOptions(url, address, family, signal), timeout }, (res) => {
+      const chunks = [];
+      let size = 0;
+      let done = false;
+      const fail = (e) => {
+        if (done) return;
+        done = true;
+        res.destroy();
+        reject(e);
+      };
+      res.on("data", (chunk) => {
+        size += chunk.length;
+        if (size > maxBytes) {
+          fail(Object.assign(new Error("image over 5 MB"), { tooLarge: true }));
+          return;
+        }
+        chunks.push(chunk);
+      });
+      res.on("end", () => {
+        if (done) return;
+        done = true;
+        resolve({ status: res.statusCode || 0, type: String(res.headers["content-type"] || ""), headers: res.headers, body: Buffer.concat(chunks) });
+      });
+      res.on("error", fail);
+    });
     req.on("timeout", () => req.destroy(Object.assign(new Error("image fetch timed out"), { timeout: true })));
     req.on("error", reject);
     req.end();
@@ -263,9 +391,26 @@ export function requestOnce({ url, address, family, timeout = IMG_TIMEOUT_MS, ma
  * a refusal. `lookup` and `request` are injected by tests, so nothing here
  * needs a network.
  */
-export function createImageProxy({ secret = () => "", lookup = lookupHost, request = requestOnce, maxBytes = IMG_MAX_BYTES, maxCache = IMG_CACHE_BYTES } = {}) {
+export function createImageProxy({ secret = () => "", lookup = lookupHost, request = requestOnce, maxBytes = IMG_MAX_BYTES, maxCache = IMG_CACHE_BYTES, deadlineMs = IMG_TIMEOUT_MS, maxInflight = IMG_MAX_INFLIGHT } = {}) {
   const cache = new Map();
+  const pending = new Map();
   let cacheBytes = 0;
+  let active = 0;
+  const waiting = [];
+  const slot = () =>
+    new Promise((resolve) => {
+      if (active < maxInflight) {
+        active += 1;
+        resolve();
+        return;
+      }
+      waiting.push(resolve);
+    });
+  const free = () => {
+    const next = waiting.shift();
+    if (next) next();
+    else active -= 1;
+  };
   const take = (url) => {
     const hit = cache.get(url);
     if (!hit) return null;
@@ -314,51 +459,76 @@ export function createImageProxy({ secret = () => "", lookup = lookupHost, reque
   }
 
   async function get(raw, url) {
+    const control = new AbortController();
+    const expired = () => control.signal.aborted;
+    const timer = setTimeout(() => control.abort(new Error("image fetch timed out")), deadlineMs);
+    const failed = (status, error) => ({ status: expired() ? 504 : status, error: expired() ? "image fetch timed out" : error, url: String(raw) });
     let current = url;
-    for (let hop = 0; ; hop += 1) {
-      const v = await vetted(current);
-      if (v.status) return { status: v.status, error: v.error, url: String(raw) };
-      let res;
-      try {
-        res = await request({ url: v.url, address: v.address, family: v.family, timeout: IMG_TIMEOUT_MS, maxBytes });
-      } catch (e) {
-        return { status: e?.tooLarge ? 413 : e?.timeout ? 504 : 502, error: e?.message || "fetch failed", url: String(raw) };
-      }
-      if (res.status >= 300 && res.status < 400) {
-        const location = res.headers?.location;
-        if (!location) return { status: 502, error: "redirect without location", url: String(raw) };
-        if (hop >= IMG_MAX_REDIRECTS) return { status: 502, error: "too many redirects", url: String(raw) };
+    try {
+      for (let hop = 0; ; hop += 1) {
+        const v = await vetted(current);
+        if (expired()) return failed(504, "image fetch timed out");
+        if (v.status) return { status: v.status, error: v.error, url: String(raw) };
+        let res;
         try {
-          current = new URL(String(location), v.url).toString();
-        } catch {
-          return { status: 502, error: "bad redirect", url: String(raw) };
+          res = await request({ url: v.url, address: v.address, family: v.family, signal: control.signal, maxBytes });
+        } catch (e) {
+          return failed(e?.tooLarge ? 413 : 502, e?.message || "fetch failed");
         }
-        continue;
+        if (REDIRECTS.has(res.status)) {
+          const location = res.headers?.location;
+          if (!location) return { status: 502, error: "redirect without location", url: String(raw) };
+          if (hop >= IMG_MAX_REDIRECTS) return { status: 502, error: "too many redirects", url: String(raw) };
+          try {
+            current = new URL(String(location), v.url).toString();
+          } catch {
+            return { status: 502, error: "bad redirect", url: String(raw) };
+          }
+          continue;
+        }
+        if (res.status < 200 || res.status > 299) return { status: 502, error: `upstream ${res.status}`, url: String(raw) };
+        const body = Buffer.isBuffer(res.body) ? res.body : Buffer.from(res.body ?? []);
+        if (body.length > maxBytes) return { status: 413, error: "image over 5 MB", url: String(raw) };
+        const type = String(res.type || "").split(";")[0].trim().toLowerCase();
+        if (!IMG_TYPES.has(type)) return { status: 415, error: "type", url: String(raw) };
+        return { status: 200, type, body, url: String(raw) };
       }
-      if (res.status < 200 || res.status > 299) return { status: 502, error: `upstream ${res.status}`, url: String(raw) };
-      const body = Buffer.isBuffer(res.body) ? res.body : Buffer.from(res.body ?? []);
-      if (body.length > maxBytes) return { status: 413, error: "image over 5 MB", url: String(raw) };
-      const type = String(res.type || "").split(";")[0].trim().toLowerCase();
-      if (!IMG_TYPES.has(type)) return { status: 415, error: "type", url: String(raw) };
-      return { status: 200, type, body, url: String(raw) };
+    } finally {
+      clearTimeout(timer);
     }
   }
 
   return {
     cacheBytes: () => cacheBytes,
+    inFlight: () => active,
     async fetch(raw) {
       const asked = String(raw);
       const hit = take(asked);
       if (hit) return { status: 200, type: hit.type, body: hit.body, url: asked, cached: true };
-      let url;
+      const running = pending.get(asked);
+      if (running) return running;
+      const one = (async () => {
+        await slot();
+        try {
+          let url;
+          try {
+            url = new URL(asked).toString();
+          } catch {
+            return { status: 400, error: "bad url", url: asked };
+          }
+          const got = await get(asked, url);
+          if (got.status === 200) put(asked, got.type, got.body);
+          return got;
+        } finally {
+          free();
+        }
+      })();
+      pending.set(asked, one);
       try {
-        url = new URL(asked).toString();
-      } catch {
-        return { status: 400, error: "bad url", url: asked };
+        return await one;
+      } finally {
+        pending.delete(asked);
       }
-      const got = await get(asked, url);
-      if (got.status === 200) put(asked, got.type, got.body);
-      return got;
     },
     async fetchSigned(sessionId, sig, b64) {
       const url = checkImagePath(key(), sessionId, sig, b64);

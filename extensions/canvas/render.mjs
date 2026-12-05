@@ -115,7 +115,12 @@ const DATA_IMG = /^data:/i;
 // daemon's signed /s/<session>/img/<sig>/<b64> images, and http(s)/mailto/tel
 // hrefs, never botsun: or an SVG data: URI.
 const EMAIL_IMG_SRC = "\\/s\\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\\/img\\/[0-9a-f]{32}\\/[A-Za-z0-9_-]+";
-const EMAIL_CLEAN = { ...MD_CLEAN, ALLOWED_URI_REGEXP: new RegExp(`^(?:https?:|mailto:|tel:|${EMAIL_IMG_SRC}$|data:image\\/(?:png|jpe?g|webp|gif);base64,)`, "i") };
+const EMAIL_CLEAN = {
+  ...MD_CLEAN,
+  USE_PROFILES: { html: true },
+  FORBID_TAGS: [...MD_CLEAN.FORBID_TAGS, "svg", "math"],
+  ALLOWED_URI_REGEXP: new RegExp(`^(?:https?:|mailto:|tel:|${EMAIL_IMG_SRC}$|data:image\\/(?:png|jpe?g|webp|gif);base64,)`, "i"),
+};
 const EMAIL_IMG = new RegExp(`^(?:data:image\\/(?:png|jpe?g|webp|gif);base64,|${EMAIL_IMG_SRC}$)`, "i");
 const EMAIL_HREF = /^(?:https?:|mailto:|tel:)/i;
 
@@ -168,7 +173,7 @@ export function renderSanitizedHtml(rawHtml, opts = {}) {
   const el = h("div", { class: "md cw-mail-html" });
   const tpl = document.createElement("template");
   tpl.innerHTML = window.DOMPurify.sanitize(String(rawHtml ?? ""), EMAIL_CLEAN);
-  for (const bad of tpl.content.querySelectorAll("picture, source, video, audio, track")) bad.remove();
+  for (const bad of tpl.content.querySelectorAll("svg, math, picture, source, video, audio, track")) bad.remove();
   for (const n of tpl.content.querySelectorAll("[srcset], [background], [poster]")) for (const attr of ["srcset", "background", "poster"]) n.removeAttribute(attr);
   const imgOk = opts.imgSrc instanceof RegExp ? opts.imgSrc : EMAIL_IMG;
   for (const img of tpl.content.querySelectorAll("img")) if (!imgOk.test(img.getAttribute("src") || "")) img.remove();
@@ -184,8 +189,8 @@ export function renderSanitizedHtml(rawHtml, opts = {}) {
   }
   el.append(tpl.content);
   for (const a of el.querySelectorAll("a[href]")) {
-    a.target = "_blank";
-    a.rel = "noopener noreferrer";
+    a.setAttribute("target", "_blank");
+    a.setAttribute("rel", "noopener noreferrer");
   }
   return el;
 }
@@ -229,8 +234,8 @@ export function renderMarkdown(text, opts = {}) {
   el.append(tpl.content);
   // A bubble is its own page: links leave for the real browser.
   for (const a of el.querySelectorAll("a[href]")) {
-    a.target = "_blank";
-    a.rel = "noopener noreferrer";
+    a.setAttribute("target", "_blank");
+    a.setAttribute("rel", "noopener noreferrer");
   }
   if (typeof opts.mermaid === "function") {
     for (const code of el.querySelectorAll("pre > code.language-mermaid")) {
@@ -2307,7 +2312,7 @@ const cwHex = (c) => (CW_HEX.test(String(c ?? "")) ? String(c) : "");
 const cwTone = (c) => (CW_TONE.test(String(c ?? "")) ? `var(--${c})` : "");
 const cwLine = (v, max = 120) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 const cwText = (v) => String(v ?? "");
-const cwHref = (v) => (typeof v === "string" && /^https?:\/\/\S+$/i.test(v.trim()) ? v.trim().slice(0, 2000) : "");
+const cwHref = (v) => (typeof v === "string" && /^(?:https:\/\/\S+|(?:message|ms-outlook):\S*)$/i.test(v.trim()) ? v.trim().slice(0, 2000) : "");
 // A Join or an Open link leaves the page, so it is https or nothing.
 const cwHttpsHref = (v) => (typeof v === "string" && /^https:\/\/\S+$/i.test(v.trim()) ? v.trim().slice(0, 2000) : "");
 const cwSendable = (opts) => typeof opts?.onSend === "function";
@@ -3127,7 +3132,10 @@ const cwSameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() 
 function cwMailWhen(value, now = new Date()) {
   const raw = cwLine(value, 80);
   if (!raw) return "";
-  const at = /^\d{10,13}$/.test(raw) ? new Date(raw.length === 13 ? Number(raw) : Number(raw) * 1000) : new Date(raw);
+  const at =
+    /^\d{10,13}$/.test(raw) ? new Date(raw.length === 13 ? Number(raw) : Number(raw) * 1000)
+    : /^\d{4}-\d{2}-\d{2}$/.test(raw) ? new Date(Number(raw.slice(0, 4)), Number(raw.slice(5, 7)) - 1, Number(raw.slice(8, 10)))
+    : new Date(raw);
   if (Number.isNaN(at.getTime())) return raw;
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
   if (cwSameDay(at, now)) return `Today ${cwClock(at)}`;
@@ -3135,15 +3143,15 @@ function cwMailWhen(value, now = new Date()) {
   return `${CW_WEEKDAYS[at.getDay()]} ${CW_MONTHS[at.getMonth()]} ${at.getDate()}`;
 }
 
-const CW_MAIL_SHADOW_CSS =
-  ":host{display:block;font-size:13px;line-height:1.5;word-break:break-word}:host img{max-width:100%;height:auto;border-radius:4px}:host a{color:var(--cw-accent,#2f6fd6)}:host p{margin:0 0 9px}:host h1,:host h2,:host h3{margin:10px 0 4px;font-size:15px}:host table{width:100%;border-collapse:collapse;margin:8px 0;font-size:12.5px}:host th,:host td{padding:5px 8px;border:1px solid var(--cw-line,#e5e5ea);text-align:left}:host blockquote{margin:6px 0;padding-left:10px;border-left:2px solid var(--cw-line,#e5e5ea);color:var(--cw-dim,#8e8e93)}:host ul,:host ol{margin:4px 0 8px;padding-left:20px}";
+const CW_HTML_SHADOW_CSS =
+  ":host{display:block;font-size:13px;line-height:1.5;word-break:break-word}img{max-width:100%;height:auto;border-radius:4px}a{color:var(--cw-accent,#2f6fd6)}p{margin:0 0 9px}h1,h2,h3{margin:10px 0 4px;font-size:15px}table{width:100%;border-collapse:collapse;margin:8px 0;font-size:12.5px}th,td{padding:5px 8px;border:1px solid var(--cw-line,#e5e5ea);text-align:left}blockquote{margin:6px 0;padding-left:10px;border-left:2px solid var(--cw-line,#e5e5ea);color:var(--cw-dim,#8e8e93)}ul,ol{margin:4px 0 8px;padding-left:20px}";
 
-/** The message's own HTML in a shadow root, so its markup can't restyle the page. */
-function cwMailShadow(content) {
-  const host = h("div", { class: "cw-mail-frame" });
+/** Untrusted HTML in a shadow root, so its markup can't restyle the page. */
+function cwShadow(content, cls) {
+  const host = h("div", { class: cls });
   if (typeof host.attachShadow === "function") {
     const root = host.attachShadow({ mode: "open" });
-    root.append(h("style", {}, CW_MAIL_SHADOW_CSS), content);
+    root.append(h("style", {}, CW_HTML_SHADOW_CSS), content);
   } else host.append(content);
   return host;
 }
@@ -3189,8 +3197,8 @@ function cwEmail(spec, opts) {
     const nodes = [];
     if (hasSummary) nodes.push(h("div", { class: "cw-mail-sum" }, h("div", { class: "cw-mail-sum-k" }, "Summary"), ...cwParas(spec.summary)));
     if (hasBody) {
-      const content = hasHtml ? (renderSanitizedHtml(spec.bodyHtml) ?? h("div", { class: "cw-mail-plain" }, ...cwParas(spec.body))) : h("div", { class: "cw-mail-plain" }, ...cwParas(spec.body));
-      nodes.push(cwMailShadow(content));
+      const content = hasHtml ? (renderSanitizedHtml(spec.bodyHtml, opts) ?? h("div", { class: "cw-mail-plain" }, ...cwParas(spec.body))) : h("div", { class: "cw-mail-plain" }, ...cwParas(spec.body));
+      nodes.push(cwShadow(content, "cw-mail-frame"));
     }
     return h("div", { class: "cw-mail-bd" }, ...nodes);
   };
@@ -3581,8 +3589,11 @@ function cwTriageDeck(spec, opts) {
     const hasHtml = Boolean(String(it.bodyHtml ?? "").trim() && window.DOMPurify);
     const views = [...(hasSummary ? [["summary", "Summary"]] : []), ...(hasHtml ? [["html", "Formatted"]] : []), ...(it.body ? [["plain", "Plain"]] : [])];
     const slot = h("div", { class: "cw-deck-body" });
-    const content = (v) =>
-      v === "html" ? renderSanitizedHtml(it.bodyHtml, opts) ?? cwParas(it.body) : v === "summary" ? cwParas(it.summary) : cwParas(it.body);
+    const htmlBody = () => {
+      const clean = renderSanitizedHtml(it.bodyHtml, opts);
+      return clean ? cwShadow(clean, "cw-deck-html") : cwParas(it.body);
+    };
+    const content = (v) => (v === "html" ? htmlBody() : v === "summary" ? cwParas(it.summary) : cwParas(it.body));
     let seg = null;
     const setView = (v) => {
       it.view = v;

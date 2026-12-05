@@ -1346,7 +1346,7 @@ export function handler(req, res) {
     if (parts.length === 4 && parts[3] === "info") return void sessionInfoOf(ROOT, id).then((d) => json(res, d), () => send(res, 500, "info failed"));
   }
   // Signed remote images from a widget's email body: /s/<id>/img/<sig>/<b64>.
-  if (parts[0] === "s" && parts.length === 5 && parts[2] === "img") return void signedImage(res, parts[1], parts[3], parts[4]);
+  if (parts[0] === "s" && parts.length === 5 && parts[2] === "img") return signedImage(res, parts[1], parts[3], parts[4]);
   // Section bodies: /s/<id>/f/<name>, flat names only, never a path.
   if (parts[0] === "s" && parts.length === 4 && parts[2] === "f" && SESSION_ID.test(parts[1]) && FILE_NAME.test(parts[3])) {
     // A real folder of ROOT's own, not a symlink to someone else's (see realSessionDir),

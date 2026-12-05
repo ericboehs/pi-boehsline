@@ -7,13 +7,13 @@
  */
 
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
 
-import { IMG_HEADERS, IMG_MAX_BYTES, IMG_MAX_PER_BODY, addressBlocked, checkImagePath, createImageProxy, imageSig, readImageSecret, signBodyHtml, signedImageUrl } from "../extensions/canvas/image-proxy.mjs";
+import { IMG_HEADERS, IMG_MAX_BYTES, IMG_MAX_PER_BODY, addressBlocked, checkImagePath, createImageProxy, imageSig, readImageSecret, requestOptions, signBodyHtml, signedImageUrl } from "../extensions/canvas/image-proxy.mjs";
 
 const SECRET = "a1".repeat(32);
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -23,10 +23,11 @@ const signedPath = (value) => {
   return m ? { sessionId: m[1], sig: m[2], b64: m[3] } : null;
 };
 
-test("signBodyHtml signs remote srcs and srcset entries, drops pixels, leaves cid: and data: alone", () => {
+test("signBodyHtml signs remote srcs, drops srcset (promoting its first candidate), pixels, cid: and data:", () => {
   const html = [
     '<img src="https://example.com/a.png" width="1" height="1">',
-    '<img src="https://example.com/b.png" srcset="https://example.com/b2.png 2x, data:image/png;base64,AA 3x">',
+    '<img src="https://example.com/b.png">',
+    '<img src="data:image/png;base64,AA" srcset="https://example.com/c2.png 2x, https://example.com/c3.png 3x" width="80">',
     '<img src="cid:inline">',
     '<img src="data:image/png;base64,AA" width="80" height="0">',
     '<p>hello</p>',
@@ -34,18 +35,31 @@ test("signBodyHtml signs remote srcs and srcset entries, drops pixels, leaves ci
   const out = signBodyHtml(html, "sess-1", SECRET);
   assert.ok(!out.includes("example.com/a.png"), "a 1x1 tracking pixel is dropped");
   assert.ok(!out.includes("height=\"0\""), "a zero-height image goes too");
-  const src = /src="(\/s\/sess-1\/img\/[0-9a-f]{32}\/[A-Za-z0-9_-]+)"/.exec(out);
-  assert.ok(src, "the remote src became a signed same-origin path");
-  const parts = signedPath(src[1]);
+  const srcs = [...out.matchAll(/src="(\/s\/sess-1\/img\/[0-9a-f]{32}\/[A-Za-z0-9_-]+)"/g)].map((m) => m[1]);
+  assert.equal(srcs.length, 2, "the plain remote src and the promoted srcset candidate");
+  const parts = signedPath(srcs[0]);
   assert.equal(checkImagePath(SECRET, "sess-1", parts.sig, parts.b64), "https://example.com/b.png", "the signature verifies");
   assert.equal(checkImagePath(SECRET, "sess-2", parts.sig, parts.b64), null, "and is bound to its session");
   assert.equal(checkImagePath("b".repeat(64), "sess-1", parts.sig, parts.b64), null, "and to the secret");
   assert.equal(imageSig(SECRET, "sess-1", "https://example.com/b.png"), parts.sig, "the sig is the HMAC of session and url, 32 hex");
-  assert.equal(signedImageUrl(SECRET, "sess-1", "https://example.com/b.png"), src[1], "the written path is the signed url");
-  assert.ok(out.includes('srcset="/s/sess-1/img/'), "srcset entries are signed");
-  assert.ok(out.includes("data:image/png;base64,AA"), "a data: src stays as it is");
+  assert.equal(signedImageUrl(SECRET, "sess-1", "https://example.com/b.png"), srcs[0], "the written path is the signed url");
+  assert.ok(!out.includes("srcset="), "srcset never survives signing");
+  const promoted = signedPath(srcs[1]);
+  assert.equal(checkImagePath(SECRET, "sess-1", promoted.sig, promoted.b64), "https://example.com/c2.png", "a data: src's remote srcset candidate becomes the src");
+  assert.equal((out.match(/data:image\/png;base64,AA/g) || []).length, 0, "a data: src a remote srcset promoted is replaced, and the zero-height one is dropped");
   assert.ok(out.includes('src="cid:inline"'), "a cid: src stays as it is");
   assert.ok(out.includes("<p>hello</p>"));
+});
+
+test("signBodyHtml reads attributes like a browser: quoted >, &amp;, whitespace and an unquoted src", () => {
+  const html = ['<img alt="a>b" src=" https://example.com/q.png?a=1&amp;b=2 ">', '<img src=https://example.com/unquoted.png/>', '<img src="https://example.com/keep.png">'].join("");
+  const out = signBodyHtml(html, "sess-1", SECRET);
+  const urls = [...out.matchAll(/src="(\/s\/sess-1\/img\/[0-9a-f]{32}\/[A-Za-z0-9_-]+)"/g)].map((m) => {
+    const p = signedPath(m[1]);
+    return checkImagePath(SECRET, "sess-1", p.sig, p.b64);
+  });
+  assert.deepEqual(urls, ["https://example.com/q.png?a=1&b=2", "https://example.com/unquoted.png", "https://example.com/keep.png"], "the decoded, trimmed url is what is signed");
+  assert.ok(out.includes('alt="a&gt;b"'), "the rest of the signed tag is re-escaped, not corrupted");
 });
 
 test("signBodyHtml caps a body at 60 images and does nothing without a session", () => {
@@ -67,18 +81,33 @@ test("readImageSecret makes one 0600 key and keeps it", () => {
     assert.equal(readImageSecret(root), first, "created once, then read");
     chmodSync(join(root, "image-secret"), 0o644);
     assert.equal(readImageSecret(root), first, "the same key even if the mode drifted");
+    assert.deepEqual(readdirSync(root).filter((n) => n.endsWith(".tmp")), [], "the temp file is renamed away");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-test("addressBlocked refuses loopback, private, link-local, CGNAT, multicast and their mapped forms", () => {
-  for (const ip of ["127.0.0.1", "10.1.2.3", "172.16.5.4", "172.31.255.255", "192.168.0.1", "169.254.169.254", "100.64.0.1", "224.0.0.1", "239.1.1.1", "0.0.0.0", "::", "::1", "fe80::1", "fc00::1", "fd12:3456::1", "ff02::1", "::ffff:127.0.0.1", "::ffff:7f00:1", "::ffff:10.0.0.1", "::ffff:192.168.1.1", "not-an-ip"])
-    assert.equal(addressBlocked(ip), true, `${ip} is refused`);
-  for (const ip of ["8.8.8.8", "1.1.1.1", "93.184.216.34", "2606:4700:4700::1111", "::ffff:8.8.8.8"]) assert.equal(addressBlocked(ip), false, `${ip} is public`);
+test("readImageSecret refuses a symlink and never writes through it", () => {
+  const root = mkdtempSync(join(tmpdir(), "canvas-img-link-"));
+  try {
+    writeFileSync(join(root, "elsewhere"), "e".repeat(64), { mode: 0o600 });
+    symlinkSync(join(root, "elsewhere"), join(root, "image-secret"));
+    assert.throws(() => readImageSecret(root), /not a plain file/, "a planted symlink is refused");
+    assert.equal(readFileSync(join(root, "elsewhere"), "utf8"), "e".repeat(64), "and nothing was written through it");
+    assert.equal(statSync(join(root, "elsewhere")).mode & 0o777, 0o600, "its target is untouched");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
-const fake = ({ answers = {}, reply = null, onRequest = null } = {}) => {
+test("addressBlocked refuses loopback, private, link-local, CGNAT, multicast, special-use and their IPv6 forms", () => {
+  for (const ip of ["127.0.0.1", "10.1.2.3", "172.16.5.4", "172.31.255.255", "192.168.0.1", "169.254.169.254", "100.64.0.1", "224.0.0.1", "239.1.1.1", "0.0.0.0", "192.0.0.1", "192.0.2.5", "198.18.0.1", "198.19.255.255", "198.51.100.7", "203.0.113.9", "::", "::1", "::127.0.0.1", "::169.254.169.254", "fe80::1", "fec0::1", "fc00::1", "fd12:3456::1", "ff02::1", "::ffff:127.0.0.1", "::ffff:7f00:1", "::ffff:10.0.0.1", "::ffff:192.168.1.1", "::ffff:0:10.0.0.1", "::ffff:0:a9fe:a9fe", "64:ff9b::127.0.0.1", "64:ff9b::a00:1", "64:ff9b:1::1", "2002:7f00:1::1", "2002:a00:1::1", "2001::1", "2001:0:1::1", "100::1", "100::ffff:1", "2001:db8::1", "not-an-ip"])
+    assert.equal(addressBlocked(ip), true, `${ip} is refused`);
+  for (const ip of ["8.8.8.8", "1.1.1.1", "93.184.216.34", "2606:4700:4700::1111", "::ffff:8.8.8.8", "::ffff:0:808:808", "64:ff9b::808:808", "2002:808:808::1", "100:0:0:1::1"])
+    assert.equal(addressBlocked(ip), false, `${ip} is public`);
+});
+
+const fake = ({ answers = {}, reply = null, onRequest = null, options = {} } = {}) => {
   const calls = [];
   const table = { "cdn.example.com": [{ address: "93.184.216.34", family: 4 }], ...answers };
   const proxy = createImageProxy({
@@ -93,6 +122,7 @@ const fake = ({ answers = {}, reply = null, onRequest = null } = {}) => {
       onRequest?.(opts, calls);
       return reply ? reply(opts, calls) : { status: 200, type: "image/png", headers: {}, body: PNG };
     },
+    ...options,
   });
   return { proxy, calls };
 };
@@ -199,6 +229,117 @@ test("the proxy caches what it fetched, keyed by url", async () => {
   assert.equal(calls.filter(([kind]) => kind === "request").length, 2);
 });
 
+test("one fetch per url in flight: two callers share the same request and the same answer", async () => {
+  let fetches = 0;
+  const proxy = createImageProxy({
+    secret: SECRET,
+    lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+    request: async () => {
+      fetches += 1;
+      await new Promise((r) => setTimeout(r, 5));
+      return { status: 200, type: "image/png", headers: {}, body: PNG };
+    },
+  });
+  const url = "https://cdn.example.com/shared.png";
+  const [a, b] = await Promise.all([fetchSignedUrl(proxy, "sess-1", url), fetchSignedUrl(proxy, "sess-1", url)]);
+  assert.equal(a.status, 200);
+  assert.equal(b.status, 200);
+  assert.equal(a, b, "the second caller gets the first caller's promise");
+  assert.equal(fetches, 1, "one fetch for both");
+});
+
+test("the proxy runs at most twelve fetches at once and queues the rest", async () => {
+  let live = 0;
+  let peak = 0;
+  const proxy = createImageProxy({
+    secret: SECRET,
+    lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+    request: async () => {
+      live += 1;
+      peak = Math.max(peak, live);
+      await new Promise((r) => setTimeout(r, 4));
+      live -= 1;
+      return { status: 200, type: "image/png", headers: {}, body: PNG };
+    },
+    maxInflight: 3,
+  });
+  const urls = Array.from({ length: 9 }, (_, i) => `https://cdn.example.com/${i}.png`);
+  const got = await Promise.all(urls.map((u) => fetchSignedUrl(proxy, "sess-1", u)));
+  assert.deepEqual(got.map((g) => g.status), [200, 200, 200, 200, 200, 200, 200, 200, 200]);
+  assert.equal(peak, 3, "three at a time, the rest queued");
+  assert.equal(proxy.inFlight(), 0, "every slot is given back");
+});
+
+test("the fetch deadline is one wall clock across all hops, not a socket idle timeout", async () => {
+  const hang = (opts) =>
+    new Promise((resolve, reject) => {
+      const timer = setTimeout(() => resolve({ status: 200, type: "image/png", headers: {}, body: PNG }), 3000);
+      opts.signal?.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(timer);
+          reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+        },
+        { once: true },
+      );
+    });
+  const base = { secret: SECRET, lookup: async () => [{ address: "93.184.216.34", family: 4 }] };
+  const nowhere = createImageProxy({ ...base, request: hang, deadlineMs: 30 });
+  const started = Date.now();
+  const got = await fetchSignedUrl(nowhere, "sess-1", "https://cdn.example.com/slow.png");
+  assert.equal(got.status, 504, "a server that never answers is a 504");
+  assert.equal(got.error, "image fetch timed out");
+  assert.ok(Date.now() - started < 2000, "the deadline ended it, nothing waited on the socket");
+
+  let hops = 0;
+  const bothHops = createImageProxy({
+    ...base,
+    deadlineMs: 80,
+    request: async (opts) => {
+      hops += 1;
+      if (hops === 1) {
+        await new Promise((r) => setTimeout(r, 50));
+        return { status: 302, type: "", headers: { location: "https://cdn.example.com/second.png" }, body: Buffer.alloc(0) };
+      }
+      return hang(opts);
+    },
+  });
+  const second = await fetchSignedUrl(bothHops, "sess-1", "https://cdn.example.com/first.png");
+  assert.equal(second.status, 504, "the deadline covers every hop, so the second hop inherits what is left");
+  assert.equal(hops, 2, "the redirect was followed, then cut off");
+});
+
+test("a 304 is not a redirect: only 301, 302, 303, 307 and 308 are followed", async () => {
+  for (const status of [300, 304, 305, 306, 399]) {
+    const { proxy, calls } = fake({ reply: () => ({ status, type: "image/png", headers: { location: "https://cdn.example.com/next.png" }, body: PNG }) });
+    assert.equal((await fetchSignedUrl(proxy, "sess-1", "https://cdn.example.com/a.png")).status, 502, `${status} is not followed`);
+    assert.equal(calls.filter(([kind]) => kind === "request").length, 1, `${status}: one request, no hop`);
+  }
+  for (const status of [301, 302, 303, 307, 308]) {
+    const { proxy, calls } = fake({
+      reply: (opts) => (opts.url.pathname === "/a.png" ? { status, type: "", headers: { location: "/b.png" }, body: Buffer.alloc(0) } : { status: 200, type: "image/png", headers: {}, body: PNG }),
+    });
+    assert.equal((await fetchSignedUrl(proxy, "sess-1", "https://cdn.example.com/a.png")).status, 200, `${status} is followed`);
+    assert.equal(calls.filter(([kind]) => kind === "request").length, 2);
+  }
+});
+
+test("requestOptions pins the vetted address and sends SNI only for a real name", () => {
+  const opts = requestOptions(new URL("https://cdn.example.com/a.png?q=1"), "93.184.216.34", 4);
+  assert.equal(opts.hostname, "cdn.example.com", "the Host name stays the name");
+  assert.equal(opts.servername, "cdn.example.com", "a name gets SNI");
+  assert.equal(opts.path, "/a.png?q=1");
+  const answers = [];
+  opts.lookup("cdn.example.com", {}, (err, address) => answers.push([err, address]));
+  assert.deepEqual(answers, [[null, "93.184.216.34"]], "the pinned address, with no second lookup");
+  for (const raw of ["https://93.184.216.34/a.png", "https://[2606:4700:4700::1111]/a.png"]) {
+    const pinned = requestOptions(new URL(raw), "2606:4700:4700::1111", 6);
+    assert.equal(pinned.servername, undefined, `${raw}: an IP literal is not a server name`);
+  }
+  const control = new AbortController();
+  assert.equal(requestOptions(new URL("https://cdn.example.com/a.png"), "93.184.216.34", 4, control.signal).signal, control.signal, "the deadline's signal reaches the request");
+});
+
 test("the headers the route serves an image with", () => {
   assert.deepEqual(IMG_HEADERS, {
     "X-Content-Type-Options": "nosniff",
@@ -256,6 +397,23 @@ test("the daemon route serves only a signed image for a real session, with its h
     const unknown = await get(port, signedImageUrl(SECRET, "no-such-session", "https://cdn.example.com/a.png"));
     assert.equal(unknown.status, 404, "a session that isn't there is a 404");
     assert.equal(calls.filter(([kind]) => kind === "request").length, 1, "only the one image was fetched");
+  } finally {
+    await new Promise((r) => server.close(r));
+    daemon.setImageProxy(null);
+  }
+});
+
+test("a rejected image fetch is a 500, not a hung request", async () => {
+  daemon.setImageProxy({
+    fetchSigned: async () => {
+      throw new Error("secret unavailable");
+    },
+  });
+  const server = createServer(daemon.safeHandler(daemon.handler));
+  await new Promise((r) => server.listen(daemon.PORT, "127.0.0.1", r));
+  try {
+    const got = await Promise.race([get(daemon.PORT, signedImageUrl(SECRET, "sess-1", "https://cdn.example.com/a.png")), new Promise((r) => setTimeout(() => r({ status: 0 }), 1500))]);
+    assert.equal(got.status, 500, "safeHandler sees the rejection and answers");
   } finally {
     await new Promise((r) => server.close(r));
     daemon.setImageProxy(null);

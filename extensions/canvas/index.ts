@@ -2150,6 +2150,11 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string): st
     const out = href(v, where);
     return out && /^https:\/\/\S+$/i.test(out) ? out : undefined;
   };
+  // A mail Open link: https, or the app scheme a mail client hands out. Never plain http.
+  const openHref = (v: unknown, where: string): string | undefined => {
+    optString(v, where);
+    return typeof v === "string" && /^(?:https:\/\/\S+|(?:message|ms-outlook):\S*)$/i.test(v.trim()) && v.length <= 2000 ? v : undefined;
+  };
   const avatarData = (v: unknown, where: string, fallback?: () => string | undefined): string | undefined => {
     optString(v, where);
     if (typeof v === "string" && v.length <= WIDGET_MAX_AVATAR_DATA && WIDGET_AVATAR_DATA_RE.test(v)) return v;
@@ -2380,9 +2385,11 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string): st
     const from = addr(s.from, "from");
     const draft = s.draft && typeof s.draft === "object" && !Array.isArray(s.draft) ? s.draft : undefined;
     const emailHtml = body(s.bodyHtml, "bodyHtml", WIDGET_MAX_EMAIL_BODY);
+    const look = openHref(s.url, "url");
     out = {
       ...common,
       ...(s.client === "outlook" || s.client === "mail" ? { client: s.client } : {}),
+      ...(look ? { url: look } : {}),
       ...(line(s.account, "account", 200) ? { account: oneLine(s.account, 200) } : {}),
       ...(line(s.mailbox, "mailbox", 120) ? { mailbox: oneLine(s.mailbox, 120) } : {}),
       ...(line(s.folder, "folder", 120) ? { folder: oneLine(s.folder, 120) } : {}),
@@ -2408,6 +2415,7 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string): st
           }
         : {}),
     };
+    if (!look) delete out.url;
   } else if (type === "triage-deck") {
     const items = list(s.items, "items", WIDGET_MAX_DECK_ITEMS).map((it: any, i: number) => {
       if (!it || typeof it !== "object" || Array.isArray(it)) throw new Error(`items[${i}] must be an object`);

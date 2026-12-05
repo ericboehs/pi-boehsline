@@ -608,7 +608,7 @@ button.cw-pill.cw-armed, button.cw-tap.cw-armed { outline: 2px solid var(--cw-ac
 .cw-mail-sum p:last-child { margin-bottom: 0; }
 .cw-mail-sum-k { margin-bottom: 3px; color: var(--cw-accent); font-size: 10.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
 .cw-mail-frame { max-height: 200px; overflow: hidden; -webkit-mask-image: linear-gradient(#000 65%, transparent); mask-image: linear-gradient(#000 65%, transparent); }
-.cw-mail-exp .cw-mail-frame { max-height: none; overflow: visible; -webkit-mask-image: none; mask-image: none; }
+.cw-mail-exp .cw-mail-frame { max-height: none; overflow: hidden; contain: paint; -webkit-mask-image: none; mask-image: none; }
 .cw-mail-plain { color: var(--cw-ink); font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
 .cw-mail-plain p { margin: 0 0 9px; }
 .cw-mail-foot { display: flex; align-items: center; gap: 8px; padding: 6px 10px 8px 14px; border-top: 1px solid var(--cw-line); }

@@ -2036,6 +2036,12 @@ test("normalizeWidget takes the six types and keeps only the source's typed fiel
   assert.deepEqual(email.attachments, [{ name: "plan.pdf (184 KB)" }, { name: "evidence.txt", size: "12 KB" }]);
   assert.equal(email.draft.mode, "reply-all");
   assert.equal(JSON.parse(normalizeWidget({ type: "email", subject: "s", client: "gmail" })).client, undefined, "an unknown client is left out, so the page picks");
+  const openUrl = (url) => JSON.parse(normalizeWidget({ type: "email", subject: "s", url })).url;
+  assert.equal(openUrl("https://mail.example.com/m/1"), "https://mail.example.com/m/1", "an https Open link is kept");
+  assert.equal(openUrl("message://%3Cabc%40example.com%3E"), "message://%3Cabc%40example.com%3E", "a Mail.app message: link is kept");
+  assert.equal(openUrl("ms-outlook://emails/1"), "ms-outlook://emails/1", "an Outlook app link is kept");
+  assert.equal(openUrl("http://mail.example.com/m/1"), undefined, "plain http is never an email Open link");
+  assert.equal(openUrl("javascript:alert(1)"), undefined);
 
   const im = JSON.parse(normalizeWidget({ type: "imessage", protocol: "sms", contact: "Jordan", sublabel: "Mobile", messages: [{ id: "i1", from: "them", text: "Tacos tonight?" }, { id: "i2", from: "me", text: "Thai!", tapback: "❤️", delivered: "Delivered" }], quickReplies: ["Heading down in 10!"] }));
   assert.equal(im.protocol, "sms");

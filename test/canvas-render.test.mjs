@@ -1584,6 +1584,82 @@ test("renderWidget's email renders its HTML in a shadow root and keeps only sign
   assert.deepEqual([...host.shadowRoot.querySelectorAll("img")].map((i) => i.getAttribute("src")), [signed], "an unsigned remote image is stripped; a signed same-origin one is kept");
   assert.equal(host.shadowRoot.querySelector("a")?.getAttribute("href"), "https://example.com", "http(s) links stay");
   assert.equal(host.shadowRoot.querySelector("a")?.rel, "noopener noreferrer");
+  assert.equal(host.shadowRoot.querySelector("a")?.getAttribute("target"), "_blank", "the link opens away, set as an attribute so an SVG link can't throw");
+  const style = host.shadowRoot.querySelector("style").textContent;
+  assert.match(style, /^:host\{/, "the host keeps its own :host rule");
+  assert.doesNotMatch(style, /:host\s+(img|a|p|table|ul)/, "child selectors are not prefixed with :host, which never matches inside a shadow root");
+  assert.match(style, /img\{/);
+});
+
+test("email HTML cannot draw over the page: SVG and MathML never survive", () => {
+  const signed = "/s/s1/img/0123456789abcdef0123456789abcdef/aHR0cHM6Ly9leGFtcGxlLmNvbS9hLnBuZw";
+  const html = `<svg width="1" height="1" overflow="visible"><a href="https://evil.test"><rect width="300" height="300"/><text>Archive</text></a></svg><math><mtext>x</mtext></math><p>keep <a href="https://example.com">this</a></p><img src="${signed}">`;
+  const { calls } = stubHost({ html, ignoreConfig: true });
+  const el = render.renderWidget({ ...EMAIL_SPEC, body: "", bodyHtml: html }, {});
+  const root = el.querySelector(".cw-mail-frame").shadowRoot;
+  assert.equal(calls.length, 1);
+  assert.equal(root.querySelector("svg, math"), null, "no SVG or MathML, even from a host that ignores the config");
+  assert.equal(text(root.querySelector("p")), "keep this", "only the paragraph's text is left");
+  assert.equal(root.querySelectorAll("img").length, 1, "the signed image still draws");
+
+  const strict = stubHost({ html });
+  render.renderWidget({ ...EMAIL_SPEC, body: "", bodyHtml: html }, {});
+  assert.equal(strict.calls[0].config.USE_PROFILES.html, true, "the email sanitizer asks for the HTML profile only");
+  assert.ok(strict.calls[0].config.FORBID_TAGS.includes("svg") && strict.calls[0].config.FORBID_TAGS.includes("math"), "and forbids SVG and MathML by name");
+});
+
+test("an expanded email body stays clipped, so its HTML cannot cover the toolbar", () => {
+  const css = readFileSync(new URL("../extensions/canvas/render.css", import.meta.url), "utf8");
+  const at = css.indexOf(".cw-mail-exp .cw-mail-frame {");
+  assert.ok(at !== -1, "the expanded frame has its own rule");
+  const rule = css.slice(at, css.indexOf("}", at));
+  assert.match(rule, /overflow: hidden/, "no overflow: visible after Show more");
+  assert.match(rule, /contain: paint/, "and the frame paints inside its own box");
+  assert.doesNotMatch(css.slice(css.indexOf(".cw-mail-frame {"), css.indexOf("}", css.indexOf(".cw-mail-frame {"))), /overflow: visible/, "the clipped frame never allows overflow");
+});
+
+test("the email's shadow body receives the host's url rewrite", () => {
+  const signed = "/s/s1/img/0123456789abcdef0123456789abcdef/aHR0cHM6Ly9leGFtcGxlLmNvbS9hLnBuZw";
+  const html = `<p><img src="${signed}"><a href="https://example.com">Acme</a></p>`;
+  stubHost({ html });
+  const seen = [];
+  const el = render.renderWidget({ ...EMAIL_SPEC, body: "", bodyHtml: html }, { url: (u) => (seen.push(u), `/proxy${u}`) });
+  const root = el.querySelector(".cw-mail-frame").shadowRoot;
+  assert.deepEqual(seen, [signed, "https://example.com"], "opts.url reaches the email body");
+  assert.equal(root.querySelector("img").getAttribute("src"), `/proxy${signed}`);
+  assert.equal(root.querySelector("a").getAttribute("href"), "/proxyhttps://example.com");
+});
+
+test("a date-only email date is midnight in this timezone, not UTC midnight", () => {
+  const now = new Date();
+  const local = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const el = render.renderWidget({ ...EMAIL_SPEC, date: local }, {});
+  assert.equal(text(el.querySelector(".cw-mail-when")), "Today 12:00 AM", "a local date, so it never slips a day");
+});
+
+test("the email Open link is https or a mail app scheme, never plain http", () => {
+  const open = (url) => render.renderWidget({ ...EMAIL_SPEC, url }, {}).querySelector(".cw-mail-open");
+  assert.equal(open("https://mail.example.com/m/1").getAttribute("href"), "https://mail.example.com/m/1");
+  assert.equal(open("message://%3Cabc%40example.com%3E").getAttribute("href"), "message://%3Cabc%40example.com%3E", "a Mail.app message: link");
+  assert.equal(open("ms-outlook://emails/1").getAttribute("href"), "ms-outlook://emails/1", "an Outlook app link");
+  assert.equal(open("http://mail.example.com/m/1"), null, "plain http is never an Open link");
+  assert.equal(open("javascript:alert(1)"), null);
+  assert.equal(open("botsun://session/x"), null);
+});
+
+test("a triage-deck's formatted body is sanitized and drawn in a shadow root too", () => {
+  const signed = "/s/s1/img/0123456789abcdef0123456789abcdef/aHR0cHM6Ly9leGFtcGxlLmNvbS9hLnBuZw";
+  const html = `<p>Hi <b>there</b></p><svg overflow="visible"><a href="https://evil.test"><text>Archive</text></a></svg><img src="${signed}">`;
+  stubHost({ html, ignoreConfig: true });
+  const el = render.renderWidget({ type: "triage-deck", items: [{ id: "i1", source: "email", title: "T", summary: "s", body: "plain", bodyHtml: html }] }, {});
+  click(el.querySelector(".cw-deck-row"));
+  click([...el.querySelectorAll(".cw-deck-seg .cw-seg-btn")].find((b) => b.textContent === "Formatted"));
+  const host = el.querySelector(".cw-deck-body .cw-deck-html");
+  assert.ok(host?.shadowRoot, "the deck's HTML gets a shadow root");
+  assert.match(text(host.shadowRoot), /Hi there/);
+  assert.equal(host.shadowRoot.querySelector("svg, math"), null, "no SVG overlay from a deck item");
+  assert.equal(el.querySelector(".cw-deck-body svg"), null, "and nothing of it reaches the page");
+  assert.deepEqual([...host.shadowRoot.querySelectorAll("img")].map((i) => i.getAttribute("src")), [signed], "a signed image still draws");
 });
 
 test("renderWidget's email toolbar is icon only, in order, and the composer waits for Reply", () => {
@@ -1611,21 +1687,21 @@ test("renderWidget's email toolbar is icon only, in order, and the composer wait
   typeInto(cmp.querySelector("textarea"), "Yes, Thursday works.");
   assert.equal(send().disabled, false);
   click(send());
-  assert.deepEqual(sent.pop(), ["Send this email via Outlook:\nTo: dana.park@example.com\nCc: Alex Rivera <alex.rivera@example.com>\nSubject: Re: Release 4.16 Maintenance Window — Pre-Check Sign-off\n\n> Yes, Thursday works.", "click"], "the send payload keeps its fields and never names a client");
+  assert.deepEqual(sent.pop(), ["Send this email via email:\nTo: dana.park@example.com\nCc: Alex Rivera <alex.rivera@example.com>\nSubject: Re: Release 4.16 Maintenance Window — Pre-Check Sign-off\n\n> Yes, Thursday works.", "click"], "the send payload keeps its fields and never names a client");
 
   click([...cmp.querySelectorAll(".cw-seg-btn")].find((b) => b.textContent === "Reply"));
   assert.equal(cmp.querySelector("textarea").placeholder, "Reply to Dana Park, or leave it empty and tap Draft for me");
   typeInto(cmp.querySelector("textarea"), "One thing.");
   click(send());
-  assert.equal(sent.pop()[0], "Send this email via Outlook:\nTo: dana.park@example.com\nSubject: Re: Release 4.16 Maintenance Window — Pre-Check Sign-off\n\n> One thing.", "Reply drops Cc");
+  assert.equal(sent.pop()[0], "Send this email via email:\nTo: dana.park@example.com\nSubject: Re: Release 4.16 Maintenance Window — Pre-Check Sign-off\n\n> One thing.", "Reply drops Cc");
 
   click([...cmp.querySelectorAll(".cw-seg-btn")].find((b) => b.textContent === "Forward"));
   typeInto(cmp.querySelector("textarea"), "Sending the rollback plan.");
   click(send());
-  assert.equal(sent.pop()[0], "Send this email via Outlook:\nTo: (none)\nSubject: Fwd: Release 4.16 Maintenance Window — Pre-Check Sign-off\n\n> Sending the rollback plan.", "Forward clears the recipients and prefixes Fwd:");
+  assert.equal(sent.pop()[0], "Send this email via email:\nTo: (none)\nSubject: Fwd: Release 4.16 Maintenance Window — Pre-Check Sign-off\n\n> Sending the rollback plan.", "Forward clears the recipients and prefixes Fwd:");
 
   click(buttonWith(cmp, "Draft for me"));
-  assert.match(sent.pop()[0], /^Draft a concise forward in Outlook for "Re: Release 4\.16/, "Draft for me asks pi for a draft");
+  assert.match(sent.pop()[0], /^Draft a concise forward in email for "Re: Release 4\.16/, "Draft for me asks pi for a draft");
   assert.match(text(cmp.querySelector(".cw-sent-bar")), /^Sent draft request to pi$/);
 
   const close = cmp.querySelector(".cw-mail-x");
@@ -1643,13 +1719,13 @@ test("renderWidget's email toolbar falls back to a prompt, and Archive runs a ro
   click(tool("Flag"));
   assert.equal(sent.length, 0, "Flag arms first");
   click(el.querySelector(".cw-confirm"));
-  assert.equal(sent.pop()[0], 'Flag "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off" from Dana Park in Outlook for follow-up.');
+  assert.equal(sent.pop()[0], 'Flag "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off" from Dana Park in email for follow-up.');
   click(tool("Trash"));
   click(el.querySelector(".cw-confirm"));
-  assert.equal(sent.pop()[0], 'Move "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off" from Dana Park to Trash in Outlook.');
+  assert.equal(sent.pop()[0], 'Move "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off" from Dana Park to Trash in email.');
   click(tool("Archive"));
   click(el.querySelector(".cw-confirm"));
-  assert.equal(sent.pop()[0], 'Archive "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off" from Dana Park in Outlook.');
+  assert.equal(sent.pop()[0], 'Archive "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off" from Dana Park in email.');
 
   const seen = [];
   const direct = render.renderWidget(
@@ -1867,7 +1943,9 @@ test("renderWidget's triage-deck filters, expands, replies and holds a direct ac
     ["Summary", "Formatted", "Plain"],
   );
   click(el.querySelectorAll(".cw-deck-seg .cw-seg-btn")[1]);
-  assert.match(text(el.querySelector(".cw-deck-body")), /there/);
+  const deckHtml = el.querySelector(".cw-deck-body .cw-deck-html");
+  assert.ok(deckHtml?.shadowRoot, "the deck's formatted body is drawn in a shadow root");
+  assert.match(text(deckHtml.shadowRoot), /there/);
   click(el.querySelectorAll(".cw-deck-seg .cw-seg-btn")[2]);
   assert.match(text(el.querySelector(".cw-deck-body")), /Full thread text/);
   const input = el.querySelector(".cw-deck-input");

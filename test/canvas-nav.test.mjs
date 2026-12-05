@@ -605,6 +605,9 @@ test("widgetPrompt writes the email send, draft, flag, archive and draft request
   assert.equal(widgetPrompt("email", { ...email, from: "dana@example.com" }, { kind: "flag" }), 'Flag "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off" from dana@example.com in Outlook for follow-up.', "a plain-string from is a sender too");
   assert.equal(widgetPrompt("email", email, { kind: "archive" }), 'Archive "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off" from Dana Park in Outlook.');
   assert.equal(widgetPrompt("email", email, { kind: "ai-draft", mode: "reply-all", to: "dana@example.com" }), 'Draft a concise reply all in Outlook to dana@example.com for "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off", and show it to me before sending.');
+  const unknown = { ...email, client: undefined };
+  assert.equal(widgetPrompt("email", unknown, { kind: "send", to: "x@y.z", subject: "S" }), "Send this email via email:\nTo: x@y.z\nSubject: S", "no client: a plain email, never an Outlook default");
+  assert.equal(widgetPrompt("email", unknown, { kind: "archive" }), 'Archive "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off" from Dana Park in email.', "the archive prompt says email too");
 });
 
 test("widgetPrompt writes the iMessage send, Tapback and draft request", () => {

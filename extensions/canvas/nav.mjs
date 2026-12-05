@@ -1066,7 +1066,8 @@ function teamsPrompt(spec, a) {
 
 /** The prompt an email action sends: send, save as draft, flag, archive, or ask pi to draft it. */
 function emailPrompt(spec, a) {
-  const via = String(a.client ?? spec.client ?? "") === "mail" ? "Mail.app" : "Outlook";
+  const client = String(a.client ?? spec.client ?? "");
+  const via = client === "mail" ? "Mail.app" : client === "outlook" ? "Outlook" : "email";
   const subject = oneText(spec.subject, 300);
   const from = oneText(typeof spec.from === "string" ? spec.from : spec.from?.name || spec.from?.addr, 120);
   if (a.kind === "send" || a.kind === "draft") {
