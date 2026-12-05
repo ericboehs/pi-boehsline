@@ -247,7 +247,7 @@ function slackMatch(m: Record<string, unknown>): Checked {
 	const extra = extraKey(m, SLACK_KEYS, "a Slack");
 	if (extra) return { error: extra };
 	if (m.workspace !== undefined) {
-		if (typeof m.workspace !== "string" || !WORKSPACE.test(m.workspace)) return { error: "match.workspace must be a workspace name like oddball" };
+		if (typeof m.workspace !== "string" || !WORKSPACE.test(m.workspace)) return { error: "match.workspace must be a workspace name like acme" };
 		match.workspace = m.workspace;
 	}
 	const error = listed(m, "kinds", SLACK_KINDS, match)
@@ -410,7 +410,7 @@ const SUBSCRIBE_PARAMS = {
 				chat_type: { type: "array", items: { type: "string", enum: [...CHAT_TYPES] }, description: "Teams" },
 				chat: { type: "string", description: "Teams: a chat id (19:...) or a topic glob" },
 				who: { type: "string", description: "Teams or Slack: the sender's name, a glob, any case" },
-				workspace: { type: "string", description: "Slack: a workspace name like oddball (default: any)" },
+				workspace: { type: "string", description: "Slack: a workspace name like acme (default: any)" },
 				channel: { type: "string", description: "Slack: a channel id (C..., D..., G...) or a channel name glob" },
 				from: { type: "string", description: "Outlook: the sender's address or a glob like *@example.gov" },
 				subject: { type: "string", description: "Outlook: text the subject contains, any case" },
