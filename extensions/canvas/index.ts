@@ -2510,6 +2510,7 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string): st
         id: need(it.id, `items[${i}].id`, 40),
         source,
         ...(line(it.host, `items[${i}].host`, 80) ? { host: oneLine(it.host, 80) } : {}),
+        ...(line(it.to, `items[${i}].to`, 200) ? { to: oneLine(it.to, 200) } : {}),
         ...(line(it.badge, `items[${i}].badge`, 160) ? { badge: oneLine(it.badge, 160) } : {}),
         ...(from ? { from } : {}),
         ...(img ? { avatarData: img } : {}),

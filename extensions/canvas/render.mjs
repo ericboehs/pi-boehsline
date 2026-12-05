@@ -3523,6 +3523,8 @@ const CW_MAIL_ICONS = {
   archive: "M3 4h18v5H3zM5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4",
   reply: "M9 14L4 9l5-5M4 9h10a6 6 0 0 1 6 6v5",
   open: "M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5",
+  check: "M5 12l5 5 9-10",
+  up: "M6 15l6-6 6 6",
   x: "M6 6l12 12M18 6L6 18",
   down: "M6 9l6 6 6-6",
 };
@@ -3536,9 +3538,9 @@ function cwMailIcon(name, size = 20) {
 let cwMailBadge = 0;
 
 /** The Mail app mark: a white envelope on a blue gradient rounded square. */
-function cwMailBadgeIcon() {
+function cwMailBadgeIcon(size = 22, cls = "cw-micon") {
   const id = `cw-mail-badge-${++cwMailBadge}`;
-  const el = svg("svg", { class: "cw-micon", viewBox: "0 0 64 64", width: 22, height: 22, "aria-hidden": "true" });
+  const el = svg("svg", { class: cls, viewBox: "0 0 64 64", width: size, height: size, "aria-hidden": "true" });
   const grad = svg("linearGradient", { id, x1: "0", y1: "0", x2: "0", y2: "1" });
   grad.append(svg("stop", { offset: "0", "stop-color": "#4fb3ff" }), svg("stop", { offset: "1", "stop-color": "#1767e8" }));
   const defs = svg("defs");
@@ -3550,6 +3552,55 @@ function cwMailBadgeIcon() {
     svg("path", { d: "M13 21l19 14 19-14", fill: "none", stroke: "#9cc3f5", "stroke-width": "2.6", "stroke-linejoin": "round" }),
   );
   return el;
+}
+
+function cwSourceIcon(key, size = 14) {
+  if (key === "email" || key === "mail" || key === "outlook") return cwMailBadgeIcon(size, "cw-micon cw-sicon");
+  const el = svg("svg", { class: `cw-sicon cw-sicon-${key}`, viewBox: "0 0 64 64", width: size, height: size, "aria-hidden": "true" });
+  const block = (fill) => svg("rect", { width: "64", height: "64", rx: "14", fill });
+  if (key === "slack") {
+    const bars = svg("g", { fill: "none", "stroke-width": "7", "stroke-linecap": "round" });
+    bars.append(svg("path", { d: "M26 16v14", stroke: "#36c5f0" }), svg("path", { d: "M48 26H34", stroke: "#2eb67d" }), svg("path", { d: "M38 48V34", stroke: "#ecb22e" }), svg("path", { d: "M16 38h14", stroke: "#e01e5a" }));
+    el.append(block("#4a154b"), bars);
+    return el;
+  }
+  if (key === "teams") {
+    el.append(
+      block("#5059c9"),
+      svg("rect", { x: "14", y: "20", width: "26", height: "24", rx: "3", fill: "#fff" }),
+      svg("path", { d: "M21 27h12M27 27v12", fill: "none", stroke: "#5059c9", "stroke-width": "3.2", "stroke-linecap": "round" }),
+      svg("circle", { cx: "47", cy: "24", r: "5", fill: "#c5cbfa" }),
+      svg("rect", { x: "42", y: "31", width: "11", height: "13", rx: "4", fill: "#c5cbfa" }),
+    );
+    return el;
+  }
+  if (key === "pr" || key === "issue" || key === "github") {
+    const mark = svg("g", { transform: "translate(16 16) scale(2)" });
+    mark.append(svg("path", { d: "M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z", fill: "#fff" }));
+    el.append(block("#24292f"), mark);
+    return el;
+  }
+  if (key === "imessage" || key === "sms") {
+    el.append(block(key === "sms" ? "#34c759" : "#0b84ff"), svg("path", { d: "M32 15c-10.5 0-19 7.2-19 16 0 5 2.7 9.5 7 12.4V51l7.6-4.2c1.4.3 2.9.5 4.4.5 10.5 0 19-7.2 19-16S42.5 15 32 15z", fill: "#fff" }));
+    return el;
+  }
+  return null;
+}
+
+function cwLinkLabel(url) {
+  const raw = cwHttpsHref(url);
+  if (!raw) return "";
+  let host = "";
+  try {
+    host = new URL(raw).hostname.toLowerCase();
+  } catch {
+    return "Open link";
+  }
+  if (host === "outlook.office.com" || host === "outlook.office365.com" || host === "outlook.live.com") return "Open in Outlook";
+  if (host === "github.com" || host.endsWith(".github.com")) return "Open on GitHub";
+  if (host === "slack.com" || host.endsWith(".slack.com")) return "Open in Slack";
+  if (host === "teams.microsoft.com") return "Open in Teams";
+  return "Open link";
 }
 
 const CW_WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -3596,7 +3647,12 @@ const cwMailRole = (spec, role) => (Array.isArray(spec.actions) ? spec.actions.f
 
 const cwExternal = (spec) => spec?.external === true || hasProofpointBanner(spec?.bodyHtml) || hasProofpointBanner(spec?.body);
 
-function cwEmail(spec, opts) {
+const cwSrcText = (value) => {
+  const parts = cwLine(value, 200).split(/\s+\u00b7\s+/);
+  return h("span", { class: "cw-src-label" }, parts.length > 1 ? h("b", {}, parts[0]) : null, parts.length > 1 ? ` \u00b7 ${parts.slice(1).join(" \u00b7 ")}` : parts[0]);
+};
+
+function cwMailParts(spec, opts, cfg = {}) {
   const from = spec.from && typeof spec.from === "object" ? spec.from : { name: String(spec.from ?? "") };
   const draft = spec.draft && typeof spec.draft === "object" ? spec.draft : {};
   const folder = cwLine(spec.folder, 120) || "Inbox";
@@ -3607,7 +3663,7 @@ function cwEmail(spec, opts) {
   const hasBody = hasHtml || Boolean(cwText(spec.body).trim());
   const st = { mode: "reply-all", to: "", cc: "", subject: "", body: cwText(draft.body), expanded: false, composer: false };
   const ui = {};
-  const root = h("div", { class: "cw cw-mail" });
+  const root = h("div", { class: cfg.cls || "cw cw-mail" });
 
   const setMode = (next) => {
     st.mode = CW_MAIL_MODES[next] ? next : "reply-all";
@@ -3704,7 +3760,11 @@ function cwEmail(spec, opts) {
     const act = cwMailRole(spec, role);
     const prompt = act?.prompt ? () => widgetPrompt("email", spec, { kind: "custom", prompt: act.prompt }) : () => widgetPrompt("email", spec, { kind: role });
     const icon = cwMailIcon(role);
-    const btn = act?.direct ? cwDirectBtn(icon, "cw-tool", { opts, direct: act.direct, prompt, itemId: cwLine(spec.id, 40), name: title }) : cwPillAction(icon, "cw-tool", prompt, opts);
+    const btn = act?.direct && typeof cfg.onDirect === "function"
+      ? cfg.onDirect(icon, title, act)
+      : act?.direct
+        ? cwDirectBtn(icon, "cw-tool", { opts, direct: act.direct, prompt, itemId: cwLine(spec.id, 40), name: title })
+        : cwPillAction(icon, "cw-tool", prompt, opts);
     btn.title = title;
     btn.setAttribute("aria-label", title);
     return btn;
@@ -3728,13 +3788,18 @@ function cwEmail(spec, opts) {
     setComposer(true);
   });
 
-  const foot = h("div", { class: "cw-mail-foot" }, hasBody ? moreBtn : h("span"), h("div", { class: "cw-mail-tools" }, mailTool("flag", "Flag"), mailTool("trash", "Trash"), mailTool("archive", "Archive"), replyBtn));
+  const tools = [];
+  if (cfg.showFlag !== false) tools.push(mailTool("flag", "Flag"));
+  tools.push(mailTool("trash", "Trash"), mailTool("archive", "Archive"), replyBtn);
+  const foot = h("div", { class: "cw-mail-foot" }, hasBody ? moreBtn : h("span"), h("div", { class: "cw-mail-tools" }, ...tools));
 
-  const openLink = () => {
-    const row = h("div", { class: "cw-src" }, cwMailBadgeIcon(), h("span", { class: "cw-src-label" }, account ? h("b", {}, account) : null, account ? " \u00b7 " : "", folder));
+  const sourceRow = () => {
+    const label = cfg.source ? cwSrcText(cfg.source) : h("span", { class: "cw-src-label" }, account ? h("b", {}, account) : null, account ? " \u00b7 " : "", folder);
+    const row = h("div", { class: "cw-src" }, cwMailBadgeIcon(), label);
     const u = cwHref(spec.url);
     if (!u) return row;
-    const open = h("a", { class: "cw-ib cw-mail-open", href: u, target: "_blank", rel: "noopener noreferrer", title: "Open", "aria-label": "Open" }, cwMailIcon("open", 16));
+    const label2 = cwLinkLabel(u) || "Open link";
+    const open = h("a", { class: "cw-ib cw-mail-open", href: u, target: "_blank", rel: "noopener noreferrer", title: label2, "aria-label": label2 }, cwMailIcon("open", 16));
     row.append(h("span", { class: "cw-sp" }), open);
     return row;
   };
@@ -3754,7 +3819,7 @@ function cwEmail(spec, opts) {
   );
 
   function draw() {
-    root.append(openLink(), headRow, body(), foot, composer);
+    root.append(sourceRow(), headRow, body(), foot, composer);
   }
 
   setMode(CW_MAIL_MODES[draft.mode] ? draft.mode : "reply-all");
@@ -3762,7 +3827,11 @@ function cwEmail(spec, opts) {
   if (draft.to) st.to = cwAddrList(draft.to);
   if (draft.cc) st.cc = cwAddrList(draft.cc);
   draw();
-  return root;
+  return { root, source: root.firstElementChild };
+}
+
+function cwEmail(spec, opts) {
+  return cwMailParts(spec, opts).root;
 }
 
 // ── imessage ──
@@ -3896,9 +3965,9 @@ function cwSource(s) {
 }
 
 function cwTriageDeck(spec, opts) {
-  const items = (Array.isArray(spec.items) ? spec.items : []).map((it, i) => ({ ...it, id: cwLine(it.id, 40) || `item-${i}`, source: cwSource(it.source), view: "summary" }));
+  const items = (Array.isArray(spec.items) ? spec.items : []).map((it, i) => ({ ...it, id: cwLine(it.id, 40) || `item-${i}`, source: cwSource(it.source) }));
   const undoMs = Number.isFinite(opts?.undoMs) ? Math.max(0, opts.undoMs) : 3000;
-  const st = { filter: "all", open: null, hidden: new Set(), toast: null, noteTimer: null, pending: new Map() };
+  const st = { filter: "all", open: null, hidden: new Set(), toast: null, noteTimer: null, pending: new Map(), rows: new Map() };
   const root = h("div", { class: "cw cw-deck" });
   const count = h("span", { class: "cw-deck-count" });
   const filters = h("div", { class: "cw-deck-filters" });
@@ -3962,6 +4031,21 @@ function cwTriageDeck(spec, opts) {
     draw();
   };
 
+  const collapseRow = (it) => {
+    const el = st.rows.get(it.id);
+    if (!el) return;
+    st.rows.delete(it.id);
+    const h0 = el.offsetHeight;
+    if (!h0 || typeof el.animate !== "function") {
+      el.remove();
+      return;
+    }
+    el.classList.add("cw-deck-out");
+    el.style.overflow = "hidden";
+    const anim = el.animate([{ height: `${h0}px`, opacity: 1 }, { height: "0px", opacity: 0 }], { duration: 160, easing: "ease-out" });
+    anim.onfinish = () => el.remove();
+  };
+
   /**
    * A direct action runs only once its 3 s Undo window closes: Undo cancels it before the daemon
    * ever hears of it, and a page that unloads runs nothing. Every item keeps its own window and
@@ -3983,7 +4067,10 @@ function cwTriageDeck(spec, opts) {
     p.timer?.unref?.();
     st.pending.set(it.id, p);
     st.toast = { id: it.id, note: `Handled ${cwLine(it.title, 80)}`, undoable: true };
-    draw();
+    collapseRow(it);
+    if (!active().length) drawList();
+    drawHead();
+    drawToast();
   };
 
   // Leaving the page drops every queued action unrun; the listener stays armed for a bfcache restore.
@@ -4026,83 +4113,97 @@ function cwTriageDeck(spec, opts) {
     return b;
   };
 
-  function bodyView(it) {
-    const hasSummary = Boolean(cwText(it.summary).trim());
-    const hasHtml = Boolean(String(it.bodyHtml ?? "").trim() && window.DOMPurify);
-    const views = [...(hasSummary ? [["summary", "Summary"]] : []), ...(hasHtml ? [["html", "Formatted"]] : []), ...(it.body ? [["plain", "Plain"]] : [])];
-    const slot = h("div", { class: "cw-deck-body" });
-    const htmlBody = () => {
-      const clean = renderSanitizedHtml(it.bodyHtml, opts);
-      return clean ? cwShadow(clean, "cw-deck-html", "self") : cwParas(it.body);
+  const isMail = (it) => it.source.key === "email" || it.source.key === "mail" || it.source.key === "outlook";
+
+  function inlineFor(it) {
+    const acts = Array.isArray(it.actions) ? it.actions : [];
+    const slots = isMail(it)
+      ? [["trash", "trash", "Trash"], ["archive", "archive", "Archive"]]
+      : [["read", "check", "Mark read"], ["reply", "reply", "Reply"]];
+    const used = new Set();
+    const out = [];
+    for (const [match, icon, label] of slots) {
+      const hit = acts.find((a) => a && !used.has(a) && `${String(a.role ?? "")} ${String(a.label ?? "")}`.toLowerCase().includes(match));
+      if (!hit) continue;
+      used.add(hit);
+      out.push({ icon, label, act: hit });
+    }
+    return out;
+  }
+
+  function inlineBtn(it, slot) {
+    const { icon, label, act } = slot;
+    const cls = `cw-deck-ia-btn cw-deck-ia-${icon}`;
+    const prompt = act.prompt ? () => widgetPrompt("triage-deck", it, { kind: "custom", prompt: act.prompt }) : null;
+    let btn;
+    if (act.direct && typeof opts?.onDirectAction === "function") {
+      btn = h("button", { class: cls, type: "button" }, cwMailIcon(icon, 20));
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (btn.disabled) return;
+        queueDirect(it, act.direct, label);
+      });
+    } else {
+      btn = cwDirectBtn(cwMailIcon(icon, 20), cls, { opts, prompt, itemId: it.id, name: label });
+    }
+    btn.title = label;
+    btn.setAttribute("aria-label", label);
+    return btn;
+  }
+
+  function mailCard(it) {
+    const mailSpec = {
+      from: { name: it.from || "" },
+      subject: it.title,
+      date: it.at,
+      summary: it.summary,
+      body: it.body,
+      bodyHtml: it.bodyHtml,
+      url: it.url,
+      to: it.to,
+      id: it.id,
+      actions: Array.isArray(it.actions) ? it.actions : [],
     };
-    const content = (v) => (v === "html" ? htmlBody() : v === "summary" ? cwParas(it.summary) : cwParas(cleanPlainBody(it.body)));
-    let seg = null;
-    const setView = (v) => {
-      it.view = v;
-      const next = content(v);
-      slot.replaceChildren(...(Array.isArray(next) ? next : next ? [next] : []));
-      if (seg) for (const b of seg.children) b.classList.toggle("active", b.dataset.view === v);
-    };
-    const start = views.some(([v]) => v === it.view) ? it.view : views[0]?.[0];
-    if (start) setView(start);
-    if (views.length > 1) {
-      seg = h("div", { class: "cw-seg cw-deck-seg" });
-      for (const [v, label] of views) {
-        const b = h("button", { class: `cw-seg-btn${it.view === v ? " active" : ""}`, type: "button", "data-view": v }, label);
+    const parts = cwMailParts(mailSpec, opts, {
+      cls: "cw-mail cw-deck-mail",
+      source: it.host || it.source.label,
+      showFlag: Boolean(cwMailRole(mailSpec, "flag")),
+      onDirect: (icon, title, act) => {
+        const b = h("button", { class: "cw-tool cw-deck-ia-btn", type: "button" }, icon);
         b.addEventListener("click", (e) => {
           e.preventDefault();
           e.stopPropagation();
-          setView(v);
+          queueDirect(it, act.direct, title);
         });
-        seg.append(b);
-      }
-    }
-    return seg ? [seg, slot] : [slot];
-  }
-
-  function detail(it) {
-    const reply = it.reply && typeof it.reply === "object" ? it.reply : {};
-    const input = h("input", { class: "cw-deck-input", type: "text", placeholder: cwLine(reply.placeholder, 80) || `Reply to ${cwLine(it.from, 60) || "this item"}\u2026` });
-    const send = h("button", { class: "cw-btn cw-deck-send", type: "button" }, "Draft for me");
-    const refresh = () => {
-      const typed = Boolean(input.value.trim());
-      send.textContent = typed ? "Send" : "Draft for me";
-      send.classList.toggle("cw-primary", typed);
-    };
-    if (!cwSendable(opts)) {
-      input.disabled = true;
-      send.disabled = true;
-      input.title = "This canvas can't send to pi";
-    }
-    input.addEventListener("input", refresh);
-    input.addEventListener("keydown", (e) => {
-      if (e.key !== "Enter") return;
-      e.preventDefault();
-      send.click();
+        return b;
+      },
     });
-    send.addEventListener("click", (e) => {
+    const collapse = h("button", { class: "cw-ib cw-deck-collapse", type: "button", title: "Close", "aria-label": "Close" }, cwMailIcon("up", 16));
+    collapse.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      if (!cwSendable(opts)) return;
-      const text = input.value.trim();
-      if (!text) {
-        if (reply.draftPrompt) opts.onSend(reply.draftPrompt, e);
-        return;
-      }
-      opts.onSend(String(reply.sendPrompt || "").replace(/\{text\}/g, text).trim() || text, e);
-      input.value = "";
-      refresh();
+      st.open = null;
+      draw();
     });
-    refresh();
-    const href = cwHttpsHref(it.url);
-    const open = href ? h("a", { class: "cw-btn cw-deck-open", href, target: "_blank", rel: "noopener noreferrer" }, `Open in ${it.source.app} \u2197`) : null;
-    const replyBar = h("div", { class: "cw-deck-reply" }, input, send);
-    return h("div", { class: "cw-deck-detail" }, ...bodyView(it), replyBar, open);
+    parts.source.append(collapse);
+    return parts.root;
   }
 
-  function actsFor(it) {
+  function detail(it, skip) {
+    const box = h("div", { class: "cw-deck-detail" });
+    if (cwText(it.summary).trim()) box.append(h("div", { class: "cw-deck-full" }, ...cwParas(it.summary)));
+    const deeper = actsFor(it, skip);
+    if (deeper) box.append(deeper);
+    const href = cwHttpsHref(it.url);
+    if (href) box.append(h("a", { class: "cw-ib cw-deck-open", href, target: "_blank", rel: "noopener noreferrer", title: cwLinkLabel(href), "aria-label": cwLinkLabel(href) }, cwMailIcon("open", 16)));
+    return box.childElementCount ? box : null;
+  }
+
+  function actsFor(it, skip = []) {
     const acts = h("div", { class: "cw-deck-acts" });
     for (const a of Array.isArray(it.actions) ? it.actions : []) {
+      if (skip.includes(a)) continue;
       const label = cwLine(a?.label, 40) || "Open";
       const cls = `cw-pill cw-deck-act${a?.direct ? " cw-direct" : ""}${a?.style === "primary" ? " cw-primary" : ""}`;
       const prompt = a?.prompt ? () => widgetPrompt("triage-deck", it, { kind: "custom", prompt: a.prompt }) : null;
@@ -4124,9 +4225,17 @@ function cwTriageDeck(spec, opts) {
 
   function card(it) {
     const open = st.open === it.id;
+    const inline = inlineFor(it);
+    if (open && isMail(it)) {
+      const el = h("div", { class: "cw-deck-item open" }, mailCard(it));
+      const skip = Array.isArray(it.actions) ? it.actions.filter((a) => a && a.role) : [];
+      const deeper = actsFor(it, skip);
+      if (deeper) el.append(h("div", { class: "cw-deck-detail cw-deck-more" }, deeper));
+      return el;
+    }
     const row = h(
       "div",
-      { class: "cw-deck-row", role: "button", tabindex: "0" },
+      { class: "cw-deck-row", role: "button", tabindex: "0", "aria-expanded": String(open) },
       cwAvatar(it.from || it.source.label, it.source.color, "cw-deck-av", it.avatarData),
       h(
         "div",
@@ -4134,18 +4243,13 @@ function cwTriageDeck(spec, opts) {
         h(
           "div",
           { class: "cw-deck-top" },
-          h(
-            "div",
-            { class: "cw-deck-who-row" },
-            h("span", { class: "cw-deck-who" }, cwLine(it.from, 80) || it.source.label),
-            it.source.label ? h("span", { class: "cw-deck-src" }, it.source.label) : null,
-            it.badge ? h("span", { class: "cw-deck-badge" }, cwLine(it.badge, 160)) : null,
-          ),
+          h("div", { class: "cw-deck-who-row" }, h("b", { class: "cw-deck-who" }, cwLine(it.from, 80) || it.source.label), it.badge ? h("span", { class: "cw-deck-badge" }, cwLine(it.badge, 160)) : null),
           it.at ? h("span", { class: "cw-deck-at" }, cwLine(it.at, 60)) : null,
         ),
         h("div", { class: "cw-deck-subj" }, cwLine(it.title, 300)),
-        it.summary ? h("div", { class: "cw-deck-sum" }, cwRich(cwLine(it.summary, 400))) : null,
+        h("div", { class: "cw-deck-sum" }, cwSourceIcon(it.source.key, 14), h("span", { class: "cw-deck-sum-text" }, cwLine(it.summary, 400))),
       ),
+      inline.length ? h("div", { class: "cw-deck-ia" }, ...inline.map((slot) => inlineBtn(it, slot))) : null,
     );
     const toggle = (e) => {
       e?.preventDefault?.();
@@ -4156,23 +4260,30 @@ function cwTriageDeck(spec, opts) {
     row.addEventListener("keydown", (e) => {
       if (e.key === "Enter" || e.key === " ") toggle(e);
     });
-    const el = h("div", { class: `cw-deck-item${open ? " open" : ""}` }, row, actsFor(it), ...(open ? [detail(it)] : []));
-    return el;
+    return h("div", { class: `cw-deck-item${open ? " open" : ""}` }, row, open ? detail(it, inline.map((slot) => slot.act)) : null);
   }
 
-  function draw() {
-    const live = active();
-    count.textContent = live.length ? `${live.length} left` : "All caught up";
+  function drawHead() {
+    const n = active().length;
+    count.textContent = n ? `${n} left` : "";
     const keys = [];
     for (const it of items) if (!keys.includes(it.source.key)) keys.push(it.source.key);
     filters.hidden = keys.length < 2;
-    filters.replaceChildren(...(filters.hidden ? [] : [filterPill("all", `All (${live.length})`), ...keys.map((k) => filterPill(k, cwSource(k).label))]));
+    filters.replaceChildren(...(filters.hidden ? [] : [filterPill("all", `All (${n})`), ...keys.map((k) => filterPill(k, cwSource(k).label))]));
+  }
+
+  function drawToast() {
     toast.hidden = !st.toast;
     toastText.textContent = st.toast ? st.toast.note : "";
     undo.hidden = !st.toast?.undoable;
+  }
+
+  function drawList() {
+    st.rows.clear();
     list.replaceChildren();
+    const live = active();
     if (!live.length) {
-      list.append(h("div", { class: "cw-deck-done" }, `All caught up${st.hidden.size ? ` \u00b7 ${st.hidden.size} handled` : ""}`));
+      list.append(h("div", { class: "cw-deck-done" }, "All done"));
       return;
     }
     const shown = live.filter((it) => st.filter === "all" || it.source.key === st.filter);
@@ -4180,7 +4291,17 @@ function cwTriageDeck(spec, opts) {
       list.append(h("div", { class: "cw-empty" }, "Nothing left in this filter."));
       return;
     }
-    for (const it of shown) list.append(card(it));
+    for (const it of shown) {
+      const el = card(it);
+      st.rows.set(it.id, el);
+      list.append(el);
+    }
+  }
+
+  function draw() {
+    drawHead();
+    drawToast();
+    drawList();
   }
 
   draw();
