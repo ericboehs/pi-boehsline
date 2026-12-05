@@ -25,7 +25,7 @@
 
 import { spawn, spawnSync, execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, closeSync, constants, copyFileSync, existsSync, fstatSync, type FSWatcher, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, copyFileSync, existsSync, fstatSync, type FSWatcher, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1923,26 +1923,47 @@ export const WIDGET_MAX_QUICK = 6;
 export const WIDGET_MAX_AVATAR_DATA = 32 * 1024;
 const WIDGET_AVATAR_DATA_RE = /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
 const SLACK_USER_ID_RE = /^[UWBA][A-Z0-9]{7,15}$/;
+const GITHUB_LOGIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i;
+const AVATAR_EXTS: [string, string][] = [
+  ["jpg", "image/jpeg"],
+  ["jpeg", "image/jpeg"],
+  ["png", "image/png"],
+  ["webp", "image/webp"],
+  ["gif", "image/gif"],
+];
 
-export function slackCachedAvatar(userId: unknown, cacheDir = join(homedir(), ".cache", "slk", "images")): string | undefined {
-  if (typeof userId !== "string" || !SLACK_USER_ID_RE.test(userId)) return undefined;
-  const exts: [string, string][] = [
-    ["jpg", "image/jpeg"],
-    ["jpeg", "image/jpeg"],
-    ["png", "image/png"],
-    ["webp", "image/webp"],
-    ["gif", "image/gif"],
-  ];
-  for (const [ext, mime] of exts) {
-    const file = join(cacheDir, `avatar-${userId}.${ext}`);
+function readCachedAvatar(cacheDir: string, stem: string): string | undefined {
+  for (const [ext, mime] of AVATAR_EXTS) {
+    const file = join(cacheDir, `${stem}.${ext}`);
     try {
-      const st = statSync(file);
-      if (!st.isFile() || st.size <= 0 || st.size > 24 * 1024) continue;
+      const st = lstatSync(file);
+      if (!st.isFile() || st.isSymbolicLink() || st.size <= 0 || st.size > 24 * 1024) continue;
       const uri = `data:${mime};base64,${readFileSync(file).toString("base64")}`;
       if (uri.length <= WIDGET_MAX_AVATAR_DATA) return uri;
     } catch {}
   }
   return undefined;
+}
+
+export function slackCachedAvatar(userId: unknown, cacheDir = join(homedir(), ".cache", "slk", "images")): string | undefined {
+  if (typeof userId !== "string" || !SLACK_USER_ID_RE.test(userId)) return undefined;
+  return readCachedAvatar(cacheDir, `avatar-${userId}`);
+}
+
+/** Matches Teems::Services::AvatarCache#safe_key (~/.cache/teems/avatars/avatar-<safe>.<ext>). */
+export function teemsCachedAvatar(userId: unknown, cacheDir = join(homedir(), ".cache", "teems", "avatars")): string | undefined {
+  if (typeof userId !== "string") return undefined;
+  const safe = userId.trim().toLowerCase().replace(/[^a-z0-9._-]/g, "_");
+  if (!safe || safe === "." || safe === ".." || safe.includes("..") || safe.length > 160) return undefined;
+  return readCachedAvatar(cacheDir, `avatar-${safe}`);
+}
+
+/** Resolves a cached GitHub avatar from ~/.cache/github/avatars/ (e.g. avatar-<login>.<ext> or <login>.<ext>). */
+export function githubCachedAvatar(login: unknown, cacheDir = join(homedir(), ".cache", "github", "avatars")): string | undefined {
+  if (typeof login !== "string") return undefined;
+  const clean = login.trim().replace(/^@/, "").toLowerCase();
+  if (!GITHUB_LOGIN_RE.test(clean)) return undefined;
+  return readCachedAvatar(cacheDir, `avatar-${clean}`) ?? readCachedAvatar(cacheDir, clean);
 }
 
 /**
@@ -1991,10 +2012,10 @@ export function normalizeWidget(s: any): string {
     optString(v, where);
     return typeof v === "string" && /^https?:\/\/\S+$/i.test(v) && v.length <= 2000 ? v : undefined;
   };
-  const avatarData = (v: unknown, where: string, fallbackUserId?: unknown): string | undefined => {
+  const avatarData = (v: unknown, where: string, fallback?: () => string | undefined): string | undefined => {
     optString(v, where);
     if (typeof v === "string" && v.length <= WIDGET_MAX_AVATAR_DATA && WIDGET_AVATAR_DATA_RE.test(v)) return v;
-    return slackCachedAvatar(fallbackUserId);
+    return fallback?.();
   };
   const int = (v: unknown, where: string, max = Number.MAX_SAFE_INTEGER): number | undefined => {
     if (v == null || v === "") return undefined;
@@ -2065,14 +2086,18 @@ export function normalizeWidget(s: any): string {
       ...(Array.isArray(s.checks) ? { checks: list(s.checks, "checks", 30).map((c: any, i: number) => ({ name: need(c?.name, `checks[${i}].name`, 140), status: c?.status === "ok" || c?.status === "bad" ? c.status : "warn", ...(c?.detail ? { detail: line(c.detail, `checks[${i}].detail`, 160) } : {}) })) } : {}),
       ...(Array.isArray(s.comments)
         ? {
-            comments: list(s.comments, "comments", WIDGET_MAX_COMMENTS).map((c: any, i: number) => ({
-              ...(line(c?.id, `comments[${i}].id`, 40) ? { id: oneLine(c.id, 40) } : {}),
-              author: need(c?.author, `comments[${i}].author`, 80),
-              ...(avatarData(c?.avatarData ?? c?.avatarUrl, `comments[${i}].avatarData`) ? { avatarData: avatarData(c?.avatarData ?? c?.avatarUrl, `comments[${i}].avatarData`) } : {}),
-              ...(line(c?.at, `comments[${i}].at`, 60) ? { at: oneLine(c.at, 60) } : {}),
-              body: body(c?.body, `comments[${i}].body`),
-              reactions: reactions(c?.reactions, `comments[${i}].reactions`),
-            })),
+            comments: list(s.comments, "comments", WIDGET_MAX_COMMENTS).map((c: any, i: number) => {
+              const author = need(c?.author, `comments[${i}].author`, 80);
+              const img = avatarData(c?.avatarData ?? c?.avatarUrl, `comments[${i}].avatarData`, () => githubCachedAvatar(c?.login ?? author));
+              return {
+                ...(line(c?.id, `comments[${i}].id`, 40) ? { id: oneLine(c.id, 40) } : {}),
+                author,
+                ...(img ? { avatarData: img } : {}),
+                ...(line(c?.at, `comments[${i}].at`, 60) ? { at: oneLine(c.at, 60) } : {}),
+                body: body(c?.body, `comments[${i}].body`),
+                reactions: reactions(c?.reactions, `comments[${i}].reactions`),
+              };
+            }),
           }
         : {}),
       ...(s.diff != null ? { diff: diff(s.diff) } : {}),
@@ -2099,10 +2124,11 @@ export function normalizeWidget(s: any): string {
         : {}),
       messages: list(s.messages, "messages", WIDGET_MAX_MESSAGES).map((m: any, i: number) => {
         if (!m || typeof m !== "object") throw new Error(`messages[${i}] must be an object`);
-        const img = avatarData(m.avatarData ?? m.avatarUrl, `messages[${i}].avatarData`);
+        const author = need(m.author, `messages[${i}].author`, 80);
+        const img = avatarData(m.avatarData ?? m.avatarUrl, `messages[${i}].avatarData`, () => githubCachedAvatar(m.login ?? author));
         return {
           ...(line(m.id, `messages[${i}].id`, 40) ? { id: oneLine(m.id, 40) } : {}),
-          author: need(m.author, `messages[${i}].author`, 80),
+          author,
           ...(img ? { avatarData: img } : {}),
           ...(line(m.role, `messages[${i}].role`, 40) ? { role: oneLine(m.role, 40) } : {}),
           ...(line(m.at, `messages[${i}].at`, 60) ? { at: oneLine(m.at, 60) } : {}),
@@ -2115,7 +2141,13 @@ export function normalizeWidget(s: any): string {
   } else if (type === "slack-thread" || type === "teams-thread") {
     const messages = list(s.messages, "messages", WIDGET_MAX_MESSAGES).map((m: any, i: number) => {
       if (!m || typeof m !== "object") throw new Error(`messages[${i}] must be an object`);
-      const img = avatarData(m.avatarData ?? m.avatarUrl, `messages[${i}].avatarData`, type === "slack-thread" ? m.userId ?? m.user_id : undefined);
+      const img = avatarData(
+        m.avatarData ?? m.avatarUrl,
+        `messages[${i}].avatarData`,
+        type === "slack-thread"
+          ? () => slackCachedAvatar(m.userId ?? m.user_id)
+          : () => teemsCachedAvatar(m.userId ?? m.user_id ?? m.email ?? m.upn),
+      );
       return {
         ...(line(m.id, `messages[${i}].id`, 40) ? { id: oneLine(m.id, 40) } : {}),
         name: need(m.name ?? m.author, `messages[${i}].name`, 80),

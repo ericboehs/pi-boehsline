@@ -16,7 +16,7 @@ import { basename, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import canvasExtension, { ActivityTracker, daemonVersion, STATUS_PROMPT, checkChart, compareOptions, normalizeSpec, parseDelimited, diffSkipReason, fileId, filesMarkdown, refreshFiles, snapshotBase, syncCopies, gitDiff, isSensitivePath, jobsSpec, jobsCard, durableViews, readDurableViews, scheduledSpec, sessionViews, MAX_SCHEDULED, logTail, looksLikeDiff, makePatch, isSectionId, parseExtras, shotsMarkdown, agentTraffic, agentsMarkdown, bashExit, runSpec, streamable, tailLines, readPeers, resolvePeerName, tallyFiles, lastReply, sessionInfo, uniichatInfo, lastTurn, mergeOps, normalizeCode, normalizeOptions, normalizeTracker, normalizeTree, normalizeWidget, slackCachedAvatar, WIDGET_TYPES, WIDGET_MAX_TEXT, WIDGET_MAX_BYTES, parseLineRange, nextSteps, claimInbox, ackInbox, withoutNextSteps, leftHalfBounds, openTodos, parseStatus, tmuxMeta, todoBoard, turnDigest, upsertSection, worthStatus } from "../extensions/canvas/index.ts";
+import canvasExtension, { ActivityTracker, daemonVersion, STATUS_PROMPT, checkChart, compareOptions, normalizeSpec, parseDelimited, diffSkipReason, fileId, filesMarkdown, refreshFiles, snapshotBase, syncCopies, gitDiff, isSensitivePath, jobsSpec, jobsCard, durableViews, readDurableViews, scheduledSpec, sessionViews, MAX_SCHEDULED, logTail, looksLikeDiff, makePatch, isSectionId, parseExtras, shotsMarkdown, agentTraffic, agentsMarkdown, bashExit, runSpec, streamable, tailLines, readPeers, resolvePeerName, tallyFiles, lastReply, sessionInfo, uniichatInfo, lastTurn, mergeOps, normalizeCode, normalizeOptions, normalizeTracker, normalizeTree, normalizeWidget, slackCachedAvatar, teemsCachedAvatar, githubCachedAvatar, WIDGET_TYPES, WIDGET_MAX_TEXT, WIDGET_MAX_BYTES, parseLineRange, nextSteps, claimInbox, ackInbox, withoutNextSteps, leftHalfBounds, openTodos, parseStatus, tmuxMeta, todoBoard, turnDigest, upsertSection, worthStatus } from "../extensions/canvas/index.ts";
 import { allowedHost, byteRange, clipTarget, hiddenChange, newestMtime, sectionsChanged, sessionOf, visibleSections, latestClient, listSessions, pageSections, prune, queueMessage, readAcks, readReply, readWatch, replyPreview, sessionForPane, sessionState, tmuxOf, withKit, PLAN_JS, SANDBOXED_SECTION_CSP, scriptableType, parseGitStatus, usageRows, gitInfo, sessionInfoOf } from "../extensions/canvas/daemon.mjs";
 
 const msg = (role, content, extra = {}) => ({ type: "message", message: { role, content, ...extra } });
@@ -2075,9 +2075,24 @@ test("normalizeWidget refuses bad types, oversized fields and too many of a thin
   const avDir = mkdtempSync(join(tmpdir(), "canvas-slk-av-"));
   try {
     writeFileSync(join(avDir, "avatar-U0123456789.jpg"), Buffer.from([0xff, 0xd8, 0xff]));
+    writeFileSync(join(avDir, "avatar-1865520c-3730-4fc7-921a-0e308378a85e.jpg"), Buffer.from([0xff, 0xd8, 0xff]));
+    writeFileSync(join(avDir, "avatar-molly_va.gov.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    writeFileSync(join(avDir, "avatar-ericboehs.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    writeFileSync(join(avDir, "octocat.webp"), Buffer.from([0x52, 0x49, 0x46, 0x46]));
+    symlinkSync(join(avDir, "avatar-ericboehs.png"), join(avDir, "avatar-symlinked.png"));
     assert.equal(slackCachedAvatar("U0123456789", avDir), "data:image/jpeg;base64,/9j/");
     assert.equal(slackCachedAvatar("../etc/passwd", avDir), undefined);
     assert.equal(slackCachedAvatar("U9999999999", avDir), undefined);
+
+    assert.equal(teemsCachedAvatar("1865520C-3730-4FC7-921A-0E308378A85E", avDir), "data:image/jpeg;base64,/9j/");
+    assert.equal(teemsCachedAvatar("Molly@VA.gov", avDir), "data:image/png;base64,iVBORw==");
+    assert.equal(teemsCachedAvatar("..", avDir), undefined);
+    assert.equal(teemsCachedAvatar("../secret", avDir), undefined);
+
+    assert.equal(githubCachedAvatar("@EricBoehs", avDir), "data:image/png;base64,iVBORw==");
+    assert.equal(githubCachedAvatar("octocat", avDir), "data:image/webp;base64,UklGRg==");
+    assert.equal(githubCachedAvatar("symlinked", avDir), undefined, "symlinks are refused");
+    assert.equal(githubCachedAvatar("../etc/passwd", avDir), undefined);
   } finally {
     rmSync(avDir, { recursive: true, force: true });
   }
