@@ -1940,13 +1940,17 @@ test("the style allowlist bounds lengths, keeps colours, and drops what distorts
   assert.equal(render.safeInlineStyle("border:1px solid rgb(0, 0, 0);color:#333333"), "border:1px solid rgb(0, 0, 0);color:#333333", "rgb() with spaces stays one token");
 });
 
-test("a triage-deck's formatted body is clipped like the mail frame", () => {
+test("a deck row's opened mail card is the email card, frame and fade clip included", () => {
   const css = readFileSync(new URL("../extensions/canvas/render.css", import.meta.url), "utf8");
-  const at = css.search(/\.cw-deck-html,\s*\.cw-deck-body\s*\{/);
-  assert.ok(at !== -1, "the deck body and its shadow host share a rule");
+  const at = css.search(/\.cw-mail-frame\s*\{/);
+  assert.ok(at !== -1, "the mail frame's rule is what the deck reuses");
   const rule = css.slice(at, css.indexOf("}", at));
-  assert.match(rule, /overflow: hidden/, "nothing spills out of the card");
-  assert.match(rule, /contain: paint/, "and the deck body paints inside its own box");
+  assert.match(rule, /mask-image/, "the fade");
+  const el = render.renderWidget(DECK_SPEC, {});
+  click(el.querySelectorAll(".cw-deck-row")[1]);
+  assert.ok(el.querySelector(".cw-deck-mail .cw-mail-frame"), "the open row is the email card, not a forked copy");
+  assert.ok(el.querySelector(".cw-deck-mail .cw-mail-more"), "with the same Show more");
+  assert.equal(el.querySelector(".cw-deck-body"), null, "the deck has no body view of its own any more");
 });
 
 test("the email's shadow body receives the host's url rewrite", () => {
@@ -1978,22 +1982,20 @@ test("the email Open link is https or a mail app scheme, never plain http", () =
   assert.equal(open("botsun://session/x"), null);
 });
 
-test("a triage-deck's formatted body is sanitized and drawn in a shadow root too", () => {
+test("a deck row's formatted body is sanitized and drawn in the email card's shadow root", () => {
   const signed = "/s/s1/img/0123456789abcdef0123456789abcdef/aHR0cHM6Ly9leGFtcGxlLmNvbS9hLnBuZw";
   const html = `<p>Hi <b>there</b></p><svg overflow="visible"><a href="https://evil.test"><text>Archive</text></a></svg><img src="${signed}">`;
   stubHost({ html, ignoreConfig: true });
   const el = render.renderWidget({ type: "triage-deck", items: [{ id: "i1", source: "email", title: "T", summary: "s", body: "plain", bodyHtml: html }] }, {});
   click(el.querySelector(".cw-deck-row"));
-  click([...el.querySelectorAll(".cw-deck-seg .cw-seg-btn")].find((b) => b.textContent === "Formatted"));
-  const host = el.querySelector(".cw-deck-body .cw-deck-html");
-  assert.ok(host?.shadowRoot, "the deck's HTML gets a shadow root");
+  const host = el.querySelector(".cw-deck-mail .cw-mail-frame");
+  assert.ok(host?.shadowRoot, "the deck's HTML gets the mail frame's shadow root");
   assert.match(text(host.shadowRoot), /Hi there/);
   assert.equal(host.shadowRoot.querySelector("svg, math"), null, "no SVG overlay from a deck item");
-  assert.equal(el.querySelector(".cw-deck-body svg"), null, "and nothing of it reaches the page");
+  assert.equal(el.querySelector(".cw-mail-bd svg"), null, "and nothing of it reaches the page");
   assert.deepEqual([...host.shadowRoot.querySelectorAll("img")].map((i) => i.getAttribute("src")), [signed], "a signed image still draws");
-  const selfClip = host.shadowRoot.querySelector(".cw-self-clip");
-  assert.ok(selfClip?.contains(host.shadowRoot.querySelector("p")), "the deck body sits in its own paint box");
-  assert.match(host.shadowRoot.querySelector("style").textContent, /\.cw-self-clip\{overflow:hidden;contain:paint\}/, "and carries its own clip, so a stale stylesheet cannot let it spill");
+  assert.ok(host.shadowRoot.querySelector(".cw-clip")?.contains(host.shadowRoot.querySelector("p")), "the body sits in the frame's own clip");
+  assert.match(host.shadowRoot.querySelector("style").textContent, /\.cw-clip\{max-height:200px/, "carrying its clip, so a stale stylesheet cannot let it spill");
 });
 
 test("renderWidget's email toolbar is icon only, in order, and the composer waits for Reply", () => {
@@ -2227,37 +2229,247 @@ const DECK_SPEC = {
       summary: "Can you confirm the fix before 2 PM?",
       body: "Full thread text.",
       bodyHtml: "<p>Hi <b>there</b></p>",
-      url: "https://example.test/archives/1",
-      reply: { placeholder: "Reply in thread", draftPrompt: "Draft a reply", sendPrompt: "Reply: {text}" },
+      url: "https://example.slack.com/archives/1",
       actions: [
-        { label: "Mark read", direct: { op: "mail.read", account: "acme", id: "42" } },
+        { role: "read", label: "Mark read", direct: { op: "mail.read", account: "acme", id: "42" } },
         { label: "Remind me", prompt: "Create a reminder to follow up" },
       ],
     },
-    { id: "ev-2", source: "email", from: "Dana Park", title: "Sign-off", summary: "Two items", actions: [{ label: "Archive", direct: { op: "mail.archive", account: "acme", id: "7" } }] },
+    {
+      id: "ev-2",
+      source: "email",
+      host: "Work \u00b7 Inbox",
+      from: "Dana Park",
+      to: "sam.taylor@example.com",
+      at: "10:05 AM",
+      title: "Sign-off",
+      summary: "Two items for Thursday",
+      body: "Sign-off body.",
+      url: "https://outlook.office.com/mail/id/7",
+      actions: [{ role: "archive", label: "Archive", direct: { op: "mail.archive", account: "acme", id: "7" } }],
+    },
   ],
 };
 
-test("renderWidget's triage-deck filters, expands, replies and holds a direct action until its Undo window closes", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+const MIXED_DECK = {
+  type: "triage-deck",
+  title: "Triage",
+  subtitle: "laptop + studio",
+  items: [
+    {
+      id: "m1",
+      source: "email",
+      host: "Personal \u00b7 Inbox",
+      from: "Ridgeview Middle School",
+      at: "12:00 PM",
+      title: "This Week @ CMS",
+      summary: "Weekly newsletter, a Canva link only",
+      body: "Newsletter body.",
+      url: "https://outlook.office.com/mail/id/1",
+      actions: [
+        { role: "trash", label: "Trash", direct: { op: "mail.trash", account: "acme", id: "1" } },
+        { role: "archive", label: "Archive", direct: { op: "mail.archive", account: "acme", id: "1" } },
+        { role: "flag", label: "Flag", prompt: "Flag the newsletter" },
+      ],
+    },
+    {
+      id: "m2",
+      source: "slack",
+      from: "Sam Rivera",
+      at: "11:48 AM",
+      title: "#eert: can you look at the runner PR before standup?",
+      summary: "Slack, 2 replies",
+      actions: [
+        { role: "read", label: "Mark read", prompt: "Mark the Slack thread read" },
+        { label: "Reply", prompt: "Reply in the Slack thread" },
+        { label: "Snooze", prompt: "Snooze the Slack thread" },
+      ],
+    },
+    {
+      id: "m3",
+      source: "teams",
+      from: "Riley Chen",
+      at: "9:02 AM",
+      title: "Platform sync moved to 2:30",
+      summary: "Teams chat",
+      actions: [{ role: "read", label: "Mark read", prompt: "Mark the Teams chat read" }, { label: "Reply", prompt: "Reply in Teams" }],
+    },
+    {
+      id: "m4",
+      source: "pr",
+      from: "GitHub",
+      at: "Yesterday",
+      title: "90% of Actions minutes used",
+      summary: "Resets Jan 1",
+      url: "https://github.com/acme/widgets/pull/4",
+      actions: [{ label: "Review", prompt: "Review the PR" }],
+    },
+    {
+      id: "m5",
+      source: "imessage",
+      from: "Dana Park",
+      at: "8:40 AM",
+      title: "Tacos tonight?",
+      summary: "iMessage, 1 unread",
+      actions: [{ role: "read", label: "Mark read", prompt: "Mark the thread read" }, { label: "Reply", prompt: "Reply to Dana" }],
+    },
+  ],
+};
+
+test("a triage-deck row is its sender, title and muted summary line under a muted count", () => {
+  const el = render.renderWidget(DECK_SPEC, {});
+  assert.ok(el.classList.contains("cw") && el.classList.contains("cw-deck"));
+  assert.equal(text(el.querySelector(".cw-deck-title")), "Morning Triage");
+  assert.equal(text(el.querySelector(".cw-deck-subtitle")), "laptop + studio");
+  assert.equal(text(el.querySelector(".cw-deck-count")), "2 left");
+  assert.equal(el.querySelector(".cw-deck-count").className.includes("cw-pill"), false, "the count is plain muted text, not a pill");
+  assert.equal(el.querySelectorAll(".cw-deck-item").length, 2);
+  const row = el.querySelector(".cw-deck-row");
+  assert.equal(row.querySelector(".cw-deck-who").tagName, "B", "line 1 starts with the bold sender");
+  assert.equal(text(row.querySelector(".cw-deck-who")), "Alex Rivera");
+  assert.equal(text(row.querySelector(".cw-deck-at")), "11:42 AM", "the time sits on the right of line 1");
+  assert.equal(text(row.querySelector(".cw-deck-subj")), "Mentioned @channel on the deploy", "line 2 is the title");
+  assert.equal(text(row.querySelector(".cw-deck-sum")), "Can you confirm the fix before 2 PM?", "line 3 is the summary");
+  assert.ok(row.querySelector(".cw-deck-sum svg.cw-sicon"), "line 3 opens with the source mark");
+  assert.equal(text(row.querySelector(".cw-deck-av")), "AR", "the avatar keeps its initials");
+  assert.match(text(el), /#platform-dev/, "the badge stays");
+  assert.equal(el.querySelector(".cw-deck-src"), null, "no MAIL source tag pill");
+});
+
+test("a mixed deck draws each source's own app mark", () => {
+  const el = render.renderWidget(MIXED_DECK, { onSend: () => {} });
+  const marks = [...el.querySelectorAll(".cw-deck-row .cw-deck-sum svg")];
+  assert.equal(marks.length, 5);
+  assert.ok(marks[0].classList.contains("cw-micon"), "mail draws the Mail app mark");
+  assert.ok(marks[1].classList.contains("cw-sicon-slack"));
+  assert.ok(marks[2].classList.contains("cw-sicon-teams"));
+  assert.ok(marks[3].classList.contains("cw-sicon-pr"));
+  assert.ok(marks[4].classList.contains("cw-sicon-imessage"));
+  for (const m of marks) {
+    assert.equal(m.getAttribute("width"), "14", "a small 14px mark");
+    assert.equal(m.getAttribute("aria-hidden"), "true");
+  }
+});
+
+test("a deck row carries at most two inline icons, from the item's own actions", () => {
+  const el = render.renderWidget(MIXED_DECK, { onSend: () => {}, onDirectAction: async () => ({ ok: true }) });
+  const rows = [...el.querySelectorAll(".cw-deck-row")];
+  const labels = (r) => [...r.querySelectorAll(".cw-deck-ia-btn")].map((b) => b.getAttribute("aria-label"));
+  assert.deepEqual(labels(rows[0]), ["Trash", "Archive"], "mail: Trash then Archive, and Flag waits for the open card");
+  assert.deepEqual(labels(rows[1]), ["Mark read", "Reply"], "other sources: the check then Reply, and Snooze waits");
+  assert.deepEqual(labels(rows[2]), ["Mark read", "Reply"]);
+  for (const r of rows) {
+    assert.ok(r.querySelectorAll(".cw-deck-ia-btn").length <= 2, "never more than two");
+    for (const b of r.querySelectorAll(".cw-deck-ia-btn")) {
+      assert.equal(text(b), "", "icon only, no words");
+      assert.ok(b.querySelector("svg"), "an inline SVG icon");
+      assert.equal(b.title, b.getAttribute("aria-label"), "a title and an aria-label");
+    }
+  }
+});
+
+test("a mail row opens in place into the email card, one at a time, and taps again to collapse", () => {
   stubHost({ html: "<p>Hi <b>there</b></p>" });
-  const sent = [];
+  const el = render.renderWidget(DECK_SPEC, { onSend: () => {} });
+  click(el.querySelectorAll(".cw-deck-row")[1]);
+  const card = el.querySelector(".cw-deck-item.open .cw-mail");
+  assert.ok(card, "the row opens into the email card itself");
+  assert.equal(el.querySelectorAll(".cw-deck-item.open").length, 1);
+  assert.equal(text(card.querySelector(".cw-src")), "Work \u00b7 Inbox", "the source line is the item's host");
+  assert.equal(text(card.querySelector(".cw-src b")), "Work", "with the mailbox bold");
+  assert.equal(text(card.querySelector(".cw-mail-name")), "Dana Park");
+  assert.equal(text(card.querySelector(".cw-mail-to")), "to sam.taylor@example.com", "the to line when the item has one");
+  assert.equal(text(card.querySelector(".cw-mail-subj")), "Sign-off", "the full subject");
+  assert.match(text(card.querySelector(".cw-mail-sum")), /Two items for Thursday/);
+  const frame = card.querySelector(".cw-mail-frame");
+  assert.ok(frame.shadowRoot, "the formatted body keeps the email widget's shadow root");
+  assert.match(text(frame.shadowRoot), /Sign-off body/, "and its clipped frame");
+  assert.ok(card.querySelector(".cw-mail-more"), "with the same Show more");
+  assert.deepEqual([...card.querySelectorAll(".cw-mail-tools button")].map((b) => b.getAttribute("aria-label")), ["Trash", "Archive", "Reply"], "Flag only when a flag action exists");
+  assert.equal(card.querySelector(".cw-mail-cmp").hidden, true, "the reply composer stays hidden until Reply");
+  click(card.querySelector(".cw-mail-reply"));
+  assert.equal(card.querySelector(".cw-mail-cmp").hidden, false, "Reply opens it");
+
+  click(el.querySelectorAll(".cw-deck-row")[0]);
+  assert.equal(el.querySelectorAll(".cw-deck-item.open").length, 1, "opening another row closes the first");
+  assert.equal(el.querySelector(".cw-deck-mail"), null, "and its mail card is gone");
+  click(el.querySelectorAll(".cw-deck-row")[0]);
+  assert.equal(el.querySelectorAll(".cw-deck-item.open").length, 0, "tapping the same row again collapses it");
+
+  click(el.querySelectorAll(".cw-deck-row")[1]);
+  click(el.querySelector(".cw-deck-collapse"));
+  assert.equal(el.querySelectorAll(".cw-deck-item.open").length, 0, "the card's close control collapses it too");
+});
+
+test("the deck keeps no view toggle, no source pill and no always-on reply box", () => {
+  stubHost({ html: "<p>Hi</p>" });
+  const el = render.renderWidget(DECK_SPEC, { onSend: () => {} });
+  assert.equal(el.querySelector(".cw-deck-seg"), null, "no Summary/Plain toggle");
+  assert.equal(el.querySelector(".cw-deck-src"), null, "no source pill");
+  assert.equal(el.querySelector(".cw-deck-reply"), null, "no always-on reply box");
+  assert.equal(el.querySelector(".cw-deck-input"), null);
+  assert.equal(el.querySelector(".cw-deck-body"), null);
+});
+
+test("the deck's Open label comes from the host, and an unknown host is a plain Open link", () => {
+  const label = (url) => {
+    const el = render.renderWidget({ type: "triage-deck", items: [{ id: "l1", source: "pr", title: "T", url }] }, {});
+    click(el.querySelector(".cw-deck-row"));
+    return el.querySelector(".cw-deck-open").getAttribute("title");
+  };
+  assert.equal(label("https://outlook.office.com/mail/id/1"), "Open in Outlook");
+  assert.equal(label("https://outlook.office365.com/mail/1"), "Open in Outlook");
+  assert.equal(label("https://outlook.live.com/mail/1"), "Open in Outlook");
+  assert.equal(label("https://github.com/acme/widgets/pull/4"), "Open on GitHub");
+  assert.equal(label("https://acme.slack.com/archives/C1"), "Open in Slack");
+  assert.equal(label("https://teams.microsoft.com/l/message/1"), "Open in Teams");
+  assert.equal(label("https://example.test/x"), "Open link", "no item is called Outlook when its link is not");
+});
+
+test("the email widget names its Open link after the host too", () => {
+  const open = (url) => render.renderWidget({ ...EMAIL_SPEC, url }, {}).querySelector(".cw-mail-open");
+  assert.equal(open("https://outlook.office.com/mail/1").getAttribute("title"), "Open in Outlook");
+  assert.equal(open("https://github.com/acme/widgets").getAttribute("title"), "Open on GitHub");
+  const plain = open("https://example.test/x");
+  assert.equal(plain.getAttribute("title"), "Open link");
+  assert.equal(plain.getAttribute("aria-label"), "Open link");
+});
+
+test("a one-source deck's header has no empty filter band under it", () => {
+  const el = render.renderWidget({ type: "triage-deck", title: "Triage", items: [{ id: "a", source: "email", title: "T" }] }, {});
+  assert.equal(el.querySelector(".cw-deck-filters").hidden, true);
+  const css = readFileSync(new URL("../extensions/canvas/render.css", import.meta.url), "utf8");
+  assert.match(css, /\.cw-deck-filters\[hidden\] \{ display: none; \}/, "a hidden filter row takes no room");
+  assert.equal(text(el.querySelector(".cw-deck-count")), "1 left");
+  assert.equal(el.querySelector(".cw-deck-subtitle"), null, "no subtitle when the spec has none");
+});
+
+test("a deck at phone width keeps 36px icons and ellipsized lines", () => {
+  const css = readFileSync(new URL("../extensions/canvas/render.css", import.meta.url), "utf8");
+  const at = css.indexOf("@container (max-width: 500px)");
+  assert.ok(at !== -1, "the widget phone breakpoint");
+  const block = css.slice(at, css.indexOf("\n}", at));
+  assert.match(block, /\.cw-deck-ia-btn \{ width: 36px; height: 36px; \}/, "36px tap targets on a phone");
+  assert.match(block, /\.cw-deck-row \{ grid-template-columns: 30px minmax\(0, 1fr\) auto;/, "the row narrows but keeps one flexible column");
+  for (const sel of [".cw-deck-who", ".cw-deck-subj", ".cw-deck-sum-text"]) {
+    const start = css.indexOf(`${sel} {`);
+    assert.ok(start !== -1, `${sel} has a rule`);
+    assert.match(css.slice(start, css.indexOf("}", start)), /text-overflow: ellipsis/, `${sel} ellipsizes instead of pushing the row wide`);
+  }
+  const el = render.renderWidget(MIXED_DECK, { onSend: () => {} });
+  for (const b of el.querySelectorAll(".cw-deck-ia-btn")) assert.ok(b.querySelector("svg"), "icons are SVG, never glyph text");
+});
+
+test("a triage-deck filters, and holds a direct action until its Undo window closes", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const seen = [];
   const el = render.renderWidget(DECK_SPEC, {
-    onSend: (p) => sent.push(p),
+    onSend: () => {},
     onDirectAction: async (d, m) => {
       seen.push([d, m]);
       return { ok: true, message: "Marked read" };
     },
   });
-  assert.ok(el.classList.contains("cw") && el.classList.contains("cw-deck"));
-  assert.match(text(el), /Morning Triage/);
-  assert.match(text(el), /laptop \+ studio/);
-  assert.match(text(el), /2 left/);
-  assert.match(text(el), /#platform-dev/);
-  assert.equal(el.querySelectorAll(".cw-deck-item").length, 2);
-  assert.equal(el.querySelectorAll("svg").length, 0, "a direct pill is a plain label, with no icon marker");
-
   const filters = [...el.querySelectorAll(".cw-deck-filter")];
   assert.deepEqual(
     filters.map((b) => b.textContent),
@@ -2268,55 +2480,36 @@ test("renderWidget's triage-deck filters, expands, replies and holds a direct ac
   click(el.querySelectorAll(".cw-deck-filter")[0]);
   assert.equal(el.querySelectorAll(".cw-deck-item").length, 2);
 
-  click(el.querySelector(".cw-deck-row"));
-  const detail = el.querySelector(".cw-deck-detail");
-  assert.ok(detail, "the card opens");
-  assert.match(text(detail), /Can you confirm/);
-  assert.deepEqual(
-    [...el.querySelectorAll(".cw-deck-seg .cw-seg-btn")].map((b) => b.textContent),
-    ["Summary", "Formatted", "Plain"],
-  );
-  click(el.querySelectorAll(".cw-deck-seg .cw-seg-btn")[1]);
-  const deckHtml = el.querySelector(".cw-deck-body .cw-deck-html");
-  assert.ok(deckHtml?.shadowRoot, "the deck's formatted body is drawn in a shadow root");
-  assert.match(text(deckHtml.shadowRoot), /there/);
-  click(el.querySelectorAll(".cw-deck-seg .cw-seg-btn")[2]);
-  assert.match(text(el.querySelector(".cw-deck-body")), /Full thread text/);
-  const input = el.querySelector(".cw-deck-input");
-  typeInto(input, "Yes, confirmed");
-  assert.equal(el.querySelector(".cw-deck-send").textContent, "Send");
-  click(el.querySelector(".cw-deck-send"));
-  assert.equal(sent.pop(), "Reply: Yes, confirmed");
-
-  const mark = buttonWith(el, "Mark read");
-  click(mark);
+  click(el.querySelector('.cw-deck-ia-btn[aria-label="Mark read"]'));
   assert.equal(seen.length, 0, "the daemon hears nothing until the Undo window closes");
-  assert.equal(el.querySelectorAll(".cw-deck-item").length, 1, "the card slides out at once");
+  assert.equal(el.querySelectorAll(".cw-deck-item").length, 1, "the row slides out at once");
   assert.match(text(el), /1 left/);
   assert.match(text(el.querySelector(".cw-deck-toast")), /Handled Mentioned @channel on the deploy/);
   assert.equal(el.querySelector(".cw-deck-undo").hidden, false);
   click(el.querySelector(".cw-deck-undo"));
-  assert.equal(el.querySelectorAll(".cw-deck-item").length, 2, "Undo brings it back");
+  assert.equal(el.querySelectorAll(".cw-deck-item").length, 2, "Undo brings the row back");
   t.mock.timers.tick(3000);
   await flush();
   assert.equal(seen.length, 0, "Undo cancelled the action before it ran");
 
-  click(buttonWith(el, "Mark read"));
+  click(el.querySelector('.cw-deck-ia-btn[aria-label="Mark read"]'));
+  assert.equal(el.querySelectorAll(".cw-deck-item").length, 1, "the handled row leaves the list");
   t.mock.timers.tick(3000);
   await flush();
   assert.equal(seen.length, 1);
   assert.deepEqual(seen[0][0], { op: "mail.read", account: "acme", id: "42" });
   assert.equal(seen[0][1].itemId, "ev-1");
   assert.equal(seen[0][1].label, "Mark read");
-  assert.equal(el.querySelectorAll(".cw-deck-item").length, 1, "it stays handled");
   assert.equal(el.querySelector(".cw-deck-toast").hidden, true, "the toast goes once the action has run");
 
-  click(buttonWith(el, "Archive"));
+  click(el.querySelector('.cw-deck-item .cw-deck-ia-btn[aria-label="Archive"]'));
+  assert.equal(text(el.querySelector(".cw-deck-done")), "All done", "the last row leaves and the muted line is there at once");
   t.mock.timers.tick(3000);
   await flush();
   assert.equal(seen.length, 2);
   assert.deepEqual(seen[1][0], { op: "mail.archive", account: "acme", id: "7" });
-  assert.match(text(el.querySelector(".cw-deck-done")), /All caught up \u00b7 2 handled/);
+  assert.equal(text(el.querySelector(".cw-deck-done")), "All done", "every item done shows the muted line");
+  assert.equal(text(el.querySelector(".cw-deck-count")), "");
 });
 
 test("a triage-deck second direct click commits the first queued action instead of dropping it", async (t) => {
@@ -2329,16 +2522,16 @@ test("a triage-deck second direct click commits the first queued action instead 
       return { ok: true };
     },
   });
-  click(buttonWith(el, "Mark read"));
-  assert.deepEqual(seen, [], "the first card's window is still open");
-  click(buttonWith(el, "Archive"));
+  click(el.querySelector('.cw-deck-ia-btn[aria-label="Mark read"]'));
+  assert.deepEqual(seen, [], "the first row's window is still open");
+  click(el.querySelector('.cw-deck-ia-btn[aria-label="Archive"]'));
   await flush();
   assert.deepEqual(seen, ["ev-1"], "the older pending action commits at once instead of being dropped");
   t.mock.timers.tick(3000);
   await flush();
   assert.deepEqual(seen, ["ev-1", "ev-2"], "the newer action runs when its own window closes");
-  assert.equal(el.querySelectorAll(".cw-deck-item").length, 0, "both cards are handled");
-  assert.match(text(el.querySelector(".cw-deck-done")), /All caught up \u00b7 2 handled/);
+  assert.equal(el.querySelectorAll(".cw-deck-item").length, 0, "both rows are handled");
+  assert.equal(text(el.querySelector(".cw-deck-done")), "All done");
 });
 
 test("a triage-deck late failure note never cancels another item's queued action", async (t) => {
@@ -2351,16 +2544,16 @@ test("a triage-deck late failure note never cancels another item's queued action
       return m.itemId === "ev-1" ? { ok: false, message: "himalaya said no" } : { ok: true };
     },
   });
-  click(buttonWith(el, "Mark read"));
-  click(buttonWith(el, "Archive"));
+  click(el.querySelector('.cw-deck-ia-btn[aria-label="Mark read"]'));
+  click(el.querySelector('.cw-deck-ia-btn[aria-label="Archive"]'));
   await flush();
   assert.deepEqual(seen, ["ev-1"]);
   assert.match(text(el.querySelector(".cw-deck-toast")), /himalaya said no/, "the failure is noted");
-  assert.equal(el.querySelectorAll(".cw-deck-item").length, 1, "only the failed card comes back");
+  assert.equal(el.querySelectorAll(".cw-deck-item").length, 1, "only the failed row comes back");
   t.mock.timers.tick(3000);
   await flush();
   assert.deepEqual(seen, ["ev-1", "ev-2"], "the other item's queued action still runs");
-  assert.equal(el.querySelectorAll(".cw-deck-item").length, 1, "the failed card is the only one left");
+  assert.equal(el.querySelectorAll(".cw-deck-item").length, 1, "the failed row is the only one left");
   assert.match(text(el), /Mentioned @channel on the deploy/);
   assert.match(text(el.querySelector(".cw-deck-count")), /1 left/);
 });
@@ -2375,11 +2568,11 @@ test("a triage-deck Undo only cancels its own item", async (t) => {
       return { ok: true };
     },
   });
-  click(buttonWith(el, "Mark read"));
-  click(buttonWith(el, "Archive"));
+  click(el.querySelector('.cw-deck-ia-btn[aria-label="Mark read"]'));
+  click(el.querySelector('.cw-deck-ia-btn[aria-label="Archive"]'));
   await flush();
   click(el.querySelector(".cw-deck-undo"));
-  assert.equal(el.querySelectorAll(".cw-deck-item").length, 1, "only the card whose toast was showing comes back");
+  assert.equal(el.querySelectorAll(".cw-deck-item").length, 1, "only the row whose toast was showing comes back");
   assert.match(text(el), /Sign-off/);
   t.mock.timers.tick(5000);
   await flush();
@@ -2396,7 +2589,7 @@ test("a triage-deck direct action never runs when the page goes away inside the 
       return { ok: true };
     },
   });
-  click(buttonWith(el, "Mark read"));
+  click(el.querySelector('.cw-deck-ia-btn[aria-label="Mark read"]'));
   dom.window.dispatchEvent(new dom.window.Event("pagehide"));
   t.mock.timers.tick(3000);
   await flush();
@@ -2413,28 +2606,26 @@ test("a triage-deck pagehide listener stays armed after a bfcache restore", asyn
       return { ok: true };
     },
   });
-  click(buttonWith(el, "Mark read"));
+  click(el.querySelector('.cw-deck-ia-btn[aria-label="Mark read"]'));
   dom.window.dispatchEvent(new dom.window.Event("pagehide"));
-  click(buttonWith(el, "Archive"));
+  click(el.querySelector('.cw-deck-ia-btn[aria-label="Archive"]'));
   dom.window.dispatchEvent(new dom.window.Event("pagehide"));
   t.mock.timers.tick(5000);
   await flush();
   assert.equal(seen.length, 0, "the listener is still armed after the page came back");
 });
 
-test("renderWidget's triage-deck brings the card back and says why when a queued direct action fails", async (t) => {
+test("renderWidget's triage-deck brings the row back and says why when a queued direct action fails", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const el = render.renderWidget(DECK_SPEC, { onSend: () => {}, onDirectAction: async () => ({ ok: false, message: "himalaya said no" }) });
-  click(el.querySelector(".cw-deck-row"));
-  const mark = buttonWith(el, "Mark read");
-  click(mark);
+  click(el.querySelector('.cw-deck-ia-btn[aria-label="Mark read"]'));
   assert.equal(el.querySelectorAll(".cw-deck-item").length, 1, "it hides optimistically");
   t.mock.timers.tick(3000);
   await flush();
-  assert.equal(el.querySelectorAll(".cw-deck-item").length, 2, "a failure brings the card back");
+  assert.equal(el.querySelectorAll(".cw-deck-item").length, 2, "a failure brings the row back");
   assert.match(text(el.querySelector(".cw-deck-toast")), /himalaya said no/);
   assert.equal(el.querySelector(".cw-deck-undo").hidden, true, "a plain note has no Undo");
-  assert.equal(mark.disabled, false, "the action can be tried again");
+  assert.equal(el.querySelector('.cw-deck-ia-btn[aria-label="Mark read"]').disabled, false, "the action can be tried again");
 });
 
 test("renderWidget's direct controls fall back to their prompt, or stay disabled", () => {
@@ -2443,12 +2634,12 @@ test("renderWidget's direct controls fall back to their prompt, or stay disabled
   click(el.querySelector(".cw-deck-row"));
   click(buttonWith(el, "Remind me"));
   assert.equal(sent.pop(), "Create a reminder to follow up");
-  assert.equal(buttonWith(el, "Mark read").disabled, true, "a direct-only action has no prompt to fall back to");
+  assert.equal(el.querySelector('.cw-deck-ia-btn[aria-label="Mark read"]').disabled, true, "a direct-only action has no prompt to fall back to");
 
   const readOnly = render.renderWidget(DECK_SPEC, {});
   click(readOnly.querySelector(".cw-deck-row"));
   assert.equal(buttonWith(readOnly, "Remind me").disabled, true);
-  clickButStay(readOnly, buttonWith(readOnly, "Mark read"));
+  clickButStay(readOnly, readOnly.querySelector('.cw-deck-ia-btn[aria-label="Mark read"]'));
   assert.equal(readOnly.querySelectorAll(".cw-deck-item").length, 2);
 });
 

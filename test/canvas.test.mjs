@@ -2118,6 +2118,7 @@ test("normalizeWidget takes the triage deck, reminders and calendar, and carries
           id: "ev-1",
           source: "SLACK",
           host: "workstation",
+          to: "sam.taylor@example.com",
           badge: "#platform-dev",
           from: "Alex Rivera",
           at: "11:42 AM",
@@ -2139,6 +2140,7 @@ test("normalizeWidget takes the triage deck, reminders and calendar, and carries
   assert.equal(deck.subtitle, "laptop + studio");
   assert.equal(deck.items[0].source, "slack", "the source is lowercased");
   assert.equal(deck.items[0].host, "workstation");
+  assert.equal(deck.items[0].to, "sam.taylor@example.com", "a row's to line is carried");
   assert.deepEqual(deck.items[0].actions[0], { label: "Mark read", prompt: "", direct: { op: "mail.read", account: "acme", id: "42" }, style: "plain" });
   assert.equal(deck.items[0].actions[1].direct, undefined);
   assert.deepEqual(deck.items[0].reply, { placeholder: "Reply in thread", draftPrompt: "Draft a reply", sendPrompt: "Reply: {text}" });
