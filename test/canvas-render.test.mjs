@@ -1314,7 +1314,8 @@ test("renderWidget's github-pr queues inline review comments and sends the whole
   assert.equal(el.querySelectorAll(".cw-note-card").length, 1);
   assert.match(text(el.querySelector(".cw-pending")), /1 inline comment queued/);
 
-  typeInto(el.querySelector(".cw-summary"), "LGTM");
+  const summary = el.querySelector(".cw-summary");
+  typeInto(summary, "LGTM");
   click(buttonWith(el, "✓ Approve"));
   assert.deepEqual(sent.pop(), [
     "On PR #418 (acme/widgets), submit an APPROVE review with this summary:\n\n> LGTM\n\nInline review comments:\n- `rust/watchdog/http.rs:96`: rename this",
