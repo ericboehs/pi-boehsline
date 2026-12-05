@@ -2081,6 +2081,7 @@ test("normalizeWidget takes the triage deck, reminders and calendar, and carries
   assert.equal(deck.items[0].actions[1].direct, undefined);
   assert.deepEqual(deck.items[0].reply, { placeholder: "Reply in thread", draftPrompt: "Draft a reply", sendPrompt: "Reply: {text}" });
   assert.equal(deck.items[0].url, "https://example.test/archives/1");
+  assert.equal(JSON.parse(normalizeWidget({ type: "triage-deck", items: [{ id: "i", source: "slack", title: "t", url: "http://example.test/x" }] })).items[0].url, undefined, "an http:// Open link is left out");
   assert.throws(() => normalizeWidget({ type: "triage-deck", items: Array.from({ length: WIDGET_MAX_DECK_ITEMS + 1 }, (_, i) => ({ id: `i${i}`, source: "slack", title: "t" })) }), /at most 25/);
   assert.throws(() => normalizeWidget({ type: "triage-deck", items: [{ id: "i", source: "slack", title: "t", body: "x".repeat(WIDGET_MAX_EMAIL_BODY + 1) }] }), /over 64 KB/);
   assert.throws(() => normalizeWidget({ type: "triage-deck", items: [{ id: "i", source: "slack", title: "t", bodyHtml: "x".repeat(WIDGET_MAX_EMAIL_BODY + 1) }] }), /over 64 KB/);
@@ -2135,6 +2136,7 @@ test("normalizeWidget takes the triage deck, reminders and calendar, and carries
   assert.deepEqual(cal.events[0].rsvp, { accept: { op: "calendar.rsvp", ref: { id: "cal-1" }, status: "accepted" }, decline: true });
   assert.throws(() => normalizeWidget({ type: "calendar", events: Array.from({ length: WIDGET_MAX_EVENTS + 1 }, (_, i) => ({ id: `c${i}`, title: "t", start: "09:00" })) }), /at most 30/);
   assert.equal(JSON.parse(normalizeWidget({ type: "calendar", events: [{ id: "c", title: "t", start: "09:00", joinUrl: "javascript:alert(1)" }] })).events[0].joinUrl, undefined);
+  assert.equal(JSON.parse(normalizeWidget({ type: "calendar", events: [{ id: "c", title: "t", start: "09:00", joinUrl: "http://example.test/join" }] })).events[0].joinUrl, undefined, "an http:// Join link is left out");
 
   for (const bad of [
     { op: "Shell", account: "acme" },

@@ -2136,6 +2136,11 @@ export function normalizeWidget(s: any): string {
     optString(v, where);
     return typeof v === "string" && /^https?:\/\/\S+$/i.test(v) && v.length <= 2000 ? v : undefined;
   };
+  // A Join or an Open link leaves the page, so it is https or nothing.
+  const httpsHref = (v: unknown, where: string): string | undefined => {
+    const out = href(v, where);
+    return out && /^https:\/\/\S+$/i.test(out) ? out : undefined;
+  };
   const avatarData = (v: unknown, where: string, fallback?: () => string | undefined): string | undefined => {
     optString(v, where);
     if (typeof v === "string" && v.length <= WIDGET_MAX_AVATAR_DATA && WIDGET_AVATAR_DATA_RE.test(v)) return v;
@@ -2173,7 +2178,7 @@ export function normalizeWidget(s: any): string {
     }
     if (typeof v === "boolean") return v;
     if (depth >= 2 || !v || typeof v !== "object" || Array.isArray(v)) throw new Error(`${where} must be text, a number, true/false or an object`);
-    const out: Record<string, unknown> = {};
+    const out: Record<string, unknown> = Object.create(null);
     const keys = Object.keys(v as Record<string, unknown>);
     if (keys.length > DIRECT_MAX_KEYS) throw new Error(`${where} takes at most ${DIRECT_MAX_KEYS} keys`);
     for (const k of keys) {
@@ -2421,7 +2426,7 @@ export function normalizeWidget(s: any): string {
         ...(body(it.summary, `items[${i}].summary`) ? { summary: body(it.summary, `items[${i}].summary`) } : {}),
         ...(body(it.body, `items[${i}].body`, WIDGET_MAX_EMAIL_BODY) ? { body: body(it.body, `items[${i}].body`, WIDGET_MAX_EMAIL_BODY) } : {}),
         ...(body(it.bodyHtml, `items[${i}].bodyHtml`, WIDGET_MAX_EMAIL_BODY) ? { bodyHtml: body(it.bodyHtml, `items[${i}].bodyHtml`, WIDGET_MAX_EMAIL_BODY) } : {}),
-        ...(href(it.url, `items[${i}].url`) ? { url: it.url } : {}),
+        ...(httpsHref(it.url, `items[${i}].url`) ? { url: httpsHref(it.url, `items[${i}].url`) } : {}),
         ...(reply
           ? {
               reply: {
@@ -2492,7 +2497,7 @@ export function normalizeWidget(s: any): string {
           ...(status(ev.status) ? { status: status(ev.status) } : {}),
           ...(ev.now === true ? { now: true } : {}),
           ...(line(ev.countdown, `events[${i}].countdown`, 40) ? { countdown: oneLine(ev.countdown, 40) } : {}),
-          ...(href(ev.joinUrl, `events[${i}].joinUrl`) ? { joinUrl: ev.joinUrl } : {}),
+          ...(httpsHref(ev.joinUrl, `events[${i}].joinUrl`) ? { joinUrl: httpsHref(ev.joinUrl, `events[${i}].joinUrl`) } : {}),
           ...(ev.attendees != null ? { attendees: list(ev.attendees, `events[${i}].attendees`, 12).map((a: unknown, n: number) => need(a, `events[${i}].attendees[${n}]`, 80)) } : {}),
           ...(prepNote ? { prepNote } : {}),
           ...(ev.rsvp != null ? { rsvp: rsvp(ev.rsvp, `events[${i}].rsvp`) } : {}),

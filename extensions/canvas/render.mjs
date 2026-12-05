@@ -2305,6 +2305,8 @@ const cwTone = (c) => (CW_TONE.test(String(c ?? "")) ? `var(--${c})` : "");
 const cwLine = (v, max = 120) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 const cwText = (v) => String(v ?? "");
 const cwHref = (v) => (typeof v === "string" && /^https?:\/\/\S+$/i.test(v.trim()) ? v.trim().slice(0, 2000) : "");
+// A Join or an Open link leaves the page, so it is https or nothing.
+const cwHttpsHref = (v) => (typeof v === "string" && /^https:\/\/\S+$/i.test(v.trim()) ? v.trim().slice(0, 2000) : "");
 const cwSendable = (opts) => typeof opts?.onSend === "function";
 
 /** Inline text as DOM: `code`, **bold**, [links](https://…), @mentions, text. */
@@ -2455,13 +2457,6 @@ function cwSpecActions(spec, opts) {
   });
 }
 
-/** An inline SVG lightning mark, so nothing non-ASCII is needed for "direct". */
-function cwBolt() {
-  const mark = svg("svg", { class: "cw-bolt", viewBox: "0 0 12 12", width: 10, height: 10, "aria-hidden": "true" });
-  mark.append(svg("path", { d: "M7 0 2 7h3l-1 5 5-7H6z", fill: "currentColor" }));
-  return mark;
-}
-
 /** An error chip after a control, replaced on the next try. */
 function cwShowErr(btn, message) {
   let chip = btn.nextElementSibling;
@@ -2477,16 +2472,32 @@ const cwClearErr = (btn) => {
   if (chip?.classList?.contains("cw-direct-err")) chip.remove();
 };
 
+/** An error slot at the end of `host`, so a grid row keeps its columns clear. */
+function cwErrSlot(host) {
+  let chip = null;
+  return {
+    clear() {
+      chip?.remove();
+      chip = null;
+    },
+    show(message) {
+      chip ??= h("span", { class: "cw-direct-err", role: "status" });
+      chip.textContent = cwLine(message, 200) || "That didn't work";
+      host.append(chip);
+    },
+  };
+}
+
 /**
  * A button that runs `direct` through opts.onDirectAction, falling back to its
  * prompt through opts.onSend, and is disabled when it has neither. A pending
  * action disables it; a failure shows a chip and leaves the page as it was,
- * and `onDone` runs only after a success.
+ * and `onDone` runs only after a success. The label is the whole marker: no
+ * glyph or icon says "direct".
  */
 function cwDirectBtn(label, cls, { opts, direct = null, prompt = null, itemId = "", onDone = null }) {
   const btn = h("button", { class: cls, type: "button" }, label);
   const canDirect = typeof opts?.onDirectAction === "function" && Boolean(direct);
-  if (direct) btn.append(cwBolt());
   if (!canDirect && !(cwSendable(opts) && typeof prompt === "function")) {
     btn.disabled = true;
     btn.title = "This canvas can't run that here";
@@ -3441,6 +3452,7 @@ function cwSource(s) {
 
 function cwTriageDeck(spec, opts) {
   const items = (Array.isArray(spec.items) ? spec.items : []).map((it, i) => ({ ...it, id: cwLine(it.id, 40) || `item-${i}`, source: cwSource(it.source), view: "summary" }));
+  const undoMs = Number.isFinite(opts?.undoMs) ? Math.max(0, opts.undoMs) : 3000;
   const st = { filter: "all", open: null, hidden: new Set(), undo: null, timer: null };
   const root = h("div", { class: "cw cw-deck" });
   const count = h("span", { class: "cw-deck-count" });
@@ -3464,27 +3476,73 @@ function cwTriageDeck(spec, opts) {
 
   const active = () => items.filter((it) => !st.hidden.has(it.id));
 
-  const dismiss = (it, note) => {
-    st.hidden.add(it.id);
-    if (st.open === it.id) st.open = null;
-    st.undo = { id: it.id, note: cwLine(note, 160) || "Handled" };
+  const stopTimer = () => {
     clearTimeout(st.timer);
+    st.timer = null;
+  };
+
+  /** A plain status in the toast slot: no Undo, gone in a few seconds. */
+  const note = (message) => {
+    st.undo = { id: null, note: cwLine(message, 160) || "That didn't work", undoable: false };
+    stopTimer();
     st.timer = setTimeout(() => {
+      st.timer = null;
       st.undo = null;
       draw();
-    }, 3000);
+    }, 5000);
     st.timer?.unref?.();
     draw();
   };
+
+  /**
+   * A direct action runs only once the 3 s Undo window closes: Undo cancels it
+   * before the daemon ever hears of it, and a page that unloads runs nothing.
+   * A failure after the window brings the card back with the daemon's line.
+   */
+  const queueDirect = (it, direct, label) => {
+    st.hidden.add(it.id);
+    if (st.open === it.id) st.open = null;
+    st.undo = { id: it.id, note: `Handled ${cwLine(it.title, 80)}`, undoable: true };
+    stopTimer();
+    st.timer = setTimeout(async () => {
+      st.timer = null;
+      st.undo = null;
+      draw();
+      let r;
+      try {
+        r = await opts.onDirectAction(direct, { itemId: it.id, label });
+      } catch (e) {
+        r = { ok: false, message: e?.message };
+      }
+      if (r && r.ok === false) {
+        st.hidden.delete(it.id);
+        note(r.message);
+      }
+    }, undoMs);
+    st.timer?.unref?.();
+    draw();
+  };
+
+  // Leaving the page inside the window drops the queued action unrun.
+  if (typeof window !== "undefined" && window?.addEventListener) {
+    window.addEventListener(
+      "pagehide",
+      () => {
+        if (!st.timer) return;
+        stopTimer();
+        st.undo = null;
+      },
+      { once: true },
+    );
+  }
 
   undo.addEventListener("click", (e) => {
     e.preventDefault();
     e.stopPropagation();
     if (!st.undo) return;
-    st.hidden.delete(st.undo.id);
+    stopTimer();
+    if (st.undo.undoable && st.undo.id) st.hidden.delete(st.undo.id);
     st.undo = null;
-    clearTimeout(st.timer);
-    st.timer = null;
     draw();
   });
 
@@ -3565,7 +3623,7 @@ function cwTriageDeck(spec, opts) {
       refresh();
     });
     refresh();
-    const href = cwHref(it.url);
+    const href = cwHttpsHref(it.url);
     const open = href ? h("a", { class: "cw-btn cw-deck-open", href, target: "_blank", rel: "noopener noreferrer" }, `Open in ${it.source.app} \u2197`) : null;
     const replyBar = h("div", { class: "cw-deck-reply" }, input, send);
     return h("div", { class: "cw-deck-detail" }, ...bodyView(it), replyBar, open);
@@ -3575,15 +3633,20 @@ function cwTriageDeck(spec, opts) {
     const acts = h("div", { class: "cw-deck-acts" });
     for (const a of Array.isArray(it.actions) ? it.actions : []) {
       const label = cwLine(a?.label, 40) || "Open";
-      acts.append(
-        cwDirectBtn(label, `cw-pill cw-deck-act${a?.direct ? " cw-direct" : ""}${a?.style === "primary" ? " cw-primary" : ""}`, {
-          opts,
-          direct: a?.direct ?? null,
-          prompt: a?.prompt ? () => widgetPrompt("triage-deck", it, { kind: "custom", prompt: a.prompt }) : null,
-          itemId: it.id,
-          onDone: a?.direct ? (r) => dismiss(it, cwLine(r?.message, 120) || `Handled ${cwLine(it.title, 80)}`) : null,
-        }),
-      );
+      const cls = `cw-pill cw-deck-act${a?.direct ? " cw-direct" : ""}${a?.style === "primary" ? " cw-primary" : ""}`;
+      const prompt = a?.prompt ? () => widgetPrompt("triage-deck", it, { kind: "custom", prompt: a.prompt }) : null;
+      if (a?.direct && typeof opts?.onDirectAction === "function") {
+        const btn = h("button", { class: cls, type: "button" }, label);
+        btn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (btn.disabled) return;
+          queueDirect(it, a.direct, cwLine(label, 40));
+        });
+        acts.append(btn);
+        continue;
+      }
+      acts.append(cwDirectBtn(label, cls, { opts, prompt, itemId: it.id }));
     }
     return acts.children.length ? acts : null;
   }
@@ -3635,6 +3698,7 @@ function cwTriageDeck(spec, opts) {
     filters.replaceChildren(...(filters.hidden ? [] : [filterPill("all", `All (${live.length})`), ...keys.map((k) => filterPill(k, cwSource(k).label))]));
     toast.hidden = !st.undo;
     toastText.textContent = st.undo ? st.undo.note : "";
+    undo.hidden = !st.undo?.undoable;
     list.replaceChildren();
     if (!live.length) {
       list.append(h("div", { class: "cw-deck-done" }, `All caught up${st.hidden.size ? ` \u00b7 ${st.hidden.size} handled` : ""}`));
@@ -3694,43 +3758,53 @@ function cwReminders(spec, opts) {
 
   function row(it) {
     const el = h("div", { class: `cw-rem${it.done ? " done" : ""}` });
-    const direct = Boolean(it.direct) && typeof opts?.onDirectAction === "function";
-    const chk = h("button", { class: "cw-chk", type: "button", "aria-pressed": String(it.done), title: it.done ? "Reopen" : "Complete" }, it.done ? "\u2713" : "");
+    const canDirect = Boolean(it.direct) && typeof opts?.onDirectAction === "function";
+    const hasPrompt = Boolean(it.prompt) && cwSendable(opts);
+    // Only Complete runs `direct`; a reopen is a prompt, or the control is off,
+    // so un-checking never repeats the op the daemon already ran.
+    const usable = () => (canDirect && !it.done) || hasPrompt;
+    const chk = h("button", { class: "cw-chk", type: "button" });
+    const body = h("div", { class: "cw-rem-body" }, h("div", { class: "cw-rem-title" }, cwLine(it.title, 300)));
+    const err = cwErrSlot(body);
     const paint = () => {
       el.classList.toggle("done", it.done);
       chk.textContent = it.done ? "\u2713" : "";
       chk.setAttribute("aria-pressed", String(it.done));
       chk.title = it.done ? "Reopen" : "Complete";
+      chk.disabled = !usable();
+      if (chk.disabled) chk.title = "This canvas can't run that here";
     };
-    if (!direct && !cwSendable(opts)) chk.disabled = true;
     chk.addEventListener("click", async (e) => {
       e.preventDefault();
       e.stopPropagation();
-      if (chk.disabled || chk.classList.contains("cw-busy")) return;
+      if (chk.disabled) return;
       const before = it.done;
+      const direct = canDirect && !before ? it.direct : null;
       it.done = !before;
       paint();
       countUp();
       if (!direct) {
-        if (it.prompt) opts.onSend(it.prompt, e);
+        if (hasPrompt) opts.onSend(it.prompt, e);
         return;
       }
+      err.clear();
       chk.classList.add("cw-busy");
       chk.disabled = true;
       let r;
       try {
-        r = await opts.onDirectAction(it.direct, { itemId: it.id, label: before ? "Reopen" : "Complete" });
-      } catch (err) {
-        r = { ok: false, message: err?.message };
+        r = await opts.onDirectAction(direct, { itemId: it.id, label: "Complete" });
+      } catch (failure) {
+        r = { ok: false, message: failure?.message };
       }
       chk.classList.remove("cw-busy");
-      chk.disabled = false;
       if (r && r.ok === false) {
         it.done = before;
         paint();
         countUp();
-        cwShowErr(chk, r.message);
+        err.show(r.message);
+        return;
       }
+      paint();
     });
 
     const sub = h("div", { class: "cw-rem-sub" });
@@ -3749,7 +3823,9 @@ function cwReminders(spec, opts) {
       sub.append(snooze);
     }
 
-    el.append(chk, h("div", { class: "cw-rem-body" }, h("div", { class: "cw-rem-title" }, cwLine(it.title, 300)), sub, it.notes ? h("div", { class: "cw-rem-notes" }, cwLine(it.notes, 400)) : null));
+    body.append(sub, it.notes ? h("div", { class: "cw-rem-notes" }, cwLine(it.notes, 400)) : null);
+    el.append(chk, body);
+    paint();
     return el;
   }
 
@@ -3826,7 +3902,7 @@ function cwCalendar(spec, opts) {
     const head = h("div", { class: "cw-ev-head" }, h("div", { class: "cw-ev-title" }, cwLine(ev.title, 300), badge));
     const meta = [cwLine(ev.calendar, 60), (ev.attendees || []).map((a) => cwLine(a, 80)).filter(Boolean).join(", ")].filter(Boolean).join(" \u00b7 ");
     const acts = h("div", { class: "cw-ev-acts" });
-    const join = cwHref(ev.joinUrl);
+    const join = cwHttpsHref(ev.joinUrl);
     if (join) acts.append(h("a", { class: "cw-btn cw-ev-join", href: join, target: "_blank", rel: "noopener noreferrer" }, "Join \u2197"));
     for (const [key, label, value] of CW_RSVP) {
       const d = ev.rsvp?.[key];

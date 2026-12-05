@@ -1079,19 +1079,29 @@ async function sendToPi(req, res, id) {
   json(res, { id: r.id });
 }
 
-const logAction = (op, args, outcome) => {
+const logAction = (op, args, outcome, detail = "") => {
   const safe = (v) =>
     (String(typeof v === "string" || typeof v === "number" ? v : "-")
       .replace(/[^A-Za-z0-9_.-]/g, "?")
       .slice(0, 40) || "-");
-  console.error(`${new Date().toISOString()} canvas action: ${safe(op)} ${safe(args?.account)} ${safe(args?.id)} ${outcome}`);
+  // The failure detail is log-only and one line already cleaned of control
+  // bytes by actions.mjs; no message content and no label ever reaches it.
+  const extra = detail ? ` (${safe(detail)})` : "";
+  console.error(`${new Date().toISOString()} canvas action: ${safe(op)} ${safe(args?.account)} ${safe(args?.id)} ${outcome}${extra}`);
 };
 
 /** POST /s/<id>/action { direct, itemId?, label? }: one allowlisted action, never a shell and never free text. */
 async function directAction(req, res, id) {
   const body = await readBody(req, 8 * 1024);
   if (!body) return;
-  if (!existsSync(join(ROOT, id, "meta.json"))) return send(res, 404, "not found");
+  const meta = readJson(join(ROOT, id, "meta.json"), null);
+  if (!meta) return send(res, 404, "not found");
+  // Same rule as /s/<id>/send: a dead or archived session takes no actions, so
+  // nothing runs for a page whose session has ended.
+  if (meta.ended || !pidAlive(meta.pid)) {
+    logAction("-", null, "error 409 ended session");
+    return send(res, 409, "that session is not running");
+  }
   const direct = body.direct && typeof body.direct === "object" && !Array.isArray(body.direct) ? body.direct : null;
   if (!direct) {
     logAction("-", null, "error bad request");
@@ -1099,7 +1109,7 @@ async function directAction(req, res, id) {
   }
   const { op, ...args } = direct;
   const r = await runDirectAction(op, args);
-  logAction(op, args, r.ok ? "ok" : `error ${r.status || 502}`);
+  logAction(op, args, r.ok ? "ok" : `error ${r.status || 502}`, r.detail);
   if (!r.ok) return send(res, r.status || 502, r.error);
   return json(res, { ok: true });
 }

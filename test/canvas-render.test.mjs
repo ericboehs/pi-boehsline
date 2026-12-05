@@ -1707,7 +1707,7 @@ test("the page draws widgets with render.mjs's renderWidget, styled by render.cs
   assert.match(page, /case "widget":\n\s*return renderWidget\(JSON\.parse\(await \(await fetch\(url\)\)\.text\(\)\), \{ onSend: sendHook\(\(prompt, e\) => sendOrCopy\(prompt, e\)\), onDirectAction: directHook\(\), onCopy: copyText \}\);/);
   assert.match(page, /const directHook = \(\) => \(CFG\.readonly \? undefined : \(direct, meta\) => postDirectAction\(CFG, direct, meta\)\);/, "the page POSTs direct actions through nav.mjs");
   assert.match(page, /sec\.kind === "widget"/, "a widget's body is flush, so its own chrome reaches the card's edge");
-  for (const rule of [".cw", ".cw-head", ".cw-pill", ".cw-tabs", ".cw-diff", ".cw-plus", ".cw-rx", ".cw-confirm", ".cw-tap-picker", ".cw-im-send", ".cw-btn.cw-approve", ".cw-field-row", ".cw-slack .cw-top", ".cw-teams .cw-top", ".cw-mail .cw-top", ".cw-deck", ".cw-deck-filter", ".cw-deck-toast", ".cw-chk", ".cw-due.over", ".cw-rem-add", ".cw-ev", ".cw-ev-bar", ".cw-now", ".cw-rsvp.sel", ".cw-direct-err", ".cw-busy", ".cw-bolt"]) {
+  for (const rule of [".cw", ".cw-head", ".cw-pill", ".cw-tabs", ".cw-diff", ".cw-plus", ".cw-rx", ".cw-confirm", ".cw-tap-picker", ".cw-im-send", ".cw-btn.cw-approve", ".cw-field-row", ".cw-slack .cw-top", ".cw-teams .cw-top", ".cw-mail .cw-top", ".cw-deck", ".cw-deck-filter", ".cw-deck-toast", ".cw-chk", ".cw-due.over", ".cw-rem-add", ".cw-ev", ".cw-ev-bar", ".cw-now", ".cw-rsvp.sel", ".cw-direct-err", ".cw-busy", ".cw-rem-body .cw-direct-err"]) {
     assert.ok(css.includes(`\n${rule} {`) || css.includes(`\n${rule}, `), `render.css styles ${rule}`);
   }
   assert.match(css, /@container \(max-width: 500px\) \(\s*min-width: 0\)|@container \(max-width: 500px\)/, "the widget has its own phone breakpoint");
@@ -1720,6 +1720,8 @@ test("the page draws widgets with render.mjs's renderWidget, styled by render.cs
 // ── widgets v2: triage-deck, reminders, calendar and direct actions ──────────
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
+// Under mock timers, setTimeout never fires, so promises are flushed with setImmediate.
+const flush = () => new Promise((r) => setImmediate(r));
 
 const DECK_SPEC = {
   type: "triage-deck",
@@ -1747,16 +1749,16 @@ const DECK_SPEC = {
   ],
 };
 
-test("renderWidget's triage-deck filters, expands, replies, dismisses on a direct action and undoes it", async () => {
+test("renderWidget's triage-deck filters, expands, replies and holds a direct action until its Undo window closes", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   stubHost({ html: "<p>Hi <b>there</b></p>" });
   const sent = [];
   const seen = [];
-  let resolve;
   const el = render.renderWidget(DECK_SPEC, {
     onSend: (p) => sent.push(p),
-    onDirectAction: (d, m) => {
+    onDirectAction: async (d, m) => {
       seen.push([d, m]);
-      return new Promise((r) => (resolve = r));
+      return { ok: true, message: "Marked read" };
     },
   });
   assert.ok(el.classList.contains("cw") && el.classList.contains("cw-deck"));
@@ -1765,7 +1767,7 @@ test("renderWidget's triage-deck filters, expands, replies, dismisses on a direc
   assert.match(text(el), /2 left/);
   assert.match(text(el), /#platform-dev/);
   assert.equal(el.querySelectorAll(".cw-deck-item").length, 2);
-  assert.equal(el.querySelectorAll("svg.cw-bolt").length, 2, "each direct pill carries the lightning mark");
+  assert.equal(el.querySelectorAll("svg").length, 0, "a direct pill is a plain label, with no icon marker");
 
   const filters = [...el.querySelectorAll(".cw-deck-filter")];
   assert.deepEqual(
@@ -1797,42 +1799,65 @@ test("renderWidget's triage-deck filters, expands, replies, dismisses on a direc
 
   const mark = buttonWith(el, "Mark read");
   click(mark);
-  assert.ok(mark.classList.contains("cw-busy") && mark.disabled, "pending while the daemon runs it");
-  resolve({ ok: true, message: "Marked read" });
-  await tick();
-  assert.equal(el.querySelectorAll(".cw-deck-item").length, 1, "the card slides out");
+  assert.equal(seen.length, 0, "the daemon hears nothing until the Undo window closes");
+  assert.equal(el.querySelectorAll(".cw-deck-item").length, 1, "the card slides out at once");
   assert.match(text(el), /1 left/);
-  assert.match(text(el.querySelector(".cw-deck-toast")), /Marked read/);
+  assert.match(text(el.querySelector(".cw-deck-toast")), /Handled Mentioned @channel on the deploy/);
+  assert.equal(el.querySelector(".cw-deck-undo").hidden, false);
+  click(el.querySelector(".cw-deck-undo"));
+  assert.equal(el.querySelectorAll(".cw-deck-item").length, 2, "Undo brings it back");
+  t.mock.timers.tick(3000);
+  await flush();
+  assert.equal(seen.length, 0, "Undo cancelled the action before it ran");
+
+  click(buttonWith(el, "Mark read"));
+  t.mock.timers.tick(3000);
+  await flush();
+  assert.equal(seen.length, 1);
   assert.deepEqual(seen[0][0], { op: "mail.read", account: "acme", id: "42" });
   assert.equal(seen[0][1].itemId, "ev-1");
   assert.equal(seen[0][1].label, "Mark read");
-  click(el.querySelector(".cw-deck-undo"));
-  assert.equal(el.querySelectorAll(".cw-deck-item").length, 2, "Undo brings it back");
-  assert.match(text(el), /2 left/);
+  assert.equal(el.querySelectorAll(".cw-deck-item").length, 1, "it stays handled");
+  assert.equal(el.querySelector(".cw-deck-toast").hidden, true, "the toast goes once the action has run");
 
-  const last = buttonWith(el, "Archive");
-  click(last);
-  resolve({ ok: true });
-  await tick();
-  assert.match(text(el.querySelector(".cw-deck-toast")), /Handled Sign-off/);
-  assert.match(text(el), /1 left/);
-  click(buttonWith(el, "Mark read"));
-  resolve({ ok: true });
-  await tick();
+  click(buttonWith(el, "Archive"));
+  t.mock.timers.tick(3000);
+  await flush();
+  assert.equal(seen.length, 2);
+  assert.deepEqual(seen[1][0], { op: "mail.archive", account: "acme", id: "7" });
   assert.match(text(el.querySelector(".cw-deck-done")), /All caught up \u00b7 2 handled/);
 });
 
-test("renderWidget's triage-deck keeps the card and says why when a direct action fails", async () => {
+test("a triage-deck direct action never runs when the page goes away inside the Undo window", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const seen = [];
+  const el = render.renderWidget(DECK_SPEC, {
+    onSend: () => {},
+    onDirectAction: async () => {
+      seen.push(1);
+      return { ok: true };
+    },
+  });
+  click(buttonWith(el, "Mark read"));
+  dom.window.dispatchEvent(new dom.window.Event("pagehide"));
+  t.mock.timers.tick(3000);
+  await flush();
+  assert.equal(seen.length, 0, "leaving the page runs nothing");
+});
+
+test("renderWidget's triage-deck brings the card back and says why when a queued direct action fails", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const el = render.renderWidget(DECK_SPEC, { onSend: () => {}, onDirectAction: async () => ({ ok: false, message: "himalaya said no" }) });
   click(el.querySelector(".cw-deck-row"));
   const mark = buttonWith(el, "Mark read");
   click(mark);
-  await tick();
-  assert.equal(el.querySelectorAll(".cw-deck-item").length, 2, "nothing is dismissed on a failure");
-  assert.equal(mark.disabled, false);
-  assert.match(text(el.querySelector(".cw-direct-err")), /himalaya said no/);
-  assert.equal(el.querySelector(".cw-deck-toast").hidden, true);
-  assert.equal(el.querySelector(".cw-deck-undo").closest(".cw-deck-toast").hidden, true);
+  assert.equal(el.querySelectorAll(".cw-deck-item").length, 1, "it hides optimistically");
+  t.mock.timers.tick(3000);
+  await flush();
+  assert.equal(el.querySelectorAll(".cw-deck-item").length, 2, "a failure brings the card back");
+  assert.match(text(el.querySelector(".cw-deck-toast")), /himalaya said no/);
+  assert.equal(el.querySelector(".cw-deck-undo").hidden, true, "a plain note has no Undo");
+  assert.equal(mark.disabled, false, "the action can be tried again");
 });
 
 test("renderWidget's direct controls fall back to their prompt, or stay disabled", () => {
@@ -1867,7 +1892,7 @@ test("renderWidget's email widget runs a direct action from the spec's own bar",
   );
   const btn = el.querySelector(".cw-spec-actions button");
   assert.equal(btn.textContent.trim(), "File away");
-  assert.ok(btn.querySelector("svg.cw-bolt"));
+  assert.equal(btn.querySelector("svg"), null, "a direct pill is a plain label");
   click(btn);
   await tick();
   assert.deepEqual(seen[0][0], { op: "mail.archive", account: "acme", id: "7" });
@@ -1918,7 +1943,8 @@ test("renderWidget's reminders toggle optimistically, keep the strike on success
   click(failed.querySelector(".cw-chk"));
   await tick();
   assert.equal(failed.querySelector(".cw-rem").classList.contains("done"), false, "the revert un-strikes it");
-  assert.match(text(failed.querySelector(".cw-direct-err")), /nope/);
+  assert.match(text(failed.querySelector(".cw-rem-body .cw-direct-err")), /nope/, "the chip sits inside the body, not in the 2-column grid");
+  assert.equal(failed.querySelector(".cw-rem > .cw-direct-err"), null);
 
   const sent = [];
   const adds = render.renderWidget(REM_SPEC, { onSend: (p) => sent.push(p) });
@@ -1938,6 +1964,45 @@ test("renderWidget's reminders fall back to an item's prompt when it has no dire
   assert.equal(sent.pop(), "Add a reminder to water the plants");
   assert.ok(el.querySelector(".cw-rem").classList.contains("done"));
   assert.equal(render.renderWidget({ type: "reminders", items: [{ id: "r9", title: "x" }] }, {}).querySelector(".cw-chk").disabled, true);
+  assert.equal(render.renderWidget({ type: "reminders", items: [{ id: "r9", title: "x" }] }, { onSend: () => {} }).querySelector(".cw-chk").disabled, true, "a send bridge alone is not enough without a prompt");
+});
+
+test("renderWidget's reminders reopen without repeating the direct op, and clear a failed chip on retry", async () => {
+  const seen = [];
+  let fail = true;
+  const el = render.renderWidget(REM_SPEC, {
+    onSend: () => {},
+    onDirectAction: async (d, m) => {
+      seen.push([d, m]);
+      return fail ? { ok: false, message: "nope" } : { ok: true };
+    },
+  });
+  const chk = el.querySelector(".cw-chk");
+  click(chk);
+  await tick();
+  assert.match(text(el.querySelector(".cw-rem-body .cw-direct-err")), /nope/);
+  assert.equal(seen.length, 1);
+
+  fail = false;
+  click(chk);
+  await tick();
+  assert.equal(seen.length, 2, "the retry runs once, not twice");
+  assert.equal(el.querySelector(".cw-direct-err"), null, "a success clears the stale chip");
+  assert.ok(el.querySelector(".cw-rem").classList.contains("done"));
+  assert.equal(chk.disabled, true, "a completed direct item has no reopen path without a prompt");
+  click(chk);
+  assert.equal(seen.length, 2, "a disabled reopen runs nothing");
+
+  const withPrompt = render.renderWidget(
+    { type: "reminders", items: [{ id: "r1", title: "Order the breaker", done: true, prompt: "Reopen it", direct: { op: "reminder.toggle", ref: { id: "r1" } } }] },
+    { onSend: (p) => seen.push(p), onDirectAction: async (d) => (seen.push(d), { ok: true }) },
+  );
+  const reopen = withPrompt.querySelector(".cw-chk");
+  assert.equal(reopen.disabled, false);
+  click(reopen);
+  await tick();
+  assert.equal(withPrompt.querySelector(".cw-rem").classList.contains("done"), false);
+  assert.deepEqual(seen.slice(-1), ["Reopen it"], "a reopen is a prompt, never a second direct op");
 });
 
 const CAL_SPEC = {
@@ -1988,6 +2053,17 @@ test("renderWidget's calendar draws the rail, Now, Join (https only), RSVP and P
   assert.equal(joins.length, 1, "a javascript: join URL is never a link");
   assert.equal(joins[0].getAttribute("href"), "https://example.test/join/1");
 
+  const mixed = render.renderWidget({
+    type: "calendar",
+    events: [
+      { id: "c3", title: "Plain text", start: "13:00", joinUrl: "http://example.test/join/3" },
+      { id: "c4", title: "Secure", start: "14:00", joinUrl: "HTTPS://EXAMPLE.TEST/join/4" },
+    ],
+  });
+  const mixedJoins = mixed.querySelectorAll("a.cw-ev-join");
+  assert.equal(mixedJoins.length, 1, "an http:// Join is never a link");
+  assert.equal(mixedJoins[0].getAttribute("href"), "HTTPS://EXAMPLE.TEST/join/4");
+
   click(buttonWith(el, "Accept"));
   await tick();
   assert.deepEqual(seen[0][0], { op: "calendar.rsvp", ref: { id: "c1" }, status: "accepted" });
@@ -2002,6 +2078,20 @@ test("renderWidget's calendar draws the rail, Now, Join (https only), RSVP and P
   assert.match(text(el.querySelector(".cw-ev-detail")), /DB scan update/);
   click(buttonWith(el, "Prep brief"));
   assert.equal(sent.pop(), 'Prep brief for "Daily Standup" (09:00-09:30) with Alex Rivera, +2.');
+});
+
+test("triage-deck Open links are https only", () => {
+  const el = render.renderWidget({
+    type: "triage-deck",
+    items: [
+      { id: "a", source: "slack", title: "Plain text", url: "http://example.test/a" },
+      { id: "b", source: "slack", title: "Secure", url: "https://example.test/b" },
+    ],
+  });
+  click(el.querySelectorAll(".cw-deck-row")[0]);
+  assert.equal(el.querySelector(".cw-deck-open"), null, "an http:// Open is never a link");
+  click(el.querySelectorAll(".cw-deck-row")[1]);
+  assert.equal(el.querySelector(".cw-deck-open").getAttribute("href"), "https://example.test/b");
 });
 
 test("the new widget renderers keep render.mjs ASCII-only", () => {

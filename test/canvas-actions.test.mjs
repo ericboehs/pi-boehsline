@@ -65,6 +65,12 @@ test("the allowlist builds an exact argv and refuses anything else before execFi
     ["mail.delete", { account: "acme", id: "4" }],
     ["mail.archive", { account: "acme", id: "4", folder: "Trash" }],
     ["mail.archive", { account: "acme; rm -rf /", id: "4" }],
+    ["mail.archive", { account: "-c", id: "4" }],
+    ["mail.archive", { account: "--config", id: "4" }],
+    ["mail.archive", { account: "--help", id: "4" }],
+    ["mail.archive", { account: "-f", id: "4" }],
+    ["mail.archive", { account: "_acme", id: "4" }],
+    ["mail.archive", { account: "acme", id: "4", "--": "x" }],
     ["mail.archive", { account: "acme", id: "4; rm -rf /" }],
     ["mail.archive", { account: "acme", id: "$(id)" }],
     ["mail.archive", { account: "acme", id: "4 5" }],
@@ -94,21 +100,92 @@ test("the allowlist builds an exact argv and refuses anything else before execFi
   assert.equal(argvFor("mail.read", { account: "acme", id: "42" }).argv.join(" "), "flag add -a acme 42 seen");
 });
 
-test("a failing or missing himalaya is a status and a short line, never a hang", async () => {
-  const failed = Object.assign(new Error("Command failed: himalaya"), { code: 1 });
-  assert.deepEqual(await run("mail.read", { account: "acme", id: "1" }, { execFile: (_p, _a, _o, cb) => cb(failed, "", "No such folder:  Archive\n"), bin: "/bin/himalaya" }), { status: 502, error: "No such folder: Archive" });
+test("a failing or missing himalaya is a fixed line per kind, and the daemon's detail never reaches the page", async () => {
+  const exit = Object.assign(new Error("Command failed: himalaya"), { code: 1 });
+  assert.deepEqual(await run("mail.read", { account: "acme", id: "1" }, { execFile: (_p, _a, _o, cb) => cb(exit, "", "No such folder:  Archive\n"), bin: "/bin/himalaya" }), {
+    status: 502,
+    error: "the mail command failed (exit 1)",
+    kind: "exit",
+    detail: "No such folder: Archive",
+  });
 
   const killed = Object.assign(new Error("killed by SIGTERM"), { killed: true });
-  assert.deepEqual(await run("mail.read", { account: "acme", id: "1" }, { execFile: (_p, _a, _o, cb) => cb(killed, "", ""), bin: "/bin/himalaya" }), { status: 504, error: "himalaya timed out" });
+  assert.deepEqual(await run("mail.read", { account: "acme", id: "1" }, { execFile: (_p, _a, _o, cb) => cb(killed, "", "home dir is /home/example/.config/himalaya\n"), bin: "/bin/himalaya" }), {
+    status: 504,
+    error: "the mail command timed out",
+    kind: "timeout",
+    detail: "home dir is /home/example/.config/himalaya",
+  });
+
+  // A maxBuffer overflow also kills the child, so it must not read as a timeout.
+  const flushed = Object.assign(new Error("stdout maxBuffer length exceeded"), { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER", killed: true });
+  assert.deepEqual(await run("mail.archive", { account: "acme", id: "9" }, { execFile: (_p, _a, _o, cb) => cb(flushed, "", ""), bin: "/bin/himalaya" }), {
+    status: 502,
+    error: "the mail command printed too much output",
+    kind: "output",
+    detail: "stdout maxBuffer length exceeded",
+  });
 
   const old = process.env.CANVAS_HIMALAYA_BIN;
   process.env.CANVAS_HIMALAYA_BIN = join(tmpdir(), "no-such-himalaya-for-tests");
   resetHimalayaBin();
   assert.equal(himalayaBin(), "");
-  assert.deepEqual(await run("mail.read", { account: "acme", id: "1" }), { status: 503, error: "himalaya not found" });
+  assert.deepEqual(await run("mail.read", { account: "acme", id: "1" }), { status: 503, error: "himalaya not found", kind: "notfound" });
   if (old === undefined) delete process.env.CANVAS_HIMALAYA_BIN;
   else process.env.CANVAS_HIMALAYA_BIN = old;
   resetHimalayaBin();
+});
+
+test("himalayaBin wants a regular executable file, absolute PATH entries only, and never caches a miss", () => {
+  const dir = mkdtempSync(join(tmpdir(), "canvas-bin-"));
+  const oldPath = process.env.PATH;
+  const oldPin = process.env.CANVAS_HIMALAYA_BIN;
+  const oldCwd = process.cwd();
+  try {
+    delete process.env.CANVAS_HIMALAYA_BIN;
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    const path = join(bin, "himalaya");
+    writeFileSync(path, "#!/bin/sh\nexit 0\n");
+    chmodSync(path, 0o644);
+    process.env.PATH = bin;
+    resetHimalayaBin();
+    assert.equal(himalayaBin(), "", "a file without the execute bit is not himalaya");
+
+    rmSync(path);
+    mkdirSync(path);
+    resetHimalayaBin();
+    assert.equal(himalayaBin(), "", "a directory named himalaya is not himalaya");
+    rmSync(path, { recursive: true });
+
+    process.env.PATH = "/nonexistent-canvas-path-for-tests";
+    resetHimalayaBin();
+    assert.equal(himalayaBin(), "", "a miss");
+
+    writeFileSync(path, "#!/bin/sh\nexit 0\n");
+    chmodSync(path, 0o755);
+    process.chdir(bin);
+    process.env.PATH = ".";
+    assert.equal(himalayaBin(), "", "a relative PATH entry is ignored");
+
+    process.env.PATH = bin;
+    assert.equal(himalayaBin(), path, "a later install is found without a restart");
+
+    process.env.CANVAS_HIMALAYA_BIN = path;
+    resetHimalayaBin();
+    assert.equal(himalayaBin(), path, "the pin wins when it is runnable");
+    process.env.CANVAS_HIMALAYA_BIN = bin;
+    resetHimalayaBin();
+    assert.equal(himalayaBin(), "", "a pin that is not a file is not himalaya");
+  } finally {
+    process.chdir(oldCwd);
+    if (oldPath === undefined) delete process.env.PATH;
+    else process.env.PATH = oldPath;
+    if (oldPin === undefined) delete process.env.CANVAS_HIMALAYA_BIN;
+    else process.env.CANVAS_HIMALAYA_BIN = oldPin;
+    resetHimalayaBin();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("postDirectAction POSTs to /s/<session>/action with the page's header and reports the answer", async () => {
@@ -140,7 +217,10 @@ test("POST /s/<id>/action needs the page's header, a real session, and an allowl
   writeFileSync(join(session, "meta.json"), JSON.stringify({ name: "act", pid: process.pid, started: new Date().toISOString() }));
   const argsLog = join(root, "himalaya-args.txt");
   const bin = join(root, "himalaya");
-  writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsLog}'\n`);
+  writeFileSync(
+    bin,
+    `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsLog}'\ncase "$*" in *" 13") echo "cannot open /home/example/.config/himalaya/config.toml" >&2; exit 3;; esac\n`,
+  );
   chmodSync(bin, 0o755);
   const daemonLog = join(root, "daemon.log");
   const logFd = openSync(daemonLog, "a");
@@ -161,8 +241,19 @@ test("POST /s/<id>/action needs the page's header, a real session, and an allowl
     assert.equal((await postJson(port, "/s/nope/action", { direct: { op: "mail.read", account: "acme", id: "4" } })).status, 404);
     assert.equal((await postJson(port, "/s/s-act/action", { direct: { op: "mail.delete", account: "acme", id: "4" } })).status, 400);
     assert.equal((await postJson(port, "/s/s-act/action", { direct: { op: "mail.archive", account: "acme", id: "4; rm -rf /" } })).status, 400);
+    assert.equal((await postJson(port, "/s/s-act/action", { direct: { op: "mail.archive", account: "--help", id: "4" } })).status, 400);
     assert.equal((await postJson(port, "/s/s-act/action", { direct: "mail.read" })).status, 400);
     assert.equal((await postJson(port, "/s/s-act/action", {})).status, 400);
+
+    // An ended or dead session takes nothing, exactly like /s/<id>/send.
+    const ended = join(root, "s-ended");
+    mkdirSync(ended, { recursive: true });
+    writeFileSync(join(ended, "meta.json"), JSON.stringify({ name: "gone", pid: process.pid, ended: new Date().toISOString() }));
+    assert.equal((await postJson(port, "/s/s-ended/action", { direct: { op: "mail.read", account: "acme", id: "4" } })).status, 409);
+    const stale = join(root, "s-stale");
+    mkdirSync(stale, { recursive: true });
+    writeFileSync(join(stale, "meta.json"), JSON.stringify({ name: "stale", pid: 9_000_000_000 }));
+    assert.equal((await postJson(port, "/s/s-stale/action", { direct: { op: "mail.read", account: "acme", id: "4" } })).status, 409);
 
     const good = await postJson(port, "/s/s-act/action", { direct: { op: "mail.archive", account: "acme", id: "42" }, itemId: "ev-1", label: "Archive" });
     assert.equal(good.status, 200);
@@ -173,10 +264,17 @@ test("POST /s/<id>/action needs the page's header, a real session, and an allowl
     assert.equal(read.status, 200);
     assert.deepEqual(readFileSync(argsLog, "utf8").trim().split("\n"), ["flag", "add", "-a", "acme", "7", "seen"]);
 
+    // A failure is a fixed line for the page; himalaya's own words stay in the log.
+    const failed = await postJson(port, "/s/s-act/action", { direct: { op: "mail.archive", account: "acme", id: "13" } });
+    assert.equal(failed.status, 502);
+    assert.equal(failed.body, "the mail command failed (exit 3)");
+    assert.doesNotMatch(failed.body, /config\.toml|\/home\/example/);
+
     const said = readFileSync(daemonLog, "utf8");
     assert.match(said, /canvas action: mail\.archive acme 42 ok/);
     assert.match(said, /canvas action: mail\.read acme 7 ok/);
     assert.match(said, /canvas action: mail\.delete acme 4 error 400/);
+    assert.match(said, /canvas action: mail\.archive acme 13 error 502 \(/);
     assert.doesNotMatch(said, /rm -rf/, "a refused value never reaches the log as typed");
   } finally {
     child.kill();
