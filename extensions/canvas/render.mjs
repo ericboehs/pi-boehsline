@@ -3588,6 +3588,9 @@ function cwSourceIcon(key, size = 14) {
 }
 
 function cwLinkLabel(url) {
+  const scheme = String(url ?? "").trim();
+  if (/^message:/i.test(scheme)) return "Open in Mail";
+  if (/^ms-outlook:/i.test(scheme)) return "Open in Outlook";
   const raw = cwHttpsHref(url);
   if (!raw) return "";
   let host = "";
@@ -3808,17 +3811,18 @@ function cwMailParts(spec, opts, cfg = {}) {
 
   const tools = [];
   if (cfg.showFlag !== false) tools.push(mailTool("flag", "Flag"));
-  if (cwMailRole(spec, "read")) tools.push(mailTool("read", "Mark read"));
+  if (cfg.showRead !== false && cwMailRole(spec, "read")) tools.push(mailTool("read", "Mark read"));
   tools.push(mailTool("trash", "Trash"), mailTool("archive", "Archive"), replyBtn);
   const foot = h("div", { class: "cw-mail-foot" }, hasBody ? moreBtn : h("span"), h("div", { class: "cw-mail-tools" }, ...tools));
 
   const sourceRow = () => {
     const label = cfg.source ? cwSrcText(cfg.source) : h("span", { class: "cw-src-label" }, account ? h("b", {}, account) : null, account ? " \u00b7 " : "", folder);
     const row = h("div", { class: "cw-src" }, cwMailBadgeIcon(), label);
-    const u = cwHref(spec.url);
+    const msgId = cwLine(spec.messageId, 250);
+    const u = cwHref(spec.url) || (msgId ? `message://%3C${encodeURIComponent(msgId)}%3E` : "");
     if (!u) return row;
     const label2 = cwLinkLabel(u) || "Open link";
-    const open = h("a", { class: "cw-ib cw-mail-open", href: u, target: "_blank", rel: "noopener noreferrer", title: label2, "aria-label": label2 }, cwMailIcon("open", 16));
+    const open = h("a", { class: "cw-ib cw-mail-open", href: u, ...(/^https:/i.test(u) ? { target: "_blank" } : {}), rel: "noopener noreferrer", title: label2, "aria-label": label2 }, cwMailIcon("open", 16));
     row.append(h("span", { class: "cw-sp" }), open);
     return row;
   };
@@ -3843,7 +3847,8 @@ function cwMailParts(spec, opts, cfg = {}) {
     h("div", { class: "cw-mail-subj" }, cwLine(spec.subject, 300) || "(no subject)"),
   );
 
-  const foldDone = h("span", { class: "cw-mail-fold-done", hidden: !st.done }, st.done);
+  const doneLine = () => (st.role && st.role !== "read" ? st.done : "");
+  const foldDone = h("span", { class: "cw-mail-fold-done", hidden: !doneLine() }, doneLine());
   const showBtn = h("button", { class: "cw-ib cw-mail-show", type: "button", title: "Show", "aria-label": "Show" }, cwMailIcon("down", 16));
   const foldRow = h(
     "div",
@@ -3858,8 +3863,8 @@ function cwMailParts(spec, opts, cfg = {}) {
 
   function paint() {
     root.classList.toggle("folded", st.folded);
-    foldDone.textContent = st.done;
-    foldDone.hidden = !st.done;
+    foldDone.textContent = doneLine();
+    foldDone.hidden = !doneLine();
     for (const row of [src, headRow]) {
       row.setAttribute("role", "button");
       row.setAttribute("tabindex", "0");
@@ -3871,10 +3876,12 @@ function cwMailParts(spec, opts, cfg = {}) {
   function setFold(next) {
     const fold = next === true;
     if (fold === st.folded) return;
+    const held = root.contains(document.activeElement);
     const from = root.offsetHeight;
     st.folded = fold;
     memo.folded = fold;
     paint();
+    if (held) (fold ? showBtn : headRow).focus();
     const to = root.offsetHeight;
     if (!from || !to || typeof root.animate !== "function") return;
     root.style.overflow = "hidden";
@@ -3926,6 +3933,7 @@ function cwMailParts(spec, opts, cfg = {}) {
     setFold(!st.folded);
   };
   const headerKey = (e) => {
+    if (e.target !== e.currentTarget) return;
     if (e.key !== "Enter" && e.key !== " ") return;
     e.preventDefault();
     setFold(!st.folded);
@@ -3954,7 +3962,7 @@ function cwMailParts(spec, opts, cfg = {}) {
   draw();
   paint();
   applyDone();
-  return { root, source: src };
+  return { root, source: src, foldRow, headRow };
 }
 
 function cwEmail(spec, opts) {
@@ -4091,10 +4099,44 @@ function cwSource(s) {
   return hit ? { key, label: hit[0], app: hit[1], color: hit[2] } : { key, label: cwLine(key, 12) || "Item", app: cwLine(key, 12) || "the app", color: "" };
 }
 
+const CW_DECK_LIVE = new Map();
+const CW_DECK_DONE = new Set();
+const CW_DECK_FLIGHT = new Set();
+let CW_DECK_SEQ = 0;
+let CW_DECK_DONE_READ = false;
+
+const cwDeckStore = () => {
+  try {
+    return typeof sessionStorage === "undefined" ? null : sessionStorage;
+  } catch {
+    return null;
+  }
+};
+
+function cwDeckDone() {
+  if (CW_DECK_DONE_READ) return CW_DECK_DONE;
+  CW_DECK_DONE_READ = true;
+  try {
+    const raw = cwDeckStore()?.getItem("cw-deck-done");
+    if (raw) for (const key of JSON.parse(raw)) if (typeof key === "string") CW_DECK_DONE.add(key);
+  } catch {}
+  return CW_DECK_DONE;
+}
+
+function cwDeckRemember(key) {
+  CW_DECK_DONE.add(key);
+  try {
+    cwDeckStore()?.setItem("cw-deck-done", JSON.stringify([...CW_DECK_DONE]));
+  } catch {}
+}
+
 function cwTriageDeck(spec, opts) {
   const items = (Array.isArray(spec.items) ? spec.items : []).map((it, i) => ({ ...it, id: cwLine(it.id, 40) || `item-${i}`, source: cwSource(it.source) }));
   const undoMs = Number.isFinite(opts?.undoMs) ? Math.max(0, opts.undoMs) : 3000;
   const st = { filter: "all", open: null, hidden: new Set(), toast: null, noteTimer: null, pending: new Map(), rows: new Map() };
+  const sectionId = cwLine(opts?.sectionId, 80);
+  const done = cwDeckDone();
+  const itemKey = (id) => `${sectionId}:${cwLine(id, 40)}`;
   const root = h("div", { class: "cw cw-deck" });
   const count = h("span", { class: "cw-deck-count" });
   const filters = h("div", { class: "cw-deck-filters" });
@@ -4115,7 +4157,7 @@ function cwTriageDeck(spec, opts) {
     toast,
   );
 
-  const active = () => items.filter((it) => !st.hidden.has(it.id));
+  const active = () => items.filter((it) => !st.hidden.has(it.id) && !done.has(itemKey(it.id)) && !CW_DECK_FLIGHT.has(itemKey(it.id)));
 
   const clearNoteTimer = () => {
     clearTimeout(st.noteTimer);
@@ -4123,16 +4165,21 @@ function cwTriageDeck(spec, opts) {
   };
 
   const runPending = async (p) => {
+    const key = itemKey(p.id);
+    CW_DECK_FLIGHT.add(key);
     let r;
     try {
       r = await opts.onDirectAction(p.direct, { itemId: p.id, label: p.label });
     } catch (e) {
       r = { ok: false, message: e?.message };
     }
+    CW_DECK_FLIGHT.delete(key);
     if (r && r.ok === false) {
       st.hidden.delete(p.id);
       note(r.message);
+      return;
     }
+    cwDeckRemember(key);
   };
 
   const commit = (id) => {
@@ -4174,9 +4221,9 @@ function cwTriageDeck(spec, opts) {
   };
 
   /**
-   * A direct action runs only once its 3 s Undo window closes: Undo cancels it before the daemon
-   * ever hears of it, and a page that unloads runs nothing. Every item keeps its own window and
-   * toast, so a second click commits the older action at once; a failure brings the card back.
+   * A direct action runs only once its 3 s Undo window closes, or at once when the page hides or a
+   * redraw replaces this deck: only Undo cancels. Every item keeps its own window and toast, so a
+   * second click commits the older action at once; a failure brings the card back.
    */
   const queueDirect = (it, direct, label) => {
     if (st.pending.has(it.id)) return;
@@ -4200,14 +4247,42 @@ function cwTriageDeck(spec, opts) {
     drawToast();
   };
 
-  // Leaving the page drops every queued action unrun; the listener stays armed for a bfcache restore.
+  // Leaving the page commits every queued action at once; only Undo cancels, and the listener stays armed for a bfcache restore.
+  const flushAll = () => {
+    for (const id of [...st.pending.keys()]) commit(id);
+  };
+  const onHide = () => {
+    if (document.visibilityState === "hidden") flushAll();
+  };
+  const liveKey = sectionId || `#${++CW_DECK_SEQ}`;
+  const detach = () => {
+    window.removeEventListener("pagehide", flushAll);
+    document.removeEventListener("visibilitychange", onHide);
+    observer?.disconnect();
+    if (CW_DECK_LIVE.get(liveKey) === live) CW_DECK_LIVE.delete(liveKey);
+  };
+  const live = { flush: flushAll, off: detach };
+  let attached = false;
+  const observer =
+    typeof MutationObserver === "function" && typeof document !== "undefined" && document.body
+      ? new MutationObserver(() => {
+          if (root.isConnected) {
+            attached = true;
+            return;
+          }
+          if (!attached) return;
+          flushAll();
+          detach();
+        })
+      : null;
   if (typeof window !== "undefined" && window?.addEventListener) {
-    window.addEventListener("pagehide", () => {
-      if (!st.pending.size) return;
-      for (const p of st.pending.values()) clearTimeout(p.timer);
-      st.pending.clear();
-      st.toast = null;
-    });
+    const prev = CW_DECK_LIVE.get(liveKey);
+    prev?.flush();
+    prev?.off();
+    CW_DECK_LIVE.set(liveKey, live);
+    window.addEventListener("pagehide", flushAll);
+    document.addEventListener("visibilitychange", onHide);
+    observer?.observe(document.body, { childList: true, subtree: true });
   }
 
   undo.addEventListener("click", (e) => {
@@ -4294,6 +4369,7 @@ function cwTriageDeck(spec, opts) {
       body: it.body,
       bodyHtml: it.bodyHtml,
       url: it.url,
+      messageId: it.messageId,
       to: it.to,
       id: it.id,
       actions: Array.isArray(it.actions) ? it.actions : [],
@@ -4302,6 +4378,7 @@ function cwTriageDeck(spec, opts) {
       cls: "cw-mail cw-deck-mail",
       source: it.host || it.source.label,
       showFlag: Boolean(cwMailRole(mailSpec, "flag")),
+      showRead: false,
       onDirect: (icon, title, act) => {
         const b = h("button", { class: "cw-tool cw-deck-ia-btn", type: "button" }, icon);
         b.addEventListener("click", (e) => {
@@ -4312,14 +4389,18 @@ function cwTriageDeck(spec, opts) {
         return b;
       },
     });
-    const collapse = h("button", { class: "cw-ib cw-deck-collapse", type: "button", title: "Close", "aria-label": "Close" }, cwMailIcon("up", 16));
-    collapse.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      st.open = null;
-      draw();
-    });
-    parts.source.append(collapse);
+    const close = () => {
+      const b = h("button", { class: "cw-ib cw-deck-collapse", type: "button", title: "Close", "aria-label": "Close" }, cwMailIcon("up", 16));
+      b.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        st.open = null;
+        draw();
+      });
+      return b;
+    };
+    parts.source.append(close());
+    parts.foldRow.append(close());
     return parts.root;
   }
 

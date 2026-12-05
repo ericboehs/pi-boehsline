@@ -19,6 +19,7 @@ const dom = new JSDOM("<!doctype html><body></body>");
 globalThis.window = dom.window;
 globalThis.document = dom.window.document;
 globalThis.Node = dom.window.Node;
+globalThis.MutationObserver = dom.window.MutationObserver;
 globalThis.NodeFilter = dom.window.NodeFilter; // markRanges walks text nodes
 // renderKanban asks whether text is selected before opening a card (a browser global).
 globalThis.getSelection = () => "";
@@ -2490,6 +2491,7 @@ test("a triage-deck filters, and holds a direct action until its Undo window clo
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const seen = [];
   const el = render.renderWidget(DECK_SPEC, {
+    sectionId: "s-deck-filter",
     onSend: () => {},
     onDirectAction: async (d, m) => {
       seen.push([d, m]);
@@ -2540,7 +2542,7 @@ test("a triage-deck filters, and holds a direct action until its Undo window clo
 
 test("clearing the last row of a filter shows the empty-filter line at once", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const el = render.renderWidget(DECK_SPEC, { onDirectAction: async () => ({ ok: true }) });
+  const el = render.renderWidget(DECK_SPEC, { sectionId: "s-deck-empty-filter", onDirectAction: async () => ({ ok: true }) });
   click(el.querySelectorAll(".cw-deck-filter")[1]);
   assert.equal(el.querySelectorAll(".cw-deck-item").length, 1, "the Slack row alone");
   click(el.querySelector('.cw-deck-ia-btn[aria-label="Mark read"]'));
@@ -2558,6 +2560,7 @@ test("a triage-deck second direct click commits the first queued action instead 
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const seen = [];
   const el = render.renderWidget(DECK_SPEC, {
+    sectionId: "s-deck-second",
     onSend: () => {},
     onDirectAction: async (d, m) => {
       seen.push(m.itemId);
@@ -2580,6 +2583,7 @@ test("a triage-deck late failure note never cancels another item's queued action
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const seen = [];
   const el = render.renderWidget(DECK_SPEC, {
+    sectionId: "s-deck-late-fail",
     onSend: () => {},
     onDirectAction: async (d, m) => {
       seen.push(m.itemId);
@@ -2604,6 +2608,7 @@ test("a triage-deck Undo only cancels its own item", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const seen = [];
   const el = render.renderWidget(DECK_SPEC, {
+    sectionId: "s-deck-undo",
     onSend: () => {},
     onDirectAction: async (d, m) => {
       seen.push(m.itemId);
@@ -2621,40 +2626,133 @@ test("a triage-deck Undo only cancels its own item", async (t) => {
   assert.deepEqual(seen, ["ev-1"], "the undone action never runs and the committed one is not repeated");
 });
 
-test("a triage-deck direct action never runs when the page goes away inside the Undo window", async (t) => {
+test("a triage-deck commits a queued direct action exactly once when the page goes away", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const seen = [];
   const el = render.renderWidget(DECK_SPEC, {
+    sectionId: "s-w1e-pagehide",
     onSend: () => {},
-    onDirectAction: async () => {
-      seen.push(1);
+    onDirectAction: async (d, m) => {
+      seen.push(m.itemId);
       return { ok: true };
     },
   });
   click(el.querySelector('.cw-deck-ia-btn[aria-label="Mark read"]'));
   dom.window.dispatchEvent(new dom.window.Event("pagehide"));
+  await flush();
+  assert.deepEqual(seen, ["ev-1"], "leaving the page commits the queued action instead of dropping it");
   t.mock.timers.tick(3000);
   await flush();
-  assert.equal(seen.length, 0, "leaving the page runs nothing");
+  assert.deepEqual(seen, ["ev-1"], "the closed window never runs it a second time");
 });
 
-test("a triage-deck pagehide listener stays armed after a bfcache restore", async (t) => {
+test("a triage-deck listener stays armed after a bfcache restore", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const seen = [];
-  const el = render.renderWidget(DECK_SPEC, {
+  const spec = { ...DECK_SPEC, items: DECK_SPEC.items.map((it) => ({ ...it })) };
+  const el = render.renderWidget(spec, {
+    sectionId: "s-w1e-bfcache",
     onSend: () => {},
-    onDirectAction: async () => {
-      seen.push(1);
-      return { ok: true };
+    onDirectAction: async (d, m) => {
+      seen.push(m.itemId);
+      return m.itemId === "ev-1" ? { ok: false, message: "himalaya said no" } : { ok: true };
     },
   });
   click(el.querySelector('.cw-deck-ia-btn[aria-label="Mark read"]'));
   dom.window.dispatchEvent(new dom.window.Event("pagehide"));
+  await flush();
+  assert.deepEqual(seen, ["ev-1"]);
   click(el.querySelector('.cw-deck-ia-btn[aria-label="Archive"]'));
   dom.window.dispatchEvent(new dom.window.Event("pagehide"));
+  await flush();
+  assert.deepEqual(seen, ["ev-1", "ev-2"], "the listener is still armed after the page came back");
   t.mock.timers.tick(5000);
   await flush();
-  assert.equal(seen.length, 0, "the listener is still armed after the page came back");
+  assert.deepEqual(seen, ["ev-1", "ev-2"], "and nothing runs twice");
+});
+
+test("a triage-deck commits a pending action when the tab hides or the deck leaves the page", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const seen = [];
+  const opts = {
+    onSend: () => {},
+    onDirectAction: async (d, m) => {
+      seen.push(m.itemId);
+      return { ok: true };
+    },
+  };
+  const el = render.renderWidget(DECK_SPEC, { ...opts, sectionId: "s-w1e-hide" });
+  click(el.querySelector('.cw-deck-ia-btn[aria-label="Mark read"]'));
+  const vis = Object.getOwnPropertyDescriptor(dom.window.Document.prototype, "visibilityState");
+  Object.defineProperty(dom.window.document, "visibilityState", { configurable: true, get: () => "hidden" });
+  try {
+    dom.window.document.dispatchEvent(new dom.window.Event("visibilitychange"));
+  } finally {
+    delete dom.window.document.visibilityState;
+    if (vis) Object.defineProperty(dom.window.Document.prototype, "visibilityState", vis);
+  }
+  await flush();
+  assert.deepEqual(seen, ["ev-1"], "a hidden tab commits at once");
+  t.mock.timers.tick(3000);
+  await flush();
+  assert.deepEqual(seen, ["ev-1"]);
+
+  const gone = render.renderWidget(DECK_SPEC, { ...opts, sectionId: "s-w1e-gone" });
+  document.body.append(gone);
+  await flush();
+  click(gone.querySelector('.cw-deck-ia-btn[aria-label="Mark read"]'));
+  gone.remove();
+  await flush();
+  assert.deepEqual(seen, ["ev-1", "ev-1"], "a deck torn out of the document commits too");
+  t.mock.timers.tick(3000);
+  await flush();
+  assert.deepEqual(seen, ["ev-1", "ev-1"]);
+});
+
+test("a triage-deck keeps a done item gone through the next redraw, and a failure brings it back", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const opts = { sectionId: "s-w1e-done-redraw", onSend: () => {}, onDirectAction: async () => ({ ok: true }) };
+  const first = render.renderWidget(DECK_SPEC, opts);
+  click(first.querySelector('.cw-deck-ia-btn[aria-label="Mark read"]'));
+  t.mock.timers.tick(3000);
+  await flush();
+  assert.equal(first.querySelectorAll(".cw-deck-item").length, 1);
+
+  const again = render.renderWidget(DECK_SPEC, opts);
+  assert.equal(again.querySelectorAll(".cw-deck-item").length, 1, "the committed item does not come back on a redraw");
+  assert.doesNotMatch(text(again), /Mentioned @channel on the deploy/);
+  assert.match(text(again.querySelector(".cw-deck-count")), /1 left/);
+
+  const failed = { ...opts, sectionId: "s-w1e-done-fail", onDirectAction: async () => ({ ok: false, message: "himalaya said no" }) };
+  const bad = render.renderWidget(DECK_SPEC, failed);
+  click(bad.querySelector('.cw-deck-ia-btn[aria-label="Mark read"]'));
+  t.mock.timers.tick(3000);
+  await flush();
+  const next = render.renderWidget(DECK_SPEC, failed);
+  assert.equal(next.querySelectorAll(".cw-deck-item").length, 2, "a failed action records nothing and the row is back");
+});
+
+test("a triage-deck commits a pending action before a redraw replaces it", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const seen = [];
+  const opts = {
+    sectionId: "s-w1e-preredraw",
+    onSend: () => {},
+    onDirectAction: async (d, m) => {
+      seen.push(m.itemId);
+      return { ok: true };
+    },
+  };
+  const first = render.renderWidget(DECK_SPEC, opts);
+  click(first.querySelector('.cw-deck-ia-btn[aria-label="Mark read"]'));
+  assert.deepEqual(seen, [], "still inside the Undo window");
+  const again = render.renderWidget(DECK_SPEC, opts);
+  await flush();
+  assert.deepEqual(seen, ["ev-1"], "the redraw commits the action it is replacing");
+  t.mock.timers.tick(3000);
+  await flush();
+  assert.deepEqual(seen, ["ev-1"]);
+  assert.equal(again.querySelectorAll(".cw-deck-item").length, 1, "and the new deck no longer draws it");
 });
 
 test("renderWidget's triage-deck brings the row back and says why when a queued direct action fails", async (t) => {
@@ -3032,6 +3130,9 @@ test("a mail card's Mark read leaves it open, shows Read on the button and drops
   assert.ok(btn && btn.classList.contains("cw-done"), "the button reads Read");
   assert.equal(btn.disabled, true);
   assert.equal(btn.title, "Read");
+  tapEl(el.querySelector(".cw-mail-hd"));
+  assert.equal(el.classList.contains("folded"), true);
+  assert.equal(el.querySelector(".cw-mail-fold-done").hidden, true, "a plain fold after Mark read has no done line");
 });
 
 test("a mail card's header folds it, by tap or Enter and Space, and its own buttons never fold", () => {
@@ -3059,6 +3160,8 @@ test("a mail card's header folds it, by tap or Enter and Space, and its own butt
   link.addEventListener("click", (e) => e.preventDefault());
   tapEl(link);
   assert.equal(el.classList.contains("folded"), false, "the Open link keeps its own action");
+  link.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  assert.equal(el.classList.contains("folded"), false, "and Enter on it is its own action too");
   tapEl(el.querySelector(".cw-mail-more"));
   assert.equal(el.classList.contains("folded"), false, "and so does Show more");
   assert.ok(el.classList.contains("cw-mail-exp"), "Show more still expands the body");
@@ -3106,6 +3209,8 @@ test("a deck's open mail card folds on a header tap and still leaves the list on
   assert.ok(text(card.querySelector(".cw-mail-foldrow")).includes("Personal \u00b7 Inbox"));
   tapEl(card.querySelector(".cw-mail-show"));
   assert.equal(card.querySelector(".cw-mail").classList.contains("folded"), false);
+  card.querySelector(".cw-src .cw-deck-collapse").dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  assert.equal(card.querySelector(".cw-mail").classList.contains("folded"), false, "Enter on Close is its own action");
 
   click(card.querySelector('.cw-mail-tools button[aria-label="Archive"]'));
   assert.equal(seen.length, 0, "the deck keeps its own Undo window");
@@ -3115,4 +3220,72 @@ test("a deck's open mail card folds on a header tap and still leaves the list on
   await flush();
   assert.equal(seen.length, 1);
   assert.deepEqual(seen[0], { op: "mail.archive", account: "acme", id: "7" });
+});
+
+test("a mail card with only a messageId opens in Mail, and an explicit url or app link wins", () => {
+  const base = { ...EMAIL_SPEC, id: "w1e-msgid", account: "Personal", folder: "Inbox", messageId: "abc.123@example.com" };
+  const el = render.renderWidget(base, {});
+  const open = el.querySelector(".cw-mail-open");
+  assert.equal(open.getAttribute("href"), "message://%3Cabc.123%40example.com%3E", "the built message: href");
+  assert.equal(open.title, "Open in Mail");
+  assert.equal(open.getAttribute("aria-label"), "Open in Mail", "the icon is named, not a generic Open link");
+  assert.equal(open.getAttribute("target"), null, "a mail app link opens in place");
+
+  const explicit = render.renderWidget({ ...base, id: "w1e-msgid-url", url: "https://outlook.office.com/mail/id/7" }, {});
+  assert.equal(explicit.querySelector(".cw-mail-open").getAttribute("href"), "https://outlook.office.com/mail/id/7", "an explicit url wins");
+  assert.equal(explicit.querySelector(".cw-mail-open").title, "Open in Outlook");
+
+  const scheme = render.renderWidget({ ...base, id: "w1e-msgid-scheme", url: "ms-outlook://emails/7" }, {});
+  assert.equal(scheme.querySelector(".cw-mail-open").getAttribute("href"), "ms-outlook://emails/7");
+  assert.equal(scheme.querySelector(".cw-mail-open").title, "Open in Outlook", "the app scheme is named, not Open link");
+
+  const deck = render.renderWidget({ type: "triage-deck", items: [{ id: "w1e-deck-msgid", source: "email", from: "Dana Park", title: "Sign-off", messageId: "sign.off@example.com" }] }, {});
+  click(deck.querySelector(".cw-deck-row"));
+  const card = deck.querySelector(".cw-deck-mail .cw-mail-open");
+  assert.equal(card.getAttribute("href"), "message://%3Csign.off%40example.com%3E", "the deck's open card gets it too");
+  assert.equal(card.title, "Open in Mail");
+});
+
+test("a mail card's Open icon keeps its own action on Enter", () => {
+  const el = render.renderWidget(MAIL_DIRECT("w1e-key-open"), { onSend: () => {} });
+  const link = el.querySelector(".cw-mail-open");
+  link.addEventListener("click", (e) => e.preventDefault());
+  link.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  assert.equal(el.classList.contains("folded"), false, "Enter on the Open icon never folds the card");
+  el.querySelector(".cw-mail-hd").dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  assert.equal(el.classList.contains("folded"), true, "Enter on the header itself still folds it");
+});
+
+test("a mail card's fold leaves focus on the row that is still there", () => {
+  const el = render.renderWidget(MAIL_DIRECT("w1e-focus"), { onSend: () => {} });
+  document.body.append(el);
+  const hd = el.querySelector(".cw-mail-hd");
+  hd.focus();
+  assert.equal(document.activeElement, hd, "the header takes focus");
+  hd.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  assert.equal(el.classList.contains("folded"), true);
+  assert.equal(document.activeElement, el.querySelector(".cw-mail-show"), "focus follows the fold onto Show");
+  click(el.querySelector(".cw-mail-show"));
+  assert.equal(el.classList.contains("folded"), false);
+  assert.equal(document.activeElement, hd, "and back onto the header when it reopens");
+  el.remove();
+});
+
+test("a deck's open mail card leaves Mark read to the row and keeps Close on the folded row", () => {
+  const spec = { type: "triage-deck", items: [{ id: "w1e-deck-read", source: "email", from: "Dana Park", title: "Sign-off", summary: "Two items", actions: [{ role: "read", label: "Mark read", direct: { op: "mail.read", account: "acme", id: "7" } }, { role: "archive", label: "Archive", direct: { op: "mail.archive", account: "acme", id: "7" } }] }] };
+  const el = render.renderWidget(spec, { onDirectAction: async () => ({ ok: true }) });
+  click(el.querySelector(".cw-deck-row"));
+  const card = el.querySelector(".cw-deck-item.open .cw-mail");
+  assert.equal(card.querySelector('.cw-mail-tools button[aria-label="Mark read"]'), null, "the card has no Mark read that would close the row");
+  assert.ok(card.querySelector('.cw-mail-tools button[aria-label="Archive"]'), "Archive is still there");
+  const close = card.querySelector(".cw-src .cw-deck-collapse");
+  close.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  assert.equal(card.classList.contains("folded"), false, "Enter on Close is its own action");
+  tapEl(card.querySelector(".cw-mail-hd"));
+  assert.equal(card.classList.contains("folded"), true);
+  const foldedClose = card.querySelector(".cw-mail-foldrow .cw-deck-collapse");
+  assert.ok(foldedClose, "Close stays reachable on the folded row");
+  tapEl(foldedClose);
+  assert.equal(el.querySelectorAll(".cw-deck-item.open").length, 0, "Close still closes the card");
+  assert.equal(el.querySelectorAll(".cw-deck-row").length, 1, "the item is back to its row");
 });

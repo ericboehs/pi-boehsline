@@ -2043,6 +2043,16 @@ test("normalizeWidget takes the six types and keeps only the source's typed fiel
   assert.equal(openUrl("http://mail.example.com/m/1"), undefined, "plain http is never an email Open link");
   assert.equal(openUrl("javascript:alert(1)"), undefined);
   assert.equal(openUrl(" https://mail.example.com/m/1 "), "https://mail.example.com/m/1", "an Open link is trimmed, so no whitespace is carried");
+  const msgId = (v) => JSON.parse(normalizeWidget({ type: "email", subject: "s", messageId: v })).messageId;
+  assert.equal(msgId("abc.123@example.com"), "abc.123@example.com", "a bare Message-ID is kept");
+  assert.equal(msgId("<abc.123@example.com>"), "abc.123@example.com", "the angle brackets are stripped");
+  assert.equal(msgId(" <abc.123@example.com> "), "abc.123@example.com");
+  assert.equal(msgId(""), undefined, "an empty messageId is left out");
+  for (const bad of ["<>", "abc", "abc@@example.com\nBcc: x", "abc @example.com", "<abc@example.com", "a".repeat(251) + "@example.com", "caf\u00e9@example.com"]) {
+    assert.throws(() => normalizeWidget({ type: "email", subject: "s", messageId: bad }), /messageId/, JSON.stringify(bad));
+  }
+  assert.equal(JSON.parse(normalizeWidget({ type: "triage-deck", items: [{ id: "i", source: "email", title: "t", messageId: "<deck.item@example.com>" }] })).items[0].messageId, "deck.item@example.com", "a deck item carries its Message-ID");
+  assert.throws(() => normalizeWidget({ type: "triage-deck", items: [{ id: "i", source: "email", title: "t", messageId: "nope" }] }), /items\[0\]\.messageId/);
 
   const im = JSON.parse(normalizeWidget({ type: "imessage", protocol: "sms", contact: "Jordan", sublabel: "Mobile", messages: [{ id: "i1", from: "them", text: "Tacos tonight?" }, { id: "i2", from: "me", text: "Thai!", tapback: "❤️", delivered: "Delivered" }], quickReplies: ["Heading down in 10!"] }));
   assert.equal(im.protocol, "sms");

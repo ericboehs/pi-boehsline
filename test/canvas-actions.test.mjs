@@ -238,6 +238,7 @@ test("postDirectAction POSTs to /s/<session>/action with the page's header and r
   assert.equal(seen[0][0], "/s/s-1/action");
   assert.equal(seen[0][1].method, "POST");
   assert.deepEqual(seen[0][1].headers, { "x-canvas": "1", "content-type": "application/json" });
+  assert.equal(seen[0][1].keepalive, true, "the POST survives the page unloading");
   assert.deepEqual(JSON.parse(seen[0][1].body), { direct: { op: "mail.read", account: "acme", id: "4" }, itemId: "ev-1", label: "Mark read" });
 
   const bad = async () => ({ ok: false, status: 400, text: async () => "unknown action" });

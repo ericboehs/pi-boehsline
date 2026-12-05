@@ -877,6 +877,7 @@ export async function postDirectAction(cfg, direct, meta = {}, doFetch = globalT
       method: "POST",
       headers: { "x-canvas": "1", "content-type": "application/json" },
       body: JSON.stringify(body),
+      keepalive: true,
     });
     if (res.ok) {
       const said = await res.json().catch(() => null);
