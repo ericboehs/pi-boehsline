@@ -40,7 +40,7 @@ const UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15
 
 /**
  * The canvas-wide signing key, 32 random bytes as hex, created once with mode
- * 0600. The file is never a symlink and is replaced by an atomic rename, so a
+ * 0600. The file is never a symlink and is put in place by a hard link that fails if one exists, so a
  * link planted in the canvas root can neither be read through nor written to.
  */
 export function readImageSecret(root) {
@@ -137,12 +137,19 @@ const RAW_TEXT = new Set(["script", "style", "textarea", "title"]);
  * trailing `/` only when the tag ends there). Null when the tag never closes.
  */
 function parseTag(text, start) {
+  if (text.startsWith("<!--", start)) {
+    const short = text.startsWith("<!-->", start) ? 5 : text.startsWith("<!--->", start) ? 6 : 0;
+    const close = text.indexOf("-->", start + 4);
+    const end = short ? start + short : close === -1 ? text.length : close + 3;
+    return { name: "", attrs: [], closing: true, end };
+  }
   const closing = text[start + 1] === "/";
   let i = start + 1 + (closing ? 1 : 0);
-  if (text[i] === "!" || text[i] === "?") {
+  if (!closing && (text[i] === "!" || text[i] === "?")) {
     const end = text.indexOf(">", i);
     return end === -1 ? null : { name: "", attrs: [], closing: true, end: end + 1 };
   }
+  if (!/[A-Za-z]/.test(text[i] ?? "")) return null;
   const nameAt = i;
   while (i < text.length && !isWs(text[i]) && text[i] !== ">" && text[i] !== "/") i += 1;
   const name = text.slice(nameAt, i).toLowerCase();

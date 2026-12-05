@@ -98,6 +98,20 @@ test("signBodyHtml matches its tags on the text itself, so a two-unit lowercase 
   assert.deepEqual(urls, ["https://example.com/i.png", "https://example.com/j.png"], "every image after the dotted capital I is still signed");
 });
 
+test("signBodyHtml ends a comment at --> and treats a stray < in prose as text", () => {
+  const mso = '<!--[if mso]><table><tr><td><img src="https://example.com/mso.png"></td></tr></table><![endif]--><img src="https://example.com/a.png">';
+  const msoOut = signBodyHtml(mso, "sess-1", SECRET);
+  assert.equal((msoOut.match(/\/img\//g) || []).length, 1, "an image inside an Outlook conditional comment is not signed");
+  assert.ok(msoOut.includes('<img src="https://example.com/mso.png">'), "the conditional comment is left alone");
+  const gt = signBodyHtml('<!-- if a > b <script> --><img src="https://example.com/b.png">', "sess-1", SECRET);
+  assert.equal((gt.match(/\/img\//g) || []).length, 1, "a > inside a comment does not end it or open raw text");
+  const prose = signBodyHtml('<p>Value < 10 <img src="https://example.com/c.png"> and <<img src="https://example.com/d.png"></p>', "sess-1", SECRET);
+  assert.equal((prose.match(/\/img\//g) || []).length, 2, "a < not followed by a letter is text");
+  assert.ok(prose.includes("Value < 10 "));
+  const unclosed = signBodyHtml('<img src="https://example.com/e.png"><!-- <img src="https://example.com/f.png">', "sess-1", SECRET);
+  assert.equal((unclosed.match(/\/img\//g) || []).length, 1, "an unclosed comment runs to the end");
+});
+
 test("signBodyHtml skips comments, raw-text elements and other tags' attributes", () => {
   const html = [
     '<!-- <img src="https://example.com/commented.png"> -->',
