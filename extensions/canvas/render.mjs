@@ -2289,7 +2289,7 @@ function floorMermaid(svg) {
 
 const CW_HEX = /^#[0-9a-f]{6}$/i;
 const CW_TONE = /^(ok|warn|bad|accent|dim|c[1-8])$/;
-const CW_TAPS = ["❤️", "👍", "👎", "😂", "‼️", "❓"];
+const CW_TAPS = ["\u2764\uFE0F", "\u{1F44D}", "\u{1F44E}", "\u{1F602}", "\u203C\uFE0F", "\u2753"];
 const cwHex = (c) => (CW_HEX.test(String(c ?? "")) ? String(c) : "");
 const cwTone = (c) => (CW_TONE.test(String(c ?? "")) ? `var(--${c})` : "");
 const cwLine = (v, max = 120) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
@@ -2777,7 +2777,7 @@ function cwGithubIssue(spec, opts) {
 }
 
 // ── slack-thread ──
-// Slack's aubergine header, square avatars, @mentions, reactions (+ ✅), quick
+// Slack's aubergine header, square avatars, @mentions, reactions (+ check), quick
 // replies and a reply box with the broadcast checkbox.
 
 function cwSlack(spec, opts) {
@@ -2839,7 +2839,7 @@ function cwSlack(spec, opts) {
   messages.forEach((m, i) => {
     const name = cwLine(m.name, 80) || "someone";
     const rx = cwReactionRow(m.reactions, (item, on) => widgetPrompt("slack-thread", spec, { kind: "reaction", emoji: item.e, on, author: name }), opts);
-    rx.append(cwPillAction("+ ✅", "cw-pill cw-rx add", () => widgetPrompt("slack-thread", spec, { kind: "reaction", emoji: "✅", on: true, author: name }), opts));
+    rx.append(cwPillAction("+ \u2705", "cw-pill cw-rx add", () => widgetPrompt("slack-thread", spec, { kind: "reaction", emoji: "\u2705", on: true, author: name }), opts));
     list.append(
       h(
         "div",
@@ -2982,6 +2982,7 @@ const cwStripPrefix = (s) => cwLine(String(s ?? "").replace(/^\s*((re|fwd|fw):\s
 function cwEmail(spec, opts) {
   const from = spec.from && typeof spec.from === "object" ? spec.from : { name: String(spec.from ?? "") };
   const draft = spec.draft && typeof spec.draft === "object" ? spec.draft : {};
+  const hasSummary = Boolean(cwText(spec.summary).trim());
   const hasHtml = Boolean(String(spec.bodyHtml ?? "").trim() && window.DOMPurify);
   const bodyPlain = cwText(spec.body);
   const isLong = bodyPlain.length > 650 || bodyPlain.split("\n").length > 10 || String(spec.bodyHtml ?? "").length > 900;
@@ -2994,7 +2995,7 @@ function cwEmail(spec, opts) {
     body: cwText(draft.body),
     expanded: !isLong,
     showQuoted: false,
-    view: hasHtml ? "html" : "plain",
+    view: hasSummary ? "summary" : hasHtml ? "html" : "plain",
   };
   const ui = {};
   const root = h("div", { class: "cw cw-mail" });
@@ -3023,14 +3024,20 @@ function cwEmail(spec, opts) {
     h(
       "div",
       { class: "cw-attach" },
-      (Array.isArray(attachments) ? attachments : []).map((a) => h("span", { class: "cw-attach-chip" }, "📎 ", cwLine(typeof a === "string" ? a : `${a?.name ?? ""}${a?.size ? ` (${a.size})` : ""}`, 200))),
+      (Array.isArray(attachments) ? attachments : []).map((a) => h("span", { class: "cw-attach-chip" }, "\u{1F4CE} ", cwLine(typeof a === "string" ? a : `${a?.name ?? ""}${a?.size ? ` (${a.size})` : ""}`, 200))),
     );
 
   const bodyEl = () => {
-    const content = st.view === "html" && hasHtml ? renderSanitizedHtml(spec.bodyHtml, opts) ?? cwParas(spec.body) : cwParas(spec.body);
-    const wrap = h("div", { class: `cw-mail-content${!st.expanded && isLong ? " collapsed" : ""}` }, content);
+    const isSummary = st.view === "summary" && hasSummary;
+    const content = isSummary
+      ? h("div", { class: "cw-mail-summary" }, cwParas(spec.summary))
+      : st.view === "html" && hasHtml
+        ? renderSanitizedHtml(spec.bodyHtml, opts) ?? cwParas(spec.body)
+        : cwParas(spec.body);
+    const collapse = !isSummary && !st.expanded && isLong;
+    const wrap = h("div", { class: `cw-mail-content${collapse ? " collapsed" : ""}` }, content);
     let expandBtn = null;
-    if (isLong) {
+    if (!isSummary && isLong) {
       expandBtn = h("button", { class: "cw-mail-toggle", type: "button" }, st.expanded ? "Show less" : "Show full email");
       expandBtn.addEventListener("click", (e) => {
         e.preventDefault();
@@ -3122,23 +3129,28 @@ function cwEmail(spec, opts) {
     const u = cwHref(spec.url);
     return u ? h("a", { class: "cw-pill cw-soft cw-mail-open", href: u, target: "_blank", rel: "noopener noreferrer" }, `Open in ${via()} ↗`) : null;
   };
-  const viewSeg = () =>
-    !hasHtml
-      ? null
-      : h(
-          "div",
-          { class: "cw-seg" },
-          ...[["html", "Formatted"], ["plain", "Plain"]].map(([v, label]) => {
-            const b = h("button", { class: `cw-seg-btn${st.view === v ? " active" : ""}`, type: "button" }, label);
-            b.addEventListener("click", (e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              st.view = v;
-              draw();
-            });
-            return b;
-          }),
-        );
+  const viewSeg = () => {
+    const views = [
+      ...(hasSummary ? [["summary", "Summary"]] : []),
+      ...(hasHtml ? [["html", "Formatted"]] : []),
+      ["plain", "Plain"],
+    ];
+    if (views.length < 2) return null;
+    return h(
+      "div",
+      { class: "cw-seg" },
+      ...views.map(([v, label]) => {
+        const b = h("button", { class: `cw-seg-btn${st.view === v ? " active" : ""}`, type: "button" }, label);
+        b.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          st.view = v;
+          draw();
+        });
+        return b;
+      }),
+    );
+  };
   const clientSeg = () =>
     spec.client
       ? null

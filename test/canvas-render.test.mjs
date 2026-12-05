@@ -1513,11 +1513,12 @@ test("renderWidget's email switches reply mode live and sends what the fields sa
   assert.equal(sent.pop()[0], 'Archive "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off" from Dana Park in Outlook.');
 
   // Full email viewing: expandable long body, collapsible quoted thread, sanitized HTML view, and Open in Outlook link.
-  withDomPurify();
+  stubHost();
   const longEl = render.renderWidget(
     {
       ...EMAIL_SPEC,
       url: "https://outlook.office365.com/owa/?ItemID=abc",
+      summary: "TL;DR: Two new features are live.",
       body: "Paragraph ".repeat(120),
       bodyHtml: '<h2>Update</h2><p>Hello <script>alert(9)</script><img src="https://evil.test/track.gif"><a href="https://va.gov">VA</a></p>',
       quoted: "On Mon, Dana wrote: earlier context",
@@ -1527,6 +1528,9 @@ test("renderWidget's email switches reply mode live and sends what the fields sa
   const open = longEl.querySelector("a.cw-mail-open");
   assert.equal(open.getAttribute("href"), "https://outlook.office365.com/owa/?ItemID=abc");
   assert.equal(open.textContent, "Open in Outlook ↗");
+  assert.ok(longEl.querySelector(".cw-mail-summary"), "Summary view leads when spec.summary is present");
+  assert.ok(text(longEl.querySelector(".cw-mail-summary")).includes("TL;DR"));
+  click(buttonWith(longEl, "Formatted"));
   assert.ok(longEl.querySelector(".cw-mail-html h2"), "Formatted view renders sanitized HTML");
   assert.equal(longEl.querySelector(".cw-mail-html script"), null, "scripts stripped from bodyHtml");
   assert.equal(longEl.querySelector(".cw-mail-html img"), null, "remote tracking pixels stripped from bodyHtml");

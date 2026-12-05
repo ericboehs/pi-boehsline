@@ -830,9 +830,13 @@ const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const FILE_NAME = /^[a-z0-9][a-z0-9-]{0,63}\.[a-z0-9]+$/;
 const SECTION_FILE_LINK = /^\/s\/([^/?#]+)\/f\/([^/?#]+)([?#].*)?$/;
 
-function isSectionFileLink(url) {
+function isSectionFileLink(url, session) {
   const m = SECTION_FILE_LINK.exec(url);
-  return !!m && SESSION_ID.test(m[1]) && FILE_NAME.test(m[2]);
+  if (!m || !SESSION_ID.test(m[1])) return false;
+  if (session && m[1] !== session) return false;
+  const rest = m[2];
+  if (!rest || "/?#".includes(rest[0]) || /\\/.test(rest) || /(^|\/)(\.|%2e){1,2}($|[/?#])/i.test(rest)) return false;
+  return FILE_NAME.test(rest) || /^[^/?#\\]+$/.test(rest);
 }
 
 /**
@@ -846,7 +850,18 @@ export function canvasUrls(cfg) {
   const enc = encodeURIComponent;
   return {
     apiUrl: (path) => `${cfg.api}${path}`,
-    pageUrl: (url) => (cfg.api && isSectionFileLink(String(url ?? "")) ? `${cfg.api}${url}` : url),
+    pageUrl: (url) => {
+      if (!cfg.api) return url;
+      const text = String(url ?? "");
+      if (cfg.session) {
+        const prefix = `/s/${cfg.session}/f/`;
+        if (!text.startsWith(prefix)) return url;
+        const rest = text.slice(prefix.length);
+        if (!rest || "/?#".includes(rest[0]) || /\\/.test(rest) || /(^|\/)(\.|%2e){1,2}($|[/?#])/i.test(rest)) return url;
+        return `${cfg.api}${text}`;
+      }
+      return isSectionFileLink(text, "") ? `${cfg.api}${text}` : url;
+    },
     assetUrl: (name) => `${cfg.assets}${String(name).replace(/^\/+/, "")}`,
     bodyUrl: (id, sec, bust = true) => `${cfg.api}/s/${enc(id)}/f/${enc(sec.file)}${bust ? `?v=${enc(sec.at || "")}` : ""}`,
   };
