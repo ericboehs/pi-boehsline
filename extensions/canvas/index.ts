@@ -2099,6 +2099,26 @@ sys.exit(1)
   return undefined;
 }
 
+const EXTERNAL_BANNER_START = "ZjQcmQRYFpfptBannerStart";
+const EXTERNAL_BANNER_END = "ZjQcmQRYFpfptBannerEnd";
+
+export function hasExternalSenderBanner(text: unknown): boolean {
+  const low = String(text ?? "").toLowerCase();
+  return low.includes(EXTERNAL_BANNER_START.toLowerCase()) || low.includes(EXTERNAL_BANNER_END.toLowerCase());
+}
+
+export function withoutExternalBanner(text: string): string {
+  let out = String(text ?? "");
+  for (let guard = 0; guard < 20; guard++) {
+    const low = out.toLowerCase();
+    const at = low.indexOf(EXTERNAL_BANNER_START.toLowerCase());
+    if (at < 0) return out;
+    const end = low.indexOf(EXTERNAL_BANNER_END.toLowerCase(), at);
+    out = out.slice(0, at) + out.slice(end < 0 ? out.length : end + EXTERNAL_BANNER_END.length);
+  }
+  return out;
+}
+
 /**
  * A widget: one JSON object the page draws natively (a GitHub pull request or
  * issue, a Slack or Teams thread, an email, an iMessage thread) with its own
@@ -2386,10 +2406,14 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string): st
       });
     const from = addr(s.from, "from");
     const draft = s.draft && typeof s.draft === "object" && !Array.isArray(s.draft) ? s.draft : undefined;
-    const emailHtml = body(s.bodyHtml, "bodyHtml", WIDGET_MAX_EMAIL_BODY);
+    const rawHtml = body(s.bodyHtml, "bodyHtml", WIDGET_MAX_EMAIL_BODY);
+    const rawBody = body(s.body, "body", WIDGET_MAX_EMAIL_BODY);
+    const external = s.external === true || hasExternalSenderBanner(rawHtml) || hasExternalSenderBanner(rawBody);
+    const emailHtml = withoutExternalBanner(rawHtml);
     const look = openHref(s.url, "url");
     out = {
       ...common,
+      ...(external ? { external: true } : {}),
       ...(s.client === "outlook" || s.client === "mail" ? { client: s.client } : {}),
       ...(look ? { url: look } : {}),
       ...(line(s.account, "account", 200) ? { account: oneLine(s.account, 200) } : {}),
@@ -2400,7 +2424,7 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string): st
       ...(s.to != null ? { to: addrs(s.to, "to") } : {}),
       ...(s.cc != null ? { cc: addrs(s.cc, "cc") } : {}),
       ...(line(s.date, "date", 80) ? { date: oneLine(s.date, 80) } : {}),
-      body: body(s.body, "body", WIDGET_MAX_EMAIL_BODY),
+      body: withoutExternalBanner(rawBody),
       ...(body(s.summary, "summary") ? { summary: body(s.summary, "summary") } : {}),
       ...(emailHtml ? { bodyHtml: signHtml ? signHtml(emailHtml) : emailHtml } : {}),
       ...(body(s.quoted, "quoted", WIDGET_MAX_EMAIL_BODY) ? { quoted: body(s.quoted, "quoted", WIDGET_MAX_EMAIL_BODY) } : {}),
@@ -3506,7 +3530,7 @@ export default function canvas(pi: ExtensionAPI) {
       "- tree: a repo layout or the files a change touches. {root?,caption?,entries:{path: added|changed|deleted|renamed|moved|note|{tag,note}}}|[paths]; trailing / = folder",
       "- diff: a change. Patch in body/path, or git makes it from ref/paths",
       "- options: a decision between approaches (not a pros/cons table). {question?,options:[{label,summary?,pros?,cons?,cost?,scores?:{Effort:0-5},recommended?(one),pick?(prompt for its Pick button)}]}, 2-6",
-      "- widget: a source you are replying to, drawn natively with its own composer. {type:github-pr|github-issue|slack-thread|teams-thread|email|imessage, plus that source's fields: repo/number/title/body/diff/comments or channel/messages or subject/from/to/summary/body/bodyHtml/url or contact/messages, actions?:[{label,prompt,style?}]}; every button hands a short editable prompt back to pi and never acts itself",
+      "- widget: a source you are replying to, drawn natively with its own composer. {type:github-pr|github-issue|slack-thread|teams-thread|email|imessage, plus that source's fields: repo/number/title/body/diff/comments or channel/messages or subject/from/to/summary/body/bodyHtml/url/external or contact/messages, actions?:[{label,prompt,style?}]}; every button hands a short editable prompt back to pi and never acts itself",
       "- video: a screen recording of a UI flow or bug, via path",
       "- pdf: a document, via path",
       "- html-plan: a packed /html-plan file, via path",
@@ -3524,7 +3548,7 @@ export default function canvas(pi: ExtensionAPI) {
       "After verifying UI work with screenshots, post the result as an image section, or a compare section when there is a clear before and after.",
       "Body over ~2 KB: write a file and pass path, keeping it out of your context.",
       "Drafts (Slack post, email, PR or issue comment, reply) go in a markdown blockquote, > on every line, not a code fence.",
-      "When woken by an `[event]` (Slack, Teams, Outlook, GitHub PR/Issue) or asked to inspect/reply to one, post the matching `widget` section directly via the `canvas` tool (never nested in codemode) with real thread/email context (include `summary` + `bodyHtml` + `url` for emails) so the user can review and reply inline.",
+      "When woken by an `[event]` (Slack, Teams, Outlook, GitHub PR/Issue) or asked to inspect/reply to one, post the matching `widget` section directly via the `canvas` tool (never nested in codemode) with real thread/email context (include `summary` + `bodyHtml` + `url` for emails) so the user can review and reply inline. An email from outside the organization: pass `external: true` (its Outlook/Proofpoint banner is stripped from body/bodyHtml and shown as an External tag)",
       "Leave auto-* sections alone (Files changed, Screenshots, Tasks, Haiku notes).",
       "Never put secrets, tokens or passwords on the canvas.",
     ],

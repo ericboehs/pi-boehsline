@@ -119,10 +119,235 @@ const EMAIL_CLEAN = {
   ...MD_CLEAN,
   USE_PROFILES: { html: true },
   FORBID_TAGS: [...MD_CLEAN.FORBID_TAGS, "svg", "math"],
+  FORBID_ATTR: MD_CLEAN.FORBID_ATTR.filter((a) => a !== "style"),
   ALLOWED_URI_REGEXP: new RegExp(`^(?:https?:|mailto:|tel:|${EMAIL_IMG_SRC}$|data:image\\/(?:png|jpe?g|webp|gif);base64,)`, "i"),
 };
 const EMAIL_IMG = new RegExp(`^(?:data:image\\/(?:png|jpe?g|webp|gif);base64,|${EMAIL_IMG_SRC}$)`, "i");
 const EMAIL_HREF = /^(?:https?:|mailto:|tel:)/i;
+
+export const PP_START = "ZjQcmQRYFpfptBannerStart";
+export const PP_END = "ZjQcmQRYFpfptBannerEnd";
+const PP_BANNER = /pfptbanner|proofpoint/i;
+
+export function hasProofpointBanner(value) {
+  const text = String(value ?? "").toLowerCase();
+  return text.includes(PP_START.toLowerCase()) || text.includes(PP_END.toLowerCase());
+}
+
+const stripBannerSlices = (text) => {
+  let out = String(text ?? "");
+  for (let guard = 0; guard < 20; guard++) {
+    const low = out.toLowerCase();
+    const at = low.indexOf(PP_START.toLowerCase());
+    if (at < 0) return out;
+    const from = low.indexOf(PP_END.toLowerCase(), at);
+    const to = from < 0 ? out.length : from + PP_END.length;
+    out = out.slice(0, at) + out.slice(to);
+  }
+  return out;
+};
+
+export function cleanPlainBody(text) {
+  return stripBannerSlices(text).replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+const PP_HIDE = /^(?:0{1,2}(?:\.0+)?|0(?:px|em|rem|pt|%)?)$/;
+
+export function styleDecls(raw) {
+  const map = new Map();
+  for (const part of String(raw ?? "").split(";")) {
+    const at = part.indexOf(":");
+    if (at < 1) continue;
+    const prop = part.slice(0, at).trim().toLowerCase();
+    const value = part.slice(at + 1).replace(/!\s*important/gi, "").trim().toLowerCase();
+    if (prop) map.set(prop, value);
+  }
+  return map;
+}
+
+const SIDES = /^(?:padding|margin)(?:-(?:top|right|bottom|left))?$/;
+const BORDER_EDGE = /^border(?:-(?:top|right|bottom|left))?(?:-(?:width|style|color))?$/;
+const RADIUS = /^(?:border-radius|border-(?:top|bottom)-(?:left|right)-radius)$/;
+const PX = /^-?(?:\d+|\d*\.\d+)(?:px|%|em|rem|pt)$/;
+const LEN = /^-?(?:\d+|\d*\.\d+)(?:px|%|em)$/;
+const NUM = /^(?:\d+|\d*\.\d+)$/;
+const BAD_VALUE = /url\(|expression|var\(|attr\(|@|\\|\/\*|[<>]|javascript:|image-set|image\(|cross-fade/i;
+const BAD_PROP = /^(?:position|z-index|transform|transition|animation|filter|clip-path|mask|inset|top|right|bottom|left|content|behavior|-moz-binding)$/;
+const EDGE_STYLE = /^(?:none|hidden|solid|dashed|dotted|double|groove|ridge|inset|outset)$/;
+const COLOR = /^(?:#[0-9a-f]{3,8}|(?:rgb|rgba|hsl|hsla)\([\d\s.,%\/]+\)|[a-z]{3,24})$/;
+
+export function stylePropOk(prop) {
+  if (BAD_PROP.test(prop)) return false;
+  if (SIDES.test(prop) || BORDER_EDGE.test(prop) || RADIUS.test(prop)) return true;
+  return STYLE_PROPS.has(prop);
+}
+
+const STYLE_PROPS = new Set([
+  "color",
+  "background-color",
+  "font-family",
+  "font-size",
+  "font-weight",
+  "font-style",
+  "line-height",
+  "letter-spacing",
+  "text-align",
+  "text-decoration",
+  "text-transform",
+  "vertical-align",
+  "white-space",
+  "width",
+  "max-width",
+  "min-width",
+  "height",
+  "max-height",
+  "display",
+  "float",
+  "overflow",
+  "overflow-x",
+  "overflow-y",
+  "list-style-type",
+  "border-collapse",
+  "border-spacing",
+]);
+
+const lengths = (value, most) => {
+  const parts = value.split(/\s+/).filter(Boolean);
+  return parts.length >= 1 && parts.length <= most && parts.every((p) => p === "0" || PX.test(p));
+};
+
+const edge = (value) => {
+  const parts = value.split(/\s+/).filter(Boolean);
+  if (!parts.length || parts.length > 3) return false;
+  return parts.every((p) => p === "0" || PX.test(p) || EDGE_STYLE.test(p) || COLOR.test(p));
+};
+
+export function styleValueOk(prop, value) {
+  const v = String(value ?? "").trim();
+  if (!v || BAD_VALUE.test(v)) return false;
+  if (SIDES.test(prop)) return v === "auto" || lengths(v, 4);
+  if (BORDER_EDGE.test(prop)) return prop.endsWith("color") ? COLOR.test(v) : prop.endsWith("style") ? EDGE_STYLE.test(v) : edge(v);
+  if (RADIUS.test(prop)) return lengths(v, 4);
+  switch (prop) {
+    case "color":
+    case "background-color":
+      return COLOR.test(v);
+    case "font-family":
+      return /^[a-z0-9\s,"'-]{1,120}$/i.test(v);
+    case "font-size":
+    case "letter-spacing":
+      return prop === "letter-spacing" ? v === "normal" || PX.test(v) : PX.test(v);
+    case "font-weight":
+      return /^(?:normal|bold|bolder|lighter|[1-9]00)$/.test(v);
+    case "font-style":
+      return /^(?:normal|italic|oblique)$/.test(v);
+    case "line-height":
+      return v === "normal" || PX.test(v) || NUM.test(v);
+    case "text-align":
+      return /^(?:left|right|center|justify|start|end)$/.test(v);
+    case "text-decoration":
+      return /^(?:none|underline|line-through|overline)(?:\s+(?:underline|line-through|overline))?$/.test(v);
+    case "text-transform":
+      return /^(?:none|uppercase|lowercase|capitalize)$/.test(v);
+    case "vertical-align":
+      return /^(?:top|middle|bottom|baseline|sub|super)$/.test(v) || PX.test(v);
+    case "white-space":
+      return /^(?:normal|nowrap|pre|pre-wrap|pre-line)$/.test(v);
+    case "width":
+    case "max-width":
+    case "min-width":
+      return v === "auto" || v === "none" || PX.test(v);
+    case "height":
+    case "max-height":
+      return v === "auto" || v === "none" || LEN.test(v);
+    case "display":
+      return /^(?:block|inline|inline-block|table|table-row|table-cell|table-header-group|table-row-group|flex|grid)$/.test(v);
+    case "float":
+      return /^(?:left|right|none)$/.test(v);
+    case "overflow":
+    case "overflow-x":
+    case "overflow-y":
+      return /^(?:hidden|visible)$/.test(v);
+    case "list-style-type":
+      return /^(?:none|disc|circle|square|decimal|lower-alpha|upper-alpha|lower-roman|upper-roman)$/.test(v);
+    case "border-collapse":
+      return /^(?:collapse|separate)$/.test(v);
+    case "border-spacing":
+      return lengths(v, 2);
+    default:
+      return false;
+  }
+}
+
+export function safeInlineStyle(raw) {
+  const kept = [];
+  for (const [prop, value] of styleDecls(raw)) if (stylePropOk(prop) && styleValueOk(prop, value)) kept.push(`${prop}:${value}`);
+  return kept.join(";");
+}
+
+export function styleHides(raw) {
+  const d = styleDecls(raw);
+  const get = (p) => String(d.get(p) ?? "");
+  if (get("display") === "none") return true;
+  if (/^(?:hidden|collapse)$/.test(get("visibility"))) return true;
+  if (PP_HIDE.test(get("opacity"))) return true;
+  if (PP_HIDE.test(get("max-height")) || PP_HIDE.test(get("height"))) return true;
+  if (get("mso-hide") === "all") return true;
+  if (/^(?:0(?:px|em|rem|pt)?|1px)$/.test(get("font-size"))) {
+    for (const p of ["line-height", "max-height", "height", "overflow", "display", "visibility", "mso-hide", "color", "width"]) if (d.has(p)) return true;
+  }
+  return false;
+}
+
+export function stripHiddenContent(root) {
+  const doomed = [];
+  for (const el of root.querySelectorAll("*")) {
+    if (el.hasAttribute("hidden") || styleHides(el.getAttribute("style"))) doomed.push(el);
+  }
+  for (const el of doomed) el.remove();
+  return root;
+}
+
+export function stripExternalBanner(root) {
+  for (const el of root.querySelectorAll("[id], [class]")) {
+    const looks = `${el.getAttribute("id") || ""} ${el.getAttribute("class") || ""}`;
+    if (PP_BANNER.test(looks)) el.remove();
+  }
+  const nodes = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n);
+  const splice = (from, to) => {
+    let off = 0;
+    for (const n of nodes) {
+      const text = n.nodeValue || "";
+      const start = off;
+      off += text.length;
+      if (off <= from || start >= to) continue;
+      const a = Math.max(0, from - start);
+      const b = Math.min(text.length, to - start);
+      n.nodeValue = text.slice(0, a) + text.slice(b);
+    }
+  };
+  for (let guard = 0; guard < 20; guard++) {
+    const joined = nodes.map((n) => n.nodeValue || "").join("");
+    const low = joined.toLowerCase();
+    const at = low.indexOf(PP_START.toLowerCase());
+    if (at < 0) break;
+    const end = low.indexOf(PP_END.toLowerCase(), at);
+    splice(at, end < 0 ? joined.length : end + PP_END.length);
+  }
+  for (const n of nodes) if (!(n.nodeValue || "").trim()) n.nodeValue = "";
+  return root;
+}
+
+export function safeStyleAttributes(root) {
+  for (const el of root.querySelectorAll("[style]")) {
+    const style = safeInlineStyle(el.getAttribute("style"));
+    if (style) el.setAttribute("style", style);
+    else el.removeAttribute("style");
+  }
+  return root;
+}
 
 // GFM task items: marked writes a disabled checkbox, which MD_CLEAN's no-<input>
 // rule would drop with its meaning. A span with a box character keeps it, inert.
@@ -162,10 +387,11 @@ function copyButton(getText, opts) {
 
 /**
  * Sanitize untrusted HTML (e.g. an email body) through the same inert <template>
- * + DOMPurify MD_CLEAN pipeline as renderMarkdown: strips scripts, forms, styles,
- * media fetches and remote <img> tracking pixels (only raster data:image/* and
- * the daemon's own signed /s/<session>/img/... images survive),
- * and keeps only http(s)/mailto/tel links (no botsun:, no javascript:).
+ * + DOMPurify MD_CLEAN pipeline as renderMarkdown: strips scripts, forms, media
+ * fetches and remote <img> tracking pixels (only raster data:image/* and
+ * the daemon's own signed /s/<session>/img/... images survive), removes what
+ * the sender hid (a preview header, an external-sender banner), keeps inline
+ * style through a strict allowlist, and keeps only http(s)/mailto/tel links.
  * Returns null if DOMPurify isn't loaded so callers can fall back to plain text.
  */
 export function renderSanitizedHtml(rawHtml, opts = {}) {
@@ -173,6 +399,9 @@ export function renderSanitizedHtml(rawHtml, opts = {}) {
   const el = h("div", { class: "md cw-mail-html" });
   const tpl = document.createElement("template");
   tpl.innerHTML = window.DOMPurify.sanitize(String(rawHtml ?? ""), EMAIL_CLEAN);
+  stripHiddenContent(tpl.content);
+  stripExternalBanner(tpl.content);
+  safeStyleAttributes(tpl.content);
   for (const bad of tpl.content.querySelectorAll("svg, math, picture, source, video, audio, track")) bad.remove();
   for (const n of tpl.content.querySelectorAll("[srcset], [background], [poster]")) for (const attr of ["srcset", "background", "poster"]) n.removeAttribute(attr);
   const imgOk = opts.imgSrc instanceof RegExp ? opts.imgSrc : EMAIL_IMG;
@@ -3146,17 +3375,23 @@ function cwMailWhen(value, now = new Date()) {
 const CW_HTML_SHADOW_CSS =
   ":host{display:block;font-size:13px;line-height:1.5;word-break:break-word}img{max-width:100%;height:auto;border-radius:4px}a{color:var(--cw-accent,#2f6fd6)}p{margin:0 0 9px}h1,h2,h3{margin:10px 0 4px;font-size:15px}table{width:100%;border-collapse:collapse;margin:8px 0;font-size:12.5px}th,td{padding:5px 8px;border:1px solid var(--cw-line,#e5e5ea);text-align:left}blockquote{margin:6px 0;padding-left:10px;border-left:2px solid var(--cw-line,#e5e5ea);color:var(--cw-dim,#8e8e93)}ul,ol{margin:4px 0 8px;padding-left:20px}";
 
+const CW_CLIP_CSS =
+  ".cw-clip{max-height:200px;overflow:hidden;-webkit-mask-image:linear-gradient(#000 65%,transparent);mask-image:linear-gradient(#000 65%,transparent)}:host(.exp) .cw-clip{max-height:none;overflow:hidden;contain:paint;-webkit-mask-image:none;mask-image:none}";
+
 /** Untrusted HTML in a shadow root, so its markup can't restyle the page. */
-function cwShadow(content, cls) {
+function cwShadow(content, cls, clip = false) {
   const host = h("div", { class: cls });
+  const body = clip ? h("div", { class: "cw-clip" }, content) : content;
   if (typeof host.attachShadow === "function") {
     const root = host.attachShadow({ mode: "open" });
-    root.append(h("style", {}, CW_HTML_SHADOW_CSS), content);
-  } else host.append(content);
+    root.append(h("style", {}, clip ? CW_HTML_SHADOW_CSS + CW_CLIP_CSS : CW_HTML_SHADOW_CSS), body);
+  } else host.append(body);
   return host;
 }
 
 const cwMailRole = (spec, role) => (Array.isArray(spec.actions) ? spec.actions.find((a) => a && a.role === role) : undefined);
+
+const cwExternal = (spec) => spec?.external === true || hasProofpointBanner(spec?.bodyHtml) || hasProofpointBanner(spec?.body);
 
 function cwEmail(spec, opts) {
   const from = spec.from && typeof spec.from === "object" ? spec.from : { name: String(spec.from ?? "") };
@@ -3197,8 +3432,11 @@ function cwEmail(spec, opts) {
     const nodes = [];
     if (hasSummary) nodes.push(h("div", { class: "cw-mail-sum" }, h("div", { class: "cw-mail-sum-k" }, "Summary"), ...cwParas(spec.summary)));
     if (hasBody) {
-      const content = hasHtml ? (renderSanitizedHtml(spec.bodyHtml, opts) ?? h("div", { class: "cw-mail-plain" }, ...cwParas(spec.body))) : h("div", { class: "cw-mail-plain" }, ...cwParas(spec.body));
-      nodes.push(cwShadow(content, "cw-mail-frame"));
+      const plain = () => h("div", { class: "cw-mail-plain" }, ...cwParas(cleanPlainBody(spec.body)));
+      const content = hasHtml ? (renderSanitizedHtml(spec.bodyHtml, opts) ?? plain()) : plain();
+      const frame = cwShadow(content, "cw-mail-frame", true);
+      ui.frame = frame;
+      nodes.push(frame);
     }
     return h("div", { class: "cw-mail-bd" }, ...nodes);
   };
@@ -3275,6 +3513,7 @@ function cwEmail(spec, opts) {
     e.stopPropagation();
     st.expanded = !st.expanded;
     root.classList.toggle("cw-mail-exp", st.expanded);
+    ui.frame?.classList.toggle("exp", st.expanded);
     moreBtn.firstChild.textContent = st.expanded ? "Show less" : "Show more";
     moreBtn.setAttribute("aria-expanded", st.expanded ? "true" : "false");
   });
@@ -3305,7 +3544,7 @@ function cwEmail(spec, opts) {
       "div",
       { class: "cw-mail-from" },
       cwAvatar(sender, "#0f6cbd"),
-      h("div", { class: "cw-mail-who" }, h("div", { class: "cw-mail-name" }, sender), toLine ? h("div", { class: "cw-mail-to" }, `to ${toLine}`) : null),
+      h("div", { class: "cw-mail-who" }, h("div", { class: "cw-mail-name" }, sender, cwExternal(spec) ? h("span", { class: "cw-mail-ext" }, "External") : null), toLine ? h("div", { class: "cw-mail-to" }, `to ${toLine}`) : null),
       h("div", { class: "cw-mail-when" }, cwMailWhen(spec.date)),
     ),
     h("div", { class: "cw-mail-subj" }, cwLine(spec.subject, 300) || "(no subject)"),
@@ -3593,7 +3832,7 @@ function cwTriageDeck(spec, opts) {
       const clean = renderSanitizedHtml(it.bodyHtml, opts);
       return clean ? cwShadow(clean, "cw-deck-html") : cwParas(it.body);
     };
-    const content = (v) => (v === "html" ? htmlBody() : v === "summary" ? cwParas(it.summary) : cwParas(it.body));
+    const content = (v) => (v === "html" ? htmlBody() : v === "summary" ? cwParas(it.summary) : cwParas(cleanPlainBody(it.body)));
     let seg = null;
     const setView = (v) => {
       it.view = v;

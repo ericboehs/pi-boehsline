@@ -1618,6 +1618,121 @@ test("an expanded email body stays clipped, so its HTML cannot cover the toolbar
   assert.doesNotMatch(css.slice(css.indexOf(".cw-mail-frame {"), css.indexOf("}", css.indexOf(".cw-mail-frame {"))), /overflow: visible/, "the clipped frame never allows overflow");
 });
 
+test("an email's hidden preview text is removed, not revealed by the style strip", () => {
+  const html = [
+    '<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;font-size:1px">preview text nobody sees</div>',
+    '<div style="DISPLAY : None !important;font-size:0">shouted hidden</div>',
+    '<span style="visibility:hidden">hidden span</span>',
+    '<span style="max-height:0px">collapsed</span>',
+    '<span style="opacity:0">invisible</span>',
+    '<span style="font-size:1px;mso-hide:all">mso hidden</span>',
+    '<p hidden>hidden attribute</p>',
+    '<p style="font-size:1px">tiny but shown</p>',
+    '<p style="color:#222222">the only text that should draw</p>',
+  ].join("");
+  stubHost({ html, ignoreConfig: true });
+  const root = render.renderWidget({ ...EMAIL_SPEC, body: "", bodyHtml: html }, {}).querySelector(".cw-mail-frame").shadowRoot;
+  const shown = text(root);
+  for (const gone of ["preview text nobody sees", "shouted hidden", "hidden span", "collapsed", "invisible", "mso hidden", "hidden attribute"])
+    assert.ok(!shown.includes(gone), `${gone} is not revealed`);
+  assert.ok(shown.includes("the only text that should draw"), "the visible body still draws");
+  assert.ok(shown.includes("tiny but shown"), "a 1px font is not a hiding rule on its own");
+  assert.equal(root.querySelector("[hidden]"), null, "the hidden attribute goes with the element");
+  assert.equal(root.querySelector('[style*="display"]'), null, "no display rule survives a display:none element");
+  assert.equal(render.styleHides("display:none"), true);
+  assert.equal(render.styleHides("DISPLAY: NONE !important"), true);
+  assert.equal(render.styleHides("max-height: 0"), true);
+  assert.equal(render.styleHides("color:#222"), false);
+});
+
+test("an external-sender banner is stripped from the email body and tagged External by the sender", () => {
+  const html = [
+    '<style>#pfptBanner{display:none}</style>',
+    '<div id="pfptBanner"><b>ZjQcmQRYFpfptBannerStart</b> This message came from outside the organization. <b>ZjQcmQRYFpfptBannerEnd</b></div>',
+    '<p>the real message</p>',
+    '<div>ZjQcmQRYFpfptBannerStart</div>',
+    '<p>between the markers</p>',
+    '<p>ZjQcmQRYFpfptBannerEnd</p>',
+    '<p>after both</p>',
+  ].join("");
+  stubHost({ html, ignoreConfig: true });
+  const el = render.renderWidget({ ...EMAIL_SPEC, body: "", bodyHtml: html }, {});
+  const root = el.querySelector(".cw-mail-frame").shadowRoot;
+  const klip = root.querySelector(".cw-clip");
+  assert.equal(text(klip), "the real messageafter both", "the banner, its markers and the text between them are gone");
+  assert.ok(!root.querySelector("style").textContent.includes("pfptBanner"), "a banner's own style rules never survive");
+  assert.equal(klip.querySelector("#pfptBanner"), null, "the banner element is gone");
+  assert.equal(text(el.querySelector(".cw-mail-ext")), "External", "the header says External instead");
+  const tagged = render.renderWidget({ ...EMAIL_SPEC, external: true, body: "plain only" }, {});
+  assert.equal(text(tagged.querySelector(".cw-mail-ext")), "External", "external: true is enough on its own");
+  assert.equal(render.renderWidget({ ...EMAIL_SPEC, body: "plain only" }, {}).querySelector(".cw-mail-ext"), null, "no tag without the banner or the flag");
+  assert.equal(render.hasProofpointBanner("a ZjQcmQRYFpfptBannerEnd b"), true);
+  assert.equal(render.hasProofpointBanner("nothing here"), false);
+});
+
+test("an email's plain body loses the banner and its blank runs", () => {
+  const body = "Hi Sam,\n\n\n ZjQcmQRYFpfptBannerStart banner words ZjQcmQRYFpfptBannerEnd \n\n\n\nTwo items.\n\n\n";
+  assert.equal(render.cleanPlainBody(body), "Hi Sam,\n\nTwo items.", "the banner goes and the blank runs collapse to one");
+  stubHost({ html: "" });
+  const el = render.renderWidget({ ...EMAIL_SPEC, body }, {});
+  const paras = [...el.querySelector(".cw-mail-frame").shadowRoot.querySelectorAll(".cw-mail-plain p")].map(text);
+  assert.equal(paras.length, 2, "one blank line between paragraphs, not four");
+  assert.ok(!paras.join(" ").includes("ZjQcmQRYFpfptBanner"), "the markers are gone");
+  assert.ok(!paras.join(" ").includes("banner words"), "and so is the banner between them");
+});
+
+test("an email's inline styles survive only the allowlist: layout yes, scripts and overlays no", () => {
+  const html = [
+    '<p style="color:#1c1c1e;background-color:#ffffff;font-family:Segoe UI, Arial, sans-serif;font-size:15px;font-weight:600;line-height:1.5;text-align:center;padding:8px 12px;border:1px solid #e5e5ea;border-radius:6px;display:block;width:100%;max-width:520px">benign</p>',
+    '<p style="position:fixed;top:0;left:0;width:100%;height:200px;background:red;z-index:9">overlay</p>',
+    '<p style="background-image:url(https://track.test/x.png)">url()</p>',
+    '<p style="width:expression(alert(1));color:#333333">expression</p>',
+    '<p style="color:var(--cw-ink);font-size:2px;transform:scale(4)">vars and transform</p>',
+    '<p style="background:url(javascript:alert(1));color:@import">sneaky</p>',
+    '<p style="display:none">gone</p>',
+    '<table bgcolor="#f2f2f2" width="600" cellpadding="0" cellspacing="0" border="0" align="center"><tr><td valign="top" align="left">cell</td></tr></table>',
+  ].join("");
+  stubHost({ html, ignoreConfig: true });
+  const root = render.renderWidget({ ...EMAIL_SPEC, body: "", bodyHtml: html }, {}).querySelector(".cw-mail-frame").shadowRoot;
+  const styleOf = (label) => [...root.querySelectorAll("p")].find((p) => text(p) === label)?.getAttribute("style") || "";
+  const benign = styleOf("benign");
+  for (const kept of ["color:#1c1c1e", "background-color:#ffffff", "font-family:segoe ui, arial, sans-serif", "font-size:15px", "font-weight:600", "line-height:1.5", "text-align:center", "padding:8px 12px", "border:1px solid #e5e5ea", "border-radius:6px", "display:block", "width:100%", "max-width:520px"])
+    assert.ok(benign.includes(kept), `${kept} is kept`);
+  const overlay = styleOf("overlay");
+  assert.doesNotMatch(overlay, /position|top:|left:|z-index|background/, "no overlay survives; only its plain box sizing does");
+  assert.match(overlay, /width:100%/, "the layout properties an email really uses stay");
+  assert.equal(styleOf("url()"), "", "a url() value never survives");
+  assert.equal(styleOf("expression"), "color:#333333", "expression() goes, the plain colour stays");
+  assert.equal(styleOf("vars and transform"), "font-size:2px", "var() and transform go, the plain length stays");
+  assert.equal(styleOf("sneaky"), "", "an @-rule or javascript: in a value drops the declaration");
+  assert.equal(styleOf("gone"), "", "a hidden element is removed with its style");
+  const table = root.querySelector("table");
+  assert.equal(table.getAttribute("bgcolor"), "#f2f2f2", "legacy presentational attributes stay");
+  assert.equal(table.getAttribute("width"), "600");
+  assert.equal(table.getAttribute("border"), "0");
+  assert.equal(root.querySelector("td").getAttribute("valign"), "top");
+  assert.equal(render.safeInlineStyle("color:red;position:fixed"), "color:red");
+  assert.equal(render.styleValueOk("display", "none"), false, "display:none is never re-applied");
+});
+
+test("the mail frame carries its own clip, so an old stylesheet cannot show an email in full", () => {
+  stubHost({ html: "<p>one</p><p>two</p>" });
+  const el = render.renderWidget({ ...EMAIL_SPEC, summary: "s", body: "", bodyHtml: "<p>one</p>" }, {});
+  const host = el.querySelector(".cw-mail-frame");
+  const root = host.shadowRoot;
+  const style = root.querySelector("style").textContent;
+  assert.match(style, /\.cw-clip\{max-height:200px;overflow:hidden/, "the shadow root clips its own body");
+  assert.match(style, /:host\(\.exp\) \.cw-clip\{max-height:none/, "and expands from a class the renderer sets");
+  assert.ok(root.querySelector(".cw-clip")?.contains(root.querySelector("p")), "the body sits inside the clip wrapper");
+  const more = buttonWith(el, "Show more");
+  click(more);
+  assert.ok(host.classList.contains("exp"), "Show more marks the frame itself, which the shadow CSS can see");
+  click(more);
+  assert.equal(host.classList.contains("exp"), false, "Show less folds it back");
+  const plain = render.renderWidget({ ...EMAIL_SPEC, body: "text only" }, {}).querySelector(".cw-mail-frame");
+  assert.ok(plain.shadowRoot.querySelector(".cw-clip"), "the plain body is clipped the same way");
+});
+
 test("a triage-deck's formatted body is clipped like the mail frame", () => {
   const css = readFileSync(new URL("../extensions/canvas/render.css", import.meta.url), "utf8");
   const at = css.search(/\.cw-deck-html,\s*\.cw-deck-body\s*\{/);

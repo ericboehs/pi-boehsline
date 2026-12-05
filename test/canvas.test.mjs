@@ -16,7 +16,7 @@ import { basename, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import canvasExtension, { ActivityTracker, daemonVersion, STATUS_PROMPT, checkChart, compareOptions, normalizeSpec, parseDelimited, diffSkipReason, fileId, filesMarkdown, refreshFiles, snapshotBase, syncCopies, gitDiff, isSensitivePath, jobsSpec, jobsCard, durableViews, readDurableViews, scheduledSpec, sessionViews, MAX_SCHEDULED, logTail, looksLikeDiff, makePatch, isSectionId, parseExtras, shotsMarkdown, agentTraffic, agentsMarkdown, bashExit, runSpec, streamable, tailLines, readPeers, resolvePeerName, tallyFiles, lastReply, sessionInfo, uniichatInfo, lastTurn, mergeOps, normalizeCode, normalizeOptions, normalizeTracker, normalizeTree, normalizeWidget, slackCachedAvatar, teemsCachedAvatar, githubCachedAvatar, imessageCachedAvatar, WIDGET_TYPES, WIDGET_MAX_TEXT, WIDGET_MAX_EMAIL_BODY, WIDGET_MAX_BYTES, WIDGET_MAX_DECK_ITEMS, WIDGET_MAX_REMINDERS, WIDGET_MAX_EVENTS, parseLineRange, nextSteps, claimInbox, ackInbox, withoutNextSteps, leftHalfBounds, openTodos, parseStatus, tmuxMeta, todoBoard, turnDigest, upsertSection, worthStatus } from "../extensions/canvas/index.ts";
+import canvasExtension, { ActivityTracker, daemonVersion, STATUS_PROMPT, checkChart, compareOptions, normalizeSpec, parseDelimited, diffSkipReason, fileId, filesMarkdown, refreshFiles, snapshotBase, syncCopies, gitDiff, isSensitivePath, jobsSpec, jobsCard, durableViews, readDurableViews, scheduledSpec, sessionViews, MAX_SCHEDULED, logTail, looksLikeDiff, makePatch, isSectionId, parseExtras, shotsMarkdown, agentTraffic, agentsMarkdown, bashExit, runSpec, streamable, tailLines, readPeers, resolvePeerName, tallyFiles, lastReply, sessionInfo, uniichatInfo, lastTurn, mergeOps, normalizeCode, normalizeOptions, normalizeTracker, normalizeTree, normalizeWidget, hasExternalSenderBanner, withoutExternalBanner, slackCachedAvatar, teemsCachedAvatar, githubCachedAvatar, imessageCachedAvatar, WIDGET_TYPES, WIDGET_MAX_TEXT, WIDGET_MAX_EMAIL_BODY, WIDGET_MAX_BYTES, WIDGET_MAX_DECK_ITEMS, WIDGET_MAX_REMINDERS, WIDGET_MAX_EVENTS, parseLineRange, nextSteps, claimInbox, ackInbox, withoutNextSteps, leftHalfBounds, openTodos, parseStatus, tmuxMeta, todoBoard, turnDigest, upsertSection, worthStatus } from "../extensions/canvas/index.ts";
 import { checkImagePath, signBodyHtml } from "../extensions/canvas/image-proxy.mjs";
 import { allowedHost, byteRange, clipTarget, hiddenChange, newestMtime, sectionsChanged, sessionOf, visibleSections, latestClient, listSessions, pageSections, prune, queueMessage, readAcks, readReply, readWatch, replyPreview, sessionForPane, sessionState, tmuxOf, withKit, PLAN_JS, SANDBOXED_SECTION_CSP, scriptableType, parseGitStatus, usageRows, gitInfo, sessionInfoOf } from "../extensions/canvas/daemon.mjs";
 
@@ -2051,6 +2051,24 @@ test("normalizeWidget takes the six types and keeps only the source's typed fiel
 
   const withActions = JSON.parse(normalizeWidget({ type: "imessage", contact: "K", messages: [], actions: [{ label: "Call back", prompt: "Call Jordan back", style: "primary" }] }));
   assert.deepEqual(withActions.actions, [{ label: "Call back", prompt: "Call Jordan back", style: "primary" }]);
+});
+
+test("normalizeWidget strips an external-sender banner and tags the email External", () => {
+  const banner = '<div id="pfptBanner"><b>ZjQcmQRYFpfptBannerStart</b> outside the organization <b>ZjQcmQRYFpfptBannerEnd</b></div><p>real</p>';
+  const told = JSON.parse(normalizeWidget({ type: "email", subject: "s", external: true, body: "Hi Sam,\n\n\n\nTwo items." }));
+  assert.equal(told.external, true, "an agent can say so itself");
+  const found = JSON.parse(normalizeWidget({ type: "email", subject: "s", bodyHtml: banner.padEnd(1000, " ") }));
+  assert.equal(found.external, true, "the banner in the body is enough");
+  assert.equal(found.bodyHtml.trim().endsWith("<p>real</p>"), true, "the banner element and its markers are gone from bodyHtml");
+  assert.ok(!found.bodyHtml.includes("ZjQcmQRYFpfptBanner"), "no marker survives");
+  const plain = JSON.parse(normalizeWidget({ type: "email", subject: "s", body: "before ZjQcmQRYFpfptBannerStart outside ZjQcmQRYFpfptBannerEnd after" }));
+  assert.equal(plain.body, "before  after", "the plain body loses the banner between the markers");
+  assert.equal(plain.external, true);
+  assert.equal(JSON.parse(normalizeWidget({ type: "email", subject: "s", body: "hi" })).external, undefined, "no banner, no flag, no tag");
+  assert.equal(JSON.parse(normalizeWidget({ type: "email", subject: "s", external: "yes", body: "hi" })).external, undefined, "only a real true counts");
+  assert.equal(hasExternalSenderBanner("x ZjQcmQRYFpfptBannerEnd y"), true);
+  assert.equal(withoutExternalBanner("a ZjQcmQRYFpfptBannerStart b ZjQcmQRYFpfptBannerEnd c"), "a  c");
+  assert.equal(withoutExternalBanner("nothing"), "nothing");
 });
 
 test("normalizeWidget signs an email's remote images for its session and keeps a role on a toolbar action", () => {
