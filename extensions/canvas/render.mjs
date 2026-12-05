@@ -2361,7 +2361,7 @@ function cwReactionRow(reactions, build, opts) {
 }
 
 /** A composer: a textarea, an optional row of extras, and one send button (disabled while empty). */
-function cwComposer(opts, { placeholder, label, send, cls = "", fill = "", extras = null }) {
+function cwComposer(opts, { placeholder, label, send, cls = "", fill = "", extras = null, onSent = null }) {
   const ta = h("textarea", { class: "cw-input", rows: 3, placeholder });
   ta.value = fill;
   const btn = h("button", { class: `cw-btn${cls ? ` ${cls}` : ""}`, type: "button", disabled: true }, label);
@@ -2376,7 +2376,11 @@ function cwComposer(opts, { placeholder, label, send, cls = "", fill = "", extra
     const text = ta.value.trim();
     if (!text) return;
     const p = send(text);
-    if (p) opts.onSend(p, e);
+    if (!p) return;
+    opts.onSend(p, e);
+    onSent?.(text, e);
+    ta.value = "";
+    refresh();
   });
   refresh();
   const btns = h("div", { class: "cw-btns" }, btn);
@@ -2484,7 +2488,14 @@ function cwDiff(entry, ctx) {
         if (mine.length || open) tbody.append(h("tr", { class: "cw-thread" }, h("td", { colspan: 3 }, cwReviewThread(mine, open, path, line, ctx))));
       }
     }
-    out.push(h("div", { class: "cw-diff-file" }, h("div", { class: "cw-diff-head" }, h("span", { class: "cw-mono" }, path), h("span", { class: "cw-n" }, f.binary ? "binary" : counts(f.adds, f.dels))), h("table", { class: "cw-diff" }, tbody)));
+    out.push(
+      h(
+        "div",
+        { class: "cw-diff-file" },
+        h("div", { class: "cw-diff-head" }, h("span", { class: "cw-mono" }, path), h("span", { class: "cw-n" }, f.binary ? "binary" : counts(f.adds, f.dels))),
+        h("table", { class: "cw-diff" }, h("colgroup", {}, h("col", { class: "cw-c-gut" }), h("col", { class: "cw-c-ln" }), h("col", { class: "cw-c-code" })), tbody),
+      ),
+    );
   }
   return out;
 }
@@ -2583,6 +2594,11 @@ function cwGithubPr(spec, opts) {
     pending.textContent = n ? `${n} inline comment${n === 1 ? "" : "s"} queued` : "";
   }
 
+  const status = h("div", { class: "cw-sent-bar" });
+  const markSent = (note) => {
+    status.textContent = note;
+    status.classList.add("show");
+  };
   root.append(
     tabs,
     pane,
@@ -2594,12 +2610,31 @@ function cwGithubPr(spec, opts) {
       h(
         "div",
         { class: "cw-btns" },
-        cwAction("✓ Approve", "cw-approve", () => promptFor("approve"), opts),
-        cwAction("✕ Request changes", "cw-changes", () => promptFor("changes"), opts),
-        cwAction("Comment", "", () => promptFor("comment"), opts),
-        cwAction("Squash & merge", "cw-merge", () => promptFor("merge"), opts),
+        cwAction("✓ Approve", "cw-approve", () => promptFor("approve"), opts, () => {
+          st.summary = "";
+          summary.value = "";
+          st.inline = [];
+          draw();
+          markSent("Sent APPROVE review to pi");
+        }),
+        cwAction("✕ Request changes", "cw-changes", () => promptFor("changes"), opts, () => {
+          st.summary = "";
+          summary.value = "";
+          st.inline = [];
+          draw();
+          markSent("Sent Request Changes review to pi");
+        }),
+        cwAction("Comment", "", () => promptFor("comment"), opts, () => {
+          st.summary = "";
+          summary.value = "";
+          st.inline = [];
+          draw();
+          markSent("Sent review comment to pi");
+        }),
+        cwAction("Squash & merge", "cw-merge", () => promptFor("merge"), opts, () => markSent("Sent squash-merge request to pi")),
         ...cwSpecActions(spec, opts),
       ),
+      status,
     ),
   );
   draw();
@@ -2654,8 +2689,33 @@ function cwGithubIssue(spec, opts) {
     );
   }
 
-  const composer = cwComposer(opts, { placeholder: `Reply to issue${spec.number != null ? ` #${spec.number}` : ""}…`, label: "Post comment", cls: "cw-primary", fill: cwText(spec.draft), send: (text) => widgetPrompt("github-issue", spec, { kind: "comment", text }), extras: cwAction("Ask pi to draft fix", "", () => widgetPrompt("github-issue", spec, { kind: "fix" }), opts) });
+  const appendSent = (text) => {
+    if (thread.querySelector(".cw-empty")) thread.replaceChildren();
+    thread.append(
+      h(
+        "div",
+        { class: "cw-card cw-sent" },
+        h("div", { class: "cw-card-head" }, h("b", {}, "You"), h("span", { class: "cw-badge cw-sent-badge" }, "Sent to pi")),
+        h("div", { class: "cw-card-body cw-pre" }, cwRich(text)),
+      ),
+    );
+  };
+  const composer = cwComposer(opts, {
+    placeholder: `Reply to issue${spec.number != null ? ` #${spec.number}` : ""}…`,
+    label: "Post comment",
+    cls: "cw-primary",
+    fill: cwText(spec.draft),
+    send: (text) => widgetPrompt("github-issue", spec, { kind: "comment", text }),
+    onSent: appendSent,
+    extras: cwAction("Ask pi to draft fix", "", () => widgetPrompt("github-issue", spec, { kind: "fix" }), opts),
+  });
   const stateBtn = cwAction("", "cw-close", () => widgetPrompt("github-issue", spec, { kind: st.open ? "close" : "reopen", text: composer.ta.value.trim() }), opts, () => {
+    const text = composer.ta.value.trim();
+    if (text) {
+      appendSent(text);
+      composer.ta.value = "";
+      composer.refresh();
+    }
     st.open = !st.open;
     stateEl.textContent = st.open ? "● Open" : "✓ Closed";
     stateEl.className = `cw-pill cw-state ${st.open ? "open" : "closed"}`;
@@ -2681,12 +2741,17 @@ function cwSlack(spec, opts) {
   const chan = raw.startsWith("#") ? raw : `#${raw}`;
   const thread = cwLine(spec.threadTs, 40);
 
+  const subMeta = h("div", { class: "cw-sub" });
+  const renderSubMeta = (count) => {
+    subMeta.textContent = [thread ? `ts ${thread}` : "", `${Math.max(0, count - 1)} ${count === 2 ? "reply" : "replies"}`].filter(Boolean).join(" · ");
+  };
+  renderSubMeta(messages.length);
   root.append(
     h("div", { class: "cw-top" }, h("span", { class: "cw-ws" }, h("span", { class: "cw-ws-dot" }), cwLine(spec.workspace, 80) || "Slack"), h("span", {}, `Thread in ${chan}`)),
     h(
       "div",
       { class: "cw-sub-head" },
-      h("div", {}, h("div", { class: "cw-chan" }, chan), h("div", { class: "cw-sub" }, [thread ? `ts ${thread}` : "", `${Math.max(0, messages.length - 1)} ${messages.length === 2 ? "reply" : "replies"}`].filter(Boolean).join(" · "))),
+      h("div", {}, h("div", { class: "cw-chan" }, chan), subMeta),
       h(
         "div",
         { class: "cw-btns" },
@@ -2696,6 +2761,7 @@ function cwSlack(spec, opts) {
     ),
   );
 
+  let msgCount = messages.length;
   const list = h("div", { class: "cw-msgs" });
   messages.forEach((m, i) => {
     const name = cwLine(m.name, 80) || "someone";
@@ -2721,6 +2787,25 @@ function cwSlack(spec, opts) {
     cls: "cw-send",
     fill: cwText(spec.draft),
     send: (text) => widgetPrompt("slack-thread", spec, { kind: "reply", text, broadcast: broadcast.checked }),
+    onSent: (text) => {
+      msgCount += 1;
+      renderSubMeta(msgCount);
+      if (msgCount === 2) {
+        list.firstElementChild?.classList.add("parent");
+        list.append(h("div", { class: "cw-divider" }, "1 reply"));
+      } else {
+        const div = list.querySelector(".cw-divider");
+        if (div) div.textContent = `${msgCount - 1} replies`;
+      }
+      list.append(
+        h(
+          "div",
+          { class: "cw-msg cw-sent" },
+          cwAvatar("You", "#007a5a", "cw-square"),
+          h("div", { class: "cw-msg-main" }, h("div", { class: "cw-who" }, h("span", { class: "cw-name" }, "You"), h("span", { class: "cw-badge cw-sent-badge" }, "Sent to pi")), h("div", { class: "cw-text cw-pre" }, cwRich(text))),
+        ),
+      );
+    },
     extras: h("label", { class: "cw-chk" }, broadcast, ` Also send to ${chan}`),
   });
   if (spec.quickReplies?.length) root.append(cwQuickReplies(spec.quickReplies, composer));
@@ -2778,7 +2863,25 @@ function cwTeams(spec, opts) {
     return chip;
   });
   const extras = h("div", { class: "cw-btns" }, ...mentions, cwAction("Ask pi to draft", "", () => widgetPrompt("teams-thread", spec, { kind: "draft", author: last?.name }), opts));
-  const composer = cwComposer(opts, { placeholder: "Reply to this Teams thread…", label: "Send reply", cls: "cw-send", fill: cwText(spec.draft), send: (text) => widgetPrompt("teams-thread", spec, { kind: "reply", text }), extras });
+  const composer = cwComposer(opts, {
+    placeholder: "Reply to this Teams thread…",
+    label: "Send reply",
+    cls: "cw-send",
+    fill: cwText(spec.draft),
+    send: (text) => widgetPrompt("teams-thread", spec, { kind: "reply", text }),
+    onSent: (text) => {
+      post.insertBefore(
+        h(
+          "div",
+          { class: "cw-entry cw-sent" },
+          cwAvatar("You", "#5b5fc7"),
+          h("div", { class: "cw-entry-main" }, h("div", { class: "cw-who" }, h("span", { class: "cw-name" }, "You"), h("span", { class: "cw-badge cw-sent-badge" }, "Sent to pi")), h("div", { class: "cw-text cw-pre" }, cwRich(text))),
+        ),
+        composer.el,
+      );
+    },
+    extras,
+  });
   post.append(composer.el);
   return root;
 }
@@ -2863,10 +2966,19 @@ function cwEmail(spec, opts) {
     body.value = st.body;
     body.addEventListener("input", () => (st.body = body.value));
     const payload = (kind) => () => widgetPrompt("email", spec, { kind, client: st.client, mode: st.mode, to: st.to, cc: st.cc, subject: st.subject, body: st.body });
-    ui.send = cwAction(`Send ${CW_MAIL_MODES[st.mode]}`, "cw-primary", payload("send"), opts);
-    const save = cwAction("Save draft only", "", payload("draft"), opts);
+    const status = h("div", { class: "cw-sent-bar" });
+    const markSent = (note) => {
+      status.textContent = note;
+      status.classList.add("show");
+    };
+    ui.send = cwAction(`Send ${CW_MAIL_MODES[st.mode]}`, "cw-primary", payload("send"), opts, () => {
+      st.body = "";
+      body.value = "";
+      markSent(`Sent ${CW_MAIL_MODES[st.mode].toLowerCase()} to pi (${via()})`);
+    });
+    const save = cwAction("Save draft only", "", payload("draft"), opts, () => markSent(`Sent draft request to pi (${via()})`));
     const foot = h("div", { class: "cw-compose-foot" }, cwAction("Ask pi to draft", "", () => widgetPrompt("email", spec, { kind: "ai-draft", client: st.client, mode: st.mode, to: st.to }), opts), h("div", { class: "cw-btns" }, ui.send, save));
-    return h("div", { class: "cw-compose cw-draft" }, head, field("to", "To", "recipient@example.com"), field("cc", "Cc", "(optional)"), field("subject", "Subject", ""), body, foot);
+    return h("div", { class: "cw-compose cw-draft" }, head, field("to", "To", "recipient@example.com"), field("cc", "Cc", "(optional)"), field("subject", "Subject", ""), body, foot, status);
   };
 
   const flagBtn = () => cwPillAction("⚑ Flag", "cw-pill cw-soft", () => widgetPrompt("email", spec, { kind: "flag", client: st.client }), opts);
@@ -2989,7 +3101,12 @@ function cwIMessage(spec, opts) {
     const text = input.value.trim();
     if (!text) return;
     const p = widgetPrompt("imessage", spec, { kind: "send", text });
-    if (p) opts.onSend(p, e);
+    if (!p) return;
+    opts.onSend(p, e);
+    msgs.push({ id: `sent-${Date.now()}`, from: "me", text, delivered: "Sent to pi" });
+    input.value = "";
+    refresh();
+    draw();
   };
   input.addEventListener("input", refresh);
   sendBtn.addEventListener("click", (e) => {

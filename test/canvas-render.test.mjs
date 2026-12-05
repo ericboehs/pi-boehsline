@@ -1320,15 +1320,28 @@ test("renderWidget's github-pr queues inline review comments and sends the whole
     "On PR #418 (acme/widgets), submit an APPROVE review with this summary:\n\n> LGTM\n\nInline review comments:\n- `rust/watchdog/http.rs:96`: rename this",
     "click",
   ]);
+  assert.equal(summary.value, "", "approving clears the review summary");
+  assert.equal(el.querySelectorAll(".cw-note-card").length, 0, "approving clears queued inline comments");
+  assert.match(text(el.querySelector(".cw-sent-bar")), /APPROVE/);
+  assert.equal(el.querySelectorAll(".cw-diff colgroup col").length, 3, "diff uses colgroup so col widths are honored under table-layout: fixed");
 
+  // Re-add an inline comment to verify Request changes, Comment, and removal.
+  click(el.querySelector(".cw-plus"));
+  typeInto(el.querySelector(".cw-inline-compose textarea"), "another note");
+  click(buttonWith(el, "Add comment"));
+  typeInto(summary, "Needs tweak");
   click(buttonWith(el, "✕ Request changes"));
   assert.match(sent.pop()[0], /request changes with this summary/);
+  typeInto(summary, "Looks good overall");
   click(buttonWith(el, "Comment"));
   assert.match(sent.pop()[0], /post a review comment/);
   click(buttonWith(el, "Squash & merge"));
   assert.equal(sent.pop()[0], "Squash-merge PR #418 (acme/widgets) once its checks pass, then delete the branch `fix/watchdog-tls-roots`.");
 
   // A queued comment can be removed again.
+  click(el.querySelector(".cw-plus"));
+  typeInto(el.querySelector(".cw-inline-compose textarea"), "drop me");
+  click(buttonWith(el, "Add comment"));
   click(el.querySelector(".cw-rm"));
   assert.equal(el.querySelectorAll(".cw-note-card").length, 0);
   assert.equal(text(el.querySelector(".cw-pending")), "");
@@ -1374,8 +1387,12 @@ test("renderWidget's github-issue posts, closes with the comment, and toggles a 
   typeInto(ta, "Fixed in #400");
   click(buttonWith(el, "Post comment"));
   assert.equal(sent.pop()[0], "Post this comment on issue #392 (acme/widgets):\n\n> Fixed in #400");
+  assert.equal(ta.value, "", "posting clears the composer");
+  assert.match(text(el.querySelector(".cw-card.cw-sent")), /Fixed in #400/, "posted comment renders optimistically in the thread");
+  typeInto(ta, "Reopening for follow-up");
   click(buttonWith(el, "Comment & Reopen"));
-  assert.equal(sent.pop()[0], "Reopen issue #392 (acme/widgets) with this comment:\n\n> Fixed in #400");
+  assert.equal(sent.pop()[0], "Reopen issue #392 (acme/widgets) with this comment:\n\n> Reopening for follow-up");
+  assert.equal(ta.value, "");
   click(buttonWith(el, "Ask pi to draft fix"));
   assert.match(sent.pop()[0], /^Fix issue #392 \(acme\/widgets\), "Watchdog APNs fails/);
 });
@@ -1397,6 +1414,10 @@ test("renderWidget's slack-thread replies in thread, broadcasts, quick-replies a
   const broadcast = el.querySelector(".cw-check");
   assert.equal(broadcast.checked, true, "the spec asks for the broadcast default");
   click(send);
+  assert.equal(ta.value, "", "sending clears the composer");
+  assert.equal(el.querySelectorAll(".cw-msg").length, 3, "sent reply appears optimistically in the thread");
+  assert.match(text(el.querySelector(".cw-msg.cw-sent")), /On it \(10m\)/);
+  assert.ok(text(el).includes("2 replies"), "reply count updates optimistically");
   assert.deepEqual(sent.pop(), ["Send this Slack reply via slk in #platform-dev (thread_ts 1764878120.441900), and also broadcast it to the channel:\n\n> On it (10m)", "click"]);
 
   click(el.querySelector(".cw-rx"));
