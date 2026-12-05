@@ -1478,7 +1478,7 @@ test("renderWidget's email switches reply mode live and sends what the fields sa
   typeInto(fields()[0], "alex.rivera@example.com");
   typeInto(el.querySelector(".cw-draft-body"), "Sending the rollback plan.");
   click(buttonWith(el, "Send Forward"));
-  assert.deepEqual(sent.pop(), ["Send this email via Outlook after my confirmation:\nTo: alex.rivera@example.com\nSubject: Fwd: Release 4.16 Maintenance Window — Pre-Check Sign-off\n\n> Sending the rollback plan.", "click"]);
+  assert.deepEqual(sent.pop(), ["Send this email via Outlook:\nTo: alex.rivera@example.com\nSubject: Fwd: Release 4.16 Maintenance Window — Pre-Check Sign-off\n\n> Sending the rollback plan.", "click"]);
 
   click(buttonWith(el, "Save draft only"));
   assert.match(sent.pop()[0], /^Create this email as a draft in Outlook \(do NOT send\):/);
@@ -1502,7 +1502,7 @@ test("renderWidget's email offers a client switch when the spec names none, and 
   assert.ok(text(el).includes("Mail ·"), "the macOS chrome now");
   typeInto(el.querySelector(".cw-draft-body"), "Yes, Thursday works.");
   click([...el.querySelectorAll("button")].find((b) => b.textContent.startsWith("Send ")));
-  assert.match(sent.pop()[0], /^Send this email via Mail\.app after my confirmation:/, "the chosen client names itself in the prompt");
+  assert.match(sent.pop()[0], /^Send this email via Mail\.app:/, "the chosen client names itself in the prompt");
 });
 
 test("renderWidget's imessage opens the six Tapbacks and sends the message", () => {
@@ -1528,10 +1528,10 @@ test("renderWidget's imessage opens the six Tapbacks and sends the message", () 
   assert.equal(input.value, "Heading down in 10!");
   assert.equal(send.disabled, false);
   click(send);
-  assert.equal(sent.pop()[0], "Send this SMS to Jordan from my phone, after my confirmation:\n\n> Heading down in 10!");
+  assert.equal(sent.pop()[0], "Send this SMS to Jordan:\n\n> Heading down in 10!");
   typeInto(input, "One more");
   input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-  assert.equal(sent.pop()[0], "Send this SMS to Jordan from my phone, after my confirmation:\n\n> One more", "Enter sends in the composer");
+  assert.equal(sent.pop()[0], "Send this SMS to Jordan:\n\n> One more", "Enter sends in the composer");
 });
 
 test("renderWidget's own actions and the read-only mode", () => {

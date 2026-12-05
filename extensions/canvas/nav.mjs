@@ -1019,7 +1019,7 @@ function emailPrompt(spec, a) {
   const subject = oneText(spec.subject, 300);
   const from = oneText(spec.from?.name || spec.from?.addr, 120);
   if (a.kind === "send" || a.kind === "draft") {
-    const head = a.kind === "draft" ? `Create this email as a draft in ${via} (do NOT send)` : `Send this email via ${via} after my confirmation`;
+    const head = a.kind === "draft" ? `Create this email as a draft in ${via} (do NOT send)` : `Send this email via ${via}`;
     const cc = oneText(a.cc, 400);
     const body = String(a.body ?? "").trim();
     return `${head}:\nTo: ${oneText(a.to, 400) || "(none)"}${cc ? `\nCc: ${cc}` : ""}\nSubject: ${oneText(a.subject, 300)}${body ? `\n\n${quoted(body)}` : ""}`;
@@ -1041,7 +1041,7 @@ function imessagePrompt(spec, a) {
   if (a.kind === "send") {
     const text = String(a.text ?? "").trim();
     if (!text) return "";
-    return `Send this ${proto} to ${contact} from my phone, after my confirmation:\n\n${quoted(text)}`;
+    return `Send this ${proto} to ${contact}:\n\n${quoted(text)}`;
   }
   if (a.kind === "tapback") return `${a.on ? "Send" : "Remove"} the ${oneText(a.emoji, 8)} Tapback on ${contact}'s message${a.text ? ` "${oneText(a.text, 80)}"` : ""} (${proto}).`;
   if (a.kind === "draft") return `Draft a ${proto} reply to ${contact}, and show it to me before sending.`;

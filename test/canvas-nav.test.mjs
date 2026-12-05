@@ -597,10 +597,10 @@ test("widgetPrompt writes the Teams reply, reaction, draft and follow-up", () =>
 
 test("widgetPrompt writes the email send, draft, flag, archive and draft request", () => {
   const email = { type: "email", client: "outlook", subject: "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off", from: { name: "Dana Park", addr: "dana@example.com" } };
-  assert.equal(widgetPrompt("email", email, { kind: "send", to: "dana@example.com", cc: "alex@example.com", subject: "Re: Release 4.16 CR", body: "Hi Dana,\n\nConfirmed." }), "Send this email via Outlook after my confirmation:\nTo: dana@example.com\nCc: alex@example.com\nSubject: Re: Release 4.16 CR\n\n> Hi Dana,\n>\n> Confirmed.");
+  assert.equal(widgetPrompt("email", email, { kind: "send", to: "dana@example.com", cc: "alex@example.com", subject: "Re: Release 4.16 CR", body: "Hi Dana,\n\nConfirmed." }), "Send this email via Outlook:\nTo: dana@example.com\nCc: alex@example.com\nSubject: Re: Release 4.16 CR\n\n> Hi Dana,\n>\n> Confirmed.");
   assert.equal(widgetPrompt("email", email, { kind: "draft", to: "dana@example.com", subject: "Re: Release 4.16 CR", body: "" }), "Create this email as a draft in Outlook (do NOT send):\nTo: dana@example.com\nSubject: Re: Release 4.16 CR");
-  assert.equal(widgetPrompt("email", { ...email, client: "mail" }, { kind: "send", to: "x@y.z", subject: "S" }), "Send this email via Mail.app after my confirmation:\nTo: x@y.z\nSubject: S");
-  assert.equal(widgetPrompt("email", email, { kind: "send", client: "mail", to: "x@y.z", subject: "S" }), "Send this email via Mail.app after my confirmation:\nTo: x@y.z\nSubject: S", "the UI's client choice wins");
+  assert.equal(widgetPrompt("email", { ...email, client: "mail" }, { kind: "send", to: "x@y.z", subject: "S" }), "Send this email via Mail.app:\nTo: x@y.z\nSubject: S");
+  assert.equal(widgetPrompt("email", email, { kind: "send", client: "mail", to: "x@y.z", subject: "S" }), "Send this email via Mail.app:\nTo: x@y.z\nSubject: S", "the UI's client choice wins");
   assert.equal(widgetPrompt("email", email, { kind: "flag" }), 'Flag "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off" from Dana Park in Outlook for follow-up.');
   assert.equal(widgetPrompt("email", email, { kind: "archive" }), 'Archive "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off" from Dana Park in Outlook.');
   assert.equal(widgetPrompt("email", email, { kind: "ai-draft", mode: "reply-all", to: "dana@example.com" }), 'Draft a concise reply all in Outlook to dana@example.com for "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off", and show it to me before sending.');
@@ -608,8 +608,8 @@ test("widgetPrompt writes the email send, draft, flag, archive and draft request
 
 test("widgetPrompt writes the iMessage send, Tapback and draft request", () => {
   const im = { type: "imessage", contact: "Jordan" };
-  assert.equal(widgetPrompt("imessage", im, { kind: "send", text: "Heading down in 10!" }), "Send this iMessage to Jordan from my phone, after my confirmation:\n\n> Heading down in 10!");
-  assert.equal(widgetPrompt("imessage", { ...im, protocol: "sms" }, { kind: "send", text: "On my way" }), "Send this SMS to Jordan from my phone, after my confirmation:\n\n> On my way");
+  assert.equal(widgetPrompt("imessage", im, { kind: "send", text: "Heading down in 10!" }), "Send this iMessage to Jordan:\n\n> Heading down in 10!");
+  assert.equal(widgetPrompt("imessage", { ...im, protocol: "sms" }, { kind: "send", text: "On my way" }), "Send this SMS to Jordan:\n\n> On my way");
   assert.equal(widgetPrompt("imessage", im, { kind: "tapback", emoji: "❤️", on: true, text: "Tacos tonight?" }), `Send the ❤️ Tapback on Jordan's message "Tacos tonight?" (iMessage).`);
   assert.equal(widgetPrompt("imessage", im, { kind: "tapback", emoji: "❤️", on: false, text: "Tacos tonight?" }), `Remove the ❤️ Tapback on Jordan's message "Tacos tonight?" (iMessage).`);
   assert.equal(widgetPrompt("imessage", im, { kind: "draft" }), "Draft a iMessage reply to Jordan, and show it to me before sending.");
