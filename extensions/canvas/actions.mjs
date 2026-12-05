@@ -47,7 +47,7 @@ export function argvFor(op, args) {
   const account = args.account;
   const rawId = args.id;
   const id = typeof rawId === "number" && Number.isInteger(rawId) ? String(rawId) : rawId;
-  if (typeof account !== "string" || !ACCOUNT_RE.test(account)) return { status: 400, error: "account must be 1-32 letters, digits, _ or -, not starting with -" };
+  if (typeof account !== "string" || !ACCOUNT_RE.test(account)) return { status: 400, error: "account must be 1-32 letters, digits, _ or -, starting with a letter or digit" };
   if (typeof id !== "string" || !ID_RE.test(id)) return { status: 400, error: "id must be 1-10 digits" };
   return { argv: ARGV[op]({ account, id }), account, id };
 }
@@ -67,11 +67,12 @@ const runnable = (path) => {
 
 /**
  * The himalaya on PATH (or CANVAS_HIMALAYA_BIN): a regular, executable file,
- * absolute PATH entries only. A hit is remembered; a miss is not, so installing
- * himalaya later needs no daemon restart.
+ * absolute PATH entries only. A hit is remembered but re-checked before each
+ * use; a miss is not remembered, so installing himalaya later needs no restart.
  */
 export function himalayaBin() {
-  if (found) return found;
+  if (found && runnable(found)) return found;
+  found = undefined;
   const pin = process.env.CANVAS_HIMALAYA_BIN;
   if (pin) return runnable(pin) ? (found = pin) : "";
   for (const dir of String(process.env.PATH || "").split(":")) {

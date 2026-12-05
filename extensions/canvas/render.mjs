@@ -3453,7 +3453,7 @@ function cwSource(s) {
 function cwTriageDeck(spec, opts) {
   const items = (Array.isArray(spec.items) ? spec.items : []).map((it, i) => ({ ...it, id: cwLine(it.id, 40) || `item-${i}`, source: cwSource(it.source), view: "summary" }));
   const undoMs = Number.isFinite(opts?.undoMs) ? Math.max(0, opts.undoMs) : 3000;
-  const st = { filter: "all", open: null, hidden: new Set(), undo: null, timer: null };
+  const st = { filter: "all", open: null, hidden: new Set(), toast: null, noteTimer: null, pending: new Map() };
   const root = h("div", { class: "cw cw-deck" });
   const count = h("span", { class: "cw-deck-count" });
   const filters = h("div", { class: "cw-deck-filters" });
@@ -3476,73 +3476,96 @@ function cwTriageDeck(spec, opts) {
 
   const active = () => items.filter((it) => !st.hidden.has(it.id));
 
-  const stopTimer = () => {
-    clearTimeout(st.timer);
-    st.timer = null;
+  const clearNoteTimer = () => {
+    clearTimeout(st.noteTimer);
+    st.noteTimer = null;
   };
 
-  /** A plain status in the toast slot: no Undo, gone in a few seconds. */
+  const runPending = async (p) => {
+    let r;
+    try {
+      r = await opts.onDirectAction(p.direct, { itemId: p.id, label: p.label });
+    } catch (e) {
+      r = { ok: false, message: e?.message };
+    }
+    if (r && r.ok === false) {
+      st.hidden.delete(p.id);
+      note(r.message);
+    }
+  };
+
+  const commit = (id) => {
+    const p = st.pending.get(id);
+    if (!p) return;
+    st.pending.delete(id);
+    clearTimeout(p.timer);
+    if (st.toast?.id === id) st.toast = null;
+    runPending(p);
+  };
+
+  /** A plain status in the toast slot: no Undo, gone in a few seconds. Never touches a queued action. */
   const note = (message) => {
-    st.undo = { id: null, note: cwLine(message, 160) || "That didn't work", undoable: false };
-    stopTimer();
-    st.timer = setTimeout(() => {
-      st.timer = null;
-      st.undo = null;
+    clearNoteTimer();
+    const t = { id: null, note: cwLine(message, 160) || "That didn't work", undoable: false };
+    st.toast = t;
+    st.noteTimer = setTimeout(() => {
+      st.noteTimer = null;
+      if (st.toast === t) st.toast = null;
       draw();
     }, 5000);
-    st.timer?.unref?.();
+    st.noteTimer?.unref?.();
     draw();
   };
 
   /**
-   * A direct action runs only once the 3 s Undo window closes: Undo cancels it
-   * before the daemon ever hears of it, and a page that unloads runs nothing.
-   * A failure after the window brings the card back with the daemon's line.
+   * A direct action runs only once its 3 s Undo window closes: Undo cancels it before the daemon
+   * ever hears of it, and a page that unloads runs nothing. Every item keeps its own window and
+   * toast, so a second click commits the older action at once; a failure brings the card back.
    */
   const queueDirect = (it, direct, label) => {
+    if (st.pending.has(it.id)) return;
     st.hidden.add(it.id);
     if (st.open === it.id) st.open = null;
-    st.undo = { id: it.id, note: `Handled ${cwLine(it.title, 80)}`, undoable: true };
-    stopTimer();
-    st.timer = setTimeout(async () => {
-      st.timer = null;
-      st.undo = null;
+    for (const id of [...st.pending.keys()]) commit(id);
+    clearNoteTimer();
+    const p = { id: it.id, direct, label, timer: null };
+    p.timer = setTimeout(() => {
+      st.pending.delete(it.id);
+      if (st.toast?.id === it.id) st.toast = null;
       draw();
-      let r;
-      try {
-        r = await opts.onDirectAction(direct, { itemId: it.id, label });
-      } catch (e) {
-        r = { ok: false, message: e?.message };
-      }
-      if (r && r.ok === false) {
-        st.hidden.delete(it.id);
-        note(r.message);
-      }
+      runPending(p);
     }, undoMs);
-    st.timer?.unref?.();
+    p.timer?.unref?.();
+    st.pending.set(it.id, p);
+    st.toast = { id: it.id, note: `Handled ${cwLine(it.title, 80)}`, undoable: true };
     draw();
   };
 
-  // Leaving the page inside the window drops the queued action unrun.
+  // Leaving the page drops every queued action unrun; the listener stays armed for a bfcache restore.
   if (typeof window !== "undefined" && window?.addEventListener) {
-    window.addEventListener(
-      "pagehide",
-      () => {
-        if (!st.timer) return;
-        stopTimer();
-        st.undo = null;
-      },
-      { once: true },
-    );
+    window.addEventListener("pagehide", () => {
+      if (!st.pending.size) return;
+      for (const p of st.pending.values()) clearTimeout(p.timer);
+      st.pending.clear();
+      st.toast = null;
+    });
   }
 
   undo.addEventListener("click", (e) => {
     e.preventDefault();
     e.stopPropagation();
-    if (!st.undo) return;
-    stopTimer();
-    if (st.undo.undoable && st.undo.id) st.hidden.delete(st.undo.id);
-    st.undo = null;
+    const t = st.toast;
+    if (!t) return;
+    if (t.undoable && t.id) {
+      const p = st.pending.get(t.id);
+      if (p) {
+        clearTimeout(p.timer);
+        st.pending.delete(t.id);
+      }
+      st.hidden.delete(t.id);
+    }
+    clearNoteTimer();
+    st.toast = null;
     draw();
   });
 
@@ -3696,9 +3719,9 @@ function cwTriageDeck(spec, opts) {
     for (const it of items) if (!keys.includes(it.source.key)) keys.push(it.source.key);
     filters.hidden = keys.length < 2;
     filters.replaceChildren(...(filters.hidden ? [] : [filterPill("all", `All (${live.length})`), ...keys.map((k) => filterPill(k, cwSource(k).label))]));
-    toast.hidden = !st.undo;
-    toastText.textContent = st.undo ? st.undo.note : "";
-    undo.hidden = !st.undo?.undoable;
+    toast.hidden = !st.toast;
+    toastText.textContent = st.toast ? st.toast.note : "";
+    undo.hidden = !st.toast?.undoable;
     list.replaceChildren();
     if (!live.length) {
       list.append(h("div", { class: "cw-deck-done" }, `All caught up${st.hidden.size ? ` \u00b7 ${st.hidden.size} handled` : ""}`));

@@ -1828,6 +1828,73 @@ test("renderWidget's triage-deck filters, expands, replies and holds a direct ac
   assert.match(text(el.querySelector(".cw-deck-done")), /All caught up \u00b7 2 handled/);
 });
 
+test("a triage-deck second direct click commits the first queued action instead of dropping it", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const seen = [];
+  const el = render.renderWidget(DECK_SPEC, {
+    onSend: () => {},
+    onDirectAction: async (d, m) => {
+      seen.push(m.itemId);
+      return { ok: true };
+    },
+  });
+  click(buttonWith(el, "Mark read"));
+  assert.deepEqual(seen, [], "the first card's window is still open");
+  click(buttonWith(el, "Archive"));
+  await flush();
+  assert.deepEqual(seen, ["ev-1"], "the older pending action commits at once instead of being dropped");
+  t.mock.timers.tick(3000);
+  await flush();
+  assert.deepEqual(seen, ["ev-1", "ev-2"], "the newer action runs when its own window closes");
+  assert.equal(el.querySelectorAll(".cw-deck-item").length, 0, "both cards are handled");
+  assert.match(text(el.querySelector(".cw-deck-done")), /All caught up \u00b7 2 handled/);
+});
+
+test("a triage-deck late failure note never cancels another item's queued action", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const seen = [];
+  const el = render.renderWidget(DECK_SPEC, {
+    onSend: () => {},
+    onDirectAction: async (d, m) => {
+      seen.push(m.itemId);
+      return m.itemId === "ev-1" ? { ok: false, message: "himalaya said no" } : { ok: true };
+    },
+  });
+  click(buttonWith(el, "Mark read"));
+  click(buttonWith(el, "Archive"));
+  await flush();
+  assert.deepEqual(seen, ["ev-1"]);
+  assert.match(text(el.querySelector(".cw-deck-toast")), /himalaya said no/, "the failure is noted");
+  assert.equal(el.querySelectorAll(".cw-deck-item").length, 1, "only the failed card comes back");
+  t.mock.timers.tick(3000);
+  await flush();
+  assert.deepEqual(seen, ["ev-1", "ev-2"], "the other item's queued action still runs");
+  assert.equal(el.querySelectorAll(".cw-deck-item").length, 1, "the failed card is the only one left");
+  assert.match(text(el), /Mentioned @channel on the deploy/);
+  assert.match(text(el.querySelector(".cw-deck-count")), /1 left/);
+});
+
+test("a triage-deck Undo only cancels its own item", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const seen = [];
+  const el = render.renderWidget(DECK_SPEC, {
+    onSend: () => {},
+    onDirectAction: async (d, m) => {
+      seen.push(m.itemId);
+      return { ok: true };
+    },
+  });
+  click(buttonWith(el, "Mark read"));
+  click(buttonWith(el, "Archive"));
+  await flush();
+  click(el.querySelector(".cw-deck-undo"));
+  assert.equal(el.querySelectorAll(".cw-deck-item").length, 1, "only the card whose toast was showing comes back");
+  assert.match(text(el), /Sign-off/);
+  t.mock.timers.tick(5000);
+  await flush();
+  assert.deepEqual(seen, ["ev-1"], "the undone action never runs and the committed one is not repeated");
+});
+
 test("a triage-deck direct action never runs when the page goes away inside the Undo window", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const seen = [];
@@ -1843,6 +1910,25 @@ test("a triage-deck direct action never runs when the page goes away inside the 
   t.mock.timers.tick(3000);
   await flush();
   assert.equal(seen.length, 0, "leaving the page runs nothing");
+});
+
+test("a triage-deck pagehide listener stays armed after a bfcache restore", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const seen = [];
+  const el = render.renderWidget(DECK_SPEC, {
+    onSend: () => {},
+    onDirectAction: async () => {
+      seen.push(1);
+      return { ok: true };
+    },
+  });
+  click(buttonWith(el, "Mark read"));
+  dom.window.dispatchEvent(new dom.window.Event("pagehide"));
+  click(buttonWith(el, "Archive"));
+  dom.window.dispatchEvent(new dom.window.Event("pagehide"));
+  t.mock.timers.tick(5000);
+  await flush();
+  assert.equal(seen.length, 0, "the listener is still armed after the page came back");
 });
 
 test("renderWidget's triage-deck brings the card back and says why when a queued direct action fails", async (t) => {

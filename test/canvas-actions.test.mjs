@@ -87,6 +87,7 @@ test("the allowlist builds an exact argv and refuses anything else before execFi
     assert.equal(typeof r.error, "string");
   }
   assert.equal(calls.length, before, "a refused op never reached execFile");
+  assert.equal(argvFor("mail.archive", { account: "_acme", id: "4" }).error, "account must be 1-32 letters, digits, _ or -, starting with a letter or digit", "the 400 names the real rule");
 
   for (const [op, args, status] of [
     ["mail.archive", { account: "acme", id: "42" }, undefined],
@@ -179,6 +180,34 @@ test("himalayaBin wants a regular executable file, absolute PATH entries only, a
     assert.equal(himalayaBin(), "", "a pin that is not a file is not himalaya");
   } finally {
     process.chdir(oldCwd);
+    if (oldPath === undefined) delete process.env.PATH;
+    else process.env.PATH = oldPath;
+    if (oldPin === undefined) delete process.env.CANVAS_HIMALAYA_BIN;
+    else process.env.CANVAS_HIMALAYA_BIN = oldPin;
+    resetHimalayaBin();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("himalayaBin re-checks a cached hit and stops using a binary that is gone", () => {
+  const dir = mkdtempSync(join(tmpdir(), "canvas-bin-"));
+  const oldPath = process.env.PATH;
+  const oldPin = process.env.CANVAS_HIMALAYA_BIN;
+  try {
+    delete process.env.CANVAS_HIMALAYA_BIN;
+    const path = join(dir, "himalaya");
+    writeFileSync(path, "#!/bin/sh\nexit 0\n");
+    chmodSync(path, 0o755);
+    process.env.PATH = dir;
+    resetHimalayaBin();
+    assert.equal(himalayaBin(), path, "a hit is remembered");
+    chmodSync(path, 0o644);
+    assert.equal(himalayaBin(), "", "a cached hit that lost its execute bit is not used");
+    chmodSync(path, 0o755);
+    assert.equal(himalayaBin(), path, "and it comes back with the execute bit");
+    rmSync(path);
+    assert.equal(himalayaBin(), "", "a cached hit that was removed is not used");
+  } finally {
     if (oldPath === undefined) delete process.env.PATH;
     else process.env.PATH = oldPath;
     if (oldPin === undefined) delete process.env.CANVAS_HIMALAYA_BIN;
