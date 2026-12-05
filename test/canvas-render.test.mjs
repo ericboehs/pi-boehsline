@@ -1623,25 +1623,36 @@ test("an email's hidden preview text is removed, not revealed by the style strip
     '<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;font-size:1px">preview text nobody sees</div>',
     '<div style="DISPLAY : None !important;font-size:0">shouted hidden</div>',
     '<span style="visibility:hidden">hidden span</span>',
-    '<span style="max-height:0px">collapsed</span>',
-    '<span style="opacity:0">invisible</span>',
+    '<span style="max-height:0px;overflow:hidden">collapsed</span>',
+    '<span style="max-height:0px">zero max-height with visible text still shows</span>',
+    '<span style="opacity:.0">invisible</span>',
     '<span style="font-size:1px;mso-hide:all">mso hidden</span>',
     '<p hidden>hidden attribute</p>',
-    '<p style="font-size:1px">tiny but shown</p>',
+    '<p style="font-size:2px">tiny text is hidden</p>',
+    '<p style="height:1px;overflow:hidden">clipped to a hairline</p>',
+    '<p style="color:transparent">see through</p>',
+    '<p style="font-size:12px">tiny but shown</p>',
     '<p style="color:#222222">the only text that should draw</p>',
   ].join("");
   stubHost({ html, ignoreConfig: true });
   const root = render.renderWidget({ ...EMAIL_SPEC, body: "", bodyHtml: html }, {}).querySelector(".cw-mail-frame").shadowRoot;
   const shown = text(root);
-  for (const gone of ["preview text nobody sees", "shouted hidden", "hidden span", "collapsed", "invisible", "mso hidden", "hidden attribute"])
+  for (const gone of ["preview text nobody sees", "shouted hidden", "hidden span", "collapsed", "invisible", "mso hidden", "hidden attribute", "tiny text is hidden", "clipped to a hairline", "see through"])
     assert.ok(!shown.includes(gone), `${gone} is not revealed`);
   assert.ok(shown.includes("the only text that should draw"), "the visible body still draws");
-  assert.ok(shown.includes("tiny but shown"), "a 1px font is not a hiding rule on its own");
+  assert.ok(shown.includes("tiny but shown"), "a 12px font is not a hiding rule");
+  assert.ok(shown.includes("zero max-height with visible text still shows"), "zero height alone is not hiding when text paints outside it");
   assert.equal(root.querySelector("[hidden]"), null, "the hidden attribute goes with the element");
   assert.equal(root.querySelector('[style*="display"]'), null, "no display rule survives a display:none element");
   assert.equal(render.styleHides("display:none"), true);
   assert.equal(render.styleHides("DISPLAY: NONE !important"), true);
+  assert.equal(render.styleHides("display:/*x*/none"), true, "a CSS comment cannot smuggle display:none past the check");
   assert.equal(render.styleHides("max-height: 0"), true);
+  assert.equal(render.styleHides("height:0.0px"), true, "a decimal zero counts as zero");
+  assert.equal(render.styleHides("max-height:0px", "visible text"), false, "zero height with a visible child is a real layout idiom");
+  assert.equal(render.styleHides("max-height:0px;overflow:hidden", "visible text"), true, "but zero height plus clipping hides its text");
+  assert.equal(render.styleHides("color:transparent"), true);
+  assert.equal(render.styleHides("font-size:3px"), true);
   assert.equal(render.styleHides("color:#222"), false);
 });
 
@@ -1687,7 +1698,7 @@ test("an email's inline styles survive only the allowlist: layout yes, scripts a
     '<p style="position:fixed;top:0;left:0;width:100%;height:200px;background:red;z-index:9">overlay</p>',
     '<p style="background-image:url(https://track.test/x.png)">url()</p>',
     '<p style="width:expression(alert(1));color:#333333">expression</p>',
-    '<p style="color:var(--cw-ink);font-size:2px;transform:scale(4)">vars and transform</p>',
+    '<p style="color:var(--cw-ink);font-size:12px;transform:scale(4)">vars and transform</p>',
     '<p style="background:url(javascript:alert(1));color:@import">sneaky</p>',
     '<p style="display:none">gone</p>',
     '<table bgcolor="#f2f2f2" width="600" cellpadding="0" cellspacing="0" border="0" align="center"><tr><td valign="top" align="left">cell</td></tr></table>',
@@ -1699,11 +1710,12 @@ test("an email's inline styles survive only the allowlist: layout yes, scripts a
   for (const kept of ["color:#1c1c1e", "background-color:#ffffff", "font-family:segoe ui, arial, sans-serif", "font-size:15px", "font-weight:600", "line-height:1.5", "text-align:center", "padding:8px 12px", "border:1px solid #e5e5ea", "border-radius:6px", "display:block", "width:100%", "max-width:520px"])
     assert.ok(benign.includes(kept), `${kept} is kept`);
   const overlay = styleOf("overlay");
-  assert.doesNotMatch(overlay, /position|top:|left:|z-index|background/, "no overlay survives; only its plain box sizing does");
+  assert.doesNotMatch(overlay, /position|top:|left:|z-index/, "no overlay survives; only its plain box sizing and colour do");
   assert.match(overlay, /width:100%/, "the layout properties an email really uses stay");
+  assert.match(overlay, /background:red/, "a colour-only background shorthand is a colour, not an image");
   assert.equal(styleOf("url()"), "", "a url() value never survives");
   assert.equal(styleOf("expression"), "color:#333333", "expression() goes, the plain colour stays");
-  assert.equal(styleOf("vars and transform"), "font-size:2px", "var() and transform go, the plain length stays");
+  assert.equal(styleOf("vars and transform"), "font-size:12px", "var() and transform go, the plain length stays");
   assert.equal(styleOf("sneaky"), "", "an @-rule or javascript: in a value drops the declaration");
   assert.equal(styleOf("gone"), "", "a hidden element is removed with its style");
   const table = root.querySelector("table");
@@ -1731,6 +1743,87 @@ test("the mail frame carries its own clip, so an old stylesheet cannot show an e
   assert.equal(host.classList.contains("exp"), false, "Show less folds it back");
   const plain = render.renderWidget({ ...EMAIL_SPEC, body: "text only" }, {}).querySelector(".cw-mail-frame");
   assert.ok(plain.shadowRoot.querySelector(".cw-clip"), "the plain body is clipped the same way");
+});
+
+test("a banner's removal leaves the spaces, indentation and tags it never touched", () => {
+  const html = [
+    "<p><b>Hello</b> <i>world</i></p>",
+    "<pre>  indented\n  twice</pre>",
+    '<p><a href="https://example.com/one">one</a> <a href="https://example.com/two">two</a></p>',
+    "<p>x ZjQcmQRYFpfptBannerStart banner ZjQcmQRYFpfptBannerEnd y</p>",
+  ].join("");
+  stubHost({ html, ignoreConfig: true });
+  const root = render.renderWidget({ ...EMAIL_SPEC, body: "", bodyHtml: html }, {}).querySelector(".cw-mail-frame").shadowRoot;
+  const paras = [...root.querySelectorAll("p")].map(text);
+  assert.equal(paras[0], "Hello world", "the space between two inline elements survives");
+  assert.equal(paras[1], "one two", "and between two links");
+  assert.equal(paras[2], "x  y", "the banner goes, the spaces around it stay");
+  assert.equal(root.querySelector("pre").textContent, "  indented\n  twice", "a pre keeps its indentation");
+  assert.equal(root.querySelector("b").textContent, "Hello", "a whitespace-only text node elsewhere is never blanked");
+  assert.equal(root.querySelector("i").textContent, "world");
+});
+
+test("a lone banner marker goes, and never the rest of the email", () => {
+  const html = "<p>first</p><p>ZjQcmQRYFpfptBannerStart</p><p>keep this</p>";
+  stubHost({ html, ignoreConfig: true });
+  const root = render.renderWidget({ ...EMAIL_SPEC, body: "", bodyHtml: html }, {}).querySelector(".cw-mail-frame").shadowRoot;
+  const paras = [...root.querySelectorAll("p")].map(text);
+  assert.deepEqual(paras, ["first", "", "keep this"], "an unpaired marker loses only itself; the message stays");
+  assert.ok(!text(root).includes("ZjQcmQRYFpfptBanner"), "no marker survives");
+  const stray = render.renderWidget({ ...EMAIL_SPEC, body: "", bodyHtml: "<p>a ZjQcmQRYFpfptBannerEnd b</p>" }, {}).querySelector(".cw-mail-frame").shadowRoot;
+  assert.equal(text(stray.querySelector(".cw-clip")), "a  b", "a stray end marker goes on its own");
+  const paired = render.renderWidget({ ...EMAIL_SPEC, body: "", bodyHtml: "<p>a ZjQcmQRYFpfptBannerStart</p><p>hidden</p><p>ZjQcmQRYFpfptBannerEnd b</p>" }, {}).querySelector(".cw-mail-frame").shadowRoot;
+  assert.equal(text(paired.querySelector(".cw-clip")), "a  b", "a banner that spans elements still takes the text between its markers");
+  assert.equal(render.cleanPlainBody("Hi Sam, ZjQcmQRYFpfptBannerStart keep going"), "Hi Sam,  keep going", "the plain body drops the marker only");
+  assert.equal(render.cleanPlainBody("a ZjQcmQRYFpfptBannerEnd b"), "a  b", "a stray end marker goes too");
+});
+
+test("the style allowlist bounds lengths, keeps colours, and drops what distorts the card", () => {
+  const keep = (style) => assert.equal(render.safeInlineStyle(style), style, `${style} survives`);
+  const drop = (style) => assert.equal(render.safeInlineStyle(style), "", `${style} is dropped`);
+  keep("width:2000px");
+  keep("width:100%");
+  keep("height:480px");
+  keep("max-width:640px");
+  keep("min-width:220px");
+  keep("padding:200px");
+  keep("font-size:4px");
+  keep("font-size:96px");
+  keep("margin:0 auto");
+  keep("margin:12px auto 0");
+  keep("margin-left:auto");
+  keep("line-height:4");
+  keep("line-height:200px");
+  keep("border:1px solid rgb(0, 0, 0)");
+  keep("border-top:2px dashed #333333");
+  keep("background:#fff");
+  keep("background:white");
+  keep("display:table-cell");
+  drop("width:99999999px");
+  drop("height:1000000px");
+  drop("max-height:2001px");
+  drop("width:101%");
+  drop("padding:99999px");
+  drop("padding:-4px");
+  drop("font-size:99999px");
+  drop("font-size:2px");
+  drop("font-size:0");
+  drop("font-size:12em");
+  drop("margin-top:-9999px");
+  drop("margin:0 -8px");
+  drop("line-height:9");
+  drop("line-height:900px");
+  drop("letter-spacing:-20px");
+  drop("background:url(x.png)");
+  drop("background-image:url(x.png)");
+  drop("display:flex");
+  drop("display:grid");
+  drop("display:table-header-group");
+  drop('font-family:"Arial');
+  assert.equal(render.safeInlineStyle("display:block/*x*/"), "display:block", "a CSS comment is stripped, not the declaration");
+  assert.equal(render.safeInlineStyle("display:/*x*/none"), "", "a comment cannot smuggle display:none past the filter either");
+  assert.equal(render.safeInlineStyle('font-family:"Segoe UI", Arial, sans-serif'), 'font-family:"segoe ui", arial, sans-serif', "balanced quotes in a font stack survive");
+  assert.equal(render.safeInlineStyle("border:1px solid rgb(0, 0, 0);color:#333333"), "border:1px solid rgb(0, 0, 0);color:#333333", "rgb() with spaces stays one token");
 });
 
 test("a triage-deck's formatted body is clipped like the mail frame", () => {
@@ -1784,6 +1877,9 @@ test("a triage-deck's formatted body is sanitized and drawn in a shadow root too
   assert.equal(host.shadowRoot.querySelector("svg, math"), null, "no SVG overlay from a deck item");
   assert.equal(el.querySelector(".cw-deck-body svg"), null, "and nothing of it reaches the page");
   assert.deepEqual([...host.shadowRoot.querySelectorAll("img")].map((i) => i.getAttribute("src")), [signed], "a signed image still draws");
+  const selfClip = host.shadowRoot.querySelector(".cw-self-clip");
+  assert.ok(selfClip?.contains(host.shadowRoot.querySelector("p")), "the deck body sits in its own paint box");
+  assert.match(host.shadowRoot.querySelector("style").textContent, /\.cw-self-clip\{overflow:hidden;contain:paint\}/, "and carries its own clip, so a stale stylesheet cannot let it spill");
 });
 
 test("renderWidget's email toolbar is icon only, in order, and the composer waits for Reply", () => {

@@ -2108,14 +2108,60 @@ export function hasExternalSenderBanner(text: unknown): boolean {
 }
 
 export function withoutExternalBanner(text: string): string {
-  let out = String(text ?? "");
-  for (let guard = 0; guard < 20; guard++) {
-    const low = out.toLowerCase();
-    const at = low.indexOf(EXTERNAL_BANNER_START.toLowerCase());
-    if (at < 0) return out;
-    const end = low.indexOf(EXTERNAL_BANNER_END.toLowerCase(), at);
-    out = out.slice(0, at) + out.slice(end < 0 ? out.length : end + EXTERNAL_BANNER_END.length);
+  const html = String(text ?? "");
+  const start = EXTERNAL_BANNER_START.toLowerCase();
+  const end = EXTERNAL_BANNER_END.toLowerCase();
+  const low = html.toLowerCase();
+  if (!low.includes(start) && !low.includes(end)) return html;
+  const inTag = new Uint8Array(html.length);
+  for (let i = 0; i < html.length; i++) {
+    if (html[i] !== "<" || !/[a-zA-Z/!]/.test(html[i + 1] ?? "")) continue;
+    let j = i + 1;
+    let quote = "";
+    for (; j < html.length; j++) {
+      const ch = html[j];
+      if (quote) {
+        if (ch === quote) quote = "";
+      } else if (ch === '"' || ch === "'") quote = ch;
+      else if (ch === ">") break;
+    }
+    if (j >= html.length) break;
+    inTag.fill(1, i, j + 1);
+    i = j;
   }
+  const chars: number[] = [];
+  let textOnly = "";
+  for (let i = 0; i < html.length; i++) {
+    if (inTag[i]) continue;
+    chars.push(i);
+    textOnly += html[i];
+  }
+  let scan = textOnly.toLowerCase();
+  const cuts: Array<[number, number]> = [];
+  const blank = (from: number, to: number) => {
+    cuts.push([from, to]);
+    scan = scan.slice(0, from) + " ".repeat(to - from) + scan.slice(to);
+  };
+  for (let guard = 0; guard < 20; guard++) {
+    const at = scan.indexOf(start);
+    if (at < 0) break;
+    const at2 = scan.indexOf(end, at + start.length);
+    blank(at, at2 < 0 ? at + start.length : at2 + end.length);
+  }
+  for (let guard = 0; guard < 20; guard++) {
+    const at = scan.indexOf(end);
+    if (at < 0) break;
+    blank(at, at + end.length);
+  }
+  if (!cuts.length) return html;
+  const drop = new Uint8Array(html.length);
+  for (const [from, to] of cuts)
+    for (let k = from; k < to; k++) {
+      const at = chars[k];
+      if (at !== undefined) drop[at] = 1;
+    }
+  let out = "";
+  for (let i = 0; i < html.length; i++) if (!drop[i]) out += html[i];
   return out;
 }
 

@@ -134,28 +134,35 @@ export function hasProofpointBanner(value) {
   return text.includes(PP_START.toLowerCase()) || text.includes(PP_END.toLowerCase());
 }
 
-const stripBannerSlices = (text) => {
+const PP_START_LC = PP_START.toLowerCase();
+const PP_END_LC = PP_END.toLowerCase();
+
+const removeMarkers = (text) => {
   let out = String(text ?? "");
   for (let guard = 0; guard < 20; guard++) {
     const low = out.toLowerCase();
-    const at = low.indexOf(PP_START.toLowerCase());
-    if (at < 0) return out;
-    const from = low.indexOf(PP_END.toLowerCase(), at);
-    const to = from < 0 ? out.length : from + PP_END.length;
-    out = out.slice(0, at) + out.slice(to);
+    const at = low.indexOf(PP_START_LC);
+    if (at < 0) break;
+    const end = low.indexOf(PP_END_LC, at + PP_START_LC.length);
+    out = end < 0 ? out.slice(0, at) + out.slice(at + PP_START_LC.length) : out.slice(0, at) + out.slice(end + PP_END_LC.length);
+  }
+  for (let guard = 0; guard < 20; guard++) {
+    const at = out.toLowerCase().indexOf(PP_END_LC);
+    if (at < 0) break;
+    out = out.slice(0, at) + out.slice(at + PP_END_LC.length);
   }
   return out;
 };
 
 export function cleanPlainBody(text) {
-  return stripBannerSlices(text).replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  return removeMarkers(text).replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
-const PP_HIDE = /^(?:0{1,2}(?:\.0+)?|0(?:px|em|rem|pt|%)?)$/;
+const PP_HIDE = /^(?:0+(?:\.0+)?|\.0+)(?:px|em|rem|pt|%)?$/;
 
 export function styleDecls(raw) {
   const map = new Map();
-  for (const part of String(raw ?? "").split(";")) {
+  for (const part of String(raw ?? "").replace(/\/\*[\s\S]*?\*\//g, "").split(";")) {
     const at = part.indexOf(":");
     if (at < 1) continue;
     const prop = part.slice(0, at).trim().toLowerCase();
@@ -168,8 +175,7 @@ export function styleDecls(raw) {
 const SIDES = /^(?:padding|margin)(?:-(?:top|right|bottom|left))?$/;
 const BORDER_EDGE = /^border(?:-(?:top|right|bottom|left))?(?:-(?:width|style|color))?$/;
 const RADIUS = /^(?:border-radius|border-(?:top|bottom)-(?:left|right)-radius)$/;
-const PX = /^-?(?:\d+|\d*\.\d+)(?:px|%|em|rem|pt)$/;
-const LEN = /^-?(?:\d+|\d*\.\d+)(?:px|%|em)$/;
+const PX = /^(?:\d+|\d*\.\d+)(?:px|%|em|rem|pt)$/;
 const NUM = /^(?:\d+|\d*\.\d+)$/;
 const BAD_VALUE = /url\(|expression|var\(|attr\(|@|\\|\/\*|[<>]|javascript:|image-set|image\(|cross-fade/i;
 const BAD_PROP = /^(?:position|z-index|transform|transition|animation|filter|clip-path|mask|inset|top|right|bottom|left|content|behavior|-moz-binding)$/;
@@ -184,6 +190,7 @@ export function stylePropOk(prop) {
 
 const STYLE_PROPS = new Set([
   "color",
+  "background",
   "background-color",
   "font-family",
   "font-size",
@@ -211,38 +218,92 @@ const STYLE_PROPS = new Set([
   "border-spacing",
 ]);
 
-const lengths = (value, most) => {
-  const parts = value.split(/\s+/).filter(Boolean);
-  return parts.length >= 1 && parts.length <= most && parts.every((p) => p === "0" || PX.test(p));
+const tokens = (value) => {
+  const out = [];
+  let cur = "";
+  let depth = 0;
+  for (const ch of String(value ?? "")) {
+    if (ch === "(") depth++;
+    else if (ch === ")") depth = Math.max(0, depth - 1);
+    if (depth === 0 && /\s/.test(ch)) {
+      if (cur) out.push(cur);
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur) out.push(cur);
+  return out;
+};
+
+const pxOf = (token) => {
+  const n = Number.parseFloat(token);
+  if (!Number.isFinite(n)) return NaN;
+  if (token.endsWith("%")) return n;
+  if (token.endsWith("em") || token.endsWith("rem")) return n * 16;
+  if (token.endsWith("pt")) return (n * 4) / 3;
+  return n;
+};
+
+const bounded = (token, max, pctMax = 100) => {
+  if (!PX.test(token)) return false;
+  return token.endsWith("%") ? Number.parseFloat(token) <= pctMax : pxOf(token) <= max;
+};
+
+const lengths = (value, most, max, pctMax) => {
+  const parts = tokens(value);
+  return parts.length >= 1 && parts.length <= most && parts.every((p) => PP_HIDE.test(p) || bounded(p, max, pctMax));
+};
+
+const sides = (value, allowAuto) => {
+  const parts = tokens(value);
+  if (!parts.length || parts.length > 4) return false;
+  return parts.every((p) => (allowAuto && p === "auto") || PP_HIDE.test(p) || bounded(p, 200, 100));
 };
 
 const edge = (value) => {
-  const parts = value.split(/\s+/).filter(Boolean);
+  const parts = tokens(value);
   if (!parts.length || parts.length > 3) return false;
-  return parts.every((p) => p === "0" || PX.test(p) || EDGE_STYLE.test(p) || COLOR.test(p));
+  return parts.every((p) => PP_HIDE.test(p) || bounded(p, 200, 100) || EDGE_STYLE.test(p) || COLOR.test(p));
+};
+
+const balancedQuotes = (value) => {
+  let open = "";
+  for (const ch of value) {
+    if (open) {
+      if (ch === open) open = "";
+    } else if (ch === '"' || ch === "'") open = ch;
+  }
+  return !open;
 };
 
 export function styleValueOk(prop, value) {
   const v = String(value ?? "").trim();
   if (!v || BAD_VALUE.test(v)) return false;
-  if (SIDES.test(prop)) return v === "auto" || lengths(v, 4);
+  if (SIDES.test(prop)) return sides(v, prop.startsWith("margin"));
   if (BORDER_EDGE.test(prop)) return prop.endsWith("color") ? COLOR.test(v) : prop.endsWith("style") ? EDGE_STYLE.test(v) : edge(v);
-  if (RADIUS.test(prop)) return lengths(v, 4);
+  if (RADIUS.test(prop)) return lengths(v, 4, 200, 100);
   switch (prop) {
     case "color":
     case "background-color":
       return COLOR.test(v);
+    case "background":
+      return v === "none" || COLOR.test(v);
     case "font-family":
-      return /^[a-z0-9\s,"'-]{1,120}$/i.test(v);
-    case "font-size":
+      return /^[a-z0-9\s,"'-]{1,120}$/i.test(v) && balancedQuotes(v);
+    case "font-size": {
+      if (!/^(?:\d+|\d*\.\d+)px$/.test(v)) return false;
+      const n = Number.parseFloat(v);
+      return n >= 4 && n <= 96;
+    }
     case "letter-spacing":
-      return prop === "letter-spacing" ? v === "normal" || PX.test(v) : PX.test(v);
+      return v === "normal" || (PX.test(v) && pxOf(v) <= 200);
     case "font-weight":
       return /^(?:normal|bold|bolder|lighter|[1-9]00)$/.test(v);
     case "font-style":
       return /^(?:normal|italic|oblique)$/.test(v);
     case "line-height":
-      return v === "normal" || PX.test(v) || NUM.test(v);
+      return v === "normal" || (NUM.test(v) && Number.parseFloat(v) <= 4) || (PX.test(v) && pxOf(v) <= 200);
     case "text-align":
       return /^(?:left|right|center|justify|start|end)$/.test(v);
     case "text-decoration":
@@ -250,18 +311,18 @@ export function styleValueOk(prop, value) {
     case "text-transform":
       return /^(?:none|uppercase|lowercase|capitalize)$/.test(v);
     case "vertical-align":
-      return /^(?:top|middle|bottom|baseline|sub|super)$/.test(v) || PX.test(v);
+      return /^(?:top|middle|bottom|baseline|sub|super)$/.test(v) || (PX.test(v) && pxOf(v) <= 200);
     case "white-space":
       return /^(?:normal|nowrap|pre|pre-wrap|pre-line)$/.test(v);
     case "width":
     case "max-width":
     case "min-width":
-      return v === "auto" || v === "none" || PX.test(v);
+      return v === "auto" || v === "none" || lengths(v, 1, 2000, 100);
     case "height":
     case "max-height":
-      return v === "auto" || v === "none" || LEN.test(v);
+      return v === "auto" || v === "none" || lengths(v, 1, 2000, 100);
     case "display":
-      return /^(?:block|inline|inline-block|table|table-row|table-cell|table-header-group|table-row-group|flex|grid)$/.test(v);
+      return /^(?:block|inline|inline-block|table|table-row|table-cell)$/.test(v);
     case "float":
       return /^(?:left|right|none)$/.test(v);
     case "overflow":
@@ -273,7 +334,7 @@ export function styleValueOk(prop, value) {
     case "border-collapse":
       return /^(?:collapse|separate)$/.test(v);
     case "border-spacing":
-      return lengths(v, 2);
+      return lengths(v, 2, 200, 100);
     default:
       return false;
   }
@@ -285,14 +346,28 @@ export function safeInlineStyle(raw) {
   return kept.join(";");
 }
 
-export function styleHides(raw) {
+const sizePx = (value) => {
+  const m = /^(\d+(?:\.\d+)?|\.\d+)(?:px)?$/.exec(String(value ?? "").trim());
+  return m ? Number.parseFloat(m[1]) : NaN;
+};
+
+const clips = (value) => /^(?:hidden|scroll|auto|clip)$/.test(String(value ?? ""));
+
+export function styleHides(raw, content = "") {
   const d = styleDecls(raw);
   const get = (p) => String(d.get(p) ?? "");
+  const shown = String(content ?? "").trim();
+  const overflow = clips(get("overflow")) || clips(get("overflow-x")) || clips(get("overflow-y"));
+  const flat = PP_HIDE.test(get("height")) || PP_HIDE.test(get("max-height"));
+  const tiny = sizePx(get("font-size"));
   if (get("display") === "none") return true;
   if (/^(?:hidden|collapse)$/.test(get("visibility"))) return true;
   if (PP_HIDE.test(get("opacity"))) return true;
-  if (PP_HIDE.test(get("max-height")) || PP_HIDE.test(get("height"))) return true;
   if (get("mso-hide") === "all") return true;
+  if (get("color") === "transparent") return true;
+  if (Number.isFinite(tiny) && tiny < 4) return true;
+  if (flat && (overflow || !shown)) return true;
+  if (overflow && (sizePx(get("height")) <= 2 || sizePx(get("max-height")) <= 2)) return true;
   if (/^(?:0(?:px|em|rem|pt)?|1px)$/.test(get("font-size"))) {
     for (const p of ["line-height", "max-height", "height", "overflow", "display", "visibility", "mso-hide", "color", "width"]) if (d.has(p)) return true;
   }
@@ -302,7 +377,7 @@ export function styleHides(raw) {
 export function stripHiddenContent(root) {
   const doomed = [];
   for (const el of root.querySelectorAll("*")) {
-    if (el.hasAttribute("hidden") || styleHides(el.getAttribute("style"))) doomed.push(el);
+    if (el.hasAttribute("hidden") || styleHides(el.getAttribute("style"), el.textContent)) doomed.push(el);
   }
   for (const el of doomed) el.remove();
   return root;
@@ -328,15 +403,20 @@ export function stripExternalBanner(root) {
       n.nodeValue = text.slice(0, a) + text.slice(b);
     }
   };
+  const find = () => nodes.map((n) => n.nodeValue || "").join("");
   for (let guard = 0; guard < 20; guard++) {
-    const joined = nodes.map((n) => n.nodeValue || "").join("");
+    const joined = find();
     const low = joined.toLowerCase();
-    const at = low.indexOf(PP_START.toLowerCase());
+    const at = low.indexOf(PP_START_LC);
     if (at < 0) break;
-    const end = low.indexOf(PP_END.toLowerCase(), at);
-    splice(at, end < 0 ? joined.length : end + PP_END.length);
+    const end = low.indexOf(PP_END_LC, at + PP_START_LC.length);
+    splice(at, end < 0 ? at + PP_START_LC.length : end + PP_END_LC.length);
   }
-  for (const n of nodes) if (!(n.nodeValue || "").trim()) n.nodeValue = "";
+  for (let guard = 0; guard < 20; guard++) {
+    const at = find().toLowerCase().indexOf(PP_END_LC);
+    if (at < 0) break;
+    splice(at, at + PP_END_LC.length);
+  }
   return root;
 }
 
@@ -3378,13 +3458,16 @@ const CW_HTML_SHADOW_CSS =
 const CW_CLIP_CSS =
   ".cw-clip{max-height:200px;overflow:hidden;-webkit-mask-image:linear-gradient(#000 65%,transparent);mask-image:linear-gradient(#000 65%,transparent)}:host(.exp) .cw-clip{max-height:none;overflow:hidden;contain:paint;-webkit-mask-image:none;mask-image:none}";
 
+const CW_SELF_CLIP_CSS = ".cw-self-clip{overflow:hidden;contain:paint}";
+
 /** Untrusted HTML in a shadow root, so its markup can't restyle the page. */
 function cwShadow(content, cls, clip = false) {
   const host = h("div", { class: cls });
-  const body = clip ? h("div", { class: "cw-clip" }, content) : content;
+  const body = clip ? h("div", { class: clip === "self" ? "cw-self-clip" : "cw-clip" }, content) : content;
   if (typeof host.attachShadow === "function") {
     const root = host.attachShadow({ mode: "open" });
-    root.append(h("style", {}, clip ? CW_HTML_SHADOW_CSS + CW_CLIP_CSS : CW_HTML_SHADOW_CSS), body);
+    const css = clip === "self" ? CW_HTML_SHADOW_CSS + CW_SELF_CLIP_CSS : clip ? CW_HTML_SHADOW_CSS + CW_CLIP_CSS : CW_HTML_SHADOW_CSS;
+    root.append(h("style", {}, css), body);
   } else host.append(body);
   return host;
 }
@@ -3830,7 +3913,7 @@ function cwTriageDeck(spec, opts) {
     const slot = h("div", { class: "cw-deck-body" });
     const htmlBody = () => {
       const clean = renderSanitizedHtml(it.bodyHtml, opts);
-      return clean ? cwShadow(clean, "cw-deck-html") : cwParas(it.body);
+      return clean ? cwShadow(clean, "cw-deck-html", "self") : cwParas(it.body);
     };
     const content = (v) => (v === "html" ? htmlBody() : v === "summary" ? cwParas(it.summary) : cwParas(cleanPlainBody(it.body)));
     let seg = null;

@@ -2071,6 +2071,23 @@ test("normalizeWidget strips an external-sender banner and tags the email Extern
   assert.equal(withoutExternalBanner("nothing"), "nothing");
 });
 
+test("withoutExternalBanner cuts text between a start and its end, never tags, never the rest of the mail", () => {
+  assert.equal(
+    withoutExternalBanner("<p>a ZjQcmQRYFpfptBannerStart <b>hidden</b> ZjQcmQRYFpfptBannerEnd b</p>"),
+    "<p>a <b></b> b</p>",
+    "the text and markers go; the tags stay balanced",
+  );
+  assert.equal(
+    withoutExternalBanner("<p>first</p><p>ZjQcmQRYFpfptBannerStart</p><p>keep this</p>"),
+    "<p>first</p><p></p><p>keep this</p>",
+    "a start with no end loses only the marker, not the message after it",
+  );
+  assert.equal(withoutExternalBanner("<p>a ZjQcmQRYFpfptBannerEnd b ZjQcmQRYFpfptBannerEnd c</p>"), "<p>a  b  c</p>", "stray end markers go on their own");
+  const attr = '<a href="https://example.com/?q=ZjQcmQRYFpfptBannerStart">x</a>';
+  assert.equal(withoutExternalBanner(attr), attr, "a marker inside an attribute is markup, not text");
+  assert.equal(withoutExternalBanner('<p title="<x>">a < b ZjQcmQRYFpfptBannerStart c</p>'), '<p title="<x>">a < b  c</p>', "a stray < in prose stays text");
+});
+
 test("normalizeWidget signs an email's remote images for its session and keeps a role on a toolbar action", () => {
   const secret = "a1".repeat(32);
   const sign = (html) => signBodyHtml(html, "sess-1", secret);
