@@ -15,7 +15,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { argvFor, himalayaBin, resetHimalayaBin, run } from "../extensions/canvas/actions.mjs";
+import { argvFor, himalayaBin, resetHimalayaBin, resetUndoStore, run, UNDO_TTL_MS } from "../extensions/canvas/actions.mjs";
 import { postDirectAction } from "../extensions/canvas/nav.mjs";
 
 const ROOT_DIR = fileURLToPath(new URL("..", import.meta.url));
@@ -45,6 +45,33 @@ function http(port, method, path, body, headers = {}) {
 const get = (port, path) => http(port, "GET", path);
 const postJson = (port, path, value, headers = { "x-canvas": "1" }) => http(port, "POST", path, JSON.stringify(value), headers);
 
+const UNDO_TOKEN_RE = /^[A-Za-z0-9_-]{16,64}$/;
+const TOKEN = "undoTokenForTests0123";
+const HEADERS_OUT = "Message-ID: <abc.123@example.com>\nSubject: Release 4.16\nFrom: Dana Park <dana@example.com>\n\nBody here.\n";
+
+function fakeHimalaya(state = {}) {
+  const calls = [];
+  const exec = (_path, argv, _opts, cb) => {
+    calls.push(argv);
+    const [first, second] = argv;
+    if (first === "message" && second === "read") {
+      const folder = argv.includes("-f") ? argv[argv.indexOf("-f") + 1] : "";
+      const id = argv.at(-1);
+      if (state.readFails) return cb(Object.assign(new Error("exit 1"), { code: 1 }), "", "cannot read");
+      if (!folder) return cb(null, HEADERS_OUT, "");
+      return cb(null, id === "9" ? HEADERS_OUT : "Message-ID: <other.999@example.com>\n\nBody here.\n", "");
+    }
+    if (first === "envelope") {
+      if (state.empty) return cb(null, "[]", "");
+      return cb(null, JSON.stringify([{ id: "8", subject: "Release 4.16", from: { addr: "dana@example.com" } }, { id: "9", subject: "Release 4.16", from: { addr: "dana@example.com" } }]), "");
+    }
+    if (state.undoMoveFails && argv.includes("-f")) return cb(Object.assign(new Error("exit 5"), { code: 5 }), "", "cannot move");
+    if (state.moveFails) return cb(Object.assign(new Error("exit 5"), { code: 5 }), "", "cannot move");
+    return cb(null, "", "");
+  };
+  return { calls, exec };
+}
+
 test("the allowlist builds an exact argv and refuses anything else before execFile", async () => {
   const calls = [];
   const exec = (path, argv, opts, cb) => {
@@ -52,16 +79,17 @@ test("the allowlist builds an exact argv and refuses anything else before execFi
     cb(null, "", "");
   };
   assert.deepEqual(await run("mail.archive", { account: "acme", id: "42" }, { execFile: exec, bin: "/bin/himalaya" }), { ok: true });
-  assert.deepEqual(calls[0].argv, ["message", "move", "-a", "acme", "Archive", "42"]);
+  assert.deepEqual(calls[0].argv, ["message", "read", "--preview", "-H", "Message-ID", "-H", "Subject", "-H", "From", "-a", "acme", "42"], "the Message-ID is read before the move, so it can be undone");
+  assert.deepEqual(calls[1].argv, ["message", "move", "-a", "acme", "Archive", "42"]);
   assert.equal(calls[0].path, "/bin/himalaya");
   assert.equal(calls[0].opts.timeout, 15_000);
-  assert.equal(calls[0].opts.maxBuffer, 8 * 1024);
+  assert.equal(calls[1].opts.maxBuffer, 8 * 1024);
 
   assert.deepEqual(await run("mail.read", { account: "acme", id: 7 }, { execFile: exec, bin: "/bin/himalaya" }), { ok: true });
-  assert.deepEqual(calls[1].argv, ["flag", "add", "-a", "acme", "7", "seen"], "a numeric id becomes argv text");
+  assert.deepEqual(calls[2].argv, ["flag", "add", "-a", "acme", "7", "seen"], "a numeric id becomes argv text");
 
   assert.deepEqual(await run("mail.trash", { account: "acme", id: "42" }, { execFile: exec, bin: "/bin/himalaya" }), { ok: true });
-  assert.deepEqual(calls[2].argv, ["message", "move", "-a", "acme", "Trash", "42"], "mail.trash moves to Trash");
+  assert.deepEqual(calls[4].argv, ["message", "move", "-a", "acme", "Trash", "42"], "mail.trash moves to Trash");
 
   const before = calls.length;
   const refused = [
@@ -88,6 +116,16 @@ test("the allowlist builds an exact argv and refuses anything else before execFi
     ["mail.archive", "acme"],
     ["mail.archive", null],
     [undefined, { account: "acme", id: "4" }],
+    ["mail.undo", { account: "acme", token: "short" }],
+    ["mail.undo", { account: "acme", token: "x".repeat(65) }],
+    ["mail.undo", { account: "acme", token: "bad token with spaces!" }],
+    ["mail.undo", { account: "acme", token: "$(id)$(id)$(id)$(id)" }],
+    ["mail.undo", { account: "acme" }],
+    ["mail.undo", { account: "acme", token: TOKEN, id: "4" }],
+    ["mail.undo", { account: "acme", token: TOKEN, folder: "Archive" }],
+    ["mail.undo", { account: "acme; rm -rf /", token: TOKEN }],
+    ["mail.undo", { account: "--help", token: TOKEN }],
+    ["mail.undo", { account: "acme", token: 12345678901234567890 }],
   ];
   for (const [op, args] of refused) {
     const r = await run(op, args, { execFile: exec, bin: "/bin/himalaya" });
@@ -96,6 +134,7 @@ test("the allowlist builds an exact argv and refuses anything else before execFi
   }
   assert.equal(calls.length, before, "a refused op never reached execFile");
   assert.equal(argvFor("mail.archive", { account: "_acme", id: "4" }).error, "account must be 1-32 letters, digits, _ or -, starting with a letter or digit", "the 400 names the real rule");
+  assert.equal(argvFor("mail.undo", { account: "acme", token: "short" }).error, "token must be 16-64 letters, digits, _ or -");
 
   for (const [op, args, status] of [
     ["mail.archive", { account: "acme", id: "42" }, undefined],
@@ -110,6 +149,77 @@ test("the allowlist builds an exact argv and refuses anything else before execFi
   }
   assert.equal(argvFor("mail.read", { account: "acme", id: "42" }).argv.join(" "), "flag add -a acme 42 seen");
   assert.equal(argvFor("mail.trash", { account: "acme", id: "42" }).argv.join(" "), "message move -a acme Trash 42");
+  assert.deepEqual(argvFor("mail.undo", { account: "acme", token: TOKEN }).undo, { account: "acme", token: TOKEN }, "undo builds no argv of its own: it looks the token up");
+  assert.equal(argvFor("mail.undo", { account: "acme", token: TOKEN }).argv, undefined);
+});
+
+test("a move hands back a token, and Undo moves the message back by Message-ID", async () => {
+  resetUndoStore();
+  const { calls, exec } = fakeHimalaya();
+  const opts = { execFile: exec, bin: "/bin/himalaya", session: "s-1" };
+  const archived = await run("mail.archive", { account: "acme", id: "42" }, opts);
+  assert.equal(archived.ok, true);
+  assert.match(archived.undo, UNDO_TOKEN_RE, "the token is 16-64 url-safe text");
+
+  assert.deepEqual(await run("mail.undo", { account: "acme", token: archived.undo }, opts), { ok: true });
+  assert.ok(
+    calls.some((argv) => argv.includes("envelope") && argv.join(" ") === "envelope list -a acme -f Archive --page-size 200 --output json"),
+    "the moved folder is listed, 200 envelopes at most",
+  );
+  assert.deepEqual(calls.at(-1), ["message", "move", "-a", "acme", "-f", "Archive", "INBOX", "9"], "back to INBOX from Archive, the envelope whose Message-ID matches, not the first with that subject");
+});
+
+test("an undo token is single use, session-scoped and expires, each with its own fixed line", async (t) => {
+  resetUndoStore();
+  const { calls, exec } = fakeHimalaya();
+  const s1 = { execFile: exec, bin: "/bin/himalaya", session: "s-1" };
+  const s2 = { execFile: exec, bin: "/bin/himalaya", session: "s-2" };
+
+  const one = await run("mail.archive", { account: "acme", id: "42" }, s1);
+  assert.deepEqual(await run("mail.undo", { account: "acme", token: one.undo }, s1), { ok: true });
+  const moved = calls.length;
+  assert.deepEqual(await run("mail.undo", { account: "acme", token: one.undo }, s1), { status: 404, error: "that undo has expired" }, "a token is single use");
+  assert.equal(calls.length, moved, "and a spent token never reaches himalaya");
+
+  const two = await run("mail.archive", { account: "acme", id: "42" }, s1);
+  assert.deepEqual(await run("mail.undo", { account: "acme", token: two.undo }, s2), { status: 404, error: "that undo has expired" }, "another canvas session cannot use it");
+  assert.deepEqual(await run("mail.undo", { account: "other", token: two.undo }, s1), { status: 404, error: "that undo has expired" }, "nor can another account");
+  assert.deepEqual(await run("mail.undo", { account: "acme", token: two.undo }, s1), { ok: true }, "the session that ran it still can");
+
+  const three = await run("mail.archive", { account: "acme", id: "42" }, s1);
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"] });
+  t.mock.timers.setTime(now);
+  t.mock.timers.tick(UNDO_TTL_MS);
+  assert.deepEqual(await run("mail.undo", { account: "acme", token: three.undo }, s1), { status: 404, error: "that undo has expired" }, "the token is good for ten minutes");
+});
+
+test("an undo of a message that is no longer there says so and keeps the token", async () => {
+  resetUndoStore();
+  const gone = fakeHimalaya({ empty: true });
+  const opts = { execFile: gone.exec, bin: "/bin/himalaya", session: "s-1" };
+  const archived = await run("mail.archive", { account: "acme", id: "42" }, opts);
+  assert.deepEqual(await run("mail.undo", { account: "acme", token: archived.undo }, opts), { status: 404, error: "the message is not in Archive any more" });
+  const listed = gone.calls.length;
+  assert.deepEqual(await run("mail.undo", { account: "acme", token: archived.undo }, opts), { status: 404, error: "the message is not in Archive any more" }, "a miss does not spend the token");
+  assert.ok(gone.calls.length > listed, "it looks again");
+});
+
+test("a failed undo move is a fixed line and leaves the token usable, and a move with no Message-ID has no Undo", async () => {
+  resetUndoStore();
+  const stuck = fakeHimalaya({ undoMoveFails: true });
+  const opts = { execFile: stuck.exec, bin: "/bin/himalaya", session: "s-1" };
+  const trashed = await run("mail.trash", { account: "acme", id: "42" }, opts);
+  assert.equal(trashed.ok, true);
+  assert.deepEqual(await run("mail.undo", { account: "acme", token: trashed.undo }, opts), { status: 502, error: "the mail command failed (exit 5)", kind: "exit", detail: "cannot move" });
+  assert.deepEqual(stuck.calls.at(-1), ["message", "move", "-a", "acme", "-f", "Trash", "INBOX", "9"], "a trash undo comes back from Trash");
+  assert.equal((await run("mail.undo", { account: "acme", token: trashed.undo }, opts)).status, 502, "the token survives a failed move");
+
+  resetUndoStore();
+  const blind = fakeHimalaya({ readFails: true });
+  const alone = { execFile: blind.exec, bin: "/bin/himalaya", session: "s-1" };
+  assert.deepEqual(await run("mail.archive", { account: "acme", id: "42" }, alone), { ok: true }, "no readable Message-ID still archives, just without an Undo");
+  assert.equal(blind.calls.length, 2, "the failed read, then the move");
 });
 
 test("a failing or missing himalaya is a fixed line per kind, and the daemon's detail never reaches the page", async () => {
@@ -235,6 +345,8 @@ test("postDirectAction POSTs to /s/<session>/action with the page's header and r
     return { ok: true, status: 200, json: async () => ({ ok: true }) };
   };
   assert.deepEqual(await postDirectAction({ api: "", session: "s-1" }, { op: "mail.read", account: "acme", id: "4" }, { itemId: "ev-1", label: "Mark read" }, okFetch), { ok: true });
+  assert.deepEqual(await postDirectAction({ api: "", session: "s-1" }, { op: "mail.undo", account: "acme", token: TOKEN }, {}, async () => ({ ok: true, status: 200, json: async () => ({ ok: true, undo: TOKEN }) })), { ok: true, undo: TOKEN }, "the undo token comes back to the page");
+  assert.deepEqual(await postDirectAction({ api: "", session: "s-1" }, { op: "mail.undo", account: "acme", token: TOKEN }, {}, async () => ({ ok: true, status: 200, json: async () => ({ ok: true, undo: "<b>not a token</b>" }) })), { ok: true }, "anything but the token shape is dropped");
   assert.equal(seen[0][0], "/s/s-1/action");
   assert.equal(seen[0][1].method, "POST");
   assert.deepEqual(seen[0][1].headers, { "x-canvas": "1", "content-type": "application/json" });
@@ -260,7 +372,7 @@ test("POST /s/<id>/action needs the page's header, a real session, and an allowl
   const bin = join(root, "himalaya");
   writeFileSync(
     bin,
-    `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsLog}'\ncase "$*" in *" 13") echo "cannot open /home/example/.config/himalaya/config.toml" >&2; exit 3;; esac\n`,
+    `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsLog}'\nif [ "$1" = message ] && [ "$2" = read ]; then\n  printf 'Message-ID: <abc.123@example.com>\\nSubject: Release 4.16\\nFrom: Dana Park <dana@example.com>\\n\\nBody here.\\n'\n  exit 0\nfi\nif [ "$1" = envelope ]; then\n  printf '[{"id":"9","subject":"Release 4.16","from":{"name":"Dana Park","addr":"dana@example.com"}}]\\n'\n  exit 0\nfi\ncase "$*" in *" 13") echo "cannot open /home/example/.config/himalaya/config.toml" >&2; exit 3;; esac\n`,
   );
   chmodSync(bin, 0o755);
   const daemonLog = join(root, "daemon.log");
@@ -298,12 +410,26 @@ test("POST /s/<id>/action needs the page's header, a real session, and an allowl
 
     const good = await postJson(port, "/s/s-act/action", { direct: { op: "mail.archive", account: "acme", id: "42" }, itemId: "ev-1", label: "Archive" });
     assert.equal(good.status, 200);
-    assert.deepEqual(JSON.parse(good.body), { ok: true });
+    const archived = JSON.parse(good.body);
+    assert.equal(archived.ok, true);
+    assert.match(archived.undo, UNDO_TOKEN_RE, "the move hands the page an undo token");
     assert.deepEqual(readFileSync(argsLog, "utf8").trim().split("\n"), ["message", "move", "-a", "acme", "Archive", "42"]);
 
     const read = await postJson(port, "/s/s-act/action", { direct: { op: "mail.read", account: "acme", id: "7" } });
     assert.equal(read.status, 200);
     assert.deepEqual(readFileSync(argsLog, "utf8").trim().split("\n"), ["flag", "add", "-a", "acme", "7", "seen"]);
+
+    const other = join(root, "s-other");
+    mkdirSync(other, { recursive: true });
+    writeFileSync(join(other, "meta.json"), JSON.stringify({ name: "other", pid: process.pid, started: new Date().toISOString() }));
+    assert.equal((await postJson(port, "/s/s-other/action", { direct: { op: "mail.undo", account: "acme", token: archived.undo } })).status, 404, "another session's page cannot undo it");
+    assert.equal((await postJson(port, "/s/s-act/action", { direct: { op: "mail.undo", account: "acme", token: "short" } })).status, 400);
+
+    const undone = await postJson(port, "/s/s-act/action", { direct: { op: "mail.undo", account: "acme", token: archived.undo } });
+    assert.equal(undone.status, 200);
+    assert.deepEqual(JSON.parse(undone.body), { ok: true });
+    assert.deepEqual(readFileSync(argsLog, "utf8").trim().split("\n"), ["message", "move", "-a", "acme", "-f", "Archive", "INBOX", "9"], "back to INBOX, by the id that matched the Message-ID");
+    assert.equal((await postJson(port, "/s/s-act/action", { direct: { op: "mail.undo", account: "acme", token: archived.undo } })).status, 404, "and the token is spent");
 
     // A failure is a fixed line for the page; himalaya's own words stay in the log.
     const failed = await postJson(port, "/s/s-act/action", { direct: { op: "mail.archive", account: "acme", id: "13" } });
@@ -313,6 +439,8 @@ test("POST /s/<id>/action needs the page's header, a real session, and an allowl
 
     const said = readFileSync(daemonLog, "utf8");
     assert.match(said, /canvas action: mail\.archive acme 42 ok/);
+    assert.match(said, /canvas action: mail\.undo acme - ok/);
+    assert.match(said, /canvas action: mail\.undo acme - error 404/);
     assert.match(said, /canvas action: mail\.read acme 7 ok/);
     assert.match(said, /canvas action: mail\.delete acme 4 error 400/);
     assert.match(said, /canvas action: mail\.archive acme 13 error 502 \(/);

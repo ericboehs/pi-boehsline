@@ -881,7 +881,11 @@ export async function postDirectAction(cfg, direct, meta = {}, doFetch = globalT
     });
     if (res.ok) {
       const said = await res.json().catch(() => null);
-      return { ok: true, ...(typeof said?.message === "string" ? { message: said.message.slice(0, 200) } : {}) };
+      return {
+        ok: true,
+        ...(typeof said?.message === "string" ? { message: said.message.slice(0, 200) } : {}),
+        ...(typeof said?.undo === "string" && /^[A-Za-z0-9_-]{16,64}$/.test(said.undo) ? { undo: said.undo } : {}),
+      };
     }
     const text = await res.text().catch(() => "");
     return { ok: false, message: String(text || `Failed (${res.status})`).slice(0, 200) };

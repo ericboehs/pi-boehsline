@@ -1109,10 +1109,10 @@ async function directAction(req, res, id) {
     return send(res, 400, "direct must be an object");
   }
   const { op, ...args } = direct;
-  const r = await runDirectAction(op, args);
+  const r = await runDirectAction(op, args, { session: id });
   logAction(op, args, r.ok ? "ok" : `error ${r.status || 502}`, r.detail);
   if (!r.ok) return send(res, r.status || 502, r.error);
-  return json(res, { ok: true });
+  return json(res, { ok: true, ...(r.undo ? { undo: r.undo } : {}) });
 }
 
 export const SEND_MAX = 20_000;

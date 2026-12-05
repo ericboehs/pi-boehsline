@@ -598,6 +598,9 @@ button.cw-pill.cw-armed, button.cw-tap.cw-armed { outline: 2px solid var(--cw-ac
 .cw-mail-fold-subj { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; font-weight: 600; color: var(--cw-ink); }
 .cw-mail-fold-src { flex: 0 0 auto; min-width: 0; max-width: 38%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cw-dim); font-size: 12.5px; }
 .cw-mail .cw-mail-show, .cw-mail-foldrow .cw-ib { flex: none; }
+.cw-mail-fold-undo { flex: none; padding: 2px 7px; border: 1px solid var(--cw-line); border-radius: 7px; background: none; color: var(--cw-accent); font: inherit; font-size: 12px; font-weight: 650; cursor: pointer; }
+.cw-mail-fold-undo:hover { background: var(--cw-soft); }
+.cw-mail-fold-undo.cw-busy { opacity: .6; cursor: default; }
 .cw-mail-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--cw-accent); }
 .cw-mail-unread .cw-mail-subj { font-weight: 750; }
 .cw-micon { flex: none; }

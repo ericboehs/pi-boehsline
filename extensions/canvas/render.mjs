@@ -3680,7 +3680,7 @@ function cwMailParts(spec, opts, cfg = {}) {
   const hasHtml = Boolean(String(spec.bodyHtml ?? "").trim() && window.DOMPurify);
   const hasBody = hasHtml || Boolean(cwText(spec.body).trim());
   const memo = cwMailMemo(spec, opts);
-  const st = { mode: "reply-all", to: "", cc: "", subject: "", body: cwText(draft.body), expanded: false, composer: false, folded: memo.folded === true, done: cwLine(memo.done, 24), role: cwLine(memo.role, 16) };
+  const st = { mode: "reply-all", to: "", cc: "", subject: "", body: cwText(draft.body), expanded: false, composer: false, folded: memo.folded === true, done: cwLine(memo.done, 24), role: cwLine(memo.role, 16), undo: "", undoAccount: "" };
   const ui = {};
   const root = h("div", { class: cfg.cls || "cw cw-mail" });
 
@@ -3783,11 +3783,12 @@ function cwMailParts(spec, opts, cfg = {}) {
     const btn = act?.direct && typeof cfg.onDirect === "function" && typeof opts?.onDirectAction === "function"
       ? cfg.onDirect(icon, title, act)
       : act?.direct
-        ? cwDirectBtn(icon, "cw-tool", { opts, direct: act.direct, prompt, itemId: cwLine(spec.id, 40), name: title, onDone: live ? () => markDone(role, title) : null })
+        ? cwDirectBtn(icon, "cw-tool", { opts, direct: act.direct, prompt, itemId: cwLine(spec.id, 40), name: title, onDone: live ? (r) => markDone(role, title, r, act.direct) : null })
         : cwPillAction(icon, "cw-tool", prompt, opts);
     btn.title = title;
     btn.setAttribute("aria-label", title);
     (ui.tools ??= new Map()).set(role, btn);
+    (ui.names ??= new Map()).set(role, title);
     return btn;
   };
 
@@ -3848,6 +3849,28 @@ function cwMailParts(spec, opts, cfg = {}) {
   );
 
   const doneLine = () => (st.role && st.role !== "read" ? st.done : "");
+  const undoBtn = h("button", { class: "cw-mail-fold-undo", type: "button", hidden: true }, "Undo");
+  undoBtn.addEventListener("click", async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (undoBtn.disabled || undoBtn.classList.contains("cw-busy")) return;
+    cwClearErr(undoBtn);
+    undoBtn.classList.add("cw-busy");
+    undoBtn.disabled = true;
+    let r;
+    try {
+      r = await opts.onDirectAction({ op: "mail.undo", account: st.undoAccount, token: st.undo }, { itemId: cwLine(spec.id, 40), label: "Undo" });
+    } catch (err) {
+      r = { ok: false, message: err?.message };
+    }
+    undoBtn.classList.remove("cw-busy");
+    undoBtn.disabled = false;
+    if (r && r.ok === false) {
+      cwShowErr(undoBtn, r.message);
+      return;
+    }
+    undoDone();
+  });
   const foldDone = h("span", { class: "cw-mail-fold-done", hidden: !doneLine() }, doneLine());
   const showBtn = h("button", { class: "cw-ib cw-mail-show", type: "button", title: "Show", "aria-label": "Show" }, cwMailIcon("down", 16));
   const foldRow = h(
@@ -3857,6 +3880,7 @@ function cwMailParts(spec, opts, cfg = {}) {
     foldDone,
     h("span", { class: "cw-mail-fold-subj" }, cwLine(spec.subject, 300) || "(no subject)"),
     h("span", { class: "cw-mail-fold-src" }, cfg.source ? cwLine(cfg.source, 120) : [account, folder].filter(Boolean).join(" \u00b7 ")),
+    undoBtn,
     showBtn,
   );
   let src = null;
@@ -3865,6 +3889,7 @@ function cwMailParts(spec, opts, cfg = {}) {
     root.classList.toggle("folded", st.folded);
     foldDone.textContent = doneLine();
     foldDone.hidden = !doneLine();
+    undoBtn.hidden = !(doneLine() && st.undo && typeof opts?.onDirectAction === "function");
     for (const row of [src, headRow]) {
       row.setAttribute("role", "button");
       row.setAttribute("tabindex", "0");
@@ -3915,14 +3940,36 @@ function cwMailParts(spec, opts, cfg = {}) {
     }
   }
 
-  function markDone(role, title) {
+  function markDone(role, title, result = null, direct = null) {
     const key = cwLine(role, 16).toLowerCase();
     if (!key) return;
     st.role = key;
     st.done = CW_MAIL_DONE[key] || cwLine(title, 40) || "Done";
+    st.undo = typeof result?.undo === "string" ? result.undo : "";
+    st.undoAccount = cwLine(direct?.account, 32);
     memo.role = key;
     memo.done = st.done;
     setFold(key !== "read");
+    paint();
+    applyDone();
+  }
+
+  function undoDone() {
+    st.role = "";
+    st.done = "";
+    st.undo = "";
+    memo.role = "";
+    memo.done = "";
+    memo.folded = false;
+    for (const [role, btn] of ui.tools ?? []) {
+      btn.classList.remove("cw-done");
+      btn.disabled = false;
+      const name = ui.names?.get(role);
+      if (!name) continue;
+      btn.title = name;
+      btn.setAttribute("aria-label", name);
+    }
+    setFold(false);
     paint();
     applyDone();
   }

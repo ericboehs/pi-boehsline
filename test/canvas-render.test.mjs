@@ -3116,6 +3116,87 @@ test("a mail card's done line names the action: Moved to Trash, and a failure on
   assert.equal(failed.querySelector(".cw-mail-fold-done").hidden, true, "no done line");
 });
 
+const UNDO_TOKEN = "undoTokenForTests0123";
+const undoResult = (d) => (d.op === "mail.undo" ? { ok: true } : { ok: true, undo: UNDO_TOKEN });
+
+test("an archived mail card's done row offers Undo, and Undo opens the card back up", async () => {
+  const seen = [];
+  const opts = {
+    sectionId: "s-w2a-undo",
+    onDirectAction: async (d, m) => {
+      seen.push([d, m]);
+      return undoResult(d);
+    },
+  };
+  const el = render.renderWidget(MAIL_DIRECT("w2a-undo"), opts);
+  const undo = el.querySelector(".cw-mail-fold-undo");
+  assert.ok(undo, "the done row carries an Undo");
+  assert.equal(undo.hidden, true, "hidden until an action hands back a token");
+  assert.equal(text(undo), "Undo");
+
+  click(mailToolOf(el, "Archive"));
+  await tick();
+  assert.equal(el.classList.contains("folded"), true);
+  assert.equal(undo.hidden, false, "the token makes Undo show on the done row");
+  assert.equal(undo.parentElement, el.querySelector(".cw-mail-foldrow"), "it rides the collapsed row");
+
+  click(undo);
+  await tick();
+  assert.equal(seen.length, 2);
+  assert.deepEqual(seen[1][0], { op: "mail.undo", account: "acme", token: UNDO_TOKEN }, "undo names the token, not an id");
+  assert.equal(seen[1][1].label, "Undo");
+  assert.equal(el.classList.contains("folded"), false, "Undo opens the card again");
+  assert.equal(text(el.querySelector(".cw-mail-fold-done")), "", "and the done line is gone");
+  assert.equal(undo.hidden, true, "so is the Undo");
+  assert.equal(mailToolOf(el, "Archive").disabled, false, "Archive works again");
+  assert.equal(mailToolOf(el, "Archive").title, "Archive");
+  assert.equal(mailToolOf(el, "Trash").disabled, false, "and so does Trash");
+  assert.equal(mailToolOf(el, "Trash").title, "Trash");
+
+  const again = render.renderWidget(MAIL_DIRECT("w2a-undo"), opts);
+  assert.equal(again.classList.contains("folded"), false, "a redraw of the same section is open too");
+  assert.equal(mailToolOf(again, "Archive").disabled, false);
+
+  click(mailToolOf(again, "Archive"));
+  await tick();
+  assert.equal(seen.length, 3, "and the card can be archived again");
+  assert.equal(again.classList.contains("folded"), true);
+});
+
+test("a failed Undo shows its fixed line and leaves the done row as it was", async () => {
+  const el = render.renderWidget(MAIL_DIRECT("w2a-undo-fail"), {
+    onDirectAction: async (d) => (d.op === "mail.undo" ? { ok: false, message: "that undo has expired" } : { ok: true, undo: UNDO_TOKEN }),
+  });
+  click(mailToolOf(el, "Archive"));
+  await tick();
+  const undo = el.querySelector(".cw-mail-fold-undo");
+  click(undo);
+  await tick();
+  assert.equal(el.classList.contains("folded"), true, "a failed undo leaves the card folded");
+  assert.match(text(el.querySelector(".cw-direct-err")), /that undo has expired/);
+  assert.equal(undo.hidden, false, "Undo stays there");
+  assert.equal(undo.disabled, false, "and can be tried again");
+  assert.equal(text(el.querySelector(".cw-mail-fold-done")), "Archived");
+});
+
+test("a mail card shows Undo only when the result carried a token, and never for Mark read", async () => {
+  const plain = render.renderWidget(MAIL_DIRECT("w2a-undo-none"), { onDirectAction: async () => ({ ok: true }) });
+  click(mailToolOf(plain, "Archive"));
+  await tick();
+  assert.equal(plain.classList.contains("folded"), true);
+  assert.equal(plain.querySelector(".cw-mail-fold-undo").hidden, true, "no token, no Undo");
+
+  const read = render.renderWidget(MAIL_DIRECT("w2a-undo-read"), { onDirectAction: async () => ({ ok: true, undo: UNDO_TOKEN }) });
+  click(mailToolOf(read, "Mark read"));
+  await tick();
+  assert.equal(read.classList.contains("folded"), false);
+  assert.equal(read.querySelector(".cw-mail-fold-undo").hidden, true, "Mark read has no done row to undo from");
+
+  const deck = render.renderWidget({ type: "triage-deck", items: [{ id: "w2a-deck-undo", source: "email", from: "Dana Park", title: "Sign-off", actions: [{ label: "Archive", role: "archive", direct: { op: "mail.archive", account: "acme", id: "7" } }] }] }, { onDirectAction: async () => ({ ok: true, undo: UNDO_TOKEN }) });
+  click(deck.querySelector(".cw-deck-row"));
+  assert.equal(deck.querySelector(".cw-mail-fold-undo")?.hidden, true, "the deck's open card keeps the deck's own Undo window");
+});
+
 test("a mail card's Mark read leaves it open, shows Read on the button and drops the unread dot", async () => {
   const el = render.renderWidget(MAIL_DIRECT("w1e-read"), { onDirectAction: async () => ({ ok: true }) });
   assert.ok(el.classList.contains("cw-mail-unread"), "an unread card says so");
