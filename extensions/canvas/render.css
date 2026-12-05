@@ -504,9 +504,9 @@ button.cw-pill.cw-armed, button.cw-tap.cw-armed { outline: 2px solid var(--cw-ac
 .cw-btn { padding: 6px 11px; border: 1px solid var(--cw-line); border-radius: 8px; background: var(--cw-bg); color: var(--cw-ink); font-family: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
 .cw-btn:hover:not(:disabled) { filter: brightness(.96); }
 .cw-btn:disabled { opacity: .5; cursor: default; }
-.cw-btn.cw-approve { background: var(--cw-ok); border-color: var(--cw-ok); color: #fff; }
+.cw-btn.cw-approve { background: var(--cw-ok-btn, var(--cw-ok)); border-color: var(--cw-ok-btn, var(--cw-ok)); color: #fff; }
 .cw-btn.cw-changes { background: color-mix(in srgb, var(--cw-bad) 14%, transparent); border-color: var(--cw-bad); color: var(--cw-bad); }
-.cw-btn.cw-merge { background: var(--cw-purple); border-color: var(--cw-purple); color: #fff; }
+.cw-btn.cw-merge { background: var(--cw-purple-btn, var(--cw-purple)); border-color: var(--cw-purple-btn, var(--cw-purple)); color: #fff; }
 .cw-btn.cw-primary { background: var(--cw-accent); border-color: var(--cw-accent); color: #fff; }
 .cw-btn.cw-close { border-color: var(--cw-purple); color: var(--cw-purple); }
 .cw-btn.cw-send { background: var(--cw-send, var(--cw-ok)); border-color: var(--cw-send, var(--cw-ok)); color: #fff; }
@@ -543,6 +543,9 @@ button.cw-pill.cw-armed, button.cw-tap.cw-armed { outline: 2px solid var(--cw-ac
 .cw-chan { font-size: 14.5px; font-weight: 800; }
 .cw-sub { font-size: 12px; color: var(--cw-dim); }
 .cw-soft { background: var(--cw-soft); color: var(--cw-ink); }
+/* github: Primer light/dark palette so PR & Issue widgets don't inherit neon iOS chart tokens */
+.cw-gh { --cw-bg: #fff; --cw-soft: #f6f8fa; --cw-line: #d1d9e0; --cw-ink: #1f2328; --cw-dim: #59636e; --cw-accent: #0969da; --cw-ok: #1f883d; --cw-ok-btn: #1f883d; --cw-warn: #9a6700; --cw-bad: #cf222e; --cw-purple: #8250df; --cw-purple-btn: #8250df; --cw-blue-soft: #ddf4ff; --cw-add: #e6ffec; --cw-add-num: #ccffd8; --cw-del: #ffebe9; --cw-del-num: #ffd7d5; --cw-hunk: #ddf4ff; }
+@media (prefers-color-scheme: dark) { .cw-gh { --cw-bg: #0d1117; --cw-soft: #161b22; --cw-line: #30363d; --cw-ink: #e6edf3; --cw-dim: #8b949e; --cw-accent: #58a6ff; --cw-ok: #3fb950; --cw-ok-btn: #238636; --cw-warn: #d29922; --cw-bad: #f85149; --cw-purple: #a371f7; --cw-purple-btn: #8957e5; --cw-blue-soft: rgba(56, 139, 253, .15); --cw-add: rgba(46, 160, 67, .15); --cw-add-num: rgba(46, 160, 67, .28); --cw-del: rgba(248, 81, 73, .15); --cw-del-num: rgba(248, 81, 73, .28); --cw-hunk: rgba(56, 139, 253, .15); } }
 /* slack */
 .cw-slack { --cw-bg: #fff; --cw-soft: #f8f8f8; --cw-line: #ddd; --cw-ink: #1d1c1d; --cw-dim: #616061; --cw-accent: #1264a3; --cw-ok: #007a5a; --cw-send: #007a5a; --cw-mention-bg: #fcf4dd; --cw-mention-ink: #7a5200; }
 @media (prefers-color-scheme: dark) { .cw-slack { --cw-bg: #1a1d21; --cw-soft: #222529; --cw-line: #35373b; --cw-ink: #d1d2d3; --cw-dim: #ababad; --cw-accent: #1d9bd1; --cw-ok: #007a5a; --cw-mention-bg: rgba(232, 145, 45, .22); --cw-mention-ink: #f2c744; } }
