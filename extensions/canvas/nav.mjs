@@ -859,6 +859,36 @@ export function canvasUrls(cfg) {
 }
 
 // ── widgets ───────────────────────────────────────────────────────────────────
+// A direct action is the one thing a widget control may do without pi: the page
+// POSTs it to the daemon's /s/<id>/action, which runs only an allowlisted op
+// (actions.mjs). Same header and Origin rule as /s/<id>/send, so a cross-site
+// form or fetch can't reach it.
+
+export async function postDirectAction(cfg, direct, meta = {}, doFetch = globalThis.fetch) {
+  const session = String(cfg?.session ?? "");
+  if (!session || !direct || typeof direct !== "object" || typeof doFetch !== "function") return { ok: false, message: "Nothing to run" };
+  const body = {
+    direct,
+    ...(meta?.itemId ? { itemId: String(meta.itemId).slice(0, 40) } : {}),
+    ...(meta?.label ? { label: String(meta.label).slice(0, 40) } : {}),
+  };
+  try {
+    const res = await doFetch(`${cfg.api}/s/${encodeURIComponent(session)}/action`, {
+      method: "POST",
+      headers: { "x-canvas": "1", "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (res.ok) {
+      const said = await res.json().catch(() => null);
+      return { ok: true, ...(typeof said?.message === "string" ? { message: said.message.slice(0, 200) } : {}) };
+    }
+    const text = await res.text().catch(() => "");
+    return { ok: false, message: String(text || `Failed (${res.status})`).slice(0, 200) };
+  } catch (e) {
+    return { ok: false, message: String(e?.message || "That didn't work").slice(0, 200) };
+  }
+}
+
 // A `widget` section draws one source natively (a GitHub pull request or issue,
 // a Slack or Teams thread, an email, an iMessage thread) and every control on it
 // hands one short message back to pi. The builders here are pure, so the page,
@@ -866,7 +896,7 @@ export function canvasUrls(cfg) {
 // WIDGET_PROMPT_MAX: both iOS bridges accept 4,000 characters (CanvasPageRules
 // .sendText), so 3,800 leaves room for the app's own envelope.
 
-export const WIDGET_TYPES = ["github-pr", "github-issue", "slack-thread", "teams-thread", "email", "imessage"];
+export const WIDGET_TYPES = ["github-pr", "github-issue", "slack-thread", "teams-thread", "email", "imessage", "triage-deck", "reminders", "calendar"];
 export const WIDGET_PROMPT_MAX = 3800;
 export const WIDGET_MAX_BYTES = 256 * 1024;
 export const WIDGET_MAX_MESSAGES = 50;

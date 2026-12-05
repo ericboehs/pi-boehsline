@@ -1911,7 +1911,7 @@ export function normalizeTracker(s: any): string {
   });
 }
 
-export const WIDGET_TYPES = ["github-pr", "github-issue", "slack-thread", "teams-thread", "email", "imessage"] as const;
+export const WIDGET_TYPES = ["github-pr", "github-issue", "slack-thread", "teams-thread", "email", "imessage", "triage-deck", "reminders", "calendar"] as const;
 export const WIDGET_MAX_BYTES = 256 * 1024;
 export const WIDGET_MAX_MESSAGES = 50;
 export const WIDGET_MAX_COMMENTS = 50;
@@ -1922,7 +1922,15 @@ export const WIDGET_MAX_DIFF_LINES = 400;
 export const WIDGET_MAX_ACTIONS = 8;
 export const WIDGET_MAX_QUICK = 6;
 export const WIDGET_MAX_AVATAR_DATA = 32 * 1024;
+export const WIDGET_MAX_DECK_ITEMS = 25;
+export const WIDGET_MAX_REMINDERS = 50;
+export const WIDGET_MAX_EVENTS = 30;
 const WIDGET_AVATAR_DATA_RE = /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+const DIRECT_KEY_RE = /^[A-Za-z][A-Za-z0-9_]{0,31}$/;
+const DIRECT_OP_RE = /^[a-z][a-z0-9]*(\.[a-z][a-z0-9_]*){0,3}$/;
+const DIRECT_MAX_KEYS = 12;
+const DIRECT_MAX_BYTES = 2048;
+const DIRECT_MAX_STRING = 160;
 const SLACK_USER_ID_RE = /^[UWBA][A-Z0-9]{7,15}$/;
 const GITHUB_LOGIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i;
 const AVATAR_EXTS: [string, string][] = [
@@ -2154,12 +2162,40 @@ export function normalizeWidget(s: any): string {
     });
   const mentions = (v: unknown, where: string) => list(v, where, 10).map((m: unknown, i: number) => need(m, `${where}[${i}]`, 80));
   const quick = (v: unknown, where: string) => list(v, where, WIDGET_MAX_QUICK).map((q: unknown, i: number) => need(q, `${where}[${i}]`, 200));
-  const actions = (v: unknown) =>
-    list(v, "actions", WIDGET_MAX_ACTIONS).map((a: any, i: number) => {
-      if (!a || typeof a !== "object") throw new Error(`actions[${i}] must be an object`);
-      const prompt = body(a.prompt, `actions[${i}].prompt`);
-      if (!prompt.trim()) throw new Error(`actions[${i}] needs a prompt`);
-      return { label: need(a.label, `actions[${i}].label`, 40), prompt: prompt.slice(0, 3800), style: a.style === "primary" ? "primary" : "plain" };
+  const directValue = (v: unknown, where: string, depth: number): unknown => {
+    if (typeof v === "string") {
+      if (v.length > DIRECT_MAX_STRING) throw new Error(`${where} is over ${DIRECT_MAX_STRING} characters`);
+      return v;
+    }
+    if (typeof v === "number") {
+      if (!Number.isFinite(v)) throw new Error(`${where} must be a finite number`);
+      return v;
+    }
+    if (typeof v === "boolean") return v;
+    if (depth >= 2 || !v || typeof v !== "object" || Array.isArray(v)) throw new Error(`${where} must be text, a number, true/false or an object`);
+    const out: Record<string, unknown> = {};
+    const keys = Object.keys(v as Record<string, unknown>);
+    if (keys.length > DIRECT_MAX_KEYS) throw new Error(`${where} takes at most ${DIRECT_MAX_KEYS} keys`);
+    for (const k of keys) {
+      if (!DIRECT_KEY_RE.test(k)) throw new Error(`${where}.${k} is not a plain key`);
+      out[k] = directValue((v as Record<string, unknown>)[k], `${where}.${k}`, depth + 1);
+    }
+    return out;
+  };
+  const direct = (v: unknown, where: string) => {
+    if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error(`${where} must be an object`);
+    const out = directValue(v, where, 0) as Record<string, unknown>;
+    if (typeof out.op !== "string" || !DIRECT_OP_RE.test(out.op)) throw new Error(`${where}.op must be a dotted lowercase op such as mail.archive`);
+    if (Buffer.byteLength(JSON.stringify(out)) > DIRECT_MAX_BYTES) throw new Error(`${where} is over ${DIRECT_MAX_BYTES} bytes`);
+    return out;
+  };
+  const actions = (v: unknown, where = "actions") =>
+    list(v, where, WIDGET_MAX_ACTIONS).map((a: any, i: number) => {
+      if (!a || typeof a !== "object") throw new Error(`${where}[${i}] must be an object`);
+      const prompt = body(a.prompt, `${where}[${i}].prompt`);
+      const act = a.direct == null ? undefined : direct(a.direct, `${where}[${i}].direct`);
+      if (!prompt.trim() && !act) throw new Error(`${where}[${i}] needs a prompt or a direct action`);
+      return { label: need(a.label, `${where}[${i}].label`, 40), prompt: prompt.slice(0, 3800), ...(act ? { direct: act } : {}), style: a.style === "primary" ? "primary" : "plain" };
     });
   const diff = (v: unknown) => {
     const one = (f: any, where: string) => {
@@ -2181,6 +2217,7 @@ export function normalizeWidget(s: any): string {
   const buttons: any = s.actions != null ? actions(s.actions) : [];
   const common = {
     type,
+    ...(line(s.id, "id", 40) ? { id: oneLine(s.id, 40) } : {}),
     ...(line(s.title, "title", 300) ? { title: oneLine(s.title, 300) } : {}),
     ...(href(s.url, "url") ? { url: s.url } : {}),
     ...(buttons.length ? { actions: buttons } : {}),
@@ -2354,6 +2391,113 @@ export function normalizeWidget(s: any): string {
             },
           }
         : {}),
+    };
+  } else if (type === "triage-deck") {
+    const items = list(s.items, "items", WIDGET_MAX_DECK_ITEMS).map((it: any, i: number) => {
+      if (!it || typeof it !== "object" || Array.isArray(it)) throw new Error(`items[${i}] must be an object`);
+      const from = line(it.from, `items[${i}].from`, 120);
+      const source = need(it.source, `items[${i}].source`, 24).toLowerCase();
+      const cached =
+        source === "slack"
+          ? () => slackCachedAvatar(it.userId ?? it.user_id)
+          : source === "teams"
+            ? () => teemsCachedAvatar(it.userId ?? it.email ?? it.upn)
+            : source === "pr" || source === "github" || source === "issue"
+              ? () => githubCachedAvatar(it.login ?? from)
+              : () => imessageCachedAvatar(it.handle ?? from);
+      const img = avatarData(it.avatarData ?? it.avatarUrl ?? it.avatar, `items[${i}].avatarData`, cached);
+      const reply = it.reply && typeof it.reply === "object" && !Array.isArray(it.reply) ? it.reply : undefined;
+      const draftPrompt = reply ? body(reply.draftPrompt, `items[${i}].reply.draftPrompt`) : "";
+      const sendPrompt = reply ? body(reply.sendPrompt, `items[${i}].reply.sendPrompt`) : "";
+      return {
+        id: need(it.id, `items[${i}].id`, 40),
+        source,
+        ...(line(it.host, `items[${i}].host`, 80) ? { host: oneLine(it.host, 80) } : {}),
+        ...(line(it.badge, `items[${i}].badge`, 160) ? { badge: oneLine(it.badge, 160) } : {}),
+        ...(from ? { from } : {}),
+        ...(img ? { avatarData: img } : {}),
+        ...(line(it.at, `items[${i}].at`, 60) ? { at: oneLine(it.at, 60) } : {}),
+        title: need(it.title, `items[${i}].title`, 300),
+        ...(body(it.summary, `items[${i}].summary`) ? { summary: body(it.summary, `items[${i}].summary`) } : {}),
+        ...(body(it.body, `items[${i}].body`, WIDGET_MAX_EMAIL_BODY) ? { body: body(it.body, `items[${i}].body`, WIDGET_MAX_EMAIL_BODY) } : {}),
+        ...(body(it.bodyHtml, `items[${i}].bodyHtml`, WIDGET_MAX_EMAIL_BODY) ? { bodyHtml: body(it.bodyHtml, `items[${i}].bodyHtml`, WIDGET_MAX_EMAIL_BODY) } : {}),
+        ...(href(it.url, `items[${i}].url`) ? { url: it.url } : {}),
+        ...(reply
+          ? {
+              reply: {
+                ...(line(reply.placeholder, `items[${i}].reply.placeholder`, 80) ? { placeholder: oneLine(reply.placeholder, 80) } : {}),
+                ...(draftPrompt.trim() ? { draftPrompt: draftPrompt.slice(0, 3800) } : {}),
+                ...(sendPrompt.trim() ? { sendPrompt: sendPrompt.slice(0, 3800) } : {}),
+              },
+            }
+          : {}),
+        ...(it.actions != null ? { actions: actions(it.actions, `items[${i}].actions`) } : {}),
+      };
+    });
+    out = {
+      ...common,
+      ...(line(s.subtitle, "subtitle", 160) ? { subtitle: oneLine(s.subtitle, 160) } : {}),
+      items,
+    };
+  } else if (type === "reminders") {
+    const priority = (v: unknown) => (v === "high" ? "high" : v === "low" ? "low" : v === "med" || v === "medium" ? "med" : undefined);
+    out = {
+      ...common,
+      ...(line(s.list, "list", 60) ? { list: oneLine(s.list, 60) } : {}),
+      ...(s.canAdd != null ? { canAdd: s.canAdd === true } : {}),
+      items: list(s.items, "items", WIDGET_MAX_REMINDERS).map((it: any, i: number) => {
+        if (!it || typeof it !== "object" || Array.isArray(it)) throw new Error(`items[${i}] must be an object`);
+        const notes = body(it.notes, `items[${i}].notes`);
+        const prompt = body(it.prompt, `items[${i}].prompt`);
+        return {
+          id: need(it.id, `items[${i}].id`, 40),
+          title: need(it.title, `items[${i}].title`, 300),
+          ...(line(it.list, `items[${i}].list`, 60) ? { list: oneLine(it.list, 60) } : {}),
+          ...(line(it.due, `items[${i}].due`, 80) ? { due: oneLine(it.due, 80) } : {}),
+          ...(it.overdue === true ? { overdue: true } : {}),
+          ...(priority(it.priority) ? { priority: priority(it.priority) } : {}),
+          ...(it.done === true ? { done: true } : {}),
+          ...(notes ? { notes } : {}),
+          ...(it.direct != null ? { direct: direct(it.direct, `items[${i}].direct`) } : {}),
+          ...(prompt.trim() ? { prompt: prompt.slice(0, 3800) } : {}),
+        };
+      }),
+    };
+  } else if (type === "calendar") {
+    const status = (v: unknown) => (v === "accepted" || v === "tentative" || v === "declined" || v === "none" ? v : undefined);
+    const rsvp = (v: unknown, where: string) => {
+      if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error(`${where} must be an object`);
+      const out: Record<string, unknown> = {};
+      for (const key of ["accept", "maybe", "decline"]) {
+        const val = (v as Record<string, unknown>)[key];
+        if (val == null) continue;
+        out[key] = val === true ? true : direct(val, `${where}.${key}`);
+      }
+      if (!Object.keys(out).length) throw new Error(`${where} needs accept, maybe or decline`);
+      return out;
+    };
+    out = {
+      ...common,
+      ...(line(s.date, "date", 80) ? { date: oneLine(s.date, 80) } : {}),
+      events: list(s.events, "events", WIDGET_MAX_EVENTS).map((ev: any, i: number) => {
+        if (!ev || typeof ev !== "object" || Array.isArray(ev)) throw new Error(`events[${i}] must be an object`);
+        const prepNote = body(ev.prepNote, `events[${i}].prepNote`);
+        return {
+          id: need(ev.id, `events[${i}].id`, 40),
+          title: need(ev.title, `events[${i}].title`, 300),
+          start: need(ev.start, `events[${i}].start`, 20),
+          ...(line(ev.end, `events[${i}].end`, 20) ? { end: oneLine(ev.end, 20) } : {}),
+          ...(line(ev.calendar, `events[${i}].calendar`, 60) ? { calendar: oneLine(ev.calendar, 60) } : {}),
+          ...(color(ev.color, `events[${i}].color`) ? { color: color(ev.color, `events[${i}].color`) } : {}),
+          ...(status(ev.status) ? { status: status(ev.status) } : {}),
+          ...(ev.now === true ? { now: true } : {}),
+          ...(line(ev.countdown, `events[${i}].countdown`, 40) ? { countdown: oneLine(ev.countdown, 40) } : {}),
+          ...(href(ev.joinUrl, `events[${i}].joinUrl`) ? { joinUrl: ev.joinUrl } : {}),
+          ...(ev.attendees != null ? { attendees: list(ev.attendees, `events[${i}].attendees`, 12).map((a: unknown, n: number) => need(a, `events[${i}].attendees[${n}]`, 80)) } : {}),
+          ...(prepNote ? { prepNote } : {}),
+          ...(ev.rsvp != null ? { rsvp: rsvp(ev.rsvp, `events[${i}].rsvp`) } : {}),
+        };
+      }),
     };
   } else {
     const img = avatarData(s.avatarData ?? s.avatarUrl, "avatarData", () => imessageCachedAvatar(s.handle ?? s.sublabel ?? s.contact));

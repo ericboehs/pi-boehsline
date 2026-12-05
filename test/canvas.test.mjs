@@ -16,7 +16,7 @@ import { basename, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import canvasExtension, { ActivityTracker, daemonVersion, STATUS_PROMPT, checkChart, compareOptions, normalizeSpec, parseDelimited, diffSkipReason, fileId, filesMarkdown, refreshFiles, snapshotBase, syncCopies, gitDiff, isSensitivePath, jobsSpec, jobsCard, durableViews, readDurableViews, scheduledSpec, sessionViews, MAX_SCHEDULED, logTail, looksLikeDiff, makePatch, isSectionId, parseExtras, shotsMarkdown, agentTraffic, agentsMarkdown, bashExit, runSpec, streamable, tailLines, readPeers, resolvePeerName, tallyFiles, lastReply, sessionInfo, uniichatInfo, lastTurn, mergeOps, normalizeCode, normalizeOptions, normalizeTracker, normalizeTree, normalizeWidget, slackCachedAvatar, teemsCachedAvatar, githubCachedAvatar, imessageCachedAvatar, WIDGET_TYPES, WIDGET_MAX_TEXT, WIDGET_MAX_EMAIL_BODY, WIDGET_MAX_BYTES, parseLineRange, nextSteps, claimInbox, ackInbox, withoutNextSteps, leftHalfBounds, openTodos, parseStatus, tmuxMeta, todoBoard, turnDigest, upsertSection, worthStatus } from "../extensions/canvas/index.ts";
+import canvasExtension, { ActivityTracker, daemonVersion, STATUS_PROMPT, checkChart, compareOptions, normalizeSpec, parseDelimited, diffSkipReason, fileId, filesMarkdown, refreshFiles, snapshotBase, syncCopies, gitDiff, isSensitivePath, jobsSpec, jobsCard, durableViews, readDurableViews, scheduledSpec, sessionViews, MAX_SCHEDULED, logTail, looksLikeDiff, makePatch, isSectionId, parseExtras, shotsMarkdown, agentTraffic, agentsMarkdown, bashExit, runSpec, streamable, tailLines, readPeers, resolvePeerName, tallyFiles, lastReply, sessionInfo, uniichatInfo, lastTurn, mergeOps, normalizeCode, normalizeOptions, normalizeTracker, normalizeTree, normalizeWidget, slackCachedAvatar, teemsCachedAvatar, githubCachedAvatar, imessageCachedAvatar, WIDGET_TYPES, WIDGET_MAX_TEXT, WIDGET_MAX_EMAIL_BODY, WIDGET_MAX_BYTES, WIDGET_MAX_DECK_ITEMS, WIDGET_MAX_REMINDERS, WIDGET_MAX_EVENTS, parseLineRange, nextSteps, claimInbox, ackInbox, withoutNextSteps, leftHalfBounds, openTodos, parseStatus, tmuxMeta, todoBoard, turnDigest, upsertSection, worthStatus } from "../extensions/canvas/index.ts";
 import { allowedHost, byteRange, clipTarget, hiddenChange, newestMtime, sectionsChanged, sessionOf, visibleSections, latestClient, listSessions, pageSections, prune, queueMessage, readAcks, readReply, readWatch, replyPreview, sessionForPane, sessionState, tmuxOf, withKit, PLAN_JS, SANDBOXED_SECTION_CSP, scriptableType, parseGitStatus, usageRows, gitInfo, sessionInfoOf } from "../extensions/canvas/daemon.mjs";
 
 const msg = (role, content, extra = {}) => ({ type: "message", message: { role, content, ...extra } });
@@ -1982,7 +1982,7 @@ test("gitInfo and sessionInfoOf: a real repo, a plain folder, a missing one", as
 // ── widgets ──────────────────────────────────────────────────────────────────
 
 test("normalizeWidget takes the six types and keeps only the source's typed fields", () => {
-  assert.deepEqual([...WIDGET_TYPES], ["github-pr", "github-issue", "slack-thread", "teams-thread", "email", "imessage"]);
+  assert.deepEqual([...WIDGET_TYPES], ["github-pr", "github-issue", "slack-thread", "teams-thread", "email", "imessage", "triage-deck", "reminders", "calendar"]);
   assert.equal(normalizeSpec("widget", JSON.stringify({ type: "email", subject: "Hi", body: "b" })).includes('"type":"email"'), true, "widget is a spec kind");
 
   const pr = JSON.parse(
@@ -2043,6 +2043,111 @@ test("normalizeWidget takes the six types and keeps only the source's typed fiel
 
   const withActions = JSON.parse(normalizeWidget({ type: "imessage", contact: "K", messages: [], actions: [{ label: "Call back", prompt: "Call Jordan back", style: "primary" }] }));
   assert.deepEqual(withActions.actions, [{ label: "Call back", prompt: "Call Jordan back", style: "primary" }]);
+});
+
+test("normalizeWidget takes the triage deck, reminders and calendar, and carries direct actions", () => {
+  const deck = JSON.parse(
+    normalizeWidget({
+      type: "triage-deck",
+      title: "Morning Triage",
+      subtitle: "laptop + studio",
+      items: [
+        {
+          id: "ev-1",
+          source: "SLACK",
+          host: "workstation",
+          badge: "#platform-dev",
+          from: "Alex Rivera",
+          at: "11:42 AM",
+          title: "Mentioned @channel",
+          summary: "Can you confirm?",
+          body: "Full thread",
+          bodyHtml: "<p>Optional html</p>",
+          url: "https://example.test/archives/1",
+          reply: { placeholder: "Reply in thread", draftPrompt: "Draft a reply", sendPrompt: "Reply: {text}" },
+          actions: [
+            { label: "Mark read", direct: { op: "mail.read", account: "acme", id: "42" } },
+            { label: "Remind me", prompt: "Create a reminder to follow up" },
+          ],
+        },
+      ],
+    }),
+  );
+  assert.equal(deck.type, "triage-deck");
+  assert.equal(deck.subtitle, "laptop + studio");
+  assert.equal(deck.items[0].source, "slack", "the source is lowercased");
+  assert.equal(deck.items[0].host, "workstation");
+  assert.deepEqual(deck.items[0].actions[0], { label: "Mark read", prompt: "", direct: { op: "mail.read", account: "acme", id: "42" }, style: "plain" });
+  assert.equal(deck.items[0].actions[1].direct, undefined);
+  assert.deepEqual(deck.items[0].reply, { placeholder: "Reply in thread", draftPrompt: "Draft a reply", sendPrompt: "Reply: {text}" });
+  assert.equal(deck.items[0].url, "https://example.test/archives/1");
+  assert.throws(() => normalizeWidget({ type: "triage-deck", items: Array.from({ length: WIDGET_MAX_DECK_ITEMS + 1 }, (_, i) => ({ id: `i${i}`, source: "slack", title: "t" })) }), /at most 25/);
+  assert.throws(() => normalizeWidget({ type: "triage-deck", items: [{ id: "i", source: "slack", title: "t", body: "x".repeat(WIDGET_MAX_EMAIL_BODY + 1) }] }), /over 64 KB/);
+  assert.throws(() => normalizeWidget({ type: "triage-deck", items: [{ id: "i", source: "slack", title: "t", bodyHtml: "x".repeat(WIDGET_MAX_EMAIL_BODY + 1) }] }), /over 64 KB/);
+  assert.throws(() => normalizeWidget({ type: "triage-deck", items: [{ source: "slack", title: "t" }] }), /items\[0\]\.id is required/);
+
+  const rem = JSON.parse(
+    normalizeWidget({
+      type: "reminders",
+      title: "Reminders",
+      list: "Home",
+      canAdd: true,
+      items: [{ id: "r1", title: "Order the breaker", list: "Home", due: "Today · 5:00 PM", overdue: false, priority: "high", done: false, notes: "Square D", direct: { op: "reminder.toggle", ref: { id: "r1" } }, prompt: "Add a reminder" }],
+    }),
+  );
+  assert.equal(rem.canAdd, true);
+  assert.equal(rem.list, "Home");
+  assert.deepEqual(rem.items[0].direct, { op: "reminder.toggle", ref: { id: "r1" } });
+  assert.equal(rem.items[0].priority, "high");
+  assert.equal(rem.items[0].overdue, undefined, "false is left out");
+  assert.equal(rem.items[0].done, undefined);
+  assert.equal(rem.items[0].prompt, "Add a reminder");
+  assert.throws(() => normalizeWidget({ type: "reminders", items: Array.from({ length: WIDGET_MAX_REMINDERS + 1 }, (_, i) => ({ id: `r${i}`, title: "t" })) }), /at most 50/);
+
+  const cal = JSON.parse(
+    normalizeWidget({
+      type: "calendar",
+      title: "Today's Schedule",
+      date: "Friday, Dec 5",
+      events: [
+        {
+          id: "cal-1",
+          title: "Daily Standup",
+          start: "09:00",
+          end: "09:30",
+          calendar: "Work",
+          color: "accent",
+          status: "accepted",
+          now: true,
+          countdown: "12m left",
+          joinUrl: "https://example.test/join/1",
+          attendees: ["Alex Rivera", "+4"],
+          prepNote: "DB scan update",
+          rsvp: { accept: { op: "calendar.rsvp", ref: { id: "cal-1" }, status: "accepted" }, decline: true },
+        },
+      ],
+    }),
+  );
+  assert.equal(cal.date, "Friday, Dec 5");
+  assert.equal(cal.events[0].status, "accepted");
+  assert.equal(cal.events[0].now, true);
+  assert.deepEqual(cal.events[0].attendees, ["Alex Rivera", "+4"]);
+  assert.deepEqual(cal.events[0].rsvp, { accept: { op: "calendar.rsvp", ref: { id: "cal-1" }, status: "accepted" }, decline: true });
+  assert.throws(() => normalizeWidget({ type: "calendar", events: Array.from({ length: WIDGET_MAX_EVENTS + 1 }, (_, i) => ({ id: `c${i}`, title: "t", start: "09:00" })) }), /at most 30/);
+  assert.equal(JSON.parse(normalizeWidget({ type: "calendar", events: [{ id: "c", title: "t", start: "09:00", joinUrl: "javascript:alert(1)" }] })).events[0].joinUrl, undefined);
+
+  for (const bad of [
+    { op: "Shell", account: "acme" },
+    { op: "mail.archive", "bad key": "x" },
+    { op: "mail.archive", account: "acme", id: { deep: { deeper: { deepest: 1 } } } },
+    { op: "a.b.c.d.e" },
+    { account: "acme" },
+    { op: "mail.archive", account: "x".repeat(200) },
+  ]) {
+    assert.throws(() => normalizeWidget({ type: "reminders", items: [{ id: "r", title: "t", direct: bad }] }), /direct/, JSON.stringify(bad));
+  }
+  assert.throws(() => normalizeWidget({ type: "imessage", contact: "K", messages: [], actions: [{ label: "x" }] }), /needs a prompt or a direct action/);
+  assert.equal(JSON.parse(normalizeWidget({ type: "email", id: "mail-1", subject: "s", actions: [{ label: "Archive", direct: { op: "mail.archive", account: "acme", id: "7" } }] })).id, "mail-1");
 });
 
 test("normalizeWidget refuses bad types, oversized fields and too many of a thing", () => {
