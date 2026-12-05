@@ -510,6 +510,8 @@ button.cw-pill.cw-armed, button.cw-tap.cw-armed { outline: 2px solid var(--cw-ac
 .cw-btn.cw-primary { background: var(--cw-accent); border-color: var(--cw-accent); color: #fff; }
 .cw-btn.cw-close { border-color: var(--cw-purple); color: var(--cw-purple); }
 .cw-btn.cw-send { background: var(--cw-send, var(--cw-ok)); border-color: var(--cw-send, var(--cw-ok)); color: #fff; }
+.cw-btn.cw-draft-btn { background: var(--cw-bg); border-color: var(--cw-line); color: var(--cw-ink); }
+.cw-im-draft { flex: none; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--cw-soft); border-color: var(--cw-line); color: var(--cw-ink); }
 .cw-sent { background: color-mix(in srgb, var(--cw-ok) 7%, transparent); }
 .cw-sent-badge { background: color-mix(in srgb, var(--cw-ok) 18%, transparent); color: var(--cw-ok); }
 .cw-sent-bar { display: none; padding: 6px 12px; font-size: 11.5px; font-weight: 600; color: var(--cw-ok); background: color-mix(in srgb, var(--cw-ok) 10%, transparent); border-top: 1px solid var(--cw-line); }

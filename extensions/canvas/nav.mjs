@@ -976,6 +976,10 @@ function issuePrompt(spec, a) {
     const title = String(spec.title ?? "").trim();
     return `Fix ${where}${title ? `, "${oneText(title, 140)}"` : ""}: work in a git worktree, make the fix, run the tests, then open a PR.`;
   }
+  if (a.kind === "draft") {
+    const title = String(spec.title ?? "").trim();
+    return `Draft a concise comment on ${where}${title ? ` ("${oneText(title, 140)}")` : ""}, and show it to me before posting.`;
+  }
   return "";
 }
 

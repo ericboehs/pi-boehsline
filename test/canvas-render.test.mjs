@@ -1409,10 +1409,13 @@ test("renderWidget's slack-thread replies in thread, broadcasts, quick-replies a
   assert.equal(el.querySelector(".cw-mention").textContent, "@sam", "a mention is its own token");
 
   const ta = el.querySelector(".cw-compose textarea");
-  const send = buttonWith(el, "Send reply");
-  assert.equal(send.disabled, true, "nothing to send yet");
+  const send = buttonWith(el, "Draft for me");
+  assert.equal(send.disabled, false, "empty composer offers Draft for me");
+  click(send);
+  assert.equal(sent.pop()[0], "Draft a concise reply in #platform-dev (thread_ts 1764878120.441900) to the last message, and show it to me before sending.");
   click(el.querySelector(".cw-chip"));
   assert.equal(ta.value, "On it (10m)", "a quick reply fills the box");
+  assert.equal(send.textContent, "Send reply", "typing flips the button back to Send reply");
   assert.equal(send.disabled, false);
   const broadcast = el.querySelector(".cw-check");
   assert.equal(broadcast.checked, true, "the spec asks for the broadcast default");
@@ -1522,10 +1525,14 @@ test("renderWidget's imessage opens the six Tapbacks and sends the message", () 
   assert.ok(text(el.querySelector(".cw-row.them .cw-tap-badge")), "the chosen Tapback shows on the bubble");
 
   const input = el.querySelector(".cw-im-input");
-  const send = el.querySelector(".cw-im-send");
-  assert.equal(send.disabled, true);
+  const send = el.querySelector(".cw-im-input-wrap button");
+  assert.equal(send.textContent, "Draft for me", "empty iMessage composer offers Draft for me");
+  assert.equal(send.disabled, false);
+  click(send);
+  assert.equal(sent.pop()[0], "Draft a SMS reply to Jordan, and show it to me before sending.");
   click(el.querySelector(".cw-chip"));
   assert.equal(input.value, "Heading down in 10!");
+  assert.equal(send.textContent, "↑", "typing flips back to the send arrow");
   assert.equal(send.disabled, false);
   click(send);
   assert.equal(sent.pop()[0], "Send this SMS to Jordan:\n\n> Heading down in 10!");

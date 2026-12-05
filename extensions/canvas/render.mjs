@@ -2366,21 +2366,30 @@ function cwReactionRow(reactions, build, opts) {
   return row;
 }
 
-/** A composer: a textarea, an optional row of extras, and one send button (disabled while empty). */
-function cwComposer(opts, { placeholder, label, send, cls = "", fill = "", extras = null, onSent = null }) {
+/** A composer: a textarea, an optional row of extras, and one send button (or "Draft for me" while empty). */
+function cwComposer(opts, { placeholder, label, send, draft = null, cls = "", fill = "", extras = null, onSent = null }) {
   const ta = h("textarea", { class: "cw-input", rows: 3, placeholder });
   ta.value = fill;
   const btn = h("button", { class: `cw-btn${cls ? ` ${cls}` : ""}`, type: "button", disabled: true }, label);
   if (!cwSendable(opts)) btn.title = "This canvas can't send to pi";
   const refresh = () => {
-    btn.disabled = !cwSendable(opts) || !ta.value.trim();
+    const empty = !ta.value.trim();
+    const drafting = empty && typeof draft === "function";
+    btn.textContent = drafting ? "Draft for me" : label;
+    btn.className = `cw-btn${drafting ? " cw-draft-btn" : cls ? ` ${cls}` : ""}`;
+    btn.disabled = !cwSendable(opts) || (empty && !drafting);
   };
   ta.addEventListener("input", refresh);
   btn.addEventListener("click", (e) => {
     e.preventDefault();
     e.stopPropagation();
     const text = ta.value.trim();
-    if (!text) return;
+    if (!text) {
+      if (typeof draft !== "function") return;
+      const p = draft();
+      if (p) opts.onSend(p, e);
+      return;
+    }
     const p = send(text);
     if (!p) return;
     opts.onSend(p, e);
@@ -2712,6 +2721,7 @@ function cwGithubIssue(spec, opts) {
     cls: "cw-primary",
     fill: cwText(spec.draft),
     send: (text) => widgetPrompt("github-issue", spec, { kind: "comment", text }),
+    draft: () => widgetPrompt("github-issue", spec, { kind: "draft" }),
     onSent: appendSent,
     extras: cwAction("Ask pi to draft fix", "", () => widgetPrompt("github-issue", spec, { kind: "fix" }), opts),
   });
@@ -2820,6 +2830,7 @@ function cwSlack(spec, opts) {
     cls: "cw-send",
     fill: cwText(spec.draft),
     send: (text) => widgetPrompt("slack-thread", spec, { kind: "reply", text, broadcast: broadcast.checked }),
+    draft: () => widgetPrompt("slack-thread", spec, { kind: "draft" }),
     onSent: (text) => {
       msgCount += 1;
       renderCount(msgCount);
@@ -2895,13 +2906,14 @@ function cwTeams(spec, opts) {
     });
     return chip;
   });
-  const extras = h("div", { class: "cw-btns" }, ...mentions, cwAction("Ask pi to draft", "", () => widgetPrompt("teams-thread", spec, { kind: "draft", author: last?.name }), opts));
+  const extras = h("div", { class: "cw-btns" }, ...mentions);
   const composer = cwComposer(opts, {
     placeholder: "Reply to this Teams thread…",
     label: "Send reply",
     cls: "cw-send",
     fill: cwText(spec.draft),
     send: (text) => widgetPrompt("teams-thread", spec, { kind: "reply", text }),
+    draft: () => widgetPrompt("teams-thread", spec, { kind: "draft", author: last?.name }),
     onSent: (text) => {
       post.insertBefore(
         h(
@@ -2951,7 +2963,7 @@ function cwEmail(spec, opts) {
     if (ui.to) ui.to.value = st.to;
     if (ui.cc) ui.cc.value = st.cc;
     if (ui.subject) ui.subject.value = st.subject;
-    if (ui.send) ui.send.textContent = `Send ${CW_MAIL_MODES[st.mode]}`;
+    if (ui.refreshSend) ui.refreshSend();
     if (ui.head) ui.head.textContent = `${CW_MAIL_MODES[st.mode]} draft`;
     if (ui.modes) for (const b of ui.modes.children) b.classList.toggle("active", b.dataset.mode === st.mode);
   };
@@ -2997,20 +3009,38 @@ function cwEmail(spec, opts) {
     ui.head = head.firstChild;
     const body = h("textarea", { class: "cw-input cw-draft-body", rows: 5, placeholder: `Write your ${CW_MAIL_MODES[st.mode].toLowerCase()}…` });
     body.value = st.body;
-    body.addEventListener("input", () => (st.body = body.value));
     const payload = (kind) => () => widgetPrompt("email", spec, { kind, client: st.client, mode: st.mode, to: st.to, cc: st.cc, subject: st.subject, body: st.body });
     const status = h("div", { class: "cw-sent-bar" });
     const markSent = (note) => {
       status.textContent = note;
       status.classList.add("show");
     };
-    ui.send = cwAction(`Send ${CW_MAIL_MODES[st.mode]}`, "cw-primary", payload("send"), opts, () => {
-      st.body = "";
-      body.value = "";
-      markSent(`Sent ${CW_MAIL_MODES[st.mode].toLowerCase()} to pi (${via()})`);
+    const refreshSend = () => {
+      const empty = !st.body.trim();
+      ui.send.textContent = empty ? "Draft for me" : `Send ${CW_MAIL_MODES[st.mode]}`;
+      ui.send.className = `cw-btn${empty ? " cw-draft-btn" : " cw-primary"}`;
+    };
+    ui.refreshSend = refreshSend;
+    body.addEventListener("input", () => {
+      st.body = body.value;
+      refreshSend();
     });
+    ui.send = cwAction(
+      `Send ${CW_MAIL_MODES[st.mode]}`,
+      "cw-primary",
+      () => (st.body.trim() ? payload("send")() : widgetPrompt("email", spec, { kind: "ai-draft", client: st.client, mode: st.mode, to: st.to })),
+      opts,
+      () => {
+        if (!st.body.trim()) return;
+        st.body = "";
+        body.value = "";
+        refreshSend();
+        markSent(`Sent ${CW_MAIL_MODES[st.mode].toLowerCase()} to pi (${via()})`);
+      },
+    );
+    refreshSend();
     const save = cwAction("Save draft only", "", payload("draft"), opts, () => markSent(`Sent draft request to pi (${via()})`));
-    const foot = h("div", { class: "cw-compose-foot" }, cwAction("Ask pi to draft", "", () => widgetPrompt("email", spec, { kind: "ai-draft", client: st.client, mode: st.mode, to: st.to }), opts), h("div", { class: "cw-btns" }, ui.send, save));
+    const foot = h("div", { class: "cw-compose-foot" }, h("span"), h("div", { class: "cw-btns" }, ui.send, save));
     return h("div", { class: "cw-compose cw-draft" }, head, field("to", "To", "recipient@example.com"), field("cc", "Cc", "(optional)"), field("subject", "Subject", ""), body, foot, status);
   };
 
@@ -3128,11 +3158,20 @@ function cwIMessage(spec, opts) {
   input.value = cwText(spec.draft);
   const sendBtn = h("button", { class: "cw-im-send", type: "button", title: `Send ${sms ? "SMS" : "iMessage"}`, "aria-label": "Send" }, "↑");
   const refresh = () => {
-    sendBtn.disabled = !cwSendable(opts) || !input.value.trim();
+    const empty = !input.value.trim();
+    sendBtn.disabled = !cwSendable(opts);
+    sendBtn.textContent = empty ? "Draft for me" : "↑";
+    sendBtn.className = empty ? "cw-btn cw-im-draft" : "cw-im-send";
+    sendBtn.title = empty ? "Ask pi to draft a reply" : `Send ${sms ? "SMS" : "iMessage"}`;
+    sendBtn.setAttribute("aria-label", empty ? "Draft for me" : "Send");
   };
   const fire = (e) => {
     const text = input.value.trim();
-    if (!text) return;
+    if (!text) {
+      const p = widgetPrompt("imessage", spec, { kind: "draft" });
+      if (p) opts.onSend(p, e);
+      return;
+    }
     const p = widgetPrompt("imessage", spec, { kind: "send", text });
     if (!p) return;
     opts.onSend(p, e);
