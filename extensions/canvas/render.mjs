@@ -127,7 +127,8 @@ const EMAIL_HREF = /^(?:https?:|mailto:|tel:)/i;
 
 export const PP_START = "ZjQcmQRYFpfptBannerStart";
 export const PP_END = "ZjQcmQRYFpfptBannerEnd";
-const PP_BANNER = /pfptbanner|proofpoint/i;
+const PP_BANNER = /^pfptbanner/i;
+const bannerNames = (el) => [el.getAttribute("id"), ...String(el.getAttribute("class") ?? "").split(/\s+/)].filter(Boolean);
 
 export function hasProofpointBanner(value) {
   const text = String(value ?? "").toLowerCase();
@@ -180,7 +181,13 @@ const NUM = /^(?:\d+|\d*\.\d+)$/;
 const BAD_VALUE = /url\(|expression|var\(|attr\(|@|\\|\/\*|[<>]|javascript:|image-set|image\(|cross-fade/i;
 const BAD_PROP = /^(?:position|z-index|transform|transition|animation|filter|clip-path|mask|inset|top|right|bottom|left|content|behavior|-moz-binding)$/;
 const EDGE_STYLE = /^(?:none|hidden|solid|dashed|dotted|double|groove|ridge|inset|outset)$/;
-const COLOR = /^(?:#[0-9a-f]{3,8}|(?:rgb|rgba|hsl|hsla)\([\d\s.,%\/]+\)|[a-z]{3,24})$/;
+const COLOR = /^(?:#[0-9a-f]{3,8}|(?:rgb|rgba|hsl|hsla)\([\d\s.,%\/]+\)|[a-z]+)$/;
+const COLOUR_WORDS = new Set(
+  "aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray green greenyellow grey honeydew hotpink indianred indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato transparent turquoise violet wheat white whitesmoke yellow yellowgreen".split(
+    " ",
+  ),
+);
+const isColor = (value) => COLOR.test(value) && (!/^[a-z]+$/.test(value) || COLOUR_WORDS.has(value));
 
 export function stylePropOk(prop) {
   if (BAD_PROP.test(prop)) return false;
@@ -240,7 +247,7 @@ const pxOf = (token) => {
   const n = Number.parseFloat(token);
   if (!Number.isFinite(n)) return NaN;
   if (token.endsWith("%")) return n;
-  if (token.endsWith("em") || token.endsWith("rem")) return n * 16;
+  if (token.endsWith("em") || token.endsWith("rem")) return n * 96;
   if (token.endsWith("pt")) return (n * 4) / 3;
   return n;
 };
@@ -264,7 +271,7 @@ const sides = (value, allowAuto) => {
 const edge = (value) => {
   const parts = tokens(value);
   if (!parts.length || parts.length > 3) return false;
-  return parts.every((p) => PP_HIDE.test(p) || bounded(p, 200, 100) || EDGE_STYLE.test(p) || COLOR.test(p));
+  return parts.every((p) => PP_HIDE.test(p) || bounded(p, 200, 100) || EDGE_STYLE.test(p) || isColor(p));
 };
 
 const balancedQuotes = (value) => {
@@ -281,14 +288,14 @@ export function styleValueOk(prop, value) {
   const v = String(value ?? "").trim();
   if (!v || BAD_VALUE.test(v)) return false;
   if (SIDES.test(prop)) return sides(v, prop.startsWith("margin"));
-  if (BORDER_EDGE.test(prop)) return prop.endsWith("color") ? COLOR.test(v) : prop.endsWith("style") ? EDGE_STYLE.test(v) : edge(v);
+  if (BORDER_EDGE.test(prop)) return prop.endsWith("color") ? isColor(v) : prop.endsWith("style") ? EDGE_STYLE.test(v) : edge(v);
   if (RADIUS.test(prop)) return lengths(v, 4, 200, 100);
   switch (prop) {
     case "color":
     case "background-color":
-      return COLOR.test(v);
+      return isColor(v);
     case "background":
-      return v === "none" || COLOR.test(v);
+      return v === "none" || isColor(v);
     case "font-family":
       return /^[a-z0-9\s,"'-]{1,120}$/i.test(v) && balancedQuotes(v);
     case "font-size": {
@@ -353,7 +360,28 @@ const sizePx = (value) => {
 
 const clips = (value) => /^(?:hidden|scroll|auto|clip)$/.test(String(value ?? ""));
 
-export function styleHides(raw, content = "") {
+const ownStyle = (el, prop) => String(styleDecls(el.getAttribute("style")).get(prop) ?? "");
+
+const readableInside = (el) => {
+  if (!el) return false;
+  for (const d of el.querySelectorAll("*")) {
+    if (d.tagName === "IMG" || d.tagName === "TABLE") return true;
+    const size = sizePx(ownStyle(d, "font-size"));
+    if (Number.isFinite(size) && size >= 4) return true;
+  }
+  return false;
+};
+
+const colourInside = (el) => {
+  if (!el) return false;
+  for (const d of el.querySelectorAll("*")) {
+    const c = ownStyle(d, "color");
+    if (c && c !== "transparent") return true;
+  }
+  return false;
+};
+
+export function styleHides(raw, content = "", el = null) {
   const d = styleDecls(raw);
   const get = (p) => String(d.get(p) ?? "");
   const shown = String(content ?? "").trim();
@@ -364,11 +392,11 @@ export function styleHides(raw, content = "") {
   if (/^(?:hidden|collapse)$/.test(get("visibility"))) return true;
   if (PP_HIDE.test(get("opacity"))) return true;
   if (get("mso-hide") === "all") return true;
-  if (get("color") === "transparent") return true;
-  if (Number.isFinite(tiny) && tiny < 4) return true;
+  if (get("color") === "transparent" && !colourInside(el)) return true;
+  if (Number.isFinite(tiny) && tiny < 4 && !readableInside(el)) return true;
   if (flat && (overflow || !shown)) return true;
   if (overflow && (sizePx(get("height")) <= 2 || sizePx(get("max-height")) <= 2)) return true;
-  if (/^(?:0(?:px|em|rem|pt)?|1px)$/.test(get("font-size"))) {
+  if (/^(?:0(?:px|em|rem|pt)?|1px)$/.test(get("font-size")) && !readableInside(el)) {
     for (const p of ["line-height", "max-height", "height", "overflow", "display", "visibility", "mso-hide", "color", "width"]) if (d.has(p)) return true;
   }
   return false;
@@ -377,7 +405,7 @@ export function styleHides(raw, content = "") {
 export function stripHiddenContent(root) {
   const doomed = [];
   for (const el of root.querySelectorAll("*")) {
-    if (el.hasAttribute("hidden") || styleHides(el.getAttribute("style"), el.textContent)) doomed.push(el);
+    if (el.hasAttribute("hidden") || styleHides(el.getAttribute("style"), el.textContent, el)) doomed.push(el);
   }
   for (const el of doomed) el.remove();
   return root;
@@ -385,8 +413,7 @@ export function stripHiddenContent(root) {
 
 export function stripExternalBanner(root) {
   for (const el of root.querySelectorAll("[id], [class]")) {
-    const looks = `${el.getAttribute("id") || ""} ${el.getAttribute("class") || ""}`;
-    if (PP_BANNER.test(looks)) el.remove();
+    if (bannerNames(el).some((name) => PP_BANNER.test(name))) el.remove();
   }
   const nodes = [];
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);

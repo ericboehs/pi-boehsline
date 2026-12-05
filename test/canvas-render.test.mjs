@@ -1652,8 +1652,37 @@ test("an email's hidden preview text is removed, not revealed by the style strip
   assert.equal(render.styleHides("max-height:0px", "visible text"), false, "zero height with a visible child is a real layout idiom");
   assert.equal(render.styleHides("max-height:0px;overflow:hidden", "visible text"), true, "but zero height plus clipping hides its text");
   assert.equal(render.styleHides("color:transparent"), true);
-  assert.equal(render.styleHides("font-size:3px"), true);
+  assert.equal(render.styleHides("font-size:3px", "text only"), true, "a tiny font on text alone still hides it");
   assert.equal(render.styleHides("color:#222"), false);
+});
+
+test("a tiny font or a transparent colour only hides when nothing inside paints over it", () => {
+  const img = "/s/s1/img/0123456789abcdef0123456789abcdef/aHR0cHM6Ly9leGFtcGxlLmNvbS9hLnBuZw";
+  const html = [
+    '<table><tbody><tr><td style="font-size:0px;padding:10px 25px"><div style="font-size:13px;color:#222222">Your invoice is ready</div></td></tr></tbody></table>',
+    `<table><tbody><tr><td style="font-size:0;line-height:0"><img src="${img}"></td></tr></tbody></table>`,
+    '<div style="color:transparent"><p style="color:#000000">child colour wins</p></div>',
+    '<div style="font-size:0">this preview text is hidden</div>',
+    '<div style="color:transparent">invisible words</div>',
+  ].join("");
+  stubHost({ html, ignoreConfig: true });
+  const root = render.renderWidget({ ...EMAIL_SPEC, body: "", bodyHtml: html }, {}).querySelector(".cw-mail-frame").shadowRoot;
+  const shown = text(root);
+  assert.ok(shown.includes("Your invoice is ready"), "an MJML column's font-size:0 wrapper keeps its 13px child");
+  assert.equal(root.querySelectorAll("img").length, 1, "a font-size:0 image cell keeps its image");
+  assert.ok(shown.includes("child colour wins"), "a coloured child paints over a transparent parent");
+  assert.ok(!shown.includes("this preview text is hidden"), "a font-size:0 text-only preheader still goes");
+  assert.ok(!shown.includes("invisible words"), "and so does a transparent text-only element");
+
+  const el = (markup) => {
+    const box = dom.window.document.createElement("div");
+    box.innerHTML = markup;
+    return box.firstElementChild;
+  };
+  assert.equal(render.styleHides("font-size:0px", "Your invoice is ready", el('<div style="font-size:0px"><b style="font-size:13px">Hi</b></div>')), false, "a readable child overrides a tiny parent font");
+  assert.equal(render.styleHides("font-size:0px", "", el('<div style="font-size:0;line-height:0"><img src="x"></div>')), false, "an image cell is not hidden by its zero font and line-height");
+  assert.equal(render.styleHides("font-size:0px", "text", el('<div style="font-size:0px">text</div>')), true, "with nothing inside that sets its own size, it is hidden");
+  assert.equal(render.styleHides("color:transparent", "child colour wins", el('<div style="color:transparent"><p style="color:#000000">x</p></div>')), false, "a visible child colour overrides transparent");
 });
 
 test("an external-sender banner is stripped from the email body and tagged External by the sender", () => {
@@ -1673,6 +1702,12 @@ test("an external-sender banner is stripped from the email body and tagged Exter
   assert.equal(text(klip), "the real messageafter both", "the banner, its markers and the text between them are gone");
   assert.ok(!root.querySelector("style").textContent.includes("pfptBanner"), "a banner's own style rules never survive");
   assert.equal(klip.querySelector("#pfptBanner"), null, "the banner element is gone");
+  const named = render.renderWidget(
+    { ...EMAIL_SPEC, body: "", bodyHtml: '<div class="email-body pfptBanner"><p>cased banner</p></div><div class="proofpoint-newsletter"><p>a proofpoint newsletter</p></div>' },
+    {},
+  ).querySelector(".cw-mail-frame").shadowRoot;
+  assert.equal(named.querySelector(".pfptBanner"), null, "a banner class matches whatever its case and wherever it sits in the list");
+  assert.ok(text(named).includes("a proofpoint newsletter"), "a sender's own proofpoint-named element is not the banner");
   assert.equal(text(el.querySelector(".cw-mail-ext")), "External", "the header says External instead");
   const tagged = render.renderWidget({ ...EMAIL_SPEC, external: true, body: "plain only" }, {});
   assert.equal(text(tagged.querySelector(".cw-mail-ext")), "External", "external: true is enough on its own");
@@ -1725,6 +1760,12 @@ test("an email's inline styles survive only the allowlist: layout yes, scripts a
   assert.equal(root.querySelector("td").getAttribute("valign"), "top");
   assert.equal(render.safeInlineStyle("color:red;position:fixed"), "color:red");
   assert.equal(render.styleValueOk("display", "none"), false, "display:none is never re-applied");
+  assert.equal(render.safeInlineStyle("width:125em"), "", "an em is counted at the 96px it inherits, so 125em breaks the 2000px cap");
+  assert.equal(render.safeInlineStyle("width:20em"), "width:20em", "and a sane em width stays");
+  assert.equal(render.safeInlineStyle("padding:3em"), "", "padding over 200px in em goes too");
+  assert.equal(render.safeInlineStyle("color:inherit"), "", "inherit is not a colour");
+  assert.equal(render.safeInlineStyle("background:fixed"), "", "nor is fixed");
+  assert.equal(render.safeInlineStyle("color:rebeccapurple;background:seashell"), "color:rebeccapurple;background:seashell", "real keyword colours stay");
 });
 
 test("the mail frame carries its own clip, so an old stylesheet cannot show an email in full", () => {
