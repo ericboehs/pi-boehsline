@@ -3793,6 +3793,12 @@ const cwMailMessageIdArg = (spec) => {
   return /^[^\s<>]{3,254}$/.test(bare) ? bare : "";
 };
 
+const CW_MAIL_OPEN_ID = /^[!-;=?-~]{3,254}$/;
+const cwMailOpenHref = (spec) => {
+  const bare = typeof spec?.messageId === "string" ? spec.messageId.trim().replace(/^</, "").replace(/>$/, "") : "";
+  return CW_MAIL_OPEN_ID.test(bare) && bare.includes("@") ? `message://%3C${encodeURIComponent(bare)}%3E` : "";
+};
+
 // A move or a read acts on INBOX by uid; a card from another folder is a
 // different message with that uid, so its direct control is dropped in favour of
 // its prompt. One that stays gets the card's Message-ID, which the daemon checks.
@@ -4378,11 +4384,11 @@ function cwMailParts(spec, opts, cfg = {}) {
   const sourceRow = () => {
     const label = cfg.source ? cwSrcText(cfg.source) : h("span", { class: "cw-src-label" }, account ? h("b", {}, account) : null, account ? " \u00b7 " : "", folder);
     const row = h("div", { class: "cw-src" }, cwMailBadgeIcon(), label);
-    const msgId = cwLine(spec.messageId, 250);
-    const u = cwHref(spec.url) || (msgId ? `message://%3C${encodeURIComponent(msgId)}%3E` : "");
+    const u = cwHref(spec.url) || cwMailOpenHref(spec);
     if (!u) return row;
-    const label2 = cwLinkLabel(u) || "Open link";
-    const open = h("a", { class: "cw-ib cw-mail-open", href: u, ...(/^https:/i.test(u) ? { target: "_blank" } : {}), rel: "noopener noreferrer", title: label2, "aria-label": label2 }, cwMailIcon("open", 16));
+    const mail = /^message:/i.test(u);
+    const label2 = mail ? "Open in Mail" : cwLinkLabel(u) || "Open link";
+    const open = h("a", { class: `cw-ib cw-mail-open${mail ? " cw-mail-open-mail" : ""}`, href: u, ...(/^https:/i.test(u) ? { target: "_blank" } : {}), rel: "noopener noreferrer", title: label2, "aria-label": label2 }, cwMailIcon("open", 16), mail ? h("span", {}, label2) : null);
     row.append(h("span", { class: "cw-sp" }), open);
     return row;
   };
@@ -5125,7 +5131,7 @@ function cwTriageDeck(spec, opts) {
       body: it.body,
       bodyHtml: it.bodyHtml,
       url: it.url,
-      messageId: it.messageId,
+      ...(typeof it.messageId === "string" ? { messageId: it.messageId } : {}),
       to: it.to,
       id: it.id,
       ...(mailAccount ? { account: mailAccount } : {}),
@@ -5175,8 +5181,12 @@ function cwTriageDeck(spec, opts) {
     if (cwText(it.summary).trim()) box.append(h("div", { class: "cw-deck-full" }, ...cwParas(it.summary)));
     const deeper = actsFor(it, skip);
     if (deeper) box.append(deeper);
-    const href = cwHttpsHref(it.url);
-    if (href) box.append(h("a", { class: "cw-ib cw-deck-open", href, target: "_blank", rel: "noopener noreferrer", title: cwLinkLabel(href), "aria-label": cwLinkLabel(href) }, cwMailIcon("open", 16)));
+    const href = cwHttpsHref(it.url) || cwMailOpenHref(it);
+    if (href) {
+      const mail = /^message:/i.test(href);
+      const label = mail ? "Open in Mail" : cwLinkLabel(href);
+      box.append(h("a", { class: `cw-ib cw-deck-open${mail ? " cw-deck-open-mail" : ""}`, href, ...(mail ? {} : { target: "_blank" }), rel: "noopener noreferrer", title: label, "aria-label": label }, cwMailIcon("open", 16), mail ? h("span", {}, label) : null));
+    }
     return box.childElementCount ? box : null;
   }
 

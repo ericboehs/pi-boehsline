@@ -609,6 +609,7 @@ button.cw-pill.cw-armed, button.cw-tap.cw-armed { outline: 2px solid var(--cw-ac
 .cw-ib { display: inline-grid; place-items: center; padding: 2px 4px; border: 0; border-radius: 6px; background: none; color: var(--cw-dim); cursor: pointer; }
 .cw-ib:hover { background: var(--cw-soft); color: var(--cw-ink); }
 .cw-mail-open { text-decoration: none; }
+.cw-mail-open-mail, .cw-deck-open-mail { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px 2px 4px; color: var(--cw-accent); font-family: inherit; font-size: 13px; font-weight: 600; white-space: nowrap; }
 .cw-mail-hd { padding: 12px 14px 6px; }
 .cw-mail-from { display: flex; align-items: center; gap: 10px; }
 .cw-mail-who { flex: 1; min-width: 0; }

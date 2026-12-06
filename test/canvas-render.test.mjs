@@ -3465,10 +3465,13 @@ test("a mail card with only a messageId opens in Mail, and an explicit url or ap
   assert.equal(open.title, "Open in Mail");
   assert.equal(open.getAttribute("aria-label"), "Open in Mail", "the icon is named, not a generic Open link");
   assert.equal(open.getAttribute("target"), null, "a mail app link opens in place");
+  assert.equal(text(open), "Open in Mail", "the link reads as a button, not a bare icon");
+  assert.ok(open.querySelector("svg.cw-ico-open"), "with the open icon beside the words");
 
   const explicit = render.renderWidget({ ...base, id: "w1e-msgid-url", url: "https://outlook.office.com/mail/id/7" }, {});
   assert.equal(explicit.querySelector(".cw-mail-open").getAttribute("href"), "https://outlook.office.com/mail/id/7", "an explicit url wins");
   assert.equal(explicit.querySelector(".cw-mail-open").title, "Open in Outlook");
+  assert.equal(text(explicit.querySelector(".cw-mail-open")), "", "an https link stays the icon with its name");
 
   const scheme = render.renderWidget({ ...base, id: "w1e-msgid-scheme", url: "ms-outlook://emails/7" }, {});
   assert.equal(scheme.querySelector(".cw-mail-open").getAttribute("href"), "ms-outlook://emails/7");
@@ -3479,6 +3482,42 @@ test("a mail card with only a messageId opens in Mail, and an explicit url or ap
   const card = deck.querySelector(".cw-deck-mail .cw-mail-open");
   assert.equal(card.getAttribute("href"), "message://%3Csign.off%40example.com%3E", "the deck's open card gets it too");
   assert.equal(card.title, "Open in Mail");
+  assert.equal(text(card), "Open in Mail", "and says what it does");
+  assert.ok(card.querySelector("svg.cw-ico-open"));
+});
+
+test("an opened deck mail card with no url and no messageId offers no Open link, and its detail row takes the message one", () => {
+  const bare = render.renderWidget({ type: "triage-deck", layout: "list", items: [{ id: "w1e-deck-none", source: "email", from: "Dana Park", title: "Sign-off" }] }, {});
+  click(bare.querySelector(".cw-deck-row"));
+  assert.ok(bare.querySelector(".cw-deck-mail"), "the card opens");
+  assert.equal(bare.querySelector(".cw-mail-open"), null, "no url and no Message-ID is no link");
+  assert.equal(bare.querySelector(".cw-deck-open"), null);
+
+  const deck = render.renderWidget({ type: "triage-deck", layout: "list", items: [{ id: "w1e-deck-detail", source: "pr", title: "Sign-off", messageId: "pull.4@example.com" }] }, {});
+  click(deck.querySelector(".cw-deck-row"));
+  const open = deck.querySelector(".cw-deck-open");
+  assert.equal(open.getAttribute("href"), "message://%3Cpull.4%40example.com%3E", "the deck's detail row falls back to Mail");
+  assert.equal(open.title, "Open in Mail");
+  assert.equal(open.getAttribute("aria-label"), "Open in Mail");
+  assert.equal(text(open), "Open in Mail");
+  assert.equal(open.getAttribute("target"), null, "a mail app link opens in place");
+
+  const noUrl = render.renderWidget({ type: "triage-deck", layout: "list", items: [{ id: "w1e-deck-detail-none", source: "pr", title: "Sign-off" }] }, {});
+  click(noUrl.querySelector(".cw-deck-row"));
+  assert.equal(noUrl.querySelector(".cw-deck-open"), null, "nothing to open is no link");
+});
+
+test("a messageId that is not a bare Message-ID makes no link, and the angled form is stripped", () => {
+  const card = (messageId) => render.renderWidget({ ...EMAIL_SPEC, id: "w1e-msgid-bad", messageId }, {}).querySelector(".cw-mail-open");
+  assert.equal(card("not a message id@example.com"), null, "a space is not part of a Message-ID");
+  assert.equal(card("javascript:alert(1)"), null, "a scheme is not a Message-ID");
+  assert.equal(card("a@"), null, "too short");
+  assert.equal(card(`${"a".repeat(247)}@example.com`), null, "over 254 characters");
+  assert.equal(card("abc\u00e9@example.com"), null, "printable ASCII only");
+  assert.equal(card("<abc>@example.com>"), null, "a bracket inside it is not a Message-ID");
+  assert.equal(card(42), null, "a number is not a Message-ID");
+
+  assert.equal(card("<abc.123@example.com>").getAttribute("href"), "message://%3Cabc.123%40example.com%3E", "angle brackets are stripped before the link is built");
 });
 
 test("a mail card's Open icon keeps its own action on Enter", () => {
