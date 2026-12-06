@@ -43,6 +43,7 @@ test("render.mjs exports the shared renderers, with no DOM at import time", () =
     "svg",
     "tip",
     "renderMarkdown",
+    "cwFitZoom",
     "renderTable",
     "renderChart",
     "sparkSvg",
@@ -1591,6 +1592,73 @@ test("renderWidget's email renders its HTML in a shadow root and keeps only sign
   assert.match(style, /^:host\{/, "the host keeps its own :host rule");
   assert.doesNotMatch(style, /:host\s+(img|a|p|table|ul)/, "child selectors are not prefixed with :host, which never matches inside a shadow root");
   assert.match(style, /img\{/);
+});
+
+test("a body laid out for a desktop width gets a zoom that fits the card", () => {
+  assert.ok(Math.abs(render.cwFitZoom(600, 330) - 0.55) < 0.005, "600px of body in a 330px card is about 0.55");
+  assert.equal(render.cwFitZoom(300, 330), 1, "a body that already fits is never scaled up");
+  assert.equal(render.cwFitZoom(332, 330), 1, "two pixels of rounding is not an overflow");
+  assert.equal(render.cwFitZoom(2000, 330), 0.35, "and it never shrinks past 0.35");
+  assert.equal(render.cwFitZoom(600, 0), 1, "a frame that has not been laid out yet fits as it is");
+  assert.equal(render.cwFitZoom(0, 330), 1, "so does a body jsdom never measured");
+  assert.equal(render.CW_FIT_MIN, 0.35, "the floor is the one the renderer uses");
+});
+
+test("a rendered mail body is wrapped for fitting and watched for resizes and late images", () => {
+  const signed = "/s/s1/img/0123456789abcdef0123456789abcdef/aHR0cHM6Ly9leGFtcGxlLmNvbS9hLnBuZw";
+  stubHost({ html: `<div style="width:600px"><img src="${signed}"></div><p>newsletter</p>` });
+  const observers = [];
+  const RealObserver = globalThis.ResizeObserver;
+  const realSetTimeout = globalThis.setTimeout;
+  const timers = [];
+  globalThis.ResizeObserver = class {
+    constructor(fn) {
+      this.fn = fn;
+      observers.push(this);
+    }
+    observe(el) {
+      this.observed = el;
+    }
+    disconnect() {
+      this.disconnected = true;
+    }
+  };
+  globalThis.setTimeout = (fn, ms) => {
+    timers.push(ms);
+    return realSetTimeout(fn, ms);
+  };
+  try {
+    const el = render.renderWidget({ ...EMAIL_SPEC, body: "", bodyHtml: '<div style="width:600px"><img src="' + signed + '"></div><p>newsletter</p>' }, {});
+    const host = el.querySelector(".cw-mail-frame");
+    const root = host.shadowRoot;
+    const wrap = root.querySelector(".cw-fit");
+    assert.ok(wrap, "the body sits in a wrapper of its own, so its natural width can be measured");
+    assert.ok(root.querySelector(".cw-clip").contains(wrap), "the clip wrapper keeps its own box, with the fitted body inside it");
+    assert.ok(wrap.contains(root.querySelector("p")) && wrap.querySelector("img"), "the content to fit is inside that wrapper");
+    assert.ok(observers.some((o) => o.observed === host), "the frame is watched, so a resize re-fits the body");
+    const before = timers.length;
+    const img = root.querySelector("img");
+    img.dispatchEvent(new dom.window.Event("load"));
+    img.dispatchEvent(new dom.window.Event("load"));
+    assert.equal(timers.length - before, 1, "a late image asks for one debounced re-fit, not one per load");
+    assert.equal(host.style.overflowX, "", "nothing scrolls while the body fits");
+    assert.equal(typeof host.cwFitStop, "function", "the card can stop watching a frame it throws away");
+    const seen = observers.find((o) => o.observed === host);
+    click(buttonWith(el, "Show text"));
+    assert.equal(seen.disconnected, true, "a redrawn frame is no longer watched");
+  } finally {
+    globalThis.ResizeObserver = RealObserver;
+    globalThis.setTimeout = realSetTimeout;
+  }
+});
+
+test("the shadow body wraps its long lines and images instead of overflowing", () => {
+  stubHost({ html: "<pre>a very long line</pre>" });
+  const style = render
+    .renderWidget({ ...EMAIL_SPEC, body: "", bodyHtml: "<pre>a very long line</pre>" }, {})
+    .querySelector(".cw-mail-frame").shadowRoot.querySelector("style").textContent;
+  assert.match(style, /pre,code\{white-space:pre-wrap;word-break:break-word\}/, "a pre or code block wraps inside the card");
+  assert.match(style, /img\{max-width:100%;height:auto;/, "an image never outgrows its container");
 });
 
 test("email HTML cannot draw over the page: SVG and MathML never survive", () => {

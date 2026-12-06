@@ -3685,22 +3685,87 @@ const cwRowWhen = (value) => {
 };
 
 const CW_HTML_SHADOW_CSS =
-  ":host{display:block;font-size:13px;line-height:1.5;word-break:break-word}img{max-width:100%;height:auto;border-radius:4px}a{color:var(--cw-accent,#2f6fd6)}p{margin:0 0 9px}h1,h2,h3{margin:10px 0 4px;font-size:15px}table{width:100%;border-collapse:collapse;margin:8px 0;font-size:12.5px}th,td{padding:5px 8px;border:1px solid var(--cw-line,#e5e5ea);text-align:left}blockquote{margin:6px 0;padding-left:10px;border-left:2px solid var(--cw-line,#e5e5ea);color:var(--cw-dim,#8e8e93)}ul,ol{margin:4px 0 8px;padding-left:20px}";
+  ":host{display:block;font-size:13px;line-height:1.5;word-break:break-word}img{max-width:100%;height:auto;border-radius:4px}pre,code{white-space:pre-wrap;word-break:break-word}a{color:var(--cw-accent,#2f6fd6)}p{margin:0 0 9px}h1,h2,h3{margin:10px 0 4px;font-size:15px}table{width:100%;border-collapse:collapse;margin:8px 0;font-size:12.5px}th,td{padding:5px 8px;border:1px solid var(--cw-line,#e5e5ea);text-align:left}blockquote{margin:6px 0;padding-left:10px;border-left:2px solid var(--cw-line,#e5e5ea);color:var(--cw-dim,#8e8e93)}ul,ol{margin:4px 0 8px;padding-left:20px}";
 
 const CW_CLIP_CSS =
   ".cw-clip{max-height:200px;overflow:hidden;-webkit-mask-image:linear-gradient(#000 65%,transparent);mask-image:linear-gradient(#000 65%,transparent)}:host(.exp) .cw-clip{max-height:none;overflow:hidden;contain:paint;-webkit-mask-image:none;mask-image:none}";
 
 const CW_SELF_CLIP_CSS = ".cw-self-clip{overflow:hidden;contain:paint}";
 
+export const CW_FIT_MIN = 0.35;
+
+export function cwFitZoom(contentWidth, frameWidth) {
+  const content = Number(contentWidth);
+  const frame = Number(frameWidth);
+  if (!(content > 0) || !(frame > 0) || content <= frame + 2) return 1;
+  return Math.max(CW_FIT_MIN, Math.round((frame / content) * 10000) / 10000);
+}
+
+const cwZoomable = () => typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("zoom", "0.5");
+const CW_FIT_DEBOUNCE = 120;
+
+function cwFitFrame(host, body, wrap) {
+  let frameWidth = -1;
+  let timer = 0;
+  let ro = null;
+  const reset = () => {
+    wrap.style.zoom = "";
+    wrap.style.transform = "";
+    wrap.style.transformOrigin = "";
+    wrap.style.width = "";
+    wrap.style.height = "";
+  };
+  const fit = (force) => {
+    const width = host.clientWidth;
+    if (!(width > 0) || (!force && width === frameWidth)) return;
+    frameWidth = width;
+    reset();
+    const content = wrap.scrollWidth;
+    const zoom = cwFitZoom(content, width);
+    if (zoom < 1) {
+      if (cwZoomable()) wrap.style.zoom = String(zoom);
+      else {
+        wrap.style.transformOrigin = "top left";
+        wrap.style.width = `${content}px`;
+        const tall = wrap.scrollHeight;
+        wrap.style.transform = `scale(${zoom})`;
+        wrap.style.height = `${tall * zoom}px`;
+      }
+    }
+    body.style.overflowX = content * zoom > width + 1 ? "auto" : "";
+  };
+  const again = () => {
+    if (timer) return;
+    timer = setTimeout(() => {
+      timer = 0;
+      fit(true);
+    }, CW_FIT_DEBOUNCE);
+  };
+  for (const img of wrap.querySelectorAll("img")) img.addEventListener("load", again);
+  if (typeof ResizeObserver === "function") {
+    ro = new ResizeObserver(() => fit(false));
+    ro.observe(host);
+  } else cwFitOnResize(() => (fit(true), host));
+  fit(false);
+  return () => {
+    if (timer) clearTimeout(timer);
+    timer = 0;
+    ro?.disconnect?.();
+    ro = null;
+  };
+}
+
 /** Untrusted HTML in a shadow root, so its markup can't restyle the page. */
 function cwShadow(content, cls, clip = false) {
   const host = h("div", { class: cls });
-  const body = clip ? h("div", { class: clip === "self" ? "cw-self-clip" : "cw-clip" }, content) : content;
+  const wrap = h("div", { class: "cw-fit" }, content);
+  const body = clip ? h("div", { class: clip === "self" ? "cw-self-clip" : "cw-clip" }, wrap) : wrap;
   if (typeof host.attachShadow === "function") {
     const root = host.attachShadow({ mode: "open" });
     const css = clip === "self" ? CW_HTML_SHADOW_CSS + CW_SELF_CLIP_CSS : clip ? CW_HTML_SHADOW_CSS + CW_CLIP_CSS : CW_HTML_SHADOW_CSS;
     root.append(h("style", {}, css), body);
   } else host.append(body);
+  host.cwFitStop = cwFitFrame(host, body, wrap);
   return host;
 }
 
@@ -4227,6 +4292,7 @@ function cwMailParts(spec, opts, cfg = {}) {
     viewBtn.hidden = !(drawable && bodyText().trim());
     viewBtn.textContent = st.plain ? "Show HTML" : "Show text";
     const m = msgState();
+    ui.frame?.cwFitStop?.();
     box.replaceChildren();
     if (hasBody()) {
       ui.frame = cwShadow(messageContent(st.plain ? null : drawable), "cw-mail-frame", true);
