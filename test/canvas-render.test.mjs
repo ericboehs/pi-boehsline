@@ -4096,16 +4096,74 @@ test("a fetched html body is sanitized in the same shadow frame, and Show text f
   assert.ok(text(el.querySelector(".cw-mail-frame").shadowRoot).includes("Rich words."), "the html returns in place");
 });
 
-test("a fetched html body that renders empty falls back to the text, with the toggle still offered", async () => {
+test("a fetched html body that renders empty falls back to the text, with no toggle to mislead", async () => {
   const el = render.renderWidget({ ...EMAIL_SPEC, body: "", account: "acme", id: "48" }, { sectionId: "w2e-empty-html", onDirectAction: async () => ({ ok: true, body: "Hi Sam,\n\nTwo items.", bodyHtml: '<script>alert(1)</script><iframe src="https://frames.example.com/f"></iframe>' }) });
   await tick();
   const root = el.querySelector(".cw-mail-frame").shadowRoot;
   assert.ok(text(root).includes("Two items."), "the text is drawn when the html has nothing left");
   assert.equal(root.querySelector("script"), null);
   assert.equal(root.querySelector("iframe"), null);
-  const view = el.querySelector(".cw-mail-view");
-  assert.equal(view.hidden, false, "the toggle is still there to try the html");
-  assert.equal(text(view), "Show text");
+  assert.equal(el.querySelector(".cw-mail-view").hidden, true, "the button says Show text while the text already shows, so it is hidden");
+});
+
+test("a card asks for its message's html with the card's own Message-ID, and a text-only peek sends none", async () => {
+  const asked = [];
+  const card = { ...EMAIL_SPEC, body: "", account: "acme", id: "60", messageId: " <abc.123@example.com>" };
+  const el = render.renderWidget(card, { sectionId: "w2e-msgid", onDirectAction: async (d) => (asked.push(d), { ok: true, body: "T" }) });
+  await tick();
+  assert.deepEqual(asked, [{ op: "mail.body", account: "acme", id: "60", messageId: "abc.123@example.com" }], "the card's bare Message-ID rides along, so the daemon can refuse a reused uid");
+
+  const bare = render.renderWidget({ ...EMAIL_SPEC, body: "", account: "acme", id: "61", messageId: "not a message id" }, { sectionId: "w2e-msgid-bare", onDirectAction: async (d) => (asked.push(d), { ok: true, body: "T" }) });
+  await tick();
+  assert.equal(asked.at(-1).messageId, undefined, "a value that is not one is left out");
+  assert.ok(bare.querySelector(".cw-mail-frame"));
+});
+
+test("a restore failure is shown beside the message, never as a generic failure", async () => {
+  const el = render.renderWidget({ ...EMAIL_SPEC, body: "", account: "acme", id: "64" }, { sectionId: "w2e-seen", onDirectAction: async () => ({ ok: false, kind: "seen", message: "the message may now show as read", body: "Hi Sam,\n\nTwo items." }) });
+  await tick();
+  assert.equal(el.querySelector(".cw-mail-msg-fail"), null, "not the quiet Couldn't load line");
+  const note = el.querySelector(".cw-mail-seen");
+  assert.ok(note, "the warning has its own place on the card");
+  assert.equal(text(note), "This message may now show as read in Mail.");
+  const root = el.querySelector(".cw-mail-frame").shadowRoot;
+  assert.ok(text(root).includes("Two items."), "and the text that was read is still drawn");
+  assert.equal(root.querySelector(".cw-mail-seen"), null, "the warning is the card's, not part of the message's own html");
+});
+
+test("a deck stack's peek asks for the text alone, and the opened card is the one that asks for the html", async () => {
+  stubHost();
+  const asked = [];
+  const spec = { type: "triage-deck", layout: "stack", title: "Inbox", items: [{ id: "66", source: "email", from: "Dana Park", title: "Release 4.16", summary: "Depth 4.16 is close.", account: "acme" }] };
+  const el = render.renderWidget(spec, {
+    sectionId: "w2e-peek",
+    onDirectAction: async (d) => {
+      asked.push(d);
+      return d.html === false ? { ok: true, body: "Peeked words." } : { ok: true, body: "Peeked words.", bodyHtml: "<p>Rich words.</p>" };
+    },
+  });
+  await tick();
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].html, false, "the stack top only needs the text");
+  assert.equal(asked[0].messageId, undefined);
+
+  click(topCard(el));
+  assert.equal(asked.length, 2, "opening the card is what asks for the html");
+  assert.notEqual(asked[1].html, false);
+  await tick();
+  await tick();
+  const root = el.querySelector(".cw-mail-frame").shadowRoot;
+  assert.ok(text(root).includes("Rich words."), "the opened card draws the html");
+});
+
+test("the mail footer and its tools wrap at phone width, so Show HTML cannot widen the card", () => {
+  const css = readFileSync(new URL("../extensions/canvas/render.css", import.meta.url), "utf8");
+  assert.match(css, /\.cw-mail-foot \{[^}]*flex-wrap: wrap/, "the footer may wrap");
+  assert.match(css, /\.cw-mail-tools \{[^}]*flex-wrap: wrap/, "and so may the tools");
+  const phone = /@container \(max-width: 420px\) \{([\s\S]*?)\n\}/.exec(css);
+  assert.ok(phone, "a phone-width container rule exists");
+  assert.match(phone[1], /\.cw-mail \.cw-mail-tools \{ flex: 1 0 100%/, "the tools take a row of their own");
+  assert.doesNotMatch(css, /\.cw-mail-(view|more) \{[^}]*white-space: nowrap/, "no toggle is held on one line");
 });
 
 test("a fetched body without html keeps no toggle", async () => {
@@ -4113,6 +4171,25 @@ test("a fetched body without html keeps no toggle", async () => {
   await tick();
   assert.ok(text(el.querySelector(".cw-mail-frame").shadowRoot).includes("Just words."));
   assert.equal(el.querySelector(".cw-mail-view").hidden, true, "nothing to switch to");
+});
+
+test("the toggle is only offered when there is text to switch to, and it remembers the view across a redraw", async () => {
+  stubHost();
+  const onlyHtml = render.renderWidget({ ...EMAIL_SPEC, body: "", account: "acme", id: "50" }, { sectionId: "w2e-no-text", onDirectAction: async () => ({ ok: true, body: "   ", bodyHtml: "<p>Rich words.</p>" }) });
+  await tick();
+  assert.ok(text(onlyHtml.querySelector(".cw-mail-frame").shadowRoot).includes("Rich words."));
+  assert.equal(onlyHtml.querySelector(".cw-mail-view").hidden, true, "there is no text to show instead, so no button");
+
+  const opts = { sectionId: "w2e-plain-memo", onDirectAction: async () => ({ ok: true, body: "Plain words.", bodyHtml: "<p>Rich words.</p>" }) };
+  const first = render.renderWidget({ ...EMAIL_SPEC, body: "", account: "acme", id: "63" }, opts);
+  await tick();
+  click(buttonWith(first, "Show text"));
+  assert.ok(text(first.querySelector(".cw-mail-frame").shadowRoot).includes("Plain words."));
+  assert.equal(text(buttonWith(first, "Show HTML")), "Show HTML", "the label names what a tap brings back");
+
+  const second = render.renderWidget({ ...EMAIL_SPEC, body: "", account: "acme", id: "63" }, opts);
+  assert.ok(text(second.querySelector(".cw-mail-frame").shadowRoot).includes("Plain words."), "a redraw keeps the view that was chosen");
+  assert.equal(text(buttonWith(second, "Show HTML")), "Show HTML");
 });
 
 test("a redraw after a fetch draws the message it already has, and a redraw while it is out waits for the same answer", async () => {
@@ -5236,7 +5313,7 @@ test("a mail card's removed body is fetched for the top of the stack, never for 
     ],
   };
   const el = render.renderWidget(spec, { sectionId: "s-ds-peek", onDirectAction: async (d) => (asked.push(d), { ok: true, body: "Bond sale on Monday.\nCustomers may see a notice.\nNo action needed.\nFourth line." }) });
-  assert.deepEqual(asked, [{ op: "mail.body", account: "acme", id: "71" }], "only the top card asks");
+  assert.deepEqual(asked, [{ op: "mail.body", account: "acme", id: "71", html: false }], "only the top card asks, and only for its text");
   await tick();
   assert.equal(text(topCard(el).querySelector(".cw-deck-stack-peek")), "Bond sale on Monday. Customers may see a notice. No action needed.");
   assert.equal(el.querySelectorAll(".cw-deck-stack-2 .cw-deck-stack-peek, .cw-deck-stack-3 .cw-deck-stack-peek").length, 0, "the cards behind show no body");

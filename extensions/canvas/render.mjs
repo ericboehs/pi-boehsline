@@ -3777,14 +3777,15 @@ const cwMailFolderArg = (value) => {
   if (!name || !CW_MAIL_FOLDER.test(name) || /(^|\/)\.\.(\/|$)/.test(name)) return "";
   return name.toLowerCase() === "inbox" ? "INBOX" : name;
 };
-const cwMailBodyDirect = (spec) => {
+const cwMailBodyDirect = (spec, html = true) => {
   // The whole value, never a cut one: a truncated id or account would read
   // another message on another account and still look valid.
   const account = cwText(spec?.account ?? spec?.mailbox).trim();
   const id = cwText(spec?.id).trim();
   if (!CW_MAIL_ACCOUNT.test(account) || !CW_MAIL_ID.test(id)) return null;
   const folder = cwMailFolderArg(spec?.folder);
-  return { op: "mail.body", account, id, ...(folder ? { folder } : {}) };
+  const messageId = cwMailMessageIdArg(spec);
+  return { op: "mail.body", account, id, ...(folder ? { folder } : {}), ...(messageId ? { messageId } : {}), ...(html ? {} : { html: false }) };
 };
 
 // The card's Message-ID, bare, as actions.mjs takes it, or "" when it has none.
@@ -3821,8 +3822,16 @@ const cwMailBodyKey = (spec) => {
   const direct = cwMailBodyDirect(spec);
   return direct ? `${direct.account}\n${direct.folder ?? ""}\n${direct.id}` : "";
 };
+const cwMailBodyTextKey = (spec) => {
+  const key = cwMailBodyKey(spec);
+  return key ? `${key}\ntext` : "";
+};
 const cwMailBodyHeld = (spec) => {
   const key = cwMailBodyKey(spec);
+  return key ? (CW_MAIL_BODY.get(key) ?? null) : null;
+};
+const cwMailBodyTextHeld = (spec) => {
+  const key = cwMailBodyTextKey(spec);
   return key ? (CW_MAIL_BODY.get(key) ?? null) : null;
 };
 const CW_MAIL_FETCH_MAX = 2;
@@ -3853,10 +3862,10 @@ function cwMailFetch(ask) {
 }
 
 /** Ask for a message once per page: a mail card and the deck's stack peek draw the same answer. */
-function cwMailBodyAsk(spec, opts, onUpdate) {
-  const direct = cwMailBodyDirect(spec);
+function cwMailBodyAsk(spec, opts, onUpdate, { html = true } = {}) {
+  const direct = cwMailBodyDirect(spec, html);
   if (!direct || typeof opts?.onDirectAction !== "function") return null;
-  const key = `${direct.account}\n${direct.folder ?? ""}\n${direct.id}`;
+  const key = html ? cwMailBodyKey(spec) : cwMailBodyTextKey(spec);
   const held = CW_MAIL_BODY.get(key);
   if (held?.state === "ok") return held;
   if (held?.state === "loading") {
@@ -3873,7 +3882,9 @@ function cwMailBodyAsk(spec, opts, onUpdate) {
   }
   entry.p = Promise.resolve(asked)
     .then((r) => {
-      const text = r && r.ok !== false && typeof r.body === "string" ? r.body : "";
+      const raw = typeof r?.body === "string" ? r.body : "";
+      if (r?.ok === false && r.kind === "seen") return { state: "ok", body: raw, html: "", seen: true };
+      const text = r && r.ok !== false ? raw : "";
       const html = r && r.ok !== false && typeof r.bodyHtml === "string" ? r.bodyHtml : "";
       return text.trim() || html.trim() ? { state: "ok", body: text, html, htmlTruncated: r?.htmlTruncated === true } : { state: "failed" };
     })
@@ -3889,11 +3900,11 @@ const cwDoneRole = (op) => (op ? cwLine(op.slice(op.lastIndexOf(".") + 1), 16) :
 
 function cwMailMemo(spec, opts) {
   const id = cwMailItemId(spec);
-  if (!id) return { folded: false, done: "", role: "", undo: "", undoAccount: "", undoUntil: 0, sent: "" };
+  if (!id) return { folded: false, done: "", role: "", undo: "", undoAccount: "", undoUntil: 0, sent: "", plain: false };
   const key = `${cwLine(opts?.sectionId, 80)}:${id}`;
   let memo = CW_MAIL_MEMO.get(key);
   if (!memo) {
-    memo = { folded: false, done: "", role: "", undo: "", undoAccount: "", undoUntil: 0, sent: "" };
+    memo = { folded: false, done: "", role: "", undo: "", undoAccount: "", undoUntil: 0, sent: "", plain: false };
     CW_MAIL_MEMO.set(key, memo);
   }
   return memo;
@@ -4121,9 +4132,12 @@ function cwMailParts(spec, opts, cfg = {}) {
   const memo = cwMailMemo(spec, opts);
   const bodyDirect = specHtml || specPlain ? null : cwMailBodyDirect(spec);
   const bodyKey = bodyDirect ? `${bodyDirect.account}\n${bodyDirect.folder ?? ""}\n${bodyDirect.id}` : "";
+  const textKey = bodyKey ? `${bodyKey}\ntext` : "";
   // A body fetched by an earlier draw of this card is this card's body too.
-  const bodyHeld = () => (bodyKey ? CW_MAIL_BODY.get(bodyKey) : null);
-  const hasBody = () => specHtml || specPlain || bodyHeld()?.state === "ok";
+  const bodyHeld = () => (bodyKey ? (CW_MAIL_BODY.get(bodyKey) ?? null) : null);
+  const textHeld = () => (textKey ? (CW_MAIL_BODY.get(textKey) ?? null) : null);
+  const shownHeld = () => bodyHeld() ?? textHeld();
+  const hasBody = () => specHtml || specPlain || shownHeld()?.state === "ok";
   const undoLive = memo.undoUntil > Date.now();
   const heldOp = cwDoneOf(opts?.done).get(cwMailItemId(spec));
   const held = cwDoneRole(heldOp ?? "");
@@ -4134,7 +4148,7 @@ function cwMailParts(spec, opts, cfg = {}) {
     subject: "",
     body: cwText(draft.body),
     expanded: false,
-    plain: false,
+    plain: memo.plain === true,
     composer: false,
     folded: memo.folded === true || (heldOp !== undefined && held !== "read"),
     done: cwLine(memo.done, 24) || (heldOp !== undefined ? CW_MAIL_DONE[held] || "Handled" : ""),
@@ -4180,22 +4194,23 @@ function cwMailParts(spec, opts, cfg = {}) {
 
   // The message itself: what the spec carried (option A, no fetch), else what
   // `mail.body` answered, else one quiet line while it loads or when it could not.
-  const msgState = () => bodyHeld() ?? { state: "idle" };
+  const msgState = () => shownHeld() ?? { state: "idle" };
   const plainOf = (text) => h("div", { class: "cw-mail-plain" }, ...cwParas(cleanPlainBody(text)));
   const fetchedOf = (text) => h("div", { class: "cw-mail-plain" }, ...cwMailBodyParas(text));
   const heldHtml = () => {
-    const held = bodyHeld();
+    const held = shownHeld();
     const html = specHtml ? spec.bodyHtml : held?.state === "ok" ? held.html : "";
     return typeof html === "string" ? html : "";
   };
-  const richOf = (html) => {
-    if (!html || st.plain) return null;
+  const richOf = (html, plain = st.plain) => {
+    if (!html || plain) return null;
     const el = renderSanitizedHtml(html, opts);
     return el && (el.textContent.trim() || el.querySelector("img")) ? el : null;
   };
-  function messageContent() {
-    const held = bodyHeld();
-    const rich = richOf(heldHtml());
+  const bodyText = () => (specHtml || specPlain ? cwText(spec.body) : shownHeld()?.state === "ok" ? cwText(shownHeld().body) : "");
+  const seenNote = () => (shownHeld()?.seen === true ? h("div", { class: "cw-mail-seen" }, "This message may now show as read in Mail.") : null);
+  function messageContent(rich) {
+    const held = shownHeld();
     if (rich) return rich;
     if (specHtml || specPlain) return plainOf(spec.body);
     return held?.state === "ok" ? fetchedOf(held.body) : plainOf(spec.body);
@@ -4203,13 +4218,16 @@ function cwMailParts(spec, opts, cfg = {}) {
   function drawMsg() {
     const box = ui.msg;
     if (!box) return;
-    viewBtn.hidden = !heldHtml();
+    const drawable = richOf(heldHtml(), false);
+    viewBtn.hidden = !(drawable && bodyText().trim());
     viewBtn.textContent = st.plain ? "Show HTML" : "Show text";
     const m = msgState();
     box.replaceChildren();
     if (hasBody()) {
-      ui.frame = cwShadow(messageContent(), "cw-mail-frame", true);
+      ui.frame = cwShadow(messageContent(st.plain ? null : drawable), "cw-mail-frame", true);
       box.append(ui.frame);
+      const note = seenNote();
+      if (note) box.append(note);
       watchFit();
       return;
     }
@@ -4230,8 +4248,10 @@ function cwMailParts(spec, opts, cfg = {}) {
   // answers only clicks opts out of (`fetchBody: false`).
   function ensureMsg(auto) {
     if (auto && opts?.fetchBody === false) return;
-    if (!bodyDirect || typeof opts?.onDirectAction !== "function" || st.folded || hasBody()) return;
+    if (!bodyDirect || typeof opts?.onDirectAction !== "function" || st.folded) return;
+    if (specHtml || specPlain) return;
     const held = bodyHeld();
+    if (held?.state === "ok") return;
     if (held?.state === "loading") {
       held.p?.then(() => {
         drawMsg();
@@ -4239,7 +4259,6 @@ function cwMailParts(spec, opts, cfg = {}) {
       });
       return;
     }
-    if (held?.state === "ok") return;
     cwMailBodyAsk(spec, opts, () => {
       drawMsg();
       syncMore();
@@ -4391,6 +4410,7 @@ function cwMailParts(spec, opts, cfg = {}) {
     e.preventDefault();
     e.stopPropagation();
     st.plain = !st.plain;
+    memo.plain = st.plain;
     drawMsg();
   });
   moreBtn.addEventListener("click", (e) => {
@@ -5353,7 +5373,8 @@ function cwTriageDeck(spec, opts) {
     const own = cwText(it.body).trim();
     if (own) return cwDeckPeek(own);
     if (!isMail(it)) return "";
-    const body = cwMailBodyHeld(mailSpecOf(it));
+    const spec = mailSpecOf(it);
+    const body = cwMailBodyHeld(spec) ?? cwMailBodyTextHeld(spec);
     return body?.state === "ok" ? cwDeckPeek(body.body) : "";
   }
 
@@ -5492,12 +5513,17 @@ function cwTriageDeck(spec, opts) {
     stack.append(stackTop(top));
     list.append(stack);
     const mail = isMail(top) ? mailSpecOf(top) : null;
-    const body = mail ? cwMailBodyHeld(mail) : null;
+    const body = mail ? (cwMailBodyHeld(mail) ?? cwMailBodyTextHeld(mail)) : null;
     if (mail && opts?.fetchBody !== false && !cwText(top.body).trim() && !cwText(top.bodyHtml).trim() && body?.state !== "ok" && body?.state !== "failed") {
       const id = top.id;
-      cwMailBodyAsk(mail, opts, () => {
-        if (st.layout === "stack" && st.open == null && topItem()?.id === id && !list.querySelector(".cw-deck-dragging")) drawList();
-      });
+      cwMailBodyAsk(
+        mail,
+        opts,
+        () => {
+          if (st.layout === "stack" && st.open == null && topItem()?.id === id && !list.querySelector(".cw-deck-dragging")) drawList();
+        },
+        { html: false },
+      );
     }
   }
 

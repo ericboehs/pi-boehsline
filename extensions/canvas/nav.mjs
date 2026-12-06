@@ -907,6 +907,7 @@ async function postActionBody(cfg, body, doFetch) {
       const body = typeof said?.body === "string" ? said.body.slice(0, BODY_TEXT_MAX) : "";
       const cut = typeof said?.body === "string" && said.body.length > BODY_TEXT_MAX;
       const bodyHtml = typeof said?.bodyHtml === "string" && said.bodyHtml.length <= BODY_HTML_MAX ? said.bodyHtml : "";
+      const htmlCut = typeof said?.bodyHtml === "string" && said.bodyHtml.length > BODY_HTML_MAX;
       return {
         ok: true,
         ...(typeof said?.message === "string" ? { message: said.message.slice(0, 200) } : {}),
@@ -914,11 +915,23 @@ async function postActionBody(cfg, body, doFetch) {
         ...(said?.body !== undefined ? { body } : {}),
         ...(said?.truncated === true || cut ? { truncated: true } : {}),
         ...(bodyHtml ? { bodyHtml } : {}),
-        ...(said?.htmlTruncated === true ? { htmlTruncated: true } : {}),
+        ...(htmlCut || said?.htmlTruncated === true ? { htmlTruncated: true } : {}),
       };
     }
     const text = await res.text().catch(() => "");
-    return { ok: false, message: String(text || `Failed (${res.status})`).slice(0, 200) };
+    let said = null;
+    try {
+      said = JSON.parse(text);
+    } catch {}
+    const kept = typeof said?.body === "string" ? said.body.slice(0, BODY_TEXT_MAX) : "";
+    const limit = typeof said?.error === "string" ? said.error : String(text || `Failed (${res.status})`);
+    return {
+      ok: false,
+      message: String(limit).slice(0, 200),
+      ...(said?.kind === "seen" ? { kind: "seen" } : {}),
+      ...(kept ? { body: kept } : {}),
+      ...(said?.truncated === true ? { truncated: true } : {}),
+    };
   } catch (e) {
     return { ok: false, message: String(e?.message || "That didn't work").slice(0, 200) };
   }
