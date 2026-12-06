@@ -1288,7 +1288,7 @@ const TEAMS_SPEC = {
 
 const EMAIL_SPEC = {
   type: "email",
-  subject: "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off",
+  subject: "Re: Release 4.16 Maintenance Window - Pre-Check Sign-off",
   from: { name: "Dana Park", addr: "dana.park@example.com" },
   to: ["Sam Taylor <sam.taylor@example.com>"],
   cc: ["Alex Rivera <alex.rivera@example.com>"],
@@ -2025,18 +2025,18 @@ test("renderWidget's email toolbar is icon only, in order, and the composer wait
   typeInto(cmp.querySelector("textarea"), "Yes, Thursday works.");
   assert.equal(send().disabled, false);
   click(send());
-  assert.deepEqual(sent.pop(), ["Send this email via email:\nTo: dana.park@example.com\nCc: Alex Rivera <alex.rivera@example.com>\nSubject: Re: Release 4.16 Maintenance Window — Pre-Check Sign-off\n\n> Yes, Thursday works.", "click"], "the send payload keeps its fields and never names a client");
+  assert.deepEqual(sent.pop(), ["Send this email via email:\nTo: dana.park@example.com\nCc: Alex Rivera <alex.rivera@example.com>\nSubject: Re: Release 4.16 Maintenance Window - Pre-Check Sign-off\n\n> Yes, Thursday works.", "click"], "the send payload keeps its fields and never names a client");
 
   click([...cmp.querySelectorAll(".cw-seg-btn")].find((b) => b.textContent === "Reply"));
   assert.equal(cmp.querySelector("textarea").placeholder, "Reply to Dana Park, or leave it empty and tap Draft for me");
   typeInto(cmp.querySelector("textarea"), "One thing.");
   click(send());
-  assert.equal(sent.pop()[0], "Send this email via email:\nTo: dana.park@example.com\nSubject: Re: Release 4.16 Maintenance Window — Pre-Check Sign-off\n\n> One thing.", "Reply drops Cc");
+  assert.equal(sent.pop()[0], "Send this email via email:\nTo: dana.park@example.com\nSubject: Re: Release 4.16 Maintenance Window - Pre-Check Sign-off\n\n> One thing.", "Reply drops Cc");
 
   click([...cmp.querySelectorAll(".cw-seg-btn")].find((b) => b.textContent === "Forward"));
   typeInto(cmp.querySelector("textarea"), "Sending the rollback plan.");
   click(send());
-  assert.equal(sent.pop()[0], "Send this email via email:\nTo: (none)\nSubject: Fwd: Release 4.16 Maintenance Window — Pre-Check Sign-off\n\n> Sending the rollback plan.", "Forward clears the recipients and prefixes Fwd:");
+  assert.equal(sent.pop()[0], "Send this email via email:\nTo: (none)\nSubject: Fwd: Release 4.16 Maintenance Window - Pre-Check Sign-off\n\n> Sending the rollback plan.", "Forward clears the recipients and prefixes Fwd:");
 
   click(buttonWith(cmp, "Draft for me"));
   assert.match(sent.pop()[0], /^Draft a concise forward in email for "Re: Release 4\.16/, "Draft for me asks pi for a draft");
@@ -2057,13 +2057,13 @@ test("renderWidget's email toolbar falls back to a prompt, and Archive runs a ro
   click(tool("Flag"));
   assert.equal(sent.length, 0, "Flag arms first");
   click(el.querySelector(".cw-confirm"));
-  assert.equal(sent.pop()[0], 'Flag "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off" from Dana Park in email for follow-up.');
+  assert.equal(sent.pop()[0], 'Flag "Re: Release 4.16 Maintenance Window - Pre-Check Sign-off" from Dana Park in email for follow-up.');
   click(tool("Trash"));
   click(el.querySelector(".cw-confirm"));
-  assert.equal(sent.pop()[0], 'Move "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off" from Dana Park to Trash in email.');
+  assert.equal(sent.pop()[0], 'Move "Re: Release 4.16 Maintenance Window - Pre-Check Sign-off" from Dana Park to Trash in email.');
   click(tool("Archive"));
   click(el.querySelector(".cw-confirm"));
-  assert.equal(sent.pop()[0], 'Archive "Re: Release 4.16 Maintenance Window — Pre-Check Sign-off" from Dana Park in email.');
+  assert.equal(sent.pop()[0], 'Archive "Re: Release 4.16 Maintenance Window - Pre-Check Sign-off" from Dana Park in email.');
 
   const seen = [];
   const direct = render.renderWidget(
@@ -2210,7 +2210,7 @@ test("the page draws widgets with render.mjs's renderWidget, styled by render.cs
   assert.doesNotMatch(widgetSrc, /document\.(write|createElement\("iframe"\))/);
 });
 
-// ── widgets v2: triage-deck, reminders, calendar and direct actions ──────────
+// -- widgets v2: triage-deck, reminders, calendar and direct actions ----------
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 // Under mock timers, setTimeout never fires, so promises are flushed with setImmediate.
@@ -3441,6 +3441,98 @@ test("a triage-deck leaves out what the daemon recorded done, and counts only th
   assert.equal(plain.querySelectorAll(".cw-deck-item").length, 2, "no done list at all draws every row, as before");
 });
 
+test("a mail card outside INBOX falls back to its prompt, and an INBOX card's direct names its Message-ID", async () => {
+  const seen = [];
+  const sent = [];
+  const opts = { sectionId: "s-w2b-folder", onSend: (p) => sent.push(p), onDirectAction: async (d, m) => (seen.push([d, m]), { ok: true }) };
+  const el = render.renderWidget({ ...MAIL_DIRECT("7"), folder: "Archive", messageId: "abc123@example.com" }, opts);
+  assert.equal(mailToolOf(el, "Archive").classList.contains("cw-direct"), false, "a card from Archive offers a prompt, not a uid move");
+  assert.equal(mailToolOf(el, "Mark read").classList.contains("cw-direct"), false, "nor a uid read");
+  click(mailToolOf(el, "Archive"));
+  click(el.querySelector(".cw-confirm"));
+  await tick();
+  assert.deepEqual(seen, [], "nothing runs at once");
+  assert.match(sent[0], /^Archive "Re: Release 4\.16/, "the card falls back to the prompt it always had");
+
+  const inbox = render.renderWidget({ ...MAIL_DIRECT("8"), folder: "Inbox", messageId: "abc123@example.com" }, opts);
+  click(mailToolOf(inbox, "Archive"));
+  await tick();
+  assert.deepEqual(seen[0][0], { op: "mail.archive", account: "acme", id: "7", messageId: "abc123@example.com" }, "an INBOX move carries the card's Message-ID, which the daemon checks");
+  assert.equal(seen[0][1].itemId, "Personal:8", "and the done id names the account too");
+
+  const deckOpts = { ...opts, onSend: () => {} };
+  const deck = render.renderWidget({ type: "triage-deck", items: [{ id: "d1", source: "email", from: "Dana Park", title: "T", folder: "Archive", messageId: "abc123@example.com", actions: [{ role: "archive", label: "Archive", direct: { op: "mail.archive", account: "acme", id: "7" } }] }] }, deckOpts);
+  assert.equal(deck.querySelector('.cw-deck-ia-btn[aria-label="Archive"]'), null, "a deck row keeps no direct control for a card outside INBOX");
+  const prompted = render.renderWidget({ type: "triage-deck", items: [{ id: "d2", source: "email", from: "Dana Park", title: "T", folder: "Archive", actions: [{ role: "archive", label: "Archive", prompt: "Archive the letter", direct: { op: "mail.archive", account: "acme", id: "7" } }] }] }, deckOpts);
+  assert.ok(prompted.querySelector('.cw-deck-ia-btn[aria-label="Archive"]'), "but one with a prompt still shows");
+});
+
+test("mail done and memo keys name the account, so acme:42 never folds personal:42", async () => {
+  const acme = { ...EMAIL_SPEC, account: "acme", id: "42" };
+  const personal = { ...EMAIL_SPEC, account: "personal", id: "42" };
+  const done = [{ id: "acme:42", op: "mail.archive" }];
+  const folded = render.renderWidget(acme, { sectionId: "s-w2b-acct", done });
+  assert.equal(folded.classList.contains("folded"), true, "acme's own 42 folds");
+  assert.equal(text(folded.querySelector(".cw-mail-fold-done")), "Archived");
+  const open = render.renderWidget(personal, { sectionId: "s-w2b-acct", done });
+  assert.equal(open.classList.contains("folded"), false, "personal's 42 is another message and stays open");
+
+  const opts = { sectionId: "s-w2b-acct-memo", onSend: () => {}, onDirectAction: async () => ({ ok: true }) };
+  const first = render.renderWidget({ ...MAIL_DIRECT("42"), account: "acme", folder: "Inbox", messageId: "abc123@example.com" }, opts);
+  click(mailToolOf(first, "Archive"));
+  await tick();
+  assert.equal(first.classList.contains("folded"), true, "the card folds on its own archive");
+  assert.equal(render.renderWidget({ ...MAIL_DIRECT("42"), account: "personal", folder: "Inbox", messageId: "other@example.com" }, opts).classList.contains("folded"), false, "the same section's other account is untouched");
+});
+
+test("a failed body fetch is retried on a click, instead of staying failed for the life of the page", async () => {
+  let calls = 0;
+  const opts = { sectionId: "s-w2e-retry", onDirectAction: async () => (++calls === 1 ? { ok: false, message: "the mail command failed (exit 1)" } : { ok: true, body: "Second try." }) };
+  const el = render.renderWidget({ ...EMAIL_SPEC, body: "", account: "acme", id: "9" }, opts);
+  await tick();
+  assert.equal(text(el.querySelector(".cw-mail-msg-fail")), "Couldn't load the message");
+  click(el.querySelector(".cw-mail-msg-fail"));
+  await tick();
+  assert.equal(calls, 2, "a click asks the daemon again");
+  assert.ok(text(el.querySelector(".cw-mail-frame").shadowRoot).includes("Second try."), "and the answer is drawn in place of the failure line");
+
+  let unfolded = 0;
+  const folded = render.renderWidget({ ...EMAIL_SPEC, body: "", account: "acme", id: "10" }, { sectionId: "s-w2e-retry-unfold", onDirectAction: async () => (++unfolded, { ok: false, message: "no" }) });
+  await tick();
+  assert.equal(unfolded, 1, "one ask at mount");
+  click(folded.querySelector(".cw-mail-foldrow"));
+  await tick();
+  assert.equal(folded.classList.contains("folded"), true, "the card is folded");
+  assert.equal(unfolded, 1, "folding asks nothing");
+  click(folded.querySelector(".cw-mail-show"));
+  await tick();
+  assert.equal(unfolded, 2, "unfolding a failed card asks again");
+});
+
+test("a deck's handled set is in memory only, and the daemon's own undo brings the row back", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const store = new JSDOM("<!doctype html><body></body>", { url: "https://canvas.example/" }).window.sessionStorage;
+  const had = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+  Object.defineProperty(globalThis, "sessionStorage", { value: store, configurable: true });
+  store.clear();
+  try {
+    const el = render.renderWidget(DECK_SPEC, { sectionId: "s-deck-memory", onSend: () => {}, onDirectAction: async () => ({ ok: true }) });
+    click(el.querySelector('.cw-deck-ia-btn[aria-label="Mark read"]'));
+    t.mock.timers.tick(3000);
+    await flush();
+    assert.equal(el.querySelectorAll(".cw-deck-item").length, 1, "the handled row is gone at once");
+    assert.equal(store.getItem("cw-deck-done"), null, "nothing about it is written to the tab's sessionStorage");
+    render.updateWidgetDone("s-deck-memory", [{ id: "ev-1", op: "mail.read" }]);
+    assert.equal(el.querySelectorAll(".cw-deck-item").length, 1, "the daemon carrying the id keeps it gone");
+    render.updateWidgetDone("s-deck-memory", []);
+    assert.equal(el.querySelectorAll(".cw-deck-item").length, 2, "an undo on another device is what brings it back");
+    assert.equal(store.getItem("cw-deck-done"), null, "and still nothing is left in the tab");
+  } finally {
+    if (had) Object.defineProperty(globalThis, "sessionStorage", had);
+    else delete globalThis.sessionStorage;
+  }
+});
+
 test("a mail card the daemon recorded done draws folded, with its action's name", () => {
   const archived = render.renderWidget(MAIL_DIRECT("w2b-arch"), { sectionId: "s-w2b-mail", done: [{ id: "w2b-arch", op: "mail.archive" }] });
   assert.equal(archived.classList.contains("folded"), true, "it comes back folded");
@@ -3745,7 +3837,7 @@ test("an email card with an account and id fetches the message on first expand a
   const spec = { ...EMAIL_SPEC, body: "", summary: "Depth 4.16 is close.", account: "acme", id: "42" };
   const el = render.renderWidget(spec, opts);
   assert.deepEqual(asked[0][0], { op: "mail.body", account: "acme", id: "42" }, "one mail.body for the card's own message");
-  assert.equal(asked[0][1].itemId, "42", "the card names itself, so the log says which message");
+  assert.equal(asked[0][1].itemId, "acme:42", "the card names itself by account and id, so the log says which message");
   assert.equal(text(el.querySelector(".cw-mail-msg-load")), "Loading the message...", "one quiet line while it is out");
 
   await tick();
@@ -3808,14 +3900,15 @@ test("a fetched message is drawn as text, so a sender cannot switch the card int
     { ...EMAIL_SPEC, body: "", bodyHtml: "", external: true, account: "acme", id: "44" },
     {
       sectionId: "w2e-text",
-      onDirectAction: async () => ({ ok: true, body: "Plain reply.", html: '<img src="https://evil.test/t.gif"><b>bold</b>' }),
+      onDirectAction: async () => ({ ok: true, body: 'Plain reply. <img src="https://evil.test/t.gif"><b>bold</b>' }),
     },
   );
   await tick();
   const root = el.querySelector(".cw-mail-frame").shadowRoot;
-  assert.equal(root.querySelector("img"), null, "an html part in the answer is not drawn, so no image can load");
+  assert.equal(root.querySelector("img"), null, "html in the text is not drawn, so no image can load");
   assert.equal(root.querySelector("b"), null, "nor any markup");
   assert.ok(text(root).includes("Plain reply."), "the text is");
+  assert.ok(text(root).includes('<b>bold</b>'), "and the markup in it stays literal text");
   assert.ok(el.querySelector(".cw-mail-ext"), "and the card still marks it External");
 
   const spec = render.renderWidget({ ...EMAIL_SPEC, bodyHtml: '<p>hi</p><img src="https://evil.test/t.gif"><img src="data:image/png;base64,AA">' }, { sectionId: "w2e-spechtml" });

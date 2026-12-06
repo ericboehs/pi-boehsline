@@ -3712,7 +3712,7 @@ function cwFitOnResize(sync) {
 const cwSectionOf = (opts) => cwLine(opts?.sectionId, 64);
 const CW_SENT_MEMO = new Map();
 function cwSentMemo(spec, opts) {
-  const key = `${cwSectionOf(opts)}:${cwLine(spec?.id, 80)}`;
+  const key = `${cwSectionOf(opts)}:${cwMailItemId(spec)}`;
   let memo = CW_SENT_MEMO.get(key);
   if (!memo) {
     memo = { sent: "", direct: false };
@@ -3729,12 +3729,21 @@ function cwDoneOf(list) {
   return out;
 }
 
-const cwMailItemId = (spec) => cwLine(spec?.id, 40) || cwLine(spec?.messageId, 40);
+const CW_MAIL_ID = /^[0-9]{1,10}$/;
+const CW_MAIL_ACCOUNT = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
+
+// A done entry or a memo belongs to one message on one account: two accounts can
+// use the same envelope id, and archiving acme:42 must not hide personal:42.
+const cwMailItemId = (spec) => {
+  const id = cwLine(spec?.id, 40) || cwLine(spec?.messageId, 40);
+  const account = cwText(spec?.account ?? spec?.mailbox).trim();
+  if (!id || !CW_MAIL_ID.test(id) || !CW_MAIL_ACCOUNT.test(account)) return id;
+  const key = `${account}:${id}`;
+  return key.length <= 40 ? key : id;
+};
 
 // A card that names its account and envelope id can fetch the message itself:
 // `mail.body` is read-only, so the daemon answers with the text and records nothing.
-const CW_MAIL_ID = /^[0-9]{1,10}$/;
-const CW_MAIL_ACCOUNT = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
 const CW_MAIL_FOLDER = /^[A-Za-z0-9[][A-Za-z0-9 ._+&()/[\]-]{0,119}$/;
 // The card's own folder, or "" for INBOX: the same shape actions.mjs accepts.
 const cwMailFolderArg = (value) => {
@@ -3750,6 +3759,26 @@ const cwMailBodyDirect = (spec) => {
   if (!CW_MAIL_ACCOUNT.test(account) || !CW_MAIL_ID.test(id)) return null;
   const folder = cwMailFolderArg(spec?.folder);
   return { op: "mail.body", account, id, ...(folder ? { folder } : {}) };
+};
+
+// The card's Message-ID, bare, as actions.mjs takes it, or "" when it has none.
+const cwMailMessageIdArg = (spec) => {
+  const bare = cwLine(spec?.messageId, 254).replace(/^</, "").replace(/>$/, "").trim();
+  return /^[^\s<>]{3,254}$/.test(bare) ? bare : "";
+};
+
+// A move or a read acts on INBOX by uid; a card from another folder is a
+// different message with that uid, so its direct control is dropped in favour of
+// its prompt. One that stays gets the card's Message-ID, which the daemon checks.
+const CW_MAIL_UID_OPS = new Set(["mail.archive", "mail.trash", "mail.read"]);
+const cwMailFolderLocked = (spec) => {
+  const folder = cwMailFolderArg(spec?.folder);
+  return Boolean(folder) && folder !== "INBOX";
+};
+const cwMailDirectFor = (spec, direct) => {
+  if (!direct || typeof direct !== "object" || !CW_MAIL_UID_OPS.has(direct.op)) return direct;
+  const messageId = cwMailMessageIdArg(spec);
+  return messageId ? { ...direct, messageId } : direct;
 };
 
 // Message bodies live once per account, folder and id for the life of the page,
@@ -3786,7 +3815,7 @@ function cwMailFetch(ask) {
 const cwDoneRole = (op) => (op ? cwLine(op.slice(op.lastIndexOf(".") + 1), 16) : "");
 
 function cwMailMemo(spec, opts) {
-  const id = cwLine(spec?.id, 80);
+  const id = cwMailItemId(spec);
   if (!id) return { folded: false, done: "", role: "", undo: "", undoAccount: "", undoUntil: 0, sent: "" };
   const key = `${cwLine(opts?.sectionId, 80)}:${id}`;
   let memo = CW_MAIL_MEMO.get(key);
@@ -3889,7 +3918,15 @@ function cwMailParts(spec, opts, cfg = {}) {
     }
     ui.frame = null;
     if (m.state === "loading") box.append(h("div", { class: "cw-mail-msg-load" }, "Loading the message..."));
-    else if (m.state === "failed") box.append(h("div", { class: "cw-mail-msg-fail" }, "Couldn't load the message"));
+    else if (m.state === "failed") {
+      const failed = h("div", { class: "cw-mail-msg-fail", title: "Tap to try again" }, "Couldn't load the message");
+      failed.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        ensureMsg();
+      });
+      box.append(failed);
+    }
     syncMore();
   }
   // `auto` is the mount-time ask, which a host that draws many cards at once and
@@ -3907,7 +3944,7 @@ function cwMailParts(spec, opts, cfg = {}) {
       });
       return;
     }
-    if (held) return;
+    if (held?.state === "ok") return;
     const entry = { state: "loading" };
     CW_MAIL_BODY.set(bodyKey, entry);
     drawMsg();
@@ -4024,11 +4061,12 @@ function cwMailParts(spec, opts, cfg = {}) {
     const act = cwMailRole(spec, role);
     const prompt = act?.prompt ? () => widgetPrompt("email", spec, { kind: "custom", prompt: act.prompt }) : () => widgetPrompt("email", spec, { kind: role });
     const icon = cwMailIcon(role === "read" ? "check" : role);
-    const live = Boolean(act?.direct) && typeof opts?.onDirectAction === "function";
-    const btn = act?.direct && typeof cfg.onDirect === "function" && typeof opts?.onDirectAction === "function"
-      ? cfg.onDirect(icon, title, act)
-      : act?.direct
-        ? cwDirectBtn(icon, "cw-tool", { opts, direct: act.direct, prompt, itemId: cwMailItemId(spec), name: title, onDone: live ? (r) => markDone(role, title, r, act.direct) : null })
+    const direct = cwMailFolderLocked(spec) ? null : cwMailDirectFor(spec, act?.direct);
+    const live = Boolean(direct) && typeof opts?.onDirectAction === "function";
+    const btn = direct && typeof cfg.onDirect === "function" && typeof opts?.onDirectAction === "function"
+      ? cfg.onDirect(icon, title, { ...act, direct })
+      : direct
+        ? cwDirectBtn(icon, "cw-tool", { opts, direct, prompt, itemId: cwMailItemId(spec), name: title, onDone: live ? (r) => markDone(role, title, r, direct) : null })
         : cwPillAction(icon, "cw-tool", prompt, opts);
     btn.title = title;
     btn.setAttribute("aria-label", title);
@@ -4454,41 +4492,20 @@ export function updateWidgetDone(sectionId, done) {
   live.setDone(done);
   return true;
 }
+// A done id lives for this deck, in memory, until the daemon's own done list
+// carries it and then drops it again (an undo from another device): a
+// sessionStorage copy would leak one session's handled items into the next
+// session's page, since moving between sessions reloads the same tab.
 const CW_DECK_DONE = new Set();
 const CW_DECK_FLIGHT = new Set();
 let CW_DECK_SEQ = 0;
-let CW_DECK_DONE_READ = false;
-
-const cwDeckStore = () => {
-  try {
-    return typeof sessionStorage === "undefined" ? null : sessionStorage;
-  } catch {
-    return null;
-  }
-};
-
-function cwDeckDone() {
-  if (CW_DECK_DONE_READ) return CW_DECK_DONE;
-  CW_DECK_DONE_READ = true;
-  try {
-    const raw = cwDeckStore()?.getItem("cw-deck-done");
-    if (raw) for (const key of JSON.parse(raw)) if (typeof key === "string") CW_DECK_DONE.add(key);
-  } catch {}
-  return CW_DECK_DONE;
-}
 
 function cwDeckRemember(key) {
   CW_DECK_DONE.add(key);
-  try {
-    cwDeckStore()?.setItem("cw-deck-done", JSON.stringify([...CW_DECK_DONE]));
-  } catch {}
 }
 
 function cwDeckForget(key) {
   CW_DECK_DONE.delete(key);
-  try {
-    cwDeckStore()?.setItem("cw-deck-done", JSON.stringify([...CW_DECK_DONE]));
-  } catch {}
 }
 
 function cwTriageDeck(spec, opts) {
@@ -4496,7 +4513,7 @@ function cwTriageDeck(spec, opts) {
   const undoMs = Number.isFinite(opts?.undoMs) ? Math.max(0, opts.undoMs) : 3000;
   const st = { filter: "all", open: null, hidden: new Set(), toast: null, noteTimer: null, pending: new Map(), rows: new Map() };
   const sectionId = cwLine(opts?.sectionId, 80);
-  const done = cwDeckDone();
+  const done = CW_DECK_DONE;
   let held = cwDoneOf(opts?.done);
   const itemKey = (id) => `${sectionId}:${cwLine(id, 40)}`;
   const root = h("div", { class: "cw cw-deck" });
@@ -4624,7 +4641,14 @@ function cwTriageDeck(spec, opts) {
     if (CW_DECK_LIVE.get(liveKey) === live) CW_DECK_LIVE.delete(liveKey);
   };
   const live = { flush: flushAll, off: detach, setDone: (list) => {
+    const before = held;
     held = cwDoneOf(list);
+    for (const it of items) {
+      if (before.has(it.id) && !held.has(it.id)) {
+        CW_DECK_DONE.delete(itemKey(it.id));
+        st.hidden.delete(it.id);
+      }
+    }
     draw();
   } };
   let attached = false;
@@ -4700,6 +4724,7 @@ function cwTriageDeck(spec, opts) {
         return want.includes(role) || want.includes(name);
       });
       if (!hit) continue;
+      if (cwMailFolderLocked(it) && !hit.prompt) continue;
       used.add(hit);
       out.push({ icon, label, act: hit });
     }
@@ -4710,14 +4735,15 @@ function cwTriageDeck(spec, opts) {
     const { icon, label, act } = slot;
     const cls = `cw-deck-ia-btn cw-deck-ia-${icon}`;
     const prompt = act.prompt ? () => widgetPrompt("triage-deck", it, { kind: "custom", prompt: act.prompt }) : null;
+    const direct = cwMailFolderLocked(it) ? null : cwMailDirectFor(it, act.direct);
     let btn;
-    if (act.direct && typeof opts?.onDirectAction === "function") {
+    if (direct && typeof opts?.onDirectAction === "function") {
       btn = h("button", { class: cls, type: "button" }, cwMailIcon(icon, 20));
       btn.addEventListener("click", (e) => {
         e.preventDefault();
         e.stopPropagation();
         if (btn.disabled) return;
-        queueDirect(it, act.direct, label);
+        queueDirect(it, direct, label);
       });
     } else {
       btn = cwDirectBtn(cwMailIcon(icon, 20), cls, { opts, prompt, itemId: it.id, name: label });
@@ -4797,13 +4823,14 @@ function cwTriageDeck(spec, opts) {
       const label = cwLine(a?.label, 40) || "Open";
       const cls = `cw-pill cw-deck-act${a?.direct ? " cw-direct" : ""}${a?.style === "primary" ? " cw-primary" : ""}`;
       const prompt = a?.prompt ? () => widgetPrompt("triage-deck", it, { kind: "custom", prompt: a.prompt }) : null;
-      if (a?.direct && typeof opts?.onDirectAction === "function") {
+      const direct = cwMailFolderLocked(it) ? null : cwMailDirectFor(it, a?.direct);
+      if (direct && typeof opts?.onDirectAction === "function") {
         const btn = h("button", { class: cls, type: "button" }, label);
         btn.addEventListener("click", (e) => {
           e.preventDefault();
           e.stopPropagation();
           if (btn.disabled) return;
-          queueDirect(it, a.direct, cwLine(label, 40));
+          queueDirect(it, direct, cwLine(label, 40));
         });
         acts.append(btn);
         continue;
