@@ -3785,6 +3785,14 @@ const cwMailDirectFor = (spec, direct) => {
 // with the request still in flight kept alongside them: a redraw draws from here
 // rather than asking again.
 const CW_MAIL_BODY = new Map();
+const cwMailBodyKey = (spec) => {
+  const direct = cwMailBodyDirect(spec);
+  return direct ? `${direct.account}\n${direct.folder ?? ""}\n${direct.id}` : "";
+};
+const cwMailBodyHeld = (spec) => {
+  const key = cwMailBodyKey(spec);
+  return key ? (CW_MAIL_BODY.get(key) ?? null) : null;
+};
 const CW_MAIL_FETCH_MAX = 2;
 let cwMailFetching = 0;
 const cwMailFetchWaiting = [];
@@ -3810,6 +3818,38 @@ function cwMailFetch(ask) {
     if (cwMailFetching < CW_MAIL_FETCH_MAX) go();
     else cwMailFetchWaiting.push(go);
   });
+}
+
+/** Ask for a message once per page: a mail card and the deck's stack peek draw the same answer. */
+function cwMailBodyAsk(spec, opts, onUpdate) {
+  const direct = cwMailBodyDirect(spec);
+  if (!direct || typeof opts?.onDirectAction !== "function") return null;
+  const key = `${direct.account}\n${direct.folder ?? ""}\n${direct.id}`;
+  const held = CW_MAIL_BODY.get(key);
+  if (held?.state === "ok") return held;
+  if (held?.state === "loading") {
+    held.p?.then(() => onUpdate?.());
+    return held;
+  }
+  const entry = { state: "loading" };
+  CW_MAIL_BODY.set(key, entry);
+  let asked;
+  try {
+    asked = cwMailFetch(() => opts.onDirectAction(direct, { itemId: cwMailItemId(spec) }));
+  } catch {
+    asked = Promise.reject(new Error("no answer"));
+  }
+  entry.p = Promise.resolve(asked)
+    .then((r) => {
+      const text = r && r.ok !== false && typeof r.body === "string" ? r.body : "";
+      return text.trim() ? { state: "ok", body: text } : { state: "failed" };
+    })
+    .catch(() => ({ state: "failed" }))
+    .then((next) => {
+      CW_MAIL_BODY.set(key, { ...next, p: entry.p });
+      onUpdate?.();
+    });
+  return entry;
 }
 
 const cwDoneRole = (op) => (op ? cwLine(op.slice(op.lastIndexOf(".") + 1), 16) : "");
@@ -3936,8 +3976,6 @@ function cwMailParts(spec, opts, cfg = {}) {
     if (!bodyDirect || typeof opts?.onDirectAction !== "function" || st.folded || hasBody()) return;
     const held = bodyHeld();
     if (held?.state === "loading") {
-      // A redraw while the request is out: wait for the same answer and draw it
-      // into this instance's own box, which the old one may no longer hold.
       held.p?.then(() => {
         drawMsg();
         syncMore();
@@ -3945,26 +3983,11 @@ function cwMailParts(spec, opts, cfg = {}) {
       return;
     }
     if (held?.state === "ok") return;
-    const entry = { state: "loading" };
-    CW_MAIL_BODY.set(bodyKey, entry);
+    cwMailBodyAsk(spec, opts, () => {
+      drawMsg();
+      syncMore();
+    });
     drawMsg();
-    let asked;
-    try {
-      asked = cwMailFetch(() => opts.onDirectAction(bodyDirect, { itemId: cwMailItemId(spec) }));
-    } catch {
-      asked = Promise.reject(new Error("no answer"));
-    }
-    entry.p = Promise.resolve(asked)
-      .then((r) => {
-        const text = r && r.ok !== false && typeof r.body === "string" ? r.body : "";
-        return text.trim() ? { state: "ok", body: text } : { state: "failed" };
-      })
-      .catch(() => ({ state: "failed" }))
-      .then((next) => {
-        CW_MAIL_BODY.set(bodyKey, { ...next, p: entry.p });
-        drawMsg();
-        syncMore();
-      });
   }
 
   const replyDirect = cwReplyDirect(spec);
@@ -4483,6 +4506,36 @@ function cwSource(s) {
   return hit ? { key, label: hit[0], app: hit[1], color: hit[2] } : { key, label: cwLine(key, 12) || "Item", app: cwLine(key, 12) || "the app", color: "" };
 }
 
+const CW_DECK_LAYOUT_KEY = "cw-deck-layout";
+const CW_DECK_PAST = { archive: "archived", trash: "trashed", read: "read", reply: "replied", flag: "flagged", unflag: "unflagged", done: "handled", toggle: "updated", snooze: "snoozed" };
+
+const cwDeckLayoutOf = (v) => (v === "list" || v === "stack" ? v : "");
+
+function cwDeckLayoutStored() {
+  try {
+    return cwDeckLayoutOf(window.localStorage.getItem(CW_DECK_LAYOUT_KEY));
+  } catch {
+    return "";
+  }
+}
+
+function cwDeckLayoutStore(next) {
+  try {
+    window.localStorage.setItem(CW_DECK_LAYOUT_KEY, next);
+  } catch {}
+}
+
+const cwDeckPastWord = (op, label) => CW_DECK_PAST[cwDoneRole(op)] || cwLine(label, 40).toLowerCase();
+
+function cwDeckPeek(text) {
+  const lines = cwText(text)
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .slice(0, 3);
+  return lines.join(" ").slice(0, 320);
+}
+
 const CW_DECK_LIVE = new Map();
 
 export function updateWidgetDone(sectionId, done) {
@@ -4511,15 +4564,22 @@ function cwDeckForget(key) {
 function cwTriageDeck(spec, opts) {
   const items = (Array.isArray(spec.items) ? spec.items : []).map((it, i) => ({ ...it, id: cwLine(it.id, 40) || `item-${i}`, source: cwSource(it.source) }));
   const undoMs = Number.isFinite(opts?.undoMs) ? Math.max(0, opts.undoMs) : 3000;
-  const st = { filter: "all", open: null, hidden: new Set(), toast: null, noteTimer: null, pending: new Map(), rows: new Map() };
+  const st = { filter: "all", open: null, layout: cwDeckLayoutOf(spec.layout) || cwDeckLayoutStored() || "stack", hidden: new Set(), toast: null, noteTimer: null, pending: new Map(), rows: new Map(), handled: [] };
   const sectionId = cwLine(opts?.sectionId, 80);
   const done = CW_DECK_DONE;
   let held = cwDoneOf(opts?.done);
+  let dragged = false;
   const itemKey = (id) => `${sectionId}:${cwLine(id, 40)}`;
   const root = h("div", { class: "cw cw-deck" });
   const count = h("span", { class: "cw-deck-count" });
   const filters = h("div", { class: "cw-deck-filters" });
   const list = h("div", { class: "cw-deck-list" });
+  const layoutBtn = h("button", { class: "cw-pill cw-deck-layout", type: "button" });
+  layoutBtn.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setLayout(st.layout === "stack" ? "list" : "stack");
+  });
   const toastText = h("span", { class: "cw-deck-toast-text" });
   const undo = h("button", { class: "cw-btn cw-deck-undo", type: "button" }, "Undo");
   const toast = h("div", { class: "cw-deck-toast", role: "status", hidden: true }, toastText, undo);
@@ -4529,12 +4589,30 @@ function cwTriageDeck(spec, opts) {
       "div",
       { class: "cw-head cw-deck-head" },
       h("div", { class: "cw-deck-head-l" }, h("h3", { class: "cw-deck-title" }, cwLine(spec.title, 160) || "Triage"), count),
-      spec.subtitle ? h("span", { class: "cw-dim cw-deck-subtitle" }, cwLine(spec.subtitle, 160)) : null,
+      h("div", { class: "cw-deck-head-r" }, spec.subtitle ? h("span", { class: "cw-dim cw-deck-subtitle" }, cwLine(spec.subtitle, 160)) : null, layoutBtn),
     ),
     filters,
     list,
     toast,
   );
+
+  function paintLayout() {
+    const asList = st.layout === "list";
+    layoutBtn.textContent = asList ? "Stack" : "List";
+    layoutBtn.title = asList ? "Show the deck as a stack" : "Show the deck as a list";
+    layoutBtn.setAttribute("aria-label", layoutBtn.title);
+    layoutBtn.setAttribute("aria-pressed", String(!asList));
+  }
+
+  function setLayout(next) {
+    const wanted = cwDeckLayoutOf(next) || "stack";
+    if (wanted === st.layout) return;
+    st.layout = wanted;
+    st.open = null;
+    cwDeckLayoutStore(wanted);
+    paintLayout();
+    draw();
+  }
 
   const active = () => items.filter((it) => !st.hidden.has(it.id) && !held.has(it.id) && !done.has(itemKey(it.id)) && !CW_DECK_FLIGHT.has(itemKey(it.id)));
 
@@ -4555,6 +4633,7 @@ function cwTriageDeck(spec, opts) {
     CW_DECK_FLIGHT.delete(key);
     if (r && r.ok === false) {
       st.hidden.delete(p.id);
+      st.handled = st.handled.filter((rec) => rec !== p.rec);
       note(r.message);
       return;
     }
@@ -4610,7 +4689,8 @@ function cwTriageDeck(spec, opts) {
     if (st.open === it.id) st.open = null;
     for (const id of [...st.pending.keys()]) commit(id);
     clearNoteTimer();
-    const p = { id: it.id, direct, label, timer: null };
+    const p = { id: it.id, direct, label, timer: null, rec: { id: it.id, word: cwDeckPastWord(direct?.op, label) } };
+    st.handled.push(p.rec);
     p.timer = setTimeout(() => {
       st.pending.delete(it.id);
       if (st.toast?.id === it.id) st.toast = null;
@@ -4621,7 +4701,8 @@ function cwTriageDeck(spec, opts) {
     st.pending.set(it.id, p);
     st.toast = { id: it.id, note: `Handled ${cwLine(it.title, 80)}`, undoable: true };
     collapseRow(it);
-    if (!active().some((x) => st.filter === "all" || x.source.key === st.filter)) drawList();
+    if (st.layout === "stack") drawList();
+    else if (!active().some((x) => st.filter === "all" || x.source.key === st.filter)) drawList();
     drawHead();
     drawToast();
   };
@@ -4684,6 +4765,7 @@ function cwTriageDeck(spec, opts) {
       if (p) {
         clearTimeout(p.timer);
         st.pending.delete(t.id);
+        st.handled = st.handled.filter((rec) => rec !== p.rec);
       }
       if (typeof opts?.onUndone === "function") Promise.resolve(opts.onUndone({ itemId: t.id, section: cwSectionOf(opts) })).catch(() => {});
       cwDeckForget(itemKey(t.id));
@@ -4708,10 +4790,10 @@ function cwTriageDeck(spec, opts) {
 
   const isMail = (it) => it.source.key === "email" || it.source.key === "mail" || it.source.key === "outlook";
 
-  function inlineFor(it) {
+  function inlineFor(it, deep = false) {
     const acts = Array.isArray(it.actions) ? it.actions : [];
     const slots = isMail(it)
-      ? [["trash", "trash", "Trash"], ["archive", "archive", "Archive"]]
+      ? [["trash", "trash", "Trash"], ...(deep ? [["read", "check", "Mark read"]] : []), ["archive", "archive", "Archive"]]
       : [["read", "check", "Mark read"], ["reply", "reply", "Reply"]];
     const used = new Set();
     const out = [];
@@ -4753,14 +4835,37 @@ function cwTriageDeck(spec, opts) {
     return btn;
   }
 
-  function mailCard(it) {
+  function inlineBtn(it, slot, asText = false) {
+    const { icon, label, act } = slot;
+    const cls = asText ? `cw-btn cw-deck-stack-btn cw-deck-stack-${icon}` : `cw-deck-ia-btn cw-deck-ia-${icon}`;
+    const face = asText ? label : cwMailIcon(icon, 20);
+    const prompt = act.prompt ? () => widgetPrompt("triage-deck", it, { kind: "custom", prompt: act.prompt }) : null;
+    const direct = cwMailFolderLocked(it) ? null : cwMailDirectFor(it, act.direct);
+    let btn;
+    if (direct && typeof opts?.onDirectAction === "function") {
+      btn = h("button", { class: cls, type: "button" }, face);
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (btn.disabled) return;
+        queueDirect(it, direct, label);
+      });
+    } else {
+      btn = cwDirectBtn(face, cls, { opts, prompt, itemId: it.id, name: label });
+    }
+    btn.title = label;
+    btn.setAttribute("aria-label", label);
+    return btn;
+  }
+
+  function mailSpecOf(it) {
     // A row that carries no account still names one in its own mail actions:
     // that is the account the card's message lives on.
     const actAccount = (Array.isArray(it.actions) ? it.actions : [])
       .map((a) => a?.direct)
       .find((d) => d && typeof d.op === "string" && d.op.startsWith("mail.") && String(d.id) === String(it.id) && cwText(d.account).trim());
     const mailAccount = cwText(it.account ?? it.mailbox).trim() || cwText(actAccount?.account).trim();
-    const mailSpec = {
+    return {
       from: { name: it.from || "" },
       subject: it.title,
       date: it.at,
@@ -4776,6 +4881,10 @@ function cwTriageDeck(spec, opts) {
       ...(it.reply ? { reply: it.reply } : {}),
       actions: Array.isArray(it.actions) ? it.actions : [],
     };
+  }
+
+  function mailCard(it) {
+    const mailSpec = mailSpecOf(it);
     const parts = cwMailParts(mailSpec, opts, {
       cls: "cw-mail cw-deck-mail",
       source: it.host || it.source.label,
@@ -4895,17 +5004,186 @@ function cwTriageDeck(spec, opts) {
     undo.hidden = !st.toast?.undoable;
   }
 
+  const shownNow = () => active().filter((it) => st.filter === "all" || it.source.key === st.filter);
+
+  const topItem = () => shownNow()[0] ?? null;
+
+  function deckRole(it, role) {
+    if (typeof opts?.onDirectAction !== "function") return null;
+    const act = (Array.isArray(it.actions) ? it.actions : []).find((a) => String(a?.role ?? "").trim().toLowerCase() === role);
+    if (!act) return null;
+    const direct = cwMailFolderLocked(it) ? null : cwMailDirectFor(it, act.direct);
+    if (!direct) return null;
+    return { direct, label: cwLine(act.label, 40) || (role === "archive" ? "Archive" : "Trash") };
+  }
+
+  function tallyText() {
+    const counts = new Map();
+    for (const rec of st.handled) counts.set(rec.word, (counts.get(rec.word) ?? 0) + 1);
+    return [...counts]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([word, n]) => `${n} ${word}`)
+      .join(", ");
+  }
+
+  function doneBox() {
+    const tally = tallyText();
+    return h("div", { class: "cw-deck-done" }, h("b", {}, "All caught up"), tally ? h("span", { class: "cw-deck-done-count" }, tally) : null);
+  }
+
+  function stackHead(it) {
+    return h(
+      "div",
+      { class: "cw-deck-stack-hd" },
+      cwAvatar(it.from || it.source.label, it.source.color, "cw-deck-av", it.avatarData),
+      h("div", { class: "cw-deck-stack-who-row" }, h("b", { class: "cw-deck-stack-who" }, cwLine(it.from, 80) || it.source.label), it.badge ? h("span", { class: "cw-deck-badge" }, cwLine(it.badge, 160)) : null),
+      it.at ? h("span", { class: "cw-deck-stack-at" }, cwLine(it.at, 60)) : null,
+    );
+  }
+
+  function stackPeek(it) {
+    const own = cwText(it.body).trim();
+    if (own) return cwDeckPeek(own);
+    if (!isMail(it)) return "";
+    const body = cwMailBodyHeld(mailSpecOf(it));
+    return body?.state === "ok" ? cwDeckPeek(body.body) : "";
+  }
+
+  function wireSwipe(el, it, stamp) {
+    let drag = null;
+    const widthOf = () => el.getBoundingClientRect?.().width || el.offsetWidth || 300;
+    const calm = () => Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
+    const reach = () => widthOf() * 0.35;
+    const mark = (role, show) => {
+      if (!role || show <= 0) {
+        stamp.hidden = true;
+        stamp.style.opacity = "";
+        return;
+      }
+      stamp.hidden = false;
+      stamp.textContent = role === "archive" ? "ARCHIVE" : "TRASH";
+      stamp.className = `cw-deck-stack-stamp cw-deck-stack-stamp-${role}`;
+      stamp.style.opacity = String(Math.min(1, show).toFixed(2));
+    };
+    const settle = () => {
+      el.classList.remove("cw-deck-dragging");
+      el.style.transform = "";
+      mark("", 0);
+    };
+    el.addEventListener("pointerdown", (e) => {
+      if (e.button > 0) return;
+      dragged = false;
+      drag = { x: e.clientX || 0, y: e.clientY || 0, dx: 0, t: Date.now(), axis: "" };
+      if (e.pointerId != null) {
+        try {
+          el.setPointerCapture?.(e.pointerId);
+        } catch {}
+      }
+    });
+    el.addEventListener("pointermove", (e) => {
+      if (!drag) return;
+      const dx = (e.clientX || 0) - drag.x;
+      const dy = (e.clientY || 0) - drag.y;
+      if (!drag.axis) {
+        if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+        if (Math.abs(dy) > Math.abs(dx)) {
+          drag = null;
+          return;
+        }
+        drag.axis = "x";
+        dragged = true;
+        el.classList.add("cw-deck-dragging");
+      }
+      drag.dx = dx;
+      const slot = deckRole(it, dx >= 0 ? "archive" : "trash");
+      const held = slot ? dx : Math.max(-24, Math.min(24, dx));
+      el.style.transform = calm() ? `translateX(${held}px)` : `translateX(${held}px) rotate(${held / 40}deg)`;
+      mark(slot ? (dx >= 0 ? "archive" : "trash") : "", slot ? Math.abs(dx) / reach() : 0);
+      e.preventDefault?.();
+    });
+    const release = () => {
+      if (!drag) return;
+      const moved = drag;
+      drag = null;
+      settle();
+      if (moved.axis !== "x") return;
+      const ms = Math.max(1, Date.now() - moved.t);
+      const speed = Math.abs(moved.dx) / ms;
+      const past = Math.abs(moved.dx) >= reach() || (ms >= 16 && Math.abs(moved.dx) > 10 && speed > 0.6);
+      if (!past) return;
+      const slot = deckRole(it, moved.dx >= 0 ? "archive" : "trash");
+      if (!slot) return;
+      queueDirect(it, slot.direct, slot.label);
+    };
+    el.addEventListener("pointerup", release);
+    el.addEventListener("pointercancel", release);
+  }
+
+  function stackTop(it) {
+    const el = h("div", { class: "cw-deck-stack-card cw-deck-stack-top", role: "button", tabindex: "0", "aria-expanded": "false" });
+    el.append(stackHead(it), h("div", { class: "cw-deck-stack-subj" }, cwLine(it.title, 300)));
+    if (cwText(it.summary).trim()) el.append(h("div", { class: "cw-deck-stack-sum" }, cwSourceIcon(it.source.key, 14), h("span", { class: "cw-deck-stack-sum-text" }, cwLine(it.summary, 400))));
+    const peek = stackPeek(it);
+    if (peek) el.append(h("div", { class: "cw-deck-stack-peek" }, peek));
+    const btns = inlineFor(it, true).map((slot) => inlineBtn(it, slot, true));
+    if (btns.length) el.append(h("div", { class: "cw-deck-stack-btns" }, ...btns));
+    const stamp = h("div", { class: "cw-deck-stack-stamp", hidden: true });
+    el.append(stamp);
+    const open = (e) => {
+      e?.preventDefault?.();
+      st.open = it.id;
+      draw();
+    };
+    el.addEventListener("click", (e) => {
+      if (dragged) {
+        dragged = false;
+        return;
+      }
+      if (e.target !== el && e.target.closest?.("button, a")) return;
+      open(e);
+    });
+    el.addEventListener("keydown", (e) => {
+      if (e.target !== el) return;
+      if (e.key === "Enter" || e.key === " ") open(e);
+    });
+    wireSwipe(el, it, stamp);
+    return el;
+  }
+
+  function drawStack(shown) {
+    const top = shown[0];
+    const stack = h("div", { class: "cw-deck-stack" });
+    if (st.open === top.id) {
+      const el = card(top);
+      st.rows.set(top.id, el);
+      stack.append(el);
+      list.append(stack);
+      return;
+    }
+    const behind = shown.slice(1, 3);
+    for (let i = behind.length - 1; i >= 0; i--) stack.append(h("div", { class: `cw-deck-stack-card cw-deck-stack-${i + 2}`, "aria-hidden": "true" }, stackHead(behind[i])));
+    stack.append(stackTop(top));
+    list.append(stack);
+    const mail = isMail(top) ? mailSpecOf(top) : null;
+    const body = mail ? cwMailBodyHeld(mail) : null;
+    if (mail && opts?.fetchBody !== false && !cwText(top.body).trim() && !cwText(top.bodyHtml).trim() && body?.state !== "ok" && body?.state !== "failed") cwMailBodyAsk(mail, opts, () => drawList());
+  }
+
   function drawList() {
     st.rows.clear();
     list.replaceChildren();
     const live = active();
     if (!live.length) {
-      list.append(h("div", { class: "cw-deck-done" }, "All done"));
+      list.append(doneBox());
       return;
     }
-    const shown = live.filter((it) => st.filter === "all" || it.source.key === st.filter);
+    const shown = shownNow();
     if (!shown.length) {
       list.append(h("div", { class: "cw-empty" }, "Nothing left in this filter."));
+      return;
+    }
+    if (st.layout === "stack") {
+      drawStack(shown);
       return;
     }
     for (const it of shown) {
@@ -4921,6 +5199,33 @@ function cwTriageDeck(spec, opts) {
     drawList();
   }
 
+  const keyFree = (e) => {
+    const t = e.target;
+    if (!t || t === root) return true;
+    const tagName = String(t.tagName ?? "").toLowerCase();
+    if (tagName === "input" || tagName === "textarea" || tagName === "select" || t.isContentEditable) return false;
+    return typeof t.closest !== "function" || !t.closest("button, a, input, textarea, select, [contenteditable=true]");
+  };
+
+  root.addEventListener("keydown", (e) => {
+    if (st.layout !== "stack") return;
+    if (e.key === "Escape") {
+      if (st.open == null) return;
+      e.preventDefault();
+      st.open = null;
+      draw();
+      return;
+    }
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    if (!keyFree(e)) return;
+    const top = topItem();
+    const slot = top ? deckRole(top, e.key === "ArrowRight" ? "archive" : "trash") : null;
+    if (!slot) return;
+    e.preventDefault();
+    queueDirect(top, slot.direct, slot.label);
+  });
+
+  paintLayout();
   draw();
   return root;
 }
