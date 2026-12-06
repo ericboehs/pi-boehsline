@@ -1168,7 +1168,10 @@ async function directAction(req, res, id) {
   try {
     if (r.status !== 400 && !readOnly) queueNote(ROOT, id, noteFor(op, args, r, body));
   } catch {}
-  if (!r.ok) return send(res, r.status || 502, r.error);
+  if (!r.ok) {
+    if (r.kind === "seen") return send(res, r.status || 502, JSON.stringify({ error: r.error, kind: "seen", body: r.body, ...(r.truncated ? { truncated: true } : {}) }), { "Content-Type": "application/json; charset=utf-8" });
+    return send(res, r.status || 502, r.error);
+  }
   if (readOnly) {
     const bodyHtml = bodyHtmlForPage(r.bodyHtml, id);
     return json(res, { ok: true, body: r.body, ...(r.truncated ? { truncated: true } : {}), ...(bodyHtml ? { bodyHtml } : {}), ...(r.htmlTruncated ? { htmlTruncated: true } : {}) });

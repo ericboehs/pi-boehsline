@@ -45,7 +45,7 @@ const FOLDER_RE = /^[A-Za-z0-9[][A-Za-z0-9 ._+&()/[\]-]{0,119}$/;
 
 const OPS = {
   "mail.archive": ["account", "id", "messageId"],
-  "mail.body": ["account", "id", "folder", "messageId"],
+  "mail.body": ["account", "id", "folder", "messageId", "html"],
   "mail.read": ["account", "id", "messageId"],
   "mail.trash": ["account", "id", "messageId"],
   "mail.undo": ["account", "token"],
@@ -127,6 +127,7 @@ const checkArg = (key, value) => {
     const messageId = typeof value === "string" ? bareId(value) : "";
     return MESSAGE_ID_RE.test(messageId) ? { ok: messageId } : { error: "messageId must be a message id" };
   }
+  if (key === "html") return typeof value === "boolean" ? { ok: value } : { error: "html must be true or false" };
   const text = typeof value === "string" ? value.trim() : "";
   if (!text) return { error: "text is empty" };
   if (text.startsWith("-")) return { error: "text must not start with -" };
@@ -294,11 +295,11 @@ export function noteFor(op, args, res, meta = {}) {
   return noteLine(`Canvas: the user's ${named} on ${what} failed${tail}: ${noteLine(res?.error || "it did not run", 200)}`, NOTE_MAX);
 }
 
-function once(exec, path, argv, { tool, stdin = null, maxBuffer = ACTION_MAX_OUTPUT, signIn = "" }) {
+function once(exec, path, argv, { tool, stdin = null, maxBuffer = ACTION_MAX_OUTPUT, signIn = "", timeout = ACTION_TIMEOUT_MS }) {
   return new Promise((ok) => {
     let child;
     try {
-      child = exec(path, argv, { timeout: ACTION_TIMEOUT_MS, maxBuffer, windowsHide: true }, (e, out, err) => {
+      child = exec(path, argv, { timeout, maxBuffer, windowsHide: true }, (e, out, err) => {
         if (!e) return ok({ ok: true, out: String(out ?? "") });
         const detail = detailOf(err || e.message);
         // A maxBuffer overflow also kills the child, so it is checked first.
@@ -322,7 +323,7 @@ function once(exec, path, argv, { tool, stdin = null, maxBuffer = ACTION_MAX_OUT
  * execFile (tests) is called with the same argv, options and `session` (undo);
  * `root` is the canvas root a body export's temp dir lives under.
  */
-export function run(op, args, { execFile: exec = nodeExecFile, bin, session = "", root = "" } = {}) {
+export function run(op, args, { execFile: exec = nodeExecFile, bin, session = "", root = "", now = Date.now } = {}) {
   const v = argvFor(op, args);
   if (v.error) return Promise.resolve(v);
   if (v.undo && !session) return Promise.resolve({ status: 404, error: "that undo has expired" });
@@ -332,7 +333,7 @@ export function run(op, args, { execFile: exec = nodeExecFile, bin, session = ""
   const binFor = slack ? slkBin : outlook ? teemsBin : himalayaBin;
   const path = bin ?? binFor();
   if (!path) return Promise.resolve({ status: 503, error: `${slack ? "slk" : outlook ? "teems" : "himalaya"} not found`, kind: "notfound" });
-  const ctx = { exec, path, session, root };
+  const ctx = { exec, path, session, root, now };
   const go = () => dispatch(op, v, ctx, tool, outlook);
   return LOCKED_OPS.has(op) ? serialized(`${v.account}\n${v.id}`, go) : go();
 }
@@ -382,7 +383,7 @@ function serialized(key, work) {
 
 export const resetBodyLocks = () => BODY_LOCKS.clear();
 
-const mailRun = (ctx, argv, maxBuffer = ACTION_MAX_OUTPUT) => once(ctx.exec, ctx.path, argv, { tool: "mail", maxBuffer });
+const mailRun = (ctx, argv, maxBuffer = ACTION_MAX_OUTPUT, timeout = ACTION_TIMEOUT_MS) => once(ctx.exec, ctx.path, argv, { tool: "mail", maxBuffer, timeout });
 
 // A message's own text. `mail.body` hands the card the message itself: read-only,
 // no done entry, no note, no undo. himalaya 1.2 prints it as text (`--preview`
@@ -395,6 +396,7 @@ export const BODY_MAX_TEXT = 64 * 1024;
 export const BODY_MAX_HTML = 512 * 1024;
 const MAY_SHOW_READ = "the message may now show as read";
 const MML_HTML_PART = /<#[ \t]?part\b[^>\n]{0,300}?type[ \t]*=[ \t]*"?text\/html\b/i;
+export const BODY_BUDGET_MS = 14_000;
 const FLAG_REMOVE_SEEN = (v) => ["flag", "remove", "-a", v.account, "-f", v.folder, v.id, "seen"];
 // One megabyte is far more than a 64 KB answer, so a long message is cut by the
 // slice below instead of overflowing the buffer and failing the read.
@@ -437,11 +439,12 @@ function exportedHtml(dir) {
   }
 }
 
-async function unseenBefore(ctx, account, folder, id) {
-  const list = await envelopesIn(ctx, account, folder, ["not", "flag", "seen"]);
+async function unseenState(ctx, account, folder, id, timeout = ACTION_TIMEOUT_MS) {
+  const list = await envelopesIn(ctx, account, folder, ["not", "flag", "seen"], timeout);
   if (!list) return null;
-  if (list.some((e) => e.id === id)) return true;
-  return list.length >= SCAN_PAGE ? null : false;
+  const row = list.find((e) => e.id === id);
+  if (row) return { unseen: true, attachment: row.has_attachment === true };
+  return list.length >= SCAN_PAGE ? null : { unseen: false, attachment: false };
 }
 
 async function clearSeen(ctx, v) {
@@ -450,7 +453,11 @@ async function clearSeen(ctx, v) {
 }
 
 async function readMessageBody(v, ctx) {
-  const r = await mailRun(ctx, ARGV["mail.body"](v), BODY_MAX_OUTPUT);
+  const deadline = ctx.now() + BODY_BUDGET_MS;
+  const left = () => Math.max(1, deadline - ctx.now());
+  const outOfTime = () => ctx.now() >= deadline;
+  const late = { detail: "no time left to export the html" };
+  const r = await mailRun(ctx, ARGV["mail.body"](v), BODY_MAX_OUTPUT, left());
   if (!r.ok) return r;
   const printed = String(r.out ?? "");
   const body = printed.replace(/\s+$/, "");
@@ -461,13 +468,18 @@ async function readMessageBody(v, ctx) {
     ...(cut ? { truncated: true } : {}),
   };
   if (!MML_HTML_PART.test(printed)) return answer;
+  if (v.html === false) return { ...answer, detail: "the card asked for text only" };
+  if (outOfTime()) return { ...answer, ...late };
   if (v.messageId) {
-    const wrong = changedMessage(await movedHint(ctx, v.account, v.id, v.folder), v.messageId);
+    const wrong = changedMessage(await movedHint(ctx, v.account, v.id, v.folder, left()), v.messageId);
     if (wrong) return wrong;
   }
   if (!ctx.root) return answer;
-  const unseen = await unseenBefore(ctx, v.account, v.folder, v.id);
-  if (unseen === null) return answer;
+  if (outOfTime()) return { ...answer, ...late };
+  const state = await unseenState(ctx, v.account, v.folder, v.id, left());
+  if (!state) return answer;
+  if (state.attachment) return { ...answer, detail: "the message has an attachment" };
+  if (outOfTime()) return { ...answer, ...late };
   let dir;
   try {
     dir = bodyDir(ctx.root);
@@ -476,17 +488,17 @@ async function readMessageBody(v, ctx) {
   }
   let res = answer;
   try {
-    const exported = await mailRun(ctx, ["message", "export", "-a", v.account, "-f", v.folder, "-d", dir, v.id], BODY_MAX_OUTPUT);
-    if (!exported.ok) res = exported;
+    const exported = await mailRun(ctx, ["message", "export", "-a", v.account, "-f", v.folder, "-d", dir, v.id], BODY_MAX_OUTPUT, left());
+    if (!exported.ok) res = { ...answer, detail: `the message export ${exported.kind ?? "failed"}` };
     else {
       const got = exportedHtml(dir);
       if (got.tooBig) res = { ...answer, htmlTruncated: true };
       else if (got.html?.trim()) res = { ...answer, bodyHtml: got.html };
     }
   } finally {
-    const restored = unseen ? await clearSeen(ctx, v) : true;
+    const restored = state.unseen ? await clearSeen(ctx, v) : true;
     rmSync(dir, { recursive: true, force: true });
-    if (!restored) res = { status: 502, error: MAY_SHOW_READ, kind: "seen", detail: "could not clear the seen flag" };
+    if (!restored) res = { status: 502, error: MAY_SHOW_READ, kind: "seen", detail: "could not clear the seen flag", body: answer.body, ...(answer.truncated ? { truncated: true } : {}) };
   }
   return res;
 }
@@ -561,8 +573,8 @@ function headerValue(text, name) {
 const bareId = (value) => value.replace(/^</, "").replace(/>$/, "").trim();
 const addrOf = (value) => (value.match(/<([^>]+)>/)?.[1] ?? value).trim().toLowerCase();
 
-async function movedHint(ctx, account, id, folder = "") {
-  const r = await mailRun(ctx, headersArgv(["-a", account, ...(folder ? ["-f", folder] : []), id]), HEADERS_MAX_OUTPUT);
+async function movedHint(ctx, account, id, folder = "", timeout = ACTION_TIMEOUT_MS) {
+  const r = await mailRun(ctx, headersArgv(["-a", account, ...(folder ? ["-f", folder] : []), id]), HEADERS_MAX_OUTPUT, timeout);
   if (!r.ok) return null;
   const messageId = bareId(headerValue(r.out, "Message-ID"));
   if (!/^[^\s<>]{3,254}$/.test(messageId)) return null;
@@ -592,9 +604,9 @@ async function moveWithUndo(op, v, ctx) {
   return { ok: true, undo: token };
 }
 
-async function envelopesIn(ctx, account, folder, query = []) {
+async function envelopesIn(ctx, account, folder, query = [], timeout = ACTION_TIMEOUT_MS) {
   const argv = ["envelope", "list", "-a", account, "-f", folder, "--page-size", String(SCAN_PAGE), "--output", "json", ...query];
-  const r = await mailRun(ctx, argv, HEADERS_MAX_OUTPUT);
+  const r = await mailRun(ctx, argv, HEADERS_MAX_OUTPUT, timeout);
   if (!r.ok) return null;
   try {
     const list = JSON.parse(r.out.trim() || "[]");
