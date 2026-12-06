@@ -16,6 +16,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { argvFor, himalayaBin, resetHimalayaBin, resetUndoStore, run, UNDO_TTL_MS } from "../extensions/canvas/actions.mjs";
+import { recordDone } from "../extensions/canvas/daemon.mjs";
 import { postDirectAction, postUndone } from "../extensions/canvas/nav.mjs";
 
 const ROOT_DIR = fileURLToPath(new URL("..", import.meta.url));
@@ -511,9 +512,33 @@ test("postDirectAction names the section it was drawn in, and postUndone asks fo
   assert.deepEqual(await postUndone(cfg, { section: "inbox" }, okFetch), { ok: false, message: "Nothing to run" });
   assert.deepEqual(await postUndone({ api: "", session: "" }, { itemId: "ev-1" }, okFetch), { ok: false, message: "Nothing to run" });
   assert.equal(seen.length, before, "no item or no session means no request");
+
+  for (const odd of ["caf\u00e9", "x".repeat(41), "ev\t1"]) {
+    await postDirectAction(cfg, { op: "mail.read", account: "acme", id: "4" }, { itemId: odd, section: "inbox" }, okFetch);
+    assert.equal(JSON.parse(seen.at(-1)[1].body).itemId, undefined, `${JSON.stringify(odd)} is not an id the daemon would record`);
+    assert.equal(JSON.parse(seen.at(-1)[1].body).section, "inbox", "the section still rides along");
+  }
+  assert.deepEqual(await postUndone(cfg, { itemId: "caf\u00e9", section: "inbox" }, okFetch), { ok: false, message: "Nothing to run" }, "an id the daemon would refuse is never sent as an undone");
+  await postDirectAction(cfg, { op: "mail.read", account: "acme", id: "4" }, { itemId: 7, section: "inbox" }, okFetch);
+  assert.equal(JSON.parse(seen.at(-1)[1].body).itemId, "7", "a number rides along as the string the daemon takes");
 });
 
 const WIDGET_SECTIONS = [{ id: "inbox", title: "Inbox", kind: "widget", file: "inbox.widget", at: "2026-01-01T00:00:00.000Z" }];
+
+test("recordDone writes under the root it is given, never the daemon's own", () => {
+  const root = mkdtempSync(join(tmpdir(), "canvas-done-root-"));
+  try {
+    mkdirSync(join(root, "s-1"), { recursive: true });
+    writeFileSync(join(root, "s-1", "sections.json"), JSON.stringify(WIDGET_SECTIONS, null, 2));
+    assert.equal(recordDone(root, "s-1", { section: "inbox", item: "ev-1", op: "mail.archive" }), true);
+    assert.deepEqual(doneOf(root, "s-1"), [{ id: "ev-1", op: "mail.archive" }]);
+    assert.equal(recordDone(root, "nope", { section: "inbox", item: "ev-2", op: "mail.archive" }), false, "a session that isn't there records nothing");
+    assert.equal(recordDone(join(root, "nowhere"), "s-1", { section: "inbox", item: "ev-3", op: "mail.archive" }), false, "a session outside that root records nothing");
+    assert.deepEqual(doneOf(root, "s-1"), [{ id: "ev-1", op: "mail.archive" }], "and writes nothing");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 function doneRoot() {
   const root = mkdtempSync(join(tmpdir(), "canvas-done-"));
@@ -630,11 +655,17 @@ test("a recorded item reaches a live page as a section change, once, and an undo
 
     await postJson(d.port, "/s/s-done/action", { direct: { op: "mail.archive", account: "acme", id: "42" }, itemId: "ev-1", section: "inbox" });
     assert.ok(await waitFor(() => stream.said.includes("event: changed")), "the page hears that its section changed");
+    await new Promise((r) => setTimeout(r, 300));
     const first = stream.said.split("event: changed").length - 1;
     assert.equal(first, 1, "one write is one change");
 
     await postJson(d.port, "/s/s-done/action", { undone: true, itemId: "ev-1", section: "inbox" });
     assert.ok(await waitFor(() => stream.said.split("event: changed").length - 1 === 2), "undoing it is a change too");
+    await new Promise((r) => setTimeout(r, 300));
+    const second = stream.said.split("event: changed").length - 1;
+    await postJson(d.port, "/s/s-done/action", { undone: true, itemId: "ev-1", section: "inbox" });
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(stream.said.split("event: changed").length - 1, second, "an undone id that was never recorded is no change at all");
   } finally {
     stream.close();
     d.stop();

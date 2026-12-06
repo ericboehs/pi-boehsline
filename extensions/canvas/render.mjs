@@ -4188,6 +4188,14 @@ function cwSource(s) {
 }
 
 const CW_DECK_LIVE = new Map();
+
+export function updateWidgetDone(sectionId, done) {
+  const key = cwLine(sectionId, 80);
+  const live = key ? CW_DECK_LIVE.get(key) : null;
+  if (typeof live?.setDone !== "function") return false;
+  live.setDone(done);
+  return true;
+}
 const CW_DECK_DONE = new Set();
 const CW_DECK_FLIGHT = new Set();
 let CW_DECK_SEQ = 0;
@@ -4231,7 +4239,7 @@ function cwTriageDeck(spec, opts) {
   const st = { filter: "all", open: null, hidden: new Set(), toast: null, noteTimer: null, pending: new Map(), rows: new Map() };
   const sectionId = cwLine(opts?.sectionId, 80);
   const done = cwDeckDone();
-  const held = cwDoneOf(opts?.done);
+  let held = cwDoneOf(opts?.done);
   const itemKey = (id) => `${sectionId}:${cwLine(id, 40)}`;
   const root = h("div", { class: "cw cw-deck" });
   const count = h("span", { class: "cw-deck-count" });
@@ -4357,7 +4365,10 @@ function cwTriageDeck(spec, opts) {
     observer?.disconnect();
     if (CW_DECK_LIVE.get(liveKey) === live) CW_DECK_LIVE.delete(liveKey);
   };
-  const live = { flush: flushAll, off: detach };
+  const live = { flush: flushAll, off: detach, setDone: (list) => {
+    held = cwDoneOf(list);
+    draw();
+  } };
   let attached = false;
   const observer =
     typeof MutationObserver === "function" && typeof document !== "undefined" && document.body

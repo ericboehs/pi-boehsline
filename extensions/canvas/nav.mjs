@@ -865,9 +865,15 @@ export function canvasUrls(cfg) {
 // item id ride along, strictly shaped on both sides, and say what was handled.
 
 const SECTION_REF = /^[A-Za-z0-9_-]{1,64}$/;
+const DONE_REF = /^[\x20-\x7E]{1,40}$/;
+
+const doneId = (id) => {
+  const s = typeof id === "string" || typeof id === "number" ? String(id) : "";
+  return DONE_REF.test(s) ? s : "";
+};
 
 const actionMeta = (meta) => ({
-  ...(meta?.itemId ? { itemId: String(meta.itemId).slice(0, 40) } : {}),
+  ...(doneId(meta?.itemId) ? { itemId: doneId(meta.itemId) } : {}),
   ...(meta?.label ? { label: String(meta.label).slice(0, 40) } : {}),
   ...(typeof meta?.section === "string" && SECTION_REF.test(meta.section) ? { section: meta.section } : {}),
 });
@@ -879,7 +885,7 @@ export async function postDirectAction(cfg, direct, meta = {}, doFetch = globalT
 }
 
 export async function postUndone(cfg, meta = {}, doFetch = globalThis.fetch) {
-  const itemId = meta?.itemId ? String(meta.itemId).slice(0, 40) : "";
+  const itemId = doneId(meta?.itemId);
   if (!String(cfg?.session ?? "") || !itemId || typeof doFetch !== "function") return { ok: false, message: "Nothing to run" };
   return postActionBody(cfg, { undone: true, itemId, ...actionMeta({ section: meta?.section }) }, doFetch);
 }

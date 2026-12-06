@@ -847,10 +847,10 @@ function openSectionFile(path) {
  * Whether a session id names a real folder inside ROOT rather than a symlink to
  * another one: O_NOFOLLOW only refuses a link as the last part of a path.
  */
-function realSessionDir(id) {
-  const dir = join(ROOT, id);
+function realSessionDir(id, root = ROOT) {
+  const dir = join(root, id);
   try {
-    return lstatSync(dir).isDirectory() && realpathSync(dir) === join(realpathSync(ROOT), id);
+    return lstatSync(dir).isDirectory() && realpathSync(dir) === join(realpathSync(root), id);
   } catch {
     return false;
   }
@@ -1100,7 +1100,7 @@ const doneId = (d) => (typeof d === "string" ? d : typeof d?.id === "string" ? d
 export function recordDone(root, id, { section, item, op } = {}) {
   if (typeof section !== "string" || !SECTION_REF.test(section)) return false;
   if (typeof item !== "string" || !DONE_ITEM.test(item)) return false;
-  if (!realSessionDir(id)) return false;
+  if (!realSessionDir(id, root)) return false;
   const path = join(root, id, "sections.json");
   const list = readJson(path, []);
   if (!Array.isArray(list)) return false;

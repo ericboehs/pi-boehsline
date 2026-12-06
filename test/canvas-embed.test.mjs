@@ -254,6 +254,55 @@ test("page: a section's new done list redraws its card, and the handled item lea
   assert.equal(card().querySelector(".cw-deck-done")?.textContent, "All done");
 });
 
+test("page: a done-list change reaches a live deck in place, so a queued action keeps its Undo", async () => {
+  const spec = {
+    type: "triage-deck",
+    title: "Triage",
+    items: [
+      { id: "ev-1", source: "email", from: "Dana Park", title: "Sign-off", actions: [{ role: "archive", label: "Archive", direct: { op: "mail.archive", account: "acme", id: "7" } }] },
+      { id: "ev-2", source: "email", from: "Sam Rivera", title: "Standup notes", actions: [{ role: "archive", label: "Archive", direct: { op: "mail.archive", account: "acme", id: "8" } }] },
+    ],
+  };
+  const at = new Date(Date.now() - 60_000).toISOString();
+  const state = { ...STATE, sections: [{ id: "inbox", title: "Inbox", kind: "widget", file: "inbox.widget", at }] };
+  const { w, doc, intervals, fetches } = await runPage({ url: "http://127.0.0.1:8790/s/s1", state, files: { "inbox.widget": JSON.stringify(spec) } });
+  await tick();
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = w.fetch;
+  try {
+    const card = () => doc.querySelector("#sec-inbox");
+    const el = card();
+    const archive = () => [...card().querySelectorAll(".cw-deck-ia-archive")];
+    const toast = () => card().querySelector(".cw-deck-toast");
+    const undo = () => card().querySelector(".cw-deck-undo");
+    const posts = () => fetches.filter((f) => f.method === "POST");
+
+    const btns = archive();
+    btns[0].click();
+    await tick();
+    btns[1].click();
+    await tick();
+    assert.equal(posts().length, 1, "the second click commits the first action at once");
+    assert.match(toast().textContent, /Handled Standup notes/, "the second action waits in its own window");
+    assert.equal(undo().hidden, false);
+
+    state.sections[0].done = [{ id: "ev-1", op: "mail.archive" }];
+    intervals.find((i) => i.ms === 30_000).fn();
+    await tick(150);
+    assert.equal(card(), el, "the same card element, not a rebuilt one");
+    assert.doesNotMatch(card().textContent, /Sign-off/, "the recorded item leaves the deck");
+    assert.equal(posts().length, 1, "the broadcast did not flush the queued action");
+    assert.equal(toast().hidden, false, "its toast is still up");
+    assert.match(toast().textContent, /Handled Standup notes/);
+    assert.equal(undo().hidden, false, "and its Undo is still there");
+
+    await tick(3200);
+    assert.equal(posts().length, 2, "its own window closes and the action runs");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
 test("page, image popup: every screenshot on the page, ‹ › and h/l step, a counter, ? lists the keys, q closes", async () => {
   const { w, doc } = await runPage({ url: "http://127.0.0.1:8790/s/s1" });
   // jsdom has no showModal: open/close with the attribute and fire "close" like a browser.

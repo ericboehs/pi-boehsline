@@ -658,7 +658,9 @@ the daemon adds `{ id, op }` to that section's own entry in `sections.json` as
 widget, which leaves a done deck item out (counting only the rest) and draws a
 done email card folded, so the item stays handled on every device and after a
 reload. The spec is never touched, so re-posting a section id writes a new entry
-and starts empty. `{ undone: true, section, itemId }` takes one back out.
+and starts empty. `{ undone: true, section, itemId }` takes one back out. An item
+id outside 1-40 printable ASCII is left out of the request, so nothing is
+recorded for it.
 
 **Cleanup.** [`prune.mjs`](prune.mjs) keeps a long-running session's folder from
 piling up thousands of files. The daemon runs it once 10 minutes after it

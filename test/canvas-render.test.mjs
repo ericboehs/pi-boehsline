@@ -3145,6 +3145,7 @@ test("an archived mail card's done row offers Undo, and Undo opens the card back
   assert.equal(seen.length, 2);
   assert.deepEqual(seen[1][0], { op: "mail.undo", account: "acme", token: UNDO_TOKEN }, "undo names the token, not an id");
   assert.equal(seen[1][1].label, "Undo");
+  assert.equal(seen[1][1].section, "s-w2a-undo", "Undo names the section it was drawn in, so the daemon can forget the id");
   assert.equal(el.classList.contains("folded"), false, "Undo opens the card again");
   assert.equal(text(el.querySelector(".cw-mail-fold-done")), "", "and the done line is gone");
   assert.equal(undo.hidden, true, "so is the Undo");

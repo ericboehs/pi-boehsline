@@ -7,7 +7,7 @@ import { asQuote, boardMarks, cardKey, cardPrompt, dismissPipe, optionsText, own
 // The renderers themselves live in render.mjs (with render.css): the page passes
 // what only it has (its copy buttons, highlight.js loading, the kanban modal,
 // owner links, remembered folds, talk-back) through each one's opts.
-import { clock, counts, dayLabel, diffBlock, diffFileList, elapsedText, fullDate, h, highlightInto, HL_CLEAN, inline, jobDot, jobLog, jobTime, langFor, noteParas, parsePatch, pipelineChips, pipelineNow, pipelineRunning, renderChart, renderCode, renderJobs, renderJson, renderKanban, renderMarkdown as renderMd, renderMermaid, renderOptions, renderPipeline, renderStats, renderSteps, renderTable, renderTerminal, renderTimeline, renderTracker, renderTree, renderWidget, svg, tilde, tip, toneVar } from "./render.mjs";
+import { clock, counts, dayLabel, diffBlock, diffFileList, elapsedText, fullDate, h, highlightInto, HL_CLEAN, inline, jobDot, jobLog, jobTime, langFor, noteParas, parsePatch, pipelineChips, pipelineNow, pipelineRunning, renderChart, renderCode, renderJobs, renderJson, renderKanban, renderMarkdown as renderMd, renderMermaid, renderOptions, renderPipeline, renderStats, renderSteps, renderTable, renderTerminal, renderTimeline, renderTracker, renderTree, renderWidget, svg, tilde, tip, toneVar, updateWidgetDone } from "./render.mjs";
 
 // The embedding seam (README, "Embedding the page"): read once from the shell's
 // <meta> tags. The daemon's shell sets none, so these are its own routes.
@@ -3260,6 +3260,11 @@ async function sessionView(id) {
     for (const sec of sections) {
       let c = cards.get(sec.id);
       const sig = doneSig(sec);
+      if (c && c.sig !== sig && c.at === sec.at && sec.kind === "widget" && updateWidgetDone(sec.id, sec.done)) {
+        c.sig = sig;
+        c.sec = sec;
+        continue;
+      }
       if (!c || c.sig !== sig) {
         const held = c ? c.el.offsetHeight : 0; // a replaced card keeps its height until its image arrives
         const el = sectionCard(id, sec, held);
