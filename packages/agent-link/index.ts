@@ -17,8 +17,8 @@ import {
   firstFreeName, losesNameRace,
   listClaudeSessions, resolveTarget, sendToClaude, stripEnvelope, receiptFrame, sendFrame,
   peerLabel, listLabel, planDedupe, renamePeer,
-  shouldArmReply, frameInbound, REPLY_MODE, ASK_MODE,
-  slugFromCwd, peerNameBySock, HOME,
+  shouldArmReply, frameInbound, REPLY_MODE, ASK_MODE, ASK_TIMEOUT_MS,
+  slugFromCwd, peerNameBySock, HOME, type ClaudePeer,
 } from "./claude-protocol.ts";
 import {
   extractAtQuery, isPathishQuery, filterPeers, findAgentMentions,
@@ -37,6 +37,11 @@ import {
   ACK_CONVERSATION, ACK_FIELD, CONVERSATION_WAIT_MS, Inbox, Outbox, describeLate, describeSend,
   messageText, printModeRefusal, refMarker, type Outcome,
 } from "./delivery.ts";
+import { defaultSelfName, hostsFile, loadHosts, remoteLabel, splitRemote, type HostsConfig, type RemoteTarget } from "./hosts.ts";
+import {
+  ASK_CALL_TIMEOUT_MS, RELOAD_CALL_TIMEOUT_MS, SEND_TIMEOUT_MS, callHost, describeRemoteReload,
+  describeRemoteSend, listHosts, offlineLine, originTag, type HostOffline, type RemoteSession,
+} from "./remote.ts";
 
 // Debug logging: enabled by env PI_AGENT_LINK_DEBUG or the sentinel /tmp/pi-agent-link-debug.on
 // (pi may not propagate env to extensions in all modes, so the sentinel is handy).
@@ -181,11 +186,20 @@ export default function piMeshExtension(pi: ExtensionAPI) {
   // free, so keep a short TTL rather than hitting the registry on every key.
   const PEER_CACHE_MS = 2000;
   let peerCache: { at: number; rows: Awaited<ReturnType<typeof listClaudeSessions>> } | undefined;
+  // Sessions on other hosts, from the last `list` (an @ keystroke must not SSH).
+  let remotePeers: RemoteSession[] = [];
+  const remoteRows = (): ClaudePeer[] => remotePeers.map((r) => ({
+    name: remoteLabel(r.name, r.host), cwd: r.cwd, status: r.status, sock: "", host: r.host,
+    ...(r.entrypoint && { entrypoint: r.entrypoint }),
+    ...(r.pid !== undefined && { pid: r.pid }),
+    ...(r.subagent && { subagent: true, ...(r.parent && { parent: r.parent }) }),
+    ...(r.printMode && { printMode: true }),
+  }));
   async function cachedPeers() {
-    if (peerCache && Date.now() - peerCache.at < PEER_CACHE_MS) return peerCache.rows;
+    if (peerCache && Date.now() - peerCache.at < PEER_CACHE_MS) return [...peerCache.rows, ...remoteRows()];
     const rows = await listClaudeSessions({ excludeSock: sockPath });
     peerCache = { at: Date.now(), rows };
-    return rows;
+    return [...rows, ...remoteRows()];
   }
 
   function installAutocomplete(ctx: ExtensionContext) {
@@ -304,6 +318,9 @@ export default function piMeshExtension(pi: ExtensionAPI) {
   async function reloadTargets(to: string, force: boolean): Promise<{ text: string; isError: boolean }> {
     await starting;
     if (!started) return { text: "Error: agent-link is not running in this session.", isError: true };
+    const elsewhere = splitRemote(to);
+    const remote = elsewhere && unhostSelf(elsewhere);
+    if (remote) return remoteReload(remote, force);
     if (to === IDLE_TARGETS) {
       const rows = await listClaudeSessions({ excludeSock: sockPath });
       const idle = rows.filter((r) => r.entrypoint === "pi" && r.status === "idle");
@@ -382,7 +399,7 @@ export default function piMeshExtension(pi: ExtensionAPI) {
     // A sender that asked gets a second receipt once this is in our conversation (delivery.ts).
     const wantsAck = frame[ACK_FIELD] === ACK_CONVERSATION;
     const nonce = wantsAck ? inbox.expect({ fromAddr, msgId: frame.msg_id, steered: !idle }) : undefined;
-    const framed = frameInbound({ who, body: env.body, fromMode: env.fromMode, ref: nonce && refMarker(nonce) });
+    const framed = frameInbound({ who, body: env.body, fromMode: env.fromMode, host: splitRemote(who)?.host, ref: nonce && refMarker(nonce) });
 
     dbg(`inbound from ${who} (${fromAddr}) idle=${idle}: ${env.body.slice(0, 60)}`);
     try {
@@ -653,13 +670,83 @@ export default function piMeshExtension(pi: ExtensionAPI) {
   pi.on("ui_prompt_end", async () => { uiPromptOpen = false; reloads.poll(); });
   pi.on("session_shutdown", async () => { await starting; await stop(); });
 
+  // ---- other hosts (hosts.ts, remote.ts) -----------------------------------
+  type Loaded = { config: HostsConfig } | { error: string };
+  const loadHostsOrError = (): Loaded => {
+    try { return { config: loadHosts() }; } catch (e) { return { error: (e as Error).message }; }
+  };
+
+  /** `name@host` naming this host is a local call: the session is right here. */
+  function unhostSelf(target: RemoteTarget): RemoteTarget | undefined {
+    const loaded = loadHostsOrError();
+    return "config" in loaded && loaded.config.self === target.host ? undefined : target;
+  }
+
+  function remoteHost(name: string): { host?: HostsConfig["hosts"][string]; error?: string } {
+    const loaded = loadHostsOrError();
+    if ("error" in loaded) return { error: loaded.error };
+    const host = loaded.config.hosts[name];
+    if (host) return { host };
+    const known = Object.keys(loaded.config.hosts).join(", ");
+    return { error: `no host "${name}" in ${hostsFile()}${known ? ` (known: ${known})` : ""}` };
+  }
+
+  async function listAll(excludeSock: string): Promise<{ rows: ClaudePeer[]; offline: HostOffline[]; configError?: string }> {
+    const rows = await listClaudeSessions({ excludeSock });
+    const loaded = loadHostsOrError();
+    if ("error" in loaded) return { rows, offline: [], configError: loaded.error };
+    if (!Object.keys(loaded.config.hosts).length) {
+      remotePeers = [];
+      return { rows, offline: [] };
+    }
+    const listing = await listHosts(loaded.config);
+    remotePeers = listing.sessions;
+    return { rows, offline: listing.offline };
+  }
+
+  /** A message from another host carries where it came from: `name@host`. */
+  const senderOrigin = (): string => {
+    const loaded = loadHostsOrError();
+    return originTag(selfName, "config" in loaded ? loaded.config.self : defaultSelfName());
+  };
+
+  async function remoteAction(action: "send" | "ask", target: RemoteTarget, message: string) {
+    const found = remoteHost(target.host);
+    if (!found.host) return text(`Error: ${found.error}.`, true);
+    const label = remoteLabel(target.name, target.host);
+    const res = await callHost(found.host, action, { to: target.name, message, from: senderOrigin() },
+      action === "send" ? SEND_TIMEOUT_MS : ASK_CALL_TIMEOUT_MS);
+    if (!res.ok) return text(`Error: ${label}: ${res.error}.`, true);
+    if (action === "send") {
+      const described = describeRemoteSend(label, res.data);
+      return text(described.text, described.isError);
+    }
+    if (res.data?.reply === null || res.data?.reply === undefined) {
+      return text(`Sent to "${label}", but no reply within ${Math.round(ASK_TIMEOUT_MS / 1000)}s.`);
+    }
+    return text(`Reply from "${label}":\n${String(res.data.reply)}`);
+  }
+
+  async function remoteReload(target: RemoteTarget, force: boolean): Promise<{ text: string; isError: boolean }> {
+    const found = remoteHost(target.host);
+    if (!found.host) return { text: `Error: ${found.error}.`, isError: true };
+    const bulk = target.name === IDLE_TARGETS;
+    if (bulk) {
+      const wait = claimBulkReload(sharedReloadState(), Date.now());
+      if (wait) return { text: `Error: ${IDLE_TARGETS} reloads at most once per ${BULK_COOLDOWN_MS / 1000}s from one session; try again in ${wait}s.`, isError: true };
+    }
+    const res = await callHost(found.host, "reload", { to: target.name, force }, RELOAD_CALL_TIMEOUT_MS);
+    if (!res.ok) return { text: `Error: ${target.host}: ${res.error}.`, isError: true };
+    return describeRemoteReload(bulk ? target.host : remoteLabel(target.name, target.host), res.data);
+  }
+
   // ---- outbound: the model-facing tool ------------------------------------
   const PARAMS = Type.Object({
     action: Type.Union([
       Type.Literal("list"), Type.Literal("send"), Type.Literal("ask"),
       Type.Literal("reply"), Type.Literal("pending"), Type.Literal("reload"),
     ], { description: "list sessions; send fire-and-forget; ask and wait; reply to a pending ask; list pending asks; reload a session (pi's /reload)" }),
-    to: Type.Optional(Type.String({ description: `Target name or id; optional to disambiguate reply. For reload: omit to reload this session after the response, or "${IDLE_TARGETS}" for every idle session` })),
+    to: Type.Optional(Type.String({ description: `Target name or id, or name@host for a session on another host; optional to disambiguate reply. For reload: omit to reload this session after the response, or "${IDLE_TARGETS}" ("${IDLE_TARGETS}@host") for every idle session` })),
     message: Type.Optional(Type.String({ description: "Message text for send, ask, or reply" })),
     force: Type.Optional(Type.Boolean({ description: "reload only: reload even if the target has unsent text in its editor" })),
   });
@@ -671,25 +758,33 @@ export default function piMeshExtension(pi: ExtensionAPI) {
     label: "Agent Link",
     exposure: "deferred",
     description:
-      "Talk to agent sessions running on this machine: list, send, ask and wait, " +
-      "reply to a pending ask, list pending asks, or reload a session. When the user writes @name " +
+      "Talk to agent sessions running on this machine, and on other hosts over ssh " +
+      "(address those as name@host: list, send, ask and wait, " +
+      "reply to a pending ask, list pending asks, or reload a session). When the user writes @name " +
       "(for example @foo), that addresses a live session — use this tool, not read. " +
       "To reload a session (pi's /reload, e.g. after extension changes) use action \"reload\": " +
       "sending the text \"/reload\" does nothing, the receiving model can't run slash commands.",
-    promptSnippet: "Message other agent sessions on this machine. @name in the user prompt addresses a live session (use this tool, not read).",
+    promptSnippet: "Message other agent sessions on this machine or another host. @name (or @name@host) in the user prompt addresses a live session (use this tool, not read).",
     parameters: PARAMS,
     async execute(_id, params) {
       const excludeSock = sockPath;
       if (params.action === "list") {
-        const rows = await listClaudeSessions({ excludeSock });
-        if (!rows.length) return text("No live agent sessions found.");
-        const lines = rows.map((r) => `- ${listLabel(r, rows)}  ·  ${r.cwd}  ·  ${r.status}`);
-        const sessions = rows.map((r) => ({
+        const { rows, offline, configError } = await listAll(excludeSock);
+        const all = [...rows, ...remoteRows()];
+        const lines = all.map((r) => `- ${listLabel(r, all)}  ·  ${r.cwd}  ·  ${r.status}`);
+        const unreachable = offline.map(offlineLine);
+        const config = configError ? `hosts.json: ${configError}` : "";
+        if (!all.length) {
+          return text(["No live agent sessions found.", ...unreachable, config].filter(Boolean).join("\n"));
+        }
+        const sessions = all.map((r) => ({
           name: r.name, pid: r.pid, cwd: r.cwd, status: r.status, entrypoint: r.entrypoint,
+          ...(r.host && { host: r.host }),
           ...(r.subagent && { subagent: true, parent: r.parent }),
           ...(r.printMode && { printMode: true }),
         }));
-        return { ...text(`Live sessions (${rows.length}):\n${lines.join("\n")}`), details: { sessions } };
+        const head = `Live sessions (${all.length}):\n${lines.join("\n")}`;
+        return { ...text([head, ...unreachable, config].filter(Boolean).join("\n")), details: { sessions } };
       }
       if (params.action === "pending") {
         if (!pendingReplies.size) return text("No pending inbound asks.");
@@ -716,7 +811,14 @@ export default function piMeshExtension(pi: ExtensionAPI) {
 
       if (params.action === "reply") {
         let targetEntry: [string, PendingReply] | undefined;
-        if (to) {
+        const remote = to ? splitRemote(to) : undefined;
+        if (remote) {
+          const wanted = remoteLabel(remote.name, remote.host);
+          targetEntry = [...pendingReplies.entries()].find(([, p]) => p.who === to || p.who === wanted);
+          if (!targetEntry) {
+            return text(`Error: no pending ask from "${wanted}" (a cross-host ask can be answered while its relay still waits).`, true);
+          }
+        } else if (to) {
           const res = await resolveTarget(to, { excludeSock });
           if (res.error) {
             const hint = res.candidates?.length ? ` Available: ${res.candidates.join(", ")}.` : "";
@@ -747,6 +849,9 @@ export default function piMeshExtension(pi: ExtensionAPI) {
       }
 
       if (!to) return text("Error: 'to' is required.", true);
+      const elsewhere = splitRemote(to);
+      const remote = elsewhere && unhostSelf(elsewhere);
+      if (remote) return remoteAction(params.action, remote, message);
       const res = await resolveTarget(to, { excludeSock });
       if (res.error) {
         const hint = res.candidates?.length ? ` Available: ${res.candidates.join(", ")}.` : "";
@@ -876,7 +981,7 @@ export default function piMeshExtension(pi: ExtensionAPI) {
       ctx.ui.notify(result.text, result.isError ? "warning" : "info");
       return;
     }
-    const rows = await listClaudeSessions({ excludeSock: sockPath });
+    const { rows, offline } = await listAll(sockPath).catch(() => ({ rows: [] as ClaudePeer[], offline: [] as HostOffline[] }));
     if (args.trim() === "dedupe") {
       // Include ourselves: our name is one of the ones that can collide.
       const all = [...rows, { pid, name: selfName, cwd: sessionCwd, status: peerStatus, sock: sockPath, startedAt, entrypoint: "pi", nameSource }];
@@ -900,7 +1005,9 @@ export default function piMeshExtension(pi: ExtensionAPI) {
       );
       return;
     }
-    if (!rows.length) { ctx.ui.notify("No live Claude sessions found.", "info"); return; }
-    ctx.ui.notify(`Reachable: ${rows.map((r) => `${listLabel(r, rows)} [${r.status}]`).join(", ")}`, "info");
+    const all = [...rows, ...remoteRows()];
+    const unreachable = offline.map(offlineLine);
+    const reachable = all.length ? `Reachable: ${all.map((r) => `${listLabel(r, all)} [${r.status}]`).join(", ")}` : "No live Claude sessions found.";
+    ctx.ui.notify([reachable, ...unreachable].join("\n"), "info");
   }
 }

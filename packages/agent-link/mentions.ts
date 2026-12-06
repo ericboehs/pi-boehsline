@@ -10,6 +10,8 @@ export type MentionPeer = {
   pid?: number;
   cwd: string;
   status: string;
+  /** Set on a session that runs on another host: it is listed and addressed `name@host`. */
+  host?: string;
   /** A subagent's child session, and whose it is. */
   subagent?: boolean;
   parent?: string;
@@ -61,6 +63,11 @@ export function nameHandle(name: string): string {
 /** Resolve a token the way agent-link `to` does: pid, exact name, then unique prefix. */
 export function matchPeer(token: string, peers: MentionPeer[]): MentionPeer | undefined {
   if (!token) return undefined;
+  const at = token.lastIndexOf("@");
+  if (at > 0) {
+    const host = token.slice(at + 1);
+    return matchPeer(token.slice(0, at), peers.filter((p) => p.host === host));
+  }
   if (/^\d+$/.test(token)) {
     const byPid = peers.filter((p) => String(p.pid) === token);
     return byPid.length === 1 ? byPid[0] : undefined;
@@ -88,13 +95,15 @@ export function matchPeer(token: string, peers: MentionPeer[]): MentionPeer | un
 
 export function filterPeers(peers: MentionPeer[], query: string): MentionPeer[] {
   if (!query) return [...peers];
-  const q = nameHandle(query);
+  const q = query.toLowerCase();
+  const handle = nameHandle(query);
   const prefix: MentionPeer[] = [];
   const rest: MentionPeer[] = [];
   for (const peer of peers) {
-    const name = nameHandle(peer.name);
-    if (name.startsWith(q)) prefix.push(peer);
-    else if (name.includes(q) || peer.cwd.toLowerCase().includes(query.toLowerCase())) rest.push(peer);
+    const name = peer.name.toLowerCase();
+    const peerHandle = nameHandle(peer.name);
+    if (name.startsWith(q) || (handle && peerHandle.startsWith(handle))) prefix.push(peer);
+    else if (name.includes(q) || (handle && peerHandle.includes(handle)) || peer.cwd.toLowerCase().includes(q)) rest.push(peer);
   }
   return [...prefix, ...rest];
 }
@@ -103,7 +112,8 @@ export function findAgentMentions(text: string, peers: MentionPeer[]): AgentMent
   if (!text || !peers.length) return [];
   const found: AgentMention[] = [];
   const seen = new Set<string>();
-  const re = /(?:^|[\s])@([^\s@]+)/g;
+  // One @ for a name, a second for a host: @foo, @foo@devbox.
+  const re = /(?:^|[\s])@([^\s@]+(?:@[a-z0-9][a-z0-9-]*)?)/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text))) {
     let token = (m[1] ?? "").replace(/[.,:;!?)]+$/, "");
@@ -122,18 +132,23 @@ export function mentionHint(mentions: AgentMention[]): string {
   if (!mentions.length) return "";
   const lines = mentions.map((m) => {
     const who = m.peer.name;
-    return `- ${m.raw} addresses live agent-link session "${who}" (${m.peer.status}, ${m.peer.cwd}). Use the agent-link tool to talk to "${who}" — action "ask" if you need a reply, "send" if fire-and-forget. Do not treat ${m.raw} as a file path.`;
+    const where = m.peer.host ? ` on host ${m.peer.host}` : "";
+    return `- ${m.raw} addresses live agent-link session "${who}"${where} (${m.peer.status}, ${m.peer.cwd}). Use the agent-link tool to talk to "${who}" — action "ask" if you need a reply, "send" if fire-and-forget. Do not treat ${m.raw} as a file path.`;
   });
   return `The user addressed other agent sessions with @mentions:\n${lines.join("\n")}`;
 }
 
 export function formatAgentItem(peer: MentionPeer, home?: string): AutocompleteItem {
   const cwd = home && peer.cwd.startsWith(home) ? `~${peer.cwd.slice(home.length)}` : peer.cwd;
+  // A space would end the @mention, so spaced names complete as their handle.
+  const bare = peer.host && peer.name.endsWith(`@${peer.host}`) ? peer.name.slice(0, -(peer.host.length + 1)) : peer.name;
+  const token = peer.host
+    ? `${nameHandle(bare)}@${peer.host}`
+    : /\s/.test(peer.name) ? nameHandle(peer.name) : peer.name;
   return {
-    // A space would end the @mention, so spaced names complete as their handle.
-    value: `@${/\s/.test(peer.name) ? nameHandle(peer.name) : peer.name}`,
+    value: `@${token}`,
     label: peer.name,
-    description: `${peer.subagent ? `subagent${peer.parent ? ` of ${peer.parent}` : ""}` : "agent"} · ${peer.status} · ${cwd}`,
+    description: `${peer.subagent ? `subagent${peer.parent ? ` of ${peer.parent}` : ""}` : "agent"}${peer.host ? ` on ${peer.host}` : ""} · ${peer.status} · ${cwd}`,
   };
 }
 
