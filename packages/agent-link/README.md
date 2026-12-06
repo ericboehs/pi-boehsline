@@ -36,7 +36,10 @@ pi-agent-link does pi↔Claude.
   natural language ("message the other session…") just works.
 - **`@` mentions in the pi prompt.** Typing `@` autocompletes live agent names
   alongside files. `@foo check the tests` tells this session to message `foo`
-  via agent-link.
+  via agent-link. A session on another host is `@foo@devbox`.
+- **Across hosts, over ssh.** With a hosts file, the same actions reach sessions
+  on other machines: `list` merges them and `send`, `ask`, `reply` and `reload`
+  route by `name@host`. No daemon, no tunnel, no port. See [Across hosts](#across-hosts).
 
 ## Requirements
 
@@ -49,6 +52,8 @@ pi-agent-link does pi↔Claude.
   builds; if your Claude sessions don't appear in each other's `/list-agents`, start
   them with `CLAUDE_CODE_HARBOR_KITE=1`. (pi-agent-link auto-discovers Claude's socket
   directory — usually `/tmp/cc-socks` — and co-locates with it.)
+- **For other hosts:** working `ssh` (key-based) to each one, and Node >= 22.18
+  with the relay from this package on its PATH. See [Across hosts](#across-hosts).
 
 ## Install
 
@@ -190,6 +195,81 @@ yields it back.
 Not detectable: another extension's command that is busy without a dialog open. A
 reload then would invalidate that command's `ctx`.
 
+## Across hosts
+
+Everything above is one machine. With a hosts file, an action can also reach a
+session on another host over ssh, addressed as `name@host`:
+
+`~/.config/pi-agent-link/hosts.json` (the file named by `PI_AGENT_LINK_HOSTS`
+overrides the path):
+
+```json
+{
+  "self": "devbox",
+  "hosts": {
+    "laptop": { "ssh": "user@laptop.example.com" },
+    "buildbox": { "ssh": "buildbox", "pi": "node /opt/pi-agent-link/relay.ts" }
+  }
+}
+```
+
+- `self` is this host's name, which remote receivers see in the origin tag
+  (`from: worker@devbox`). It defaults to the short hostname.
+- `ssh` is an ssh target, or a `Host` alias from `~/.ssh/config`. Host names are
+  lowercase letters, digits and dashes, up to 32 characters; a bad name or shape
+  is an error naming the file, not a silent skip.
+- `pi` is how to run the relay there; the default is `pi-agent-link-relay` on
+  that host's PATH.
+- No file means local only, and nothing changes. The file is re-read when it
+  changes, so no restart is needed after an edit.
+
+What it needs:
+
+- **Key-based ssh in both directions**, for the calls you want to work. Each
+  call is `ssh -o BatchMode=yes -o ConnectTimeout=3 <ssh> <relay> <verb>` with
+  the JSON argument on stdin, so a password prompt can't hang a session: a host
+  that wants one is reported offline instead.
+- **The relay on the other host**: `bin/pi-agent-link-relay` from this package,
+  with Node >= 22.18 there. Put it on PATH (for example
+  `ln -s /path/to/packages/agent-link/bin/pi-agent-link-relay ~/.local/bin/`)
+  or name it in `pi`.
+- The same extension version on both ends. `pi-agent-link-relay ping` prints the
+  relay's version and is the first thing to try when a host shows as offline:
+
+```bash
+pi-agent-link-relay ping                                # on that host
+ssh -o BatchMode=yes buildbox pi-agent-link-relay ping  # and from here
+```
+
+What a cross-host action does:
+
+- `list` asks every configured host in parallel, about 3 s each, and merges the
+  answers with the local list. An unreachable host is one line, not a failure:
+  `buildbox: offline (ssh: connect to host buildbox port 22: Connection refused)`.
+- Remote sessions are listed and addressed as `name@host`; `@` autocomplete
+  offers them `name@host` too, from the last `list` (never one ssh per keystroke).
+- `send` waits for the remote receiver's receipt the same way a local one does.
+  `ask` holds the call open until the answer or the same 120 s timeout, and the
+  answer comes back as the tool result.
+- A message from another host arrives tagged with where it came from: the
+  receiver sees `from: worker@buildbox` and framing that says it is a session on
+  that host. Answering with `reply` (or the automatic relay) goes back over the
+  open call, which is why a cross-host ask is answered while its relay still
+  waits.
+- `reload` works for one target, and `*idle@buildbox` reloads every idle pi
+  session there. The sender's `*idle` cooldown applies across hosts.
+- Nothing is handed to a shell: the ssh argv is an array and the payload travels
+  on stdin, so a session name or message with spaces, quotes or `;` is data.
+
+### Security across hosts
+
+Anyone who can ssh to this machine as you can run the relay here and message
+your sessions: the boundary is your ssh account, not agent-link. There is no
+opt-in, allowlist or content filter, and the origin tag is a label rather than
+proof of who sent something. Keep ssh keys and `authorized_keys` tight (that is
+the real access control) and treat a `name@host` ask with the same suspicion as
+any other peer message.
+
 ## Recommended safety setting
 
 Cross-agent messages are untrusted peer input. To require explicit approval for each
@@ -224,9 +304,16 @@ No build step — pi runs TypeScript directly.
   (now if idle, at `agent_settled` if busy). See `reload.ts`.
 - **`session_shutdown`** → unlink the socket, remove the registry entry and the
   name/status cache file.
-- **`agent-link` tool** → `list` reads Claude's registry (live-filtered); `send`/`ask`
-  connect to the target's socket and write a peer frame; `reply` answers a pending
-  inbound ask explicitly, while `pending` lists unresolved asks.
+- **`agent-link` tool** → `list` reads Claude's registry (live-filtered) and the
+  configured hosts; `send`/`ask` connect to the target's socket and write a peer
+  frame, or run one `ssh <relay> <verb>` when the target is `name@host`;
+  `reply` answers a pending inbound ask explicitly, while `pending` lists
+  unresolved asks.
+- **Across hosts** (`hosts.ts`, `remote.ts`, `relay.ts`) → the hosts file is
+  validated and cached by mtime; each call is one `ssh` exec with its JSON on
+  stdin; the relay (`bin/pi-agent-link-relay`) speaks the same protocol on the
+  other side, binds its own socket so receipts and answers can come back, and
+  prints one JSON result. See [Across hosts](#across-hosts).
 - **`@` autocomplete** → live session names are stacked on pi's file `@` completions;
   a matching `@name` in the submitted prompt is annotated so the model uses this tool.
 There's no broker or daemon — **Claude's session registry is the hub.** Anything else
@@ -269,6 +356,13 @@ No pi needed (stub pi, throwaway HOME, real sockets): `test/delivery.mjs` (the
 two-stage receipts, against fake receivers and a fake sender) and
 `test/subagent.mjs` (a titled print-mode child: naming, list marker, refusals).
 `PI_AGENT_LINK_ACK_WAIT_MS` shortens `send`'s 5 s wait for the second receipt.
+
+Across hosts, with a fake `ssh` (`PI_AGENT_LINK_SSH`) that runs the real relay
+against a second HOME, so no network and no remote machine is involved:
+`test/hosts.mjs` (the hosts file), `test/relay-cli.mjs` (the relay's verbs),
+`test/remote.mjs` (list merge, offline host, argv safety, ask round trip) and
+`test/cross-host.mjs` (the extension routing by `name@host`, the origin tag, a
+remote ask answered from here).
 
 `dev-run.sh` launches pi with the extension loaded for interactive testing.
 
