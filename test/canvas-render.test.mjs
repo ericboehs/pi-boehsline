@@ -4088,6 +4088,88 @@ test("bodies are fetched two at a time, with the rest queued, and a deck item st
   assert.deepEqual(deck, ["54"]);
 });
 
+// himalaya prints an HTML-only newsletter as MML text, with every link as
+// `label (url)` and the urls long tracking redirects.
+const NEWSLETTER_MML = [
+  "<#part type=text/html>",
+  "      Example School   Home of the Lions     This Week @ School",
+  "",
+  "https://canva.example/this-week  (https://u1.ct.sendgrid.example/ls/click?upn=u001.VERYLONGTOKENEXAMPLE-3D) (https://u1.ct.sendgrid.example/ls/click?upn=u001.ANOTHERLONGTOKENEXAMPLE-3D)",
+  "",
+  "Read more (https://u1.ct.sendgrid.example/ls/click?upn=u001.READMORETOKENEXAMPLE-3D)",
+  "<#/part>",
+].join("\r\n");
+
+const fetchedBody = async (id, body, sectionId) => {
+  const el = render.renderWidget({ ...EMAIL_SPEC, body: "", account: "acme", id }, { sectionId, onDirectAction: async () => ({ ok: true, body }) });
+  await tick();
+  return el.querySelector(".cw-mail-frame").shadowRoot;
+};
+
+test("a fetched newsletter body reads as text, not MML and tracking URLs", async () => {
+  const root = await fetchedBody("991", NEWSLETTER_MML, "w2e-newsletter");
+  const shown = text(root);
+  assert.ok(!shown.includes("<#"), "no MML marker is drawn");
+  assert.doesNotMatch(shown, /[ \t]{2,}/, "no run of indentation spaces survives");
+  assert.ok((shown.match(/https?:\/\//g) || []).length <= 1, "at most one URL is printed as its own text");
+  for (const url of shown.match(/https?:\/\/\S+/g) || []) assert.ok(url.length <= 60, `${url} fits in 60 chars`);
+  const links = [...root.querySelectorAll("a")];
+  assert.deepEqual(links.map(text), ["canva.example/this-week", "Read more"], "a bare URL shows its host and path, a labelled link its own words");
+  assert.deepEqual(
+    links.map((a) => a.getAttribute("href")),
+    ["https://canva.example/this-week", "https://u1.ct.sendgrid.example/ls/click?upn=u001.READMORETOKENEXAMPLE-3D"],
+    "and each keeps its own url, with the duplicate redirects behind the bare one dropped",
+  );
+  for (const a of links) {
+    assert.equal(a.getAttribute("rel"), "noopener noreferrer", "a link leaves without a handle on the page");
+    assert.equal(a.getAttribute("target"), "_blank");
+  }
+  assert.ok(shown.includes("This Week @ School"), "the words are kept");
+});
+
+test("a fetched plain body is unchanged apart from whitespace", async () => {
+  const root = await fetchedBody("992", "Hi Sam,\r\n\r\n\r\n\r\nThanks\tfor the  note.  See you at 2.\n\n\n\n", "w2e-plain");
+  const paras = [...root.querySelectorAll(".cw-mail-plain p")].map(text);
+  assert.deepEqual(paras, ["Hi Sam,", "Thanks for the note. See you at 2."], "the words are as written; the blank runs, tabs and indentation are not");
+  assert.equal(root.querySelectorAll("a").length, 0, "and no plain word becomes a link");
+});
+
+test("a fetched body with a plain part and an html part shows only the plain part", async () => {
+  const body = [
+    "<#multipart type=alternative>",
+    "<#part type=text/plain>",
+    "Hi Sam,",
+    "",
+    "Two items for Thursday.",
+    "<#/part>",
+    "<#part type=text/html>",
+    "Hi Sam,<br>Two items for <b>Thursday</b>.",
+    "<#/part>",
+    "<#/multipart>",
+  ].join("\n");
+  const root = await fetchedBody("993", body, "w2e-bothparts");
+  const shown = text(root);
+  assert.ok(shown.includes("Two items for Thursday."), "the plain part is drawn");
+  assert.ok(!shown.includes("<b>Thursday</b>"), "and the html part is not");
+  assert.ok(!shown.includes("<#"), "with no wrapper left behind");
+});
+
+test("a javascript: URL in a fetched body is not a link", async () => {
+  const root = await fetchedBody("994", "Open (javascript:alert(1)) or https://example.com/ok for the rest.", "w2e-jsurl");
+  const links = [...root.querySelectorAll("a")];
+  assert.deepEqual(links.map((a) => a.getAttribute("href")), ["https://example.com/ok"], "only the http url is a link");
+  assert.equal([...root.querySelectorAll("[href]")].filter((n) => /^\s*javascript:/i.test(n.getAttribute("href"))).length, 0, "nothing carries a javascript: href");
+  assert.ok(text(root).includes("(javascript:alert(1))"), "the javascript word stays text");
+});
+
+test("a long unbroken token in a fetched body is wrapped, so it cannot widen the card", async () => {
+  const token = "k".repeat(90);
+  const root = await fetchedBody("995", `Reference ${token} ends here.`, "w2e-longtoken");
+  const long = root.querySelector(".cw-mail-plain .cw-long");
+  assert.equal(text(long), token, "the whole token is there");
+  assert.equal(long.style.overflowWrap, "anywhere", "and it wraps instead of running off the card");
+});
+
 test("a host that answers only clicks is not asked at mount", async () => {
   const asked = [];
   const el = render.renderWidget(

@@ -3887,6 +3887,118 @@ function cwMailMemo(spec, opts) {
   return memo;
 }
 
+// A fetched body is himalaya's text for the message: MML wrappers around each
+// part, indentation runs, and every link printed as `label (url)` where the url
+// is a tracking redirect hundreds of characters long. The card shows the words
+// and the link, never the wrapper or the redirect.
+const CW_MAIL_MML_TAG = /<#\s*\/?\s*(?:part|multipart)\b[^>]*>/gi;
+const CW_MAIL_MML_PART = /<#\s*part\b([^>]*)>([\s\S]*?)(?:<#\s*\/\s*part\s*>|$)/gi;
+const CW_MAIL_URL = /^https?:\/\/\S+$/i;
+const CW_MAIL_LABEL_MAX = 80;
+const CW_MAIL_URL_MAX = 40;
+const CW_MAIL_TOKEN_MAX = 60;
+
+/** The plain part when the body has one, else the body without its part wrappers. */
+function cwMailUnwrap(text) {
+  const parts = [...String(text ?? "").matchAll(CW_MAIL_MML_PART)].map((m) => ({
+    plain: /type\s*=\s*"?([\w.+-]+\/[\w.+-]+)"?/i.exec(m[1])?.[1]?.toLowerCase() === "text/plain",
+    text: m[2],
+  }));
+  const keep = parts.filter((p) => p.plain);
+  const body = parts.length ? (keep.length ? keep : parts).map((p) => p.text).join("\n\n") : String(text ?? "");
+  return body.replace(CW_MAIL_MML_TAG, " ");
+}
+
+/** Lines as one spaced line each, with runs of blank lines collapsed to one. */
+const cwMailSpace = (text) =>
+  String(text ?? "")
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => line.replace(/[ \t\f\v]+/g, " ").trim())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+/** A URL's host and path, short enough to read as link text. */
+const cwMailShortUrl = (url) => {
+  const m = /^https?:\/\/([^/?#]+)([^?#]*)/i.exec(String(url));
+  const shown = (m ? `${m[1]}${m[2]}` : "link").replace(/\/$/, "") || "link";
+  return shown.length > CW_MAIL_URL_MAX ? `${shown.slice(0, CW_MAIL_URL_MAX - 3)}...` : shown;
+};
+
+/** A `(url)` word's url, or "" for anything else. */
+const cwMailParenUrl = (word) => {
+  const m = /^\((https?:\/\/\S+?)\)[.,;:!?]*$/i.exec(String(word));
+  return m && CW_MAIL_URL.test(m[1]) ? m[1] : "";
+};
+
+/** A link only for a scheme the card may open; anything else stays its text. */
+const cwMailAnchor = (href, label) =>
+  CW_MAIL_URL.test(String(href)) ? h("a", { href, target: "_blank", rel: "noopener noreferrer" }, label) : String(label);
+
+/**
+ * One line's words as text and link tokens: `label (url)` keeps the label, a bare
+ * URL shows as its host and path, and a `(url)` right after a link is the same
+ * redirect printed again.
+ */
+function cwMailLineTokens(line, out) {
+  let run = [];
+  let link = false;
+  const flush = () => {
+    if (run.length) out.push({ t: "text", v: run.join(" ") });
+    run = [];
+  };
+  for (const word of String(line).split(" ").filter(Boolean)) {
+    const paren = cwMailParenUrl(word);
+    if (paren) {
+      if (link) continue;
+      out.push({ t: "a", v: run.length ? cwLine(run.join(" "), CW_MAIL_LABEL_MAX) : cwMailShortUrl(paren), href: paren });
+      run = [];
+      link = true;
+      continue;
+    }
+    const bare = word.replace(/[.,;:!?]+$/, "");
+    if (CW_MAIL_URL.test(bare)) {
+      flush();
+      out.push({ t: "a", v: cwMailShortUrl(bare), href: bare });
+      link = true;
+      continue;
+    }
+    run.push(word);
+    link = false;
+  }
+  flush();
+}
+
+/** Text tokens with any unbroken run over 60 chars wrapped, so it cannot widen the card. */
+const cwMailTokenNodes = (tokens) =>
+  tokens.flatMap((t) =>
+    t.t === "a"
+      ? [cwMailAnchor(t.href, t.v)]
+      : String(t.v)
+          .split(/(\s+)/)
+          .filter(Boolean)
+          .map((piece) =>
+            /\s/.test(piece) ? piece
+            : piece.length > CW_MAIL_TOKEN_MAX ? h("span", { class: "cw-long", style: "overflow-wrap:anywhere" }, piece)
+            : piece,
+          ),
+  );
+
+/** A fetched body as paragraphs: MML gone, whitespace tidy, links as links. */
+const cwMailBodyParas = (text) => {
+  const body = cwMailSpace(cwMailUnwrap(cleanPlainBody(text)));
+  if (!body) return [];
+  return body.split(/\n\s*\n/).map((block) => {
+    const tokens = [];
+    block.split("\n").forEach((line, i) => {
+      if (i) tokens.push({ t: "text", v: "\n" });
+      cwMailLineTokens(line, tokens);
+    });
+    return h("p", {}, ...cwMailTokenNodes(tokens));
+  });
+};
+
 function cwMailParts(spec, opts, cfg = {}) {
   const from = spec.from && typeof spec.from === "object" ? spec.from : { name: String(spec.from ?? "") };
   const draft = spec.draft && typeof spec.draft === "object" ? spec.draft : {};
@@ -3960,11 +4072,13 @@ function cwMailParts(spec, opts, cfg = {}) {
   // `mail.body` answered, else one quiet line while it loads or when it could not.
   const msgState = () => bodyHeld() ?? { state: "idle" };
   const plainOf = (text) => h("div", { class: "cw-mail-plain" }, ...cwParas(cleanPlainBody(text)));
+  const fetchedOf = (text) => h("div", { class: "cw-mail-plain" }, ...cwMailBodyParas(text));
   function messageContent() {
     if (specHtml) return renderSanitizedHtml(spec.bodyHtml, opts) ?? plainOf(spec.body);
     // A fetched body is text as himalaya printed it: nothing to sanitize, and
     // no HTML to draw, so a sender cannot pick the richer of the two paths.
-    return plainOf(bodyHeld()?.body ?? spec.body);
+    const held = bodyHeld();
+    return held?.state === "ok" ? fetchedOf(held.body) : plainOf(spec.body);
   }
   function drawMsg() {
     const box = ui.msg;
