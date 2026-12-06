@@ -727,13 +727,37 @@ keeping the failure for the life of the page. An email card that is drawn unfold
 with the rest queued, and a deck item asks only when it is opened; the answer is
 cached per account, folder and id for the life of the page, so a redraw costs
 nothing. A spec that already carries `body` or `bodyHtml` is drawn as it is,
-with no fetch and no upload of the message through the daemon. The fetched text
-is drawn as text, so it carries no images at all; a spec's own `bodyHtml` goes
-through the same sanitizer as any email body, so its remote images stay blocked
-and there is no "Load pictures" link to open them (an `external` sender or a
-non-allowlisted one never gets them loaded). himalaya
-1.2 has no HTML reading, so there is no HTML answer. `teems` has no
-read-message command to call (its `mail` subcommands here are archive,
+with no fetch and no upload of the message through the daemon.
+
+**A message's own HTML.** When the `--preview` text has a `<#part type=text/html>`
+marker, the read also asks for the message's html, and answers
+`{ok, body, truncated?, bodyHtml?, htmlTruncated?}`. The export is the one thing
+that touches the seen flag, so it is done carefully: the read first asks
+himalaya for the message's own state (`envelope list --page-size 200 -o json not
+flag seen`); a message it cannot place on a full page, or a list that fails, is
+**unknown**, and an unknown state means no export and the text alone. Otherwise
+the message goes to `message export -d <root>/tmp/mailbody-…` (mode 0700), and
+`index.html` is read as a plain file only (`O_NOFOLLOW`, a symlink is refused)
+and whole: over 512 KB the html is dropped and `htmlTruncated` says so, never
+cut mid-tag. In a `finally` — after a failed or timed-out export too — an
+unread message is put back with `flag remove … seen`, retried once, and the temp
+folder is removed. A restore that still fails is a 502 with `kind: "seen"` and
+"the message may now show as read"; the tool's own words stay in the log, which
+never carries a body, a url, a subject or an address. `mail.body`,
+`mail.read`, `mail.archive` and `mail.trash` take turns per account and uid,
+so a Read tapped mid-export cannot be undone by the restore. `mail.body` also
+accepts an optional `messageId`, checked before the export the same way a move
+checks it.
+
+The daemon signs `bodyHtml` with the asking page's own session id
+(`signBodyHtml`) before it answers, so a remote `<img>` becomes a proxied
+`/s/<id>/img/<sig>/<b64>` url and 1×1 tracking pixels are dropped. The card
+keeps the html beside the text in its page cache and draws it through the same
+sanitizer and shadow root as a spec's own `bodyHtml` (one html path, no second
+policy): scripts, forms, frames and remote images never survive, and a
+**Show text** / **Show HTML** toggle falls back to the cleaned text when there
+is no html, when nothing survives it, or when Eric asks for the words. `teems`
+has no read-message command to call (its `mail` subcommands here are archive,
 mark-read and delete), so there is no `outlook.body`.
 
 **Cleanup.** [`prune.mjs`](prune.mjs) keeps a long-running session's folder from

@@ -761,3 +761,17 @@ test("page.mjs renders markdown through render.mjs: no sanitize policy of its ow
   assert.match(page, /renderMd\(text, \{[\s\S]*?mermaid: drawMermaid/);
   assert.ok(!existsSync(join(ROOT_DIR, "extensions/canvas/markdown.mjs")));
 });
+
+test("N7: a message's html has one path: the daemon signs it for the asking session, and the card sanitizes it once", () => {
+  const render = readFileSync(join(ROOT_DIR, "extensions/canvas/render.mjs"), "utf8");
+  assert.equal((render.match(/const EMAIL_CLEAN = \{/g) || []).length, 1, "one email sanitize policy, never a second");
+  assert.equal((render.match(/renderSanitizedHtml\(/g) || []).length, 2, "one sanitizer, called from one place in the mail card");
+  assert.match(render, /const richOf = \(html\) => \{[\s\S]{0,300}renderSanitizedHtml\(html, opts\)/, "a fetched html body is drawn through it");
+  assert.match(render, /const html = r && r\.ok !== false && typeof r\.bodyHtml === "string" \? r\.bodyHtml : ""/, "and the page keeps only a string the daemon signed");
+  const daemonSrc = readFileSync(join(ROOT_DIR, "extensions/canvas/daemon.mjs"), "utf8");
+  assert.match(daemonSrc, /bodyHtmlForPage\(r\.bodyHtml, id\)/, "the daemon signs it with the page's own session id before answering");
+  const actions = readFileSync(join(ROOT_DIR, "extensions/canvas/actions.mjs"), "utf8");
+  assert.match(actions, /\["not", "flag", "seen"\]/, "the read state is asked of himalaya, never taken from the page");
+  assert.match(actions, /chmodSync\(parent, 0o700\)/, "the export's temp folder is the owner's alone");
+  assert.match(actions, /finally \{[\s\S]{0,400}rmSync\(dir, \{ recursive: true, force: true \}\)/, "and it is removed in a finally, whatever the export did");
+});

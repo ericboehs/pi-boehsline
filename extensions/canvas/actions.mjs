@@ -12,7 +12,7 @@
 
 import { execFile as nodeExecFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { accessSync, constants, statSync } from "node:fs";
+import { accessSync, chmodSync, closeSync, constants, fstatSync, mkdirSync, mkdtempSync, openSync, readSync, rmSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 
 export const ACTION_TIMEOUT_MS = 15_000;
@@ -45,7 +45,7 @@ const FOLDER_RE = /^[A-Za-z0-9[][A-Za-z0-9 ._+&()/[\]-]{0,119}$/;
 
 const OPS = {
   "mail.archive": ["account", "id", "messageId"],
-  "mail.body": ["account", "id", "folder"],
+  "mail.body": ["account", "id", "folder", "messageId"],
   "mail.read": ["account", "id", "messageId"],
   "mail.trash": ["account", "id", "messageId"],
   "mail.undo": ["account", "token"],
@@ -71,6 +71,7 @@ const SOURCE_FOLDER = "INBOX";
 // Sent, Drafts or a stranger's folder.
 const BODY_FOLDERS = new Set(MOVED_TO["mail.archive"]);
 const NEEDED = new Set(["account", "id", "token", "workspace", "channel", "text"]);
+const LOCKED_OPS = new Set(["mail.body", "mail.read", "mail.archive", "mail.trash"]);
 
 const MOVE_ARGV = (a, to) => ["message", "move", "-a", a.account, to, a.id];
 
@@ -318,9 +319,10 @@ function once(exec, path, argv, { tool, stdin = null, maxBuffer = ACTION_MAX_OUT
 /**
  * Run one allowlisted op. Resolves { ok: true } or { status, error, kind,
  * detail }; `detail` is for the daemon log and never for the page. The injected
- * execFile (tests) is called with the same argv, options and `session` (undo).
+ * execFile (tests) is called with the same argv, options and `session` (undo);
+ * `root` is the canvas root a body export's temp dir lives under.
  */
-export function run(op, args, { execFile: exec = nodeExecFile, bin, session = "" } = {}) {
+export function run(op, args, { execFile: exec = nodeExecFile, bin, session = "", root = "" } = {}) {
   const v = argvFor(op, args);
   if (v.error) return Promise.resolve(v);
   if (v.undo && !session) return Promise.resolve({ status: 404, error: "that undo has expired" });
@@ -330,10 +332,16 @@ export function run(op, args, { execFile: exec = nodeExecFile, bin, session = ""
   const binFor = slack ? slkBin : outlook ? teemsBin : himalayaBin;
   const path = bin ?? binFor();
   if (!path) return Promise.resolve({ status: 503, error: `${slack ? "slk" : outlook ? "teems" : "himalaya"} not found`, kind: "notfound" });
-  const ctx = { exec, path, session };
+  const ctx = { exec, path, session, root };
+  const go = () => dispatch(op, v, ctx, tool, outlook);
+  return LOCKED_OPS.has(op) ? serialized(`${v.account}\n${v.id}`, go) : go();
+}
+
+function dispatch(op, v, ctx, tool, outlook) {
+  const { exec, path } = ctx;
   if (v.undo) return undoMove(v.undo, ctx);
   if (MOVED_TO[op]) return moveWithUndo(op, v, ctx);
-  if (op === "mail.body") return readMessageBody(exec, path, v.argv);
+  if (op === "mail.body") return readMessageBody(v, ctx);
   const plain = () => {
     const sent = op === "slack.reply" ? mayHaveSent : (r) => r;
     return once(exec, path, v.argv, { tool, ...(outlook ? { signIn: SIGN_IN_LINE } : {}) }).then((r) => (r.ok ? { ok: true } : sent(r)));
@@ -356,14 +364,38 @@ export function run(op, args, { execFile: exec = nodeExecFile, bin, session = ""
 
 const mayHaveSent = (r) => (r.kind === "timeout" ? { ...r, error: "the reply may have been sent; check before sending again" } : r);
 
+const BODY_LOCKS = new Map();
+
+function serialized(key, work) {
+  const prev = BODY_LOCKS.get(key) ?? Promise.resolve();
+  const running = prev.then(work);
+  const tail = running.then(
+    () => {},
+    () => {},
+  );
+  BODY_LOCKS.set(key, tail);
+  tail.then(() => {
+    if (BODY_LOCKS.get(key) === tail) BODY_LOCKS.delete(key);
+  });
+  return running;
+}
+
+export const resetBodyLocks = () => BODY_LOCKS.clear();
+
 const mailRun = (ctx, argv, maxBuffer = ACTION_MAX_OUTPUT) => once(ctx.exec, ctx.path, argv, { tool: "mail", maxBuffer });
 
 // A message's own text. `mail.body` hands the card the message itself: read-only,
 // no done entry, no note, no undo. himalaya 1.2 prints it as text (`--preview`
 // keeps it unread, `--no-headers` drops the header block the card already
 // shows), and that text is the answer as it came: a body that happens to be
-// JSON is a body, never a pair of parts to interpret.
+// JSON is a body, never a pair of parts to interpret. A message that has a
+// text/html part also gets that part exported, which is the one thing that
+// touches the seen flag: the flag is cleared again in a finally.
 export const BODY_MAX_TEXT = 64 * 1024;
+export const BODY_MAX_HTML = 512 * 1024;
+const MAY_SHOW_READ = "the message may now show as read";
+const MML_HTML_PART = /<#[ \t]?part\b[^>\n]{0,300}?type[ \t]*=[ \t]*"?text\/html\b/i;
+const FLAG_REMOVE_SEEN = (v) => ["flag", "remove", "-a", v.account, "-f", v.folder, v.id, "seen"];
 // One megabyte is far more than a 64 KB answer, so a long message is cut by the
 // slice below instead of overflowing the buffer and failing the read.
 const BODY_MAX_OUTPUT = 1024 * 1024;
@@ -375,16 +407,88 @@ function clipText(text, max) {
   return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
 }
 
-async function readMessageBody(exec, path, argv) {
-  const r = await once(exec, path, argv, { tool: "mail", maxBuffer: BODY_MAX_OUTPUT });
+function bodyDir(root) {
+  const parent = join(root, "tmp");
+  mkdirSync(parent, { recursive: true, mode: 0o700 });
+  chmodSync(parent, 0o700);
+  return mkdtempSync(join(parent, "mailbody-"));
+}
+
+function exportedHtml(dir) {
+  let fd;
+  try {
+    fd = openSync(join(dir, "index.html"), constants.O_RDONLY | constants.O_NOFOLLOW);
+    if (!fstatSync(fd).isFile()) return {};
+    const parts = [];
+    let total = 0;
+    for (;;) {
+      const chunk = Buffer.alloc(64 * 1024);
+      const read = readSync(fd, chunk, 0, chunk.length, null);
+      if (read <= 0) break;
+      total += read;
+      if (total > BODY_MAX_HTML) return { tooBig: true };
+      parts.push(chunk.subarray(0, read));
+    }
+    return { html: Buffer.concat(parts).toString("utf8") };
+  } catch {
+    return {};
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+async function unseenBefore(ctx, account, folder, id) {
+  const list = await envelopesIn(ctx, account, folder, ["not", "flag", "seen"]);
+  if (!list) return null;
+  if (list.some((e) => e.id === id)) return true;
+  return list.length >= SCAN_PAGE ? null : false;
+}
+
+async function clearSeen(ctx, v) {
+  for (let attempt = 0; attempt < 2; attempt++) if ((await mailRun(ctx, FLAG_REMOVE_SEEN(v))).ok) return true;
+  return false;
+}
+
+async function readMessageBody(v, ctx) {
+  const r = await mailRun(ctx, ARGV["mail.body"](v), BODY_MAX_OUTPUT);
   if (!r.ok) return r;
-  const body = String(r.out ?? "").replace(/\s+$/, "");
+  const printed = String(r.out ?? "");
+  const body = printed.replace(/\s+$/, "");
   const cut = body.length > BODY_MAX_TEXT;
-  return {
+  const answer = {
     ok: true,
     body: cut ? clipText(body, BODY_MAX_TEXT) : body,
     ...(cut ? { truncated: true } : {}),
   };
+  if (!MML_HTML_PART.test(printed)) return answer;
+  if (v.messageId) {
+    const wrong = changedMessage(await movedHint(ctx, v.account, v.id, v.folder), v.messageId);
+    if (wrong) return wrong;
+  }
+  if (!ctx.root) return answer;
+  const unseen = await unseenBefore(ctx, v.account, v.folder, v.id);
+  if (unseen === null) return answer;
+  let dir;
+  try {
+    dir = bodyDir(ctx.root);
+  } catch {
+    return answer;
+  }
+  let res = answer;
+  try {
+    const exported = await mailRun(ctx, ["message", "export", "-a", v.account, "-f", v.folder, "-d", dir, v.id], BODY_MAX_OUTPUT);
+    if (!exported.ok) res = exported;
+    else {
+      const got = exportedHtml(dir);
+      if (got.tooBig) res = { ...answer, htmlTruncated: true };
+      else if (got.html?.trim()) res = { ...answer, bodyHtml: got.html };
+    }
+  } finally {
+    const restored = unseen ? await clearSeen(ctx, v) : true;
+    rmSync(dir, { recursive: true, force: true });
+    if (!restored) res = { status: 502, error: MAY_SHOW_READ, kind: "seen", detail: "could not clear the seen flag" };
+  }
+  return res;
 }
 
 // Which folder a move goes to. himalaya's folder names differ per account: a
@@ -457,8 +561,8 @@ function headerValue(text, name) {
 const bareId = (value) => value.replace(/^</, "").replace(/>$/, "").trim();
 const addrOf = (value) => (value.match(/<([^>]+)>/)?.[1] ?? value).trim().toLowerCase();
 
-async function movedHint(ctx, account, id) {
-  const r = await mailRun(ctx, headersArgv(["-a", account, id]), HEADERS_MAX_OUTPUT);
+async function movedHint(ctx, account, id, folder = "") {
+  const r = await mailRun(ctx, headersArgv(["-a", account, ...(folder ? ["-f", folder] : []), id]), HEADERS_MAX_OUTPUT);
   if (!r.ok) return null;
   const messageId = bareId(headerValue(r.out, "Message-ID"));
   if (!/^[^\s<>]{3,254}$/.test(messageId)) return null;
@@ -488,9 +592,8 @@ async function moveWithUndo(op, v, ctx) {
   return { ok: true, undo: token };
 }
 
-async function envelopesIn(ctx, account, folder, from = "") {
-  const argv = ["envelope", "list", "-a", account, "-f", folder, "--page-size", String(SCAN_PAGE), "--output", "json"];
-  if (from) argv.push("from", from);
+async function envelopesIn(ctx, account, folder, query = []) {
+  const argv = ["envelope", "list", "-a", account, "-f", folder, "--page-size", String(SCAN_PAGE), "--output", "json", ...query];
   const r = await mailRun(ctx, argv, HEADERS_MAX_OUTPUT);
   if (!r.ok) return null;
   try {
@@ -517,7 +620,7 @@ async function findMoved(ctx, record) {
   if (!list) return null;
   const hit = await confirmMoved(ctx, record, list);
   if (hit || !SENDER_RE.test(record.sender)) return hit;
-  const older = await envelopesIn(ctx, record.account, record.to, record.sender);
+  const older = await envelopesIn(ctx, record.account, record.to, ["from", record.sender]);
   return older ? confirmMoved(ctx, record, older) : null;
 }
 

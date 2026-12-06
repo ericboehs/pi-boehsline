@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -15,9 +15,10 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { argvFor, himalayaBin, noteFor, resetFolderCache, resetHimalayaBin, resetSlkBin, resetTeemsBin, resetUndoStore, run, slkBin, teemsBin, BODY_MAX_TEXT, FOLDER_TTL_MS, UNDO_TTL_MS } from "../extensions/canvas/actions.mjs";
+import { argvFor, himalayaBin, noteFor, resetBodyLocks, resetFolderCache, resetHimalayaBin, resetSlkBin, resetTeemsBin, resetUndoStore, run, slkBin, teemsBin, BODY_MAX_HTML, BODY_MAX_TEXT, FOLDER_TTL_MS, UNDO_TTL_MS } from "../extensions/canvas/actions.mjs";
 import { recordDone } from "../extensions/canvas/daemon.mjs";
 import { postDirectAction, postUndone } from "../extensions/canvas/nav.mjs";
+import { checkImagePath } from "../extensions/canvas/image-proxy.mjs";
 
 const ROOT_DIR = fileURLToPath(new URL("..", import.meta.url));
 const DAEMON = join(ROOT_DIR, "extensions/canvas/daemon.mjs");
@@ -443,6 +444,224 @@ test("mail.body caps the text at 64 KB, flags the cut and never splits a surroga
   assert.deepEqual(await read(""), { ok: true, body: "" }, "an empty message is an empty body, not a failure");
 });
 
+const MML_HTML_OUT = ["<#multipart type=alternative>", "<#part type=text/plain>", "Hi Sam,", "", "Two items.", "<#/part>", "<#part type=text/html>", "<p>Hi Sam,</p>", "<#/part>", "<#/multipart>", ""].join("\n");
+const BODY_HTML = '<p>Hi Sam,</p><img src="https://cdn.example.com/logo.png">';
+const UNSEEN_42 = [{ id: "42", subject: "Release 4.16", from: { name: "Dana Park", addr: "dana@example.com" } }];
+
+function bodyHimalaya(state = {}) {
+  const calls = [];
+  const dirs = [];
+  const exec = (_path, argv, _opts, cb) => {
+    calls.push(argv);
+    const [first, second] = argv;
+    if (first === "message" && second === "read") return cb(null, argv.includes("-H") ? (state.headers ?? HEADERS_OUT) : (state.preview ?? MML_HTML_OUT), "");
+    if (first === "envelope") {
+      if (state.envelopeFails) return cb(Object.assign(new Error("exit 1"), { code: 1 }), "", "cannot list");
+      return cb(null, JSON.stringify(state.unseen ?? UNSEEN_42), "");
+    }
+    if (first === "message" && second === "export") {
+      const dir = argv[argv.indexOf("-d") + 1];
+      dirs.push(dir);
+      if (state.exportFails) return cb(Object.assign(new Error("exit 1"), { code: 1 }), "", "cannot export");
+      writeFileSync(join(dir, "raw.html"), state.html ?? BODY_HTML);
+      if (state.symlink) symlinkSync(join(dir, "raw.html"), join(dir, "index.html"));
+      else writeFileSync(join(dir, "index.html"), state.html ?? BODY_HTML);
+      return cb(null, "", "");
+    }
+    return cb(null, "", "");
+  };
+  return { calls, dirs, exec };
+}
+
+const bodyRoot = () => mkdtempSync(join(tmpdir(), "canvas-body-"));
+
+const verbs = (calls) => calls.map((argv) => argv.slice(0, 2).join(" "));
+
+test("a body with an html part is exported, its flag cleared, and its temp dir removed", async () => {
+  resetBodyLocks();
+  const root = bodyRoot();
+  const fake = bodyHimalaya();
+  const held = [];
+  const exec = (path, argv, opts, cb) => {
+    if (argv[0] === "message" && argv[1] === "export") {
+      const dir = argv[argv.indexOf("-d") + 1];
+      held.push({ dir, mode: statSync(dir).mode & 0o777 });
+    }
+    return fake.exec(path, argv, opts, cb);
+  };
+  try {
+    const r = await run("mail.body", { account: "acme", id: "42" }, { execFile: exec, bin: "/bin/himalaya", root });
+    assert.equal(r.ok, true);
+    assert.equal(r.bodyHtml, BODY_HTML, "the exported html comes back as it was written");
+    assert.equal(r.htmlTruncated, undefined);
+    assert.match(r.body, /Two items\./, "and the text still comes with it");
+    assert.deepEqual(verbs(fake.calls), ["message read", "envelope list", "message export", "flag remove"], "the preview gates the export, and the flag is cleared after it");
+    assert.deepEqual(fake.calls[1], ["envelope", "list", "-a", "acme", "-f", "INBOX", "--page-size", "200", "--output", "json", "not", "flag", "seen"], "the prior state is asked for unseen only");
+    assert.deepEqual(fake.calls[2], ["message", "export", "-a", "acme", "-f", "INBOX", "-d", held[0].dir, "42"], "the export names its own temp dir");
+    assert.deepEqual(fake.calls[3], ["flag", "remove", "-a", "acme", "-f", "INBOX", "42", "seen"]);
+    assert.equal(held[0].dir.startsWith(join(root, "tmp", "mailbody-")), true, "the dir is under the daemon's root");
+    assert.equal(held[0].mode, 0o700, "and only its owner may look in it");
+    assert.equal(statSync(join(root, "tmp")).mode & 0o777, 0o700);
+    assert.equal(existsSync(held[0].dir), false, "the dir is gone afterwards");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a body that was already read is exported without a flag change", async () => {
+  resetBodyLocks();
+  const root = bodyRoot();
+  const fake = bodyHimalaya({ unseen: [{ id: "7", subject: "Other", from: { addr: "sam@example.com" } }] });
+  try {
+    const r = await run("mail.body", { account: "acme", id: "42" }, { execFile: fake.exec, bin: "/bin/himalaya", root });
+    assert.equal(r.bodyHtml, BODY_HTML);
+    assert.deepEqual(verbs(fake.calls), ["message read", "envelope list", "message export"], "a seen message needs no restore");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an unseen list that cannot say skips the export, and answers text only", async () => {
+  resetBodyLocks();
+  const root = bodyRoot();
+  const full = Array.from({ length: 200 }, (_, i) => ({ id: String(1000 + i), subject: "Other", from: { addr: "sam@example.com" } }));
+  for (const state of [{ unseen: full }, { envelopeFails: true }]) {
+    const fake = bodyHimalaya(state);
+    const r = await run("mail.body", { account: "acme", id: "42" }, { execFile: fake.exec, bin: "/bin/himalaya", root });
+    assert.equal(r.ok, true);
+    assert.equal(r.bodyHtml, undefined, "no html when the state is unknown");
+    assert.match(r.body, /Two items\./);
+    assert.equal(fake.calls.some((argv) => argv[0] === "message" && argv[1] === "export"), false, "a full page or a failed list never exports");
+    assert.equal(fake.calls.some((argv) => argv[0] === "flag"), false, "and never touches the flag");
+  }
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("a failed export still clears the flag and removes its temp dir", async () => {
+  resetBodyLocks();
+  const root = bodyRoot();
+  const fake = bodyHimalaya({ exportFails: true });
+  try {
+    const r = await run("mail.body", { account: "acme", id: "42" }, { execFile: fake.exec, bin: "/bin/himalaya", root });
+    assert.equal(r.status, 502);
+    assert.equal(r.kind, "exit");
+    assert.deepEqual(verbs(fake.calls), ["message read", "envelope list", "message export", "flag remove"], "the restore runs in a finally, even after a failure");
+    assert.equal(existsSync(fake.dirs[0]), false);
+    assert.deepEqual(readdirSync(join(root, "tmp")), [], "and nothing is left in the temp folder");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a restore that fails twice is a 502 that says the message may show as read", async () => {
+  resetBodyLocks();
+  const root = bodyRoot();
+  const fake = bodyHimalaya();
+  const restores = [];
+  const exec = (path, argv, opts, cb) => {
+    if (argv[0] === "flag") {
+      restores.push(argv);
+      return cb(Object.assign(new Error("exit 1"), { code: 1 }), "", "cannot clear");
+    }
+    return fake.exec(path, argv, opts, cb);
+  };
+  try {
+    const r = await run("mail.body", { account: "acme", id: "42" }, { execFile: exec, bin: "/bin/himalaya", root });
+    assert.equal(r.status, 502);
+    assert.equal(r.kind, "seen");
+    assert.equal(r.error, "the message may now show as read");
+    assert.equal(r.bodyHtml, undefined, "the page is not handed html it may not have");
+    assert.equal(restores.length, 2, "the restore is tried once more");
+    assert.doesNotMatch(JSON.stringify(r), /cannot clear/, "the tool's own words stay in the log");
+    assert.equal(existsSync(fake.dirs[0]), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a message with no html part never exports, so a plain read cannot mark it seen", async () => {
+  resetBodyLocks();
+  const root = bodyRoot();
+  const fake = bodyHimalaya({ preview: "Hi Sam,\n\nTwo items.\n" });
+  try {
+    const r = await run("mail.body", { account: "acme", id: "42" }, { execFile: fake.exec, bin: "/bin/himalaya", root });
+    assert.deepEqual(r, { ok: true, body: "Hi Sam,\n\nTwo items." });
+    assert.deepEqual(verbs(fake.calls), ["message read"], "one preview read and nothing else");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an index.html over 512 KB is dropped whole, never cut mid-tag", async () => {
+  resetBodyLocks();
+  const root = bodyRoot();
+  const fake = bodyHimalaya({ html: `<p>${"x".repeat(BODY_MAX_HTML)}</p>` });
+  try {
+    const r = await run("mail.body", { account: "acme", id: "42" }, { execFile: fake.exec, bin: "/bin/himalaya", root });
+    assert.equal(r.ok, true);
+    assert.equal(r.bodyHtml, undefined, "no half an html document");
+    assert.equal(r.htmlTruncated, true, "but the page is told there was more");
+    assert.match(r.body, /Two items\./);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a symlinked index.html is refused", async () => {
+  resetBodyLocks();
+  const root = bodyRoot();
+  const fake = bodyHimalaya({ symlink: true });
+  try {
+    const r = await run("mail.body", { account: "acme", id: "42" }, { execFile: fake.exec, bin: "/bin/himalaya", root });
+    assert.equal(r.ok, true);
+    assert.equal(r.bodyHtml, undefined, "only a plain file is read");
+    assert.equal(r.htmlTruncated, undefined);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a body read and a mail.read take turns per account and id, so a read cannot undo the restore", async () => {
+  resetBodyLocks();
+  const root = bodyRoot();
+  const order = [];
+  const fake = bodyHimalaya();
+  const exec = (path, argv, opts, cb) => {
+    order.push(argv.slice(0, 2).join(" "));
+    setTimeout(() => fake.exec(path, argv, opts, cb), 1);
+  };
+  try {
+    const opts = { execFile: exec, bin: "/bin/himalaya", root };
+    const body = run("mail.body", { account: "acme", id: "42" }, opts);
+    const read = run("mail.read", { account: "acme", id: "42" }, opts);
+    await Promise.all([body, read]);
+    assert.deepEqual(order, ["message read", "envelope list", "message export", "flag remove", "flag add"], "the whole export and its restore land before the tap's own flag add");
+    const other = run("mail.read", { account: "acme", id: "43" }, opts);
+    await other;
+    assert.equal(order.at(-1), "flag add", "another message is not held up by the lock");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("mail.body with a messageId refuses a changed message before it exports", async () => {
+  resetBodyLocks();
+  const root = bodyRoot();
+  const fake = bodyHimalaya();
+  try {
+    const opts = { execFile: fake.exec, bin: "/bin/himalaya", root };
+    const wrong = await run("mail.body", { account: "acme", id: "42", messageId: "other@example.com" }, opts);
+    assert.equal(wrong.status, 409, "a card that names another message is refused");
+    assert.equal(wrong.kind, "changed");
+    assert.equal(fake.calls.some((argv) => argv[0] === "message" && argv[1] === "export"), false, "and nothing is exported");
+    assert.deepEqual(fake.calls[1], ["message", "read", "--preview", "-H", "Message-ID", "-H", "Subject", "-H", "From", "-a", "acme", "-f", "INBOX", "42"], "the Message-ID is read in the card's own folder");
+    const right = await run("mail.body", { account: "acme", id: "42", messageId: "abc.123@example.com" }, opts);
+    assert.equal(right.bodyHtml, BODY_HTML, "the message the card names still exports");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("an undo needs the session that ran the action, and the store keeps at most 500 tokens", async () => {
   resetUndoStore();
   const { calls, exec } = fakeHimalaya();
@@ -620,7 +839,7 @@ test("POST /s/<id>/action needs the page's header, a real session, and an allowl
   const bin = join(root, "himalaya");
   writeFileSync(
     bin,
-    `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsLog}'\nif [ "$1" = message ] && [ "$2" = read ]; then\n  printf 'Message-ID: <abc.123@example.com>\\nSubject: Release 4.16\\nFrom: Dana Park <dana@example.com>\\n\\nBody here.\\n'\n  exit 0\nfi\nif [ "$1" = envelope ]; then\n  printf '[{"id":"9","subject":"Release 4.16","from":{"name":"Dana Park","addr":"dana@example.com"}}]\\n'\n  exit 0\nfi\nif [ "$1" = template ] && [ "$2" = reply ]; then\n  printf 'From: eric@example.com\\nTo: dana@example.com\\nIn-Reply-To: <abc.123@example.com>\\n\\nOn it\\n'\n  exit 0\nfi\ncase "$*" in *" 13") echo "cannot open /home/example/.config/himalaya/config.toml" >&2; exit 3;; esac\n`,
+    `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsLog}'\nif [ "$1" = message ] && [ "$2" = read ]; then\n  case "$*" in *" 77") printf '<#part type=text/html>\\n<p>Hi Sam.</p>\\n<#/part>\\n'; exit 0;; esac\n  printf 'Message-ID: <abc.123@example.com>\\nSubject: Release 4.16\\nFrom: Dana Park <dana@example.com>\\n\\nBody here.\\n'\n  exit 0\nfi\nif [ "$1" = message ] && [ "$2" = export ]; then\n  dir=""; prev=""\n  for a in "$@"; do if [ "$prev" = "-d" ]; then dir="$a"; fi; prev="$a"; done\n  printf '<p>Hi Sam.</p><img src="https://pixel.example.com/t.gif" width="1" height="1"><img src="https://cdn.example.com/a.png">' > "$dir/index.html"\n  exit 0\nfi\nif [ "$1" = envelope ]; then\n  case "$*" in *"not flag seen"*) printf '[{"id":"77","subject":"Release 4.16","from":{"name":"Dana Park","addr":"dana@example.com"}}]\\n';; *) printf '[{"id":"9","subject":"Release 4.16","from":{"name":"Dana Park","addr":"dana@example.com"}}]\\n';; esac\n  exit 0\nfi\nif [ "$1" = template ] && [ "$2" = reply ]; then\n  printf 'From: eric@example.com\\nTo: dana@example.com\\nIn-Reply-To: <abc.123@example.com>\\n\\nOn it\\n'\n  exit 0\nfi\ncase "$*" in *" 13") echo "cannot open /home/example/.config/himalaya/config.toml" >&2; exit 3;; esac\n`,
   );
   chmodSync(bin, 0o755);
   const teemsArgs = join(root, "teems-args.txt");
@@ -744,6 +963,17 @@ test("POST /s/<id>/action needs the page's header, a real session, and an allowl
     assert.equal(notes().length, heldNotes, "and queues no note");
     assert.equal((await postJson(port, "/s/s-act/action", { direct: { op: "mail.body", account: "acme", id: "42", folder: "-rf /" } })).status, 400);
 
+    const rich = await postJson(port, "/s/s-act/action", { direct: { op: "mail.body", account: "acme", id: "77" } });
+    assert.equal(rich.status, 200);
+    const withHtml = JSON.parse(rich.body);
+    assert.match(withHtml.body, /Hi Sam\./, "the message text comes back too");
+    assert.equal(withHtml.bodyHtml.includes("pixel.example.com"), false, "a 1x1 tracking pixel is dropped from the answer");
+    const signed = /src="(\/s\/s-act\/img\/[0-9a-f]{32}\/[A-Za-z0-9_-]+)"/.exec(withHtml.bodyHtml);
+    assert.ok(signed, "the real image is signed for this page's own session");
+    const parts = /^\/s\/([^/]+)\/img\/([0-9a-f]{32})\/([A-Za-z0-9_-]+)$/.exec(signed[1]);
+    assert.equal(checkImagePath(readFileSync(join(root, "image-secret"), "utf8").trim(), "s-act", parts[2], parts[3]), "https://cdn.example.com/a.png", "signed with the canvas key, so the proxy will serve it");
+    assert.deepEqual(readdirSync(join(root, "tmp")), [], "no export temp dir outlives the answer");
+
     const said = readFileSync(daemonLog, "utf8");
     assert.match(said, /canvas action: mail\.archive acme 42 ok/);
     assert.match(said, /canvas action: mail\.undo acme - ok/);
@@ -753,6 +983,7 @@ test("POST /s/<id>/action needs the page's header, a real session, and an allowl
     assert.match(said, /canvas action: mail\.archive acme 13 error 502 \(/);
     assert.match(said, /canvas action: mail\.reply acme 42 ok/);
     assert.match(said, /canvas action: mail\.body acme 42 ok/);
+    assert.doesNotMatch(said, /cdn\.example\.com|<p>Hi Sam|Hi Sam,/, "a body's html, words and image urls never reach the log");
     assert.match(said, /canvas action: outlook\.archive - 0a1b2c3d ok/);
     assert.match(said, /canvas action: outlook\.trash - AAMkADU2YjRlLTExampleId. ok/);
     assert.match(said, /canvas action: outlook\.read - 3bad0000 error 502/);

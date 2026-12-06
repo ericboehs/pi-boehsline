@@ -465,6 +465,17 @@ test("the headers the route serves an image with", () => {
   });
 });
 
+test("the daemon signs a message's html for the asking session, and drops its pixels", () => {
+  const html = '<p>hi</p><img src="https://pixel.example.com/t.gif" width="1" height="1"><img src="https://cdn.example.com/a.png" srcset="https://cdn.example.com/b.png 2x">';
+  const out = daemon.bodyHtmlForPage(html, "sess-1");
+  assert.ok(!out.includes("pixel.example.com"), "a 1x1 tracking pixel never reaches the page");
+  assert.ok(!out.includes("srcset="), "and a srcset is signed as a plain src");
+  const signed = signedPath(/src="([^"]+)"/.exec(out)[1]);
+  assert.equal(checkImagePath(readFileSync(join(ROOT, "image-secret"), "utf8").trim(), "sess-1", signed.sig, signed.b64), "https://cdn.example.com/a.png", "the one image is signed with the canvas key, for this session");
+  assert.equal(daemon.bodyHtmlForPage("", "sess-1"), "", "no html is no answer");
+  assert.equal(daemon.bodyHtmlForPage(undefined, "sess-1"), "", "and never a string from something else");
+});
+
 async function freePort() {
   const s = createServer();
   await new Promise((r) => s.listen(0, "127.0.0.1", r));

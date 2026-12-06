@@ -868,6 +868,7 @@ const SECTION_REF = /^[A-Za-z0-9_-]{1,64}$/;
 const DONE_REF = /^[\x20-\x7E]{1,40}$/;
 // A message body the daemon answers with (mail.body). Same cap as actions.mjs.
 const BODY_TEXT_MAX = 64 * 1024;
+const BODY_HTML_MAX = 512 * 1024;
 
 const doneId = (id) => {
   const s = typeof id === "string" || typeof id === "number" ? String(id) : "";
@@ -905,12 +906,15 @@ async function postActionBody(cfg, body, doFetch) {
       const said = await res.json().catch(() => null);
       const body = typeof said?.body === "string" ? said.body.slice(0, BODY_TEXT_MAX) : "";
       const cut = typeof said?.body === "string" && said.body.length > BODY_TEXT_MAX;
+      const bodyHtml = typeof said?.bodyHtml === "string" && said.bodyHtml.length <= BODY_HTML_MAX ? said.bodyHtml : "";
       return {
         ok: true,
         ...(typeof said?.message === "string" ? { message: said.message.slice(0, 200) } : {}),
         ...(typeof said?.undo === "string" && /^[A-Za-z0-9_-]{16,64}$/.test(said.undo) ? { undo: said.undo } : {}),
         ...(said?.body !== undefined ? { body } : {}),
         ...(said?.truncated === true || cut ? { truncated: true } : {}),
+        ...(bodyHtml ? { bodyHtml } : {}),
+        ...(said?.htmlTruncated === true ? { htmlTruncated: true } : {}),
       };
     }
     const text = await res.text().catch(() => "");
