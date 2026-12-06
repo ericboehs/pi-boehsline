@@ -26,10 +26,14 @@ const SUITE = [
   "packages/approval-guardian/tests/*.test.ts",
   // agent-link's tests that need no pi (reg-test and roundtrip launch one).
   "packages/agent-link/test/delivery.mjs",
+  "packages/agent-link/test/hosts.mjs",
   "packages/agent-link/test/mentions.mjs",
   "packages/agent-link/test/naming.mjs",
+  "packages/agent-link/test/relay-cli.mjs",
   "packages/agent-link/test/relay.mjs",
   "packages/agent-link/test/reload.mjs",
+  "packages/agent-link/test/remote.mjs",
+  "packages/agent-link/test/cross-host.mjs",
   "packages/agent-link/test/send-close.mjs",
   "packages/agent-link/test/subagent.mjs",
 ];
