@@ -4254,6 +4254,10 @@ test("a swipe past the threshold archives, a short one springs back, and left tr
   assert.equal(text(topCard(short).querySelector(".cw-deck-stack-who")), "Alex Rivera", "and handles nothing");
   assert.equal(short.querySelector(".cw-deck-toast").hidden, true);
   assert.deepEqual(seen, []);
+  click(topCard(short));
+  assert.equal(short.querySelectorAll(".cw-deck-item.open").length, 0, "the click a drag leaves behind is not a tap");
+  click(topCard(short));
+  assert.equal(short.querySelectorAll(".cw-deck-item.open").length, 1, "and the next real tap opens the card");
 
   const right = render.renderWidget(STACK_SPEC, opts("s-ds-swipe-right"));
   const dragged = dragCard(right, [10, 10], [160, 12], { hold: true });
