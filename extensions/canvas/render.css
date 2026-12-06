@@ -758,9 +758,11 @@ button.cw-pill.cw-armed, button.cw-tap.cw-armed { outline: 2px solid var(--cw-ac
 .cw-deck-stack-btn:disabled { opacity: .5; cursor: default; }
 .cw-deck-stack-trash { color: var(--cw-bad); }
 .cw-deck-stack-archive { color: var(--cw-ok); }
+.cw-deck-stack-keepunread { color: var(--cw-accent); }
 .cw-deck-stack-stamp { position: absolute; top: 10px; right: 12px; padding: 2px 8px; border: 2px solid var(--cw-ok); border-radius: 6px; color: var(--cw-ok); font-size: 12px; font-weight: 800; letter-spacing: .08em; opacity: 0; transform: rotate(-8deg); transition: opacity .12s; }
 .cw-deck-stack-stamp[hidden] { display: none; }
 .cw-deck-stack-stamp-trash { border-color: var(--cw-bad); color: var(--cw-bad); }
+.cw-deck-stack-stamp-read { border-color: var(--cw-accent); color: var(--cw-accent); }
 @media (prefers-reduced-motion: reduce) {
   .cw-deck-stack-top { transition: none; }
   .cw-deck-stack-wrap { transition: none; }

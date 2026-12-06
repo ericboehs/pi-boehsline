@@ -4687,6 +4687,29 @@ function cwTriageDeck(spec, opts) {
     anim.onfinish = () => el.remove();
   };
 
+  const queueSkip = (it) => {
+    if (st.pending.has(it.id)) return;
+    st.hidden.add(it.id);
+    if (st.open === it.id) st.open = null;
+    for (const id of [...st.pending.keys()]) commit(id);
+    clearNoteTimer();
+    const rec = { id: it.id, word: "kept unread", skip: true };
+    st.handled.push(rec);
+    const t = { id: it.id, note: `Kept ${cwLine(it.title, 80)} unread`, undoable: true };
+    st.toast = t;
+    st.noteTimer = setTimeout(() => {
+      st.noteTimer = null;
+      if (st.toast === t) st.toast = null;
+      draw();
+    }, undoMs);
+    st.noteTimer?.unref?.();
+    collapseRow(it);
+    if (st.layout === "stack") drawList();
+    else if (!active().some((x) => st.filter === "all" || x.source.key === st.filter)) drawList();
+    drawHead();
+    drawToast();
+  };
+
   /**
    * A direct action runs only once its 3 s Undo window closes, or at once when the page hides or a redraw
    * replaces this deck: only Undo cancels, and it tells the daemon to forget the id too. Every item keeps
@@ -4771,12 +4794,15 @@ function cwTriageDeck(spec, opts) {
     if (!t) return;
     if (t.undoable && t.id) {
       const p = st.pending.get(t.id);
+      const skipped = p ? null : (st.handled.find((rec) => rec.skip && rec.id === t.id) ?? null);
       if (p) {
         clearTimeout(p.timer);
         st.pending.delete(t.id);
         st.handled = st.handled.filter((rec) => rec !== p.rec);
+      } else if (skipped) {
+        st.handled = st.handled.filter((rec) => rec !== skipped);
       }
-      if (typeof opts?.onUndone === "function") Promise.resolve(opts.onUndone({ itemId: t.id, section: cwSectionOf(opts) })).catch(() => {});
+      if (!skipped && typeof opts?.onUndone === "function") Promise.resolve(opts.onUndone({ itemId: t.id, section: cwSectionOf(opts) })).catch(() => {});
       cwDeckForget(itemKey(t.id));
       st.hidden.delete(t.id);
     }
@@ -4848,7 +4874,18 @@ function cwTriageDeck(spec, opts) {
     const { icon, label, act } = slot;
     const cls = asText ? `cw-btn cw-deck-stack-btn cw-deck-stack-${icon}` : `cw-deck-ia-btn cw-deck-ia-${icon}`;
     const face = asText ? label : cwMailIcon(icon, 20);
-    const prompt = act.prompt ? () => widgetPrompt("triage-deck", it, { kind: "custom", prompt: act.prompt }) : null;
+    if (slot.skip) {
+      const btn = h("button", { class: cls, type: "button" }, face);
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        queueSkip(it);
+      });
+      btn.title = label;
+      btn.setAttribute("aria-label", label);
+      return btn;
+    }
+    const prompt = act?.prompt ? () => widgetPrompt("triage-deck", it, { kind: "custom", prompt: act.prompt }) : null;
     const direct = cwMailFolderLocked(it) ? null : cwMailDirectFor(it, act.direct);
     let btn;
     if (direct && typeof opts?.onDirectAction === "function") {
@@ -4865,6 +4902,15 @@ function cwTriageDeck(spec, opts) {
     btn.title = label;
     btn.setAttribute("aria-label", label);
     return btn;
+  }
+
+  const KEEP_UNREAD = { icon: "keepunread", label: "Keep Unread", skip: true };
+
+  function stackBtns(it) {
+    const inline = inlineFor(it, true);
+    if (!isMail(it)) return inline.map((slot) => inlineBtn(it, slot, true));
+    const slotFor = (icon) => inline.find((s) => s.icon === icon) ?? null;
+    return [slotFor("trash"), KEEP_UNREAD, slotFor("archive")].filter(Boolean).map((slot) => inlineBtn(it, slot, true));
   }
 
   function mailSpecOf(it) {
@@ -5021,6 +5067,8 @@ function cwTriageDeck(spec, opts) {
 
   const topItem = () => shownNow()[0] ?? null;
 
+  const swipeRole = (it, right) => (isMail(it) ? (right ? "read" : "archive") : right ? "archive" : "trash");
+
   function deckSlot(it, role) {
     if (typeof opts?.onDirectAction !== "function") return null;
     const usable = (slot) => {
@@ -5031,7 +5079,7 @@ function cwTriageDeck(spec, opts) {
     if (known) return usable(known);
     const act = (Array.isArray(it.actions) ? it.actions : []).find((a) => String(a?.role ?? "").trim().toLowerCase() === role);
     if (!act) return null;
-    return usable({ icon: role, label: cwLine(act.label, 40) || (role === "archive" ? "Archive" : "Trash"), act });
+    return usable({ icon: role, label: cwLine(act.label, 40) || (role === "archive" ? "Archive" : role === "read" ? "Mark read" : "Trash"), act });
   }
 
   function tallyText() {
@@ -5080,7 +5128,7 @@ function cwTriageDeck(spec, opts) {
         return;
       }
       stamp.hidden = false;
-      stamp.textContent = role === "archive" ? "ARCHIVE" : "TRASH";
+      stamp.textContent = role === "archive" ? "ARCHIVE" : role === "read" ? "READ" : "TRASH";
       stamp.className = `cw-deck-stack-stamp cw-deck-stack-stamp-${role}`;
       stamp.style.opacity = String(Math.min(1, show).toFixed(2));
     };
@@ -5115,10 +5163,11 @@ function cwTriageDeck(spec, opts) {
         }
       }
       drag.dx = dx;
-      const slot = deckSlot(it, dx >= 0 ? "archive" : "trash");
+      const role = swipeRole(it, dx >= 0);
+      const slot = deckSlot(it, role);
       const held = slot ? dx : Math.max(-24, Math.min(24, dx));
       el.style.transform = calm() ? `translateX(${held}px)` : `translateX(${held}px) rotate(${held / 40}deg)`;
-      mark(slot ? (dx >= 0 ? "archive" : "trash") : "", slot ? Math.abs(dx) / reach() : 0);
+      mark(slot ? role : "", slot ? Math.abs(dx) / reach() : 0);
       e.preventDefault?.();
     });
     const release = () => {
@@ -5131,7 +5180,7 @@ function cwTriageDeck(spec, opts) {
       const speed = Math.abs(moved.dx) / ms;
       const past = Math.abs(moved.dx) >= reach() || (ms >= 16 && Math.abs(moved.dx) >= flingReach() && speed > 0.6);
       if (!past) return;
-      const slot = deckSlot(it, moved.dx >= 0 ? "archive" : "trash");
+      const slot = deckSlot(it, swipeRole(it, moved.dx >= 0));
       if (!slot) return;
       queueDirect(it, slot.direct, slot.label);
     };
@@ -5160,7 +5209,7 @@ function cwTriageDeck(spec, opts) {
     if (cwText(it.summary).trim()) el.append(h("div", { class: "cw-deck-stack-sum" }, cwSourceIcon(it.source.key, 14), h("span", { class: "cw-deck-stack-sum-text" }, cwLine(it.summary, 400))));
     const peek = stackPeek(it);
     if (peek) el.append(h("div", { class: "cw-deck-stack-peek" }, peek));
-    const btns = inlineFor(it, true).map((slot) => inlineBtn(it, slot, true));
+    const btns = stackBtns(it);
     const stamp = h("div", { class: "cw-deck-stack-stamp", hidden: true });
     const wrap = h("div", { class: "cw-deck-stack-wrap", "data-cw-hswipe": "" }, el, btns.length ? h("div", { class: "cw-deck-stack-btns" }, ...btns) : null, stamp);
     const open = (e) => {
@@ -5259,7 +5308,7 @@ function cwTriageDeck(spec, opts) {
     if (e.repeat) return;
     if (!keyFree(e)) return;
     const top = topItem();
-    const slot = top ? deckSlot(top, e.key === "ArrowRight" ? "archive" : "trash") : null;
+    const slot = top ? deckSlot(top, swipeRole(top, e.key === "ArrowRight")) : null;
     if (!slot) return;
     e.preventDefault();
     queueDirect(top, slot.direct, slot.label);
