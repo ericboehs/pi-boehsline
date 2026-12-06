@@ -156,7 +156,12 @@ const removeMarkers = (text) => {
 };
 
 export function cleanPlainBody(text) {
-  return removeMarkers(text).replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  return removeMarkers(text)
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 const PP_HIDE = /^(?:0+(?:\.0+)?|\.0+)(?:px|em|rem|pt|%)?$/;
@@ -3891,22 +3896,41 @@ function cwMailMemo(spec, opts) {
 // part, indentation runs, and every link printed as `label (url)` where the url
 // is a tracking redirect hundreds of characters long. The card shows the words
 // and the link, never the wrapper or the redirect.
-const CW_MAIL_MML_TAG = /<#\s*\/?\s*(?:part|multipart)\b[^>]*>/gi;
-const CW_MAIL_MML_PART = /<#\s*part\b([^>]*)>([\s\S]*?)(?:<#\s*\/\s*part\s*>|$)/gi;
+const CW_MAIL_MML_OPEN = /^[ \t]*<#[ \t]?part\b([^>\n]{0,200})>[ \t]*$/i;
+const CW_MAIL_MML_CLOSE = /^[ \t]*<#[ \t]?\/[ \t]?part[ \t]?>[ \t]*$/i;
+const CW_MAIL_MML_WRAP = /^[ \t]*<#[ \t]?\/?[ \t]?multipart\b[^>\n]{0,200}>[ \t]*$/i;
+const CW_MAIL_MML_TYPE = /type\s*=\s*"?([\w.+-]+\/[\w.+-]+)"?/i;
+const CW_MAIL_MML_ATTACH = /filename\s*=|disposition\s*=\s*"?attachment/i;
 const CW_MAIL_URL = /^https?:\/\/\S+$/i;
 const CW_MAIL_LABEL_MAX = 80;
 const CW_MAIL_URL_MAX = 40;
 const CW_MAIL_TOKEN_MAX = 60;
+const CW_MAIL_HREF_MAX = 2000;
 
-/** The plain part when the body has one, else the body without its part wrappers. */
+/** The plain part when the body has a readable one, else every part's text, else the loose lines. */
 function cwMailUnwrap(text) {
-  const parts = [...String(text ?? "").matchAll(CW_MAIL_MML_PART)].map((m) => ({
-    plain: /type\s*=\s*"?([\w.+-]+\/[\w.+-]+)"?/i.exec(m[1])?.[1]?.toLowerCase() === "text/plain",
-    text: m[2],
-  }));
-  const keep = parts.filter((p) => p.plain);
-  const body = parts.length ? (keep.length ? keep : parts).map((p) => p.text).join("\n\n") : String(text ?? "");
-  return body.replace(CW_MAIL_MML_TAG, " ");
+  const parts = [];
+  const loose = [];
+  let open = null;
+  for (const line of String(text ?? "").replace(/\r\n?/g, "\n").split("\n")) {
+    const start = CW_MAIL_MML_OPEN.exec(line);
+    if (start) {
+      open = { attrs: start[1], lines: [] };
+      parts.push(open);
+      continue;
+    }
+    if (CW_MAIL_MML_CLOSE.test(line)) {
+      open = null;
+      continue;
+    }
+    if (CW_MAIL_MML_WRAP.test(line)) continue;
+    (open ? open.lines : loose).push(line);
+  }
+  const textOf = (p) => p.lines.join("\n");
+  const usable = parts.filter((p) => !CW_MAIL_MML_ATTACH.test(p.attrs));
+  const plain = usable.filter((p) => CW_MAIL_MML_TYPE.exec(p.attrs)?.[1]?.toLowerCase() === "text/plain" && textOf(p).trim());
+  const keep = plain.length ? plain : usable;
+  return keep.length ? keep.map(textOf).join("\n\n") : loose.join("\n");
 }
 
 /** Lines as one spaced line each, with runs of blank lines collapsed to one. */
@@ -3919,11 +3943,29 @@ const cwMailSpace = (text) =>
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 
-/** A URL's host and path, short enough to read as link text. */
+/** A URL's host and a short path, with the host whole, so the real domain shows. */
+const cwMailHost = (url) => {
+  try {
+    return new URL(String(url)).hostname;
+  } catch {
+    return "";
+  }
+};
+
 const cwMailShortUrl = (url) => {
-  const m = /^https?:\/\/([^/?#]+)([^?#]*)/i.exec(String(url));
-  const shown = (m ? `${m[1]}${m[2]}` : "link").replace(/\/$/, "") || "link";
-  return shown.length > CW_MAIL_URL_MAX ? `${shown.slice(0, CW_MAIL_URL_MAX - 3)}...` : shown;
+  if (!CW_MAIL_URL.test(String(url))) return "link";
+  let parsed;
+  try {
+    parsed = new URL(String(url));
+  } catch {
+    return "link";
+  }
+  const host = parsed.hostname;
+  if (!host) return "link";
+  const path = parsed.pathname === "/" ? "" : parsed.pathname;
+  const room = CW_MAIL_URL_MAX - host.length;
+  if (path.length <= room) return `${host}${path}`;
+  return room >= 4 ? `${host}${path.slice(0, room - 3)}...` : host;
 };
 
 /** A `(url)` word's url, or "" for anything else. */
@@ -3932,9 +3974,42 @@ const cwMailParenUrl = (word) => {
   return m && CW_MAIL_URL.test(m[1]) ? m[1] : "";
 };
 
+const CW_MAIL_LABELISH = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:[/:?#].*)?$/i;
+
+const cwMailUrlish = (label) =>
+  String(label)
+    .split(" ")
+    .map((w) => w.replace(/^[\[(<{"']+/, "").replace(/[\])>}"',.;:!?]+$/, ""))
+    .some((w) => /^(?:https?:\/\/|www\.)/i.test(w) || CW_MAIL_LABELISH.test(w));
+
+const cwMailLabelStart = (words) => {
+  let at = words.length;
+  let len = 0;
+  while (at > 0) {
+    const next = len + words[at - 1].length + (len ? 1 : 0);
+    if (next > CW_MAIL_LABEL_MAX) break;
+    len = next;
+    at--;
+  }
+  return at === words.length && words.length ? words.length - 1 : at;
+};
+
+const cwMailLabelText = (label, href) => {
+  const host = cwMailHost(href);
+  if (!label) return cwMailShortUrl(href);
+  const named = cwLine(label, CW_MAIL_LABEL_MAX);
+  if (!host || !cwMailUrlish(named) || named.toLowerCase().includes(host.toLowerCase())) return named;
+  return `${named} (${host})`;
+};
+
+const cwMailLink = (href, label) => ({ t: "a", v: cwMailLabelText(label, href), href, title: label ? cwMailHost(href) : "" });
+
 /** A link only for a scheme the card may open; anything else stays its text. */
-const cwMailAnchor = (href, label) =>
-  CW_MAIL_URL.test(String(href)) ? h("a", { href, target: "_blank", rel: "noopener noreferrer" }, label) : String(label);
+const cwMailAnchor = (href, label, title) => {
+  const safe = CW_MAIL_URL.test(String(href).trim()) ? String(href).trim().slice(0, CW_MAIL_HREF_MAX) : "";
+  if (!safe) return String(label);
+  return h("a", title ? { href: safe, target: "_blank", rel: "noopener noreferrer", title } : { href: safe, target: "_blank", rel: "noopener noreferrer" }, label);
+};
 
 /**
  * One line's words as text and link tokens: `label (url)` keeps the label, a bare
@@ -3944,37 +4019,49 @@ const cwMailAnchor = (href, label) =>
 function cwMailLineTokens(line, out) {
   let run = [];
   let link = false;
-  const flush = () => {
-    if (run.length) out.push({ t: "text", v: run.join(" ") });
-    run = [];
+  let first = true;
+  const text = (v) => {
+    if (!v) return;
+    if (!first) out.push({ t: "text", v: " " });
+    first = false;
+    out.push({ t: "text", v });
+  };
+  const words = (list) => text(list.join(" "));
+  const anchor = (href, label) => {
+    if (!first) out.push({ t: "text", v: " " });
+    first = false;
+    out.push(cwMailLink(href, label));
   };
   for (const word of String(line).split(" ").filter(Boolean)) {
     const paren = cwMailParenUrl(word);
     if (paren) {
       if (link) continue;
-      out.push({ t: "a", v: run.length ? cwLine(run.join(" "), CW_MAIL_LABEL_MAX) : cwMailShortUrl(paren), href: paren });
+      const cut = cwMailLabelStart(run);
+      words(run.slice(0, cut));
+      anchor(paren, run.slice(cut).join(" "));
       run = [];
       link = true;
       continue;
     }
     const bare = word.replace(/[.,;:!?]+$/, "");
     if (CW_MAIL_URL.test(bare)) {
-      flush();
-      out.push({ t: "a", v: cwMailShortUrl(bare), href: bare });
+      words(run);
+      run = [];
+      anchor(bare, "");
       link = true;
       continue;
     }
     run.push(word);
     link = false;
   }
-  flush();
+  words(run);
 }
 
 /** Text tokens with any unbroken run over 60 chars wrapped, so it cannot widen the card. */
 const cwMailTokenNodes = (tokens) =>
   tokens.flatMap((t) =>
     t.t === "a"
-      ? [cwMailAnchor(t.href, t.v)]
+      ? [cwMailAnchor(t.href, t.v, t.title)]
       : String(t.v)
           .split(/(\s+)/)
           .filter(Boolean)
@@ -4664,12 +4751,17 @@ function cwDeckLayoutStore(next) {
 const cwDeckPastWord = (op, label) => CW_DECK_PAST[cwDoneRole(op)] || cwLine(label, 40).toLowerCase();
 
 function cwDeckPeek(text) {
-  const lines = cwText(text)
-    .split(/\r?\n/)
-    .map((l) => l.trim())
+  const body = cwMailSpace(cwMailUnwrap(cleanPlainBody(text)));
+  const tokens = [];
+  body
+    .split("\n")
     .filter(Boolean)
-    .slice(0, 3);
-  return lines.join(" ").slice(0, 320);
+    .slice(0, 3)
+    .forEach((line, i) => {
+      if (i) tokens.push({ t: "text", v: " " });
+      cwMailLineTokens(line, tokens);
+    });
+  return tokens.map((t) => t.v).join("").slice(0, 320);
 }
 
 const CW_DECK_LIVE = new Map();

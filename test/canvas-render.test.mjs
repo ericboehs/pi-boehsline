@@ -4170,6 +4170,125 @@ test("a long unbroken token in a fetched body is wrapped, so it cannot widen the
   assert.equal(long.style.overflowWrap, "anywhere", "and it wraps instead of running off the card");
 });
 
+test("a fetched body of spaces or of unclosed part markers renders in a blink", async () => {
+  const shapes = [
+    ["1001", `<#${" ".repeat(65536)}x`, "w2e-redos-spaces"],
+    ["1002", "<#part".repeat(2000), "w2e-redos-open"],
+  ];
+  for (const [id, body, sectionId] of shapes) {
+    const at = performance.now();
+    const root = await fetchedBody(id, body, sectionId);
+    const took = performance.now() - at;
+    assert.ok(took < 200, `${id} renders in ${took.toFixed(0)}ms`);
+    assert.ok(text(root).length > 0, `${id} still draws its words`);
+  }
+});
+
+test("a link's label is the last words before it, and the rest of the line stays text", async () => {
+  const body = "The whole platform team met on Monday morning and agreed to move the release window to Thursday afternoon, so please Read more (https://example.com/more) before Friday.";
+  const root = await fetchedBody("1003", body, "w2e-label");
+  const [a] = root.querySelectorAll("a");
+  const label = text(a);
+  assert.ok(label.endsWith("Read more"), `the label ends on the words before the url: ${label}`);
+  assert.ok(label.length <= 80, `the label is capped at 80 chars: ${label.length}`);
+  assert.ok(body.includes(label), "and starts at a word boundary, not mid-word");
+  const outside = [...root.querySelectorAll(".cw-mail-plain p")]
+    .flatMap((p) => [...p.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent))
+    .join("");
+  assert.ok(outside.includes("The whole platform team met on Monday"), "the start of the sentence is still plain text");
+  assert.ok(text(root).includes("before Friday."), "nothing after the link is lost either");
+});
+
+test("a URL-looking label that points elsewhere shows where it really goes", async () => {
+  const body = "Sign in at bank.example/login (https://evil.example/x) today.\n\n[https://bank.example] (https://evil.example/y) is not us.";
+  const root = await fetchedBody("1004", body, "w2e-spoof");
+  const [first, second] = root.querySelectorAll("a");
+  assert.equal(text(first), "Sign in at bank.example/login (evil.example)", "the link says the host it really opens");
+  assert.equal(first.getAttribute("href"), "https://evil.example/x");
+  assert.equal(text(second), "[https://bank.example] (evil.example)", "a bracketed lookalike is called out too");
+  assert.equal(second.getAttribute("href"), "https://evil.example/y");
+});
+
+test("a label whose own host is the link's keeps just the label, and the host is on every label link", async () => {
+  const root = await fetchedBody("1005", "Read more (https://news.example/story)", "w2e-title");
+  const [a] = root.querySelectorAll("a");
+  assert.equal(text(a), "Read more", "no host to add when the label names the link's own host");
+  assert.equal(a.getAttribute("title"), "news.example", "the real host is on the link");
+});
+
+test("a bare URL shows its whole host, and only the path is shortened", async () => {
+  const lookalike = "https://www.bank.example.verify-session-login.evil.example/";
+  const withUser = "https://www.bank.example.x.y.z@evil.example/";
+  const longPath = "https://example.com/a/very/long/path/that/keeps/going/on";
+  const root = await fetchedBody("1006", `One ${lookalike} two ${withUser} three ${longPath}`, "w2e-barehost");
+  const links = [...root.querySelectorAll("a")];
+  assert.equal(links.length, 3, "three bare urls, three links");
+  assert.equal(text(links[0]), "www.bank.example.verify-session-login.evil.example", "a long host is shown whole, not cut from either end");
+  assert.equal(text(links[1]), "evil.example", "the host behind a userinfo @ is the one shown");
+  assert.ok(text(links[0]).endsWith("evil.example") && text(links[1]).endsWith("evil.example"), "the displayed text ends in the real host");
+  assert.ok(!text(links[0]).includes("..."), "the host is never shortened");
+  assert.equal(links[0].getAttribute("href"), lookalike, "the link still opens the url it came from");
+  const shown = text(links[2]);
+  assert.ok(shown.startsWith("example.com/a/very/long"), `only the path gives way: ${shown}`);
+  assert.ok(shown.endsWith("...") && shown.length <= 40, `the path is shortened to fit: ${shown}`);
+});
+
+test("a body that mentions a part marker mid-sentence keeps all its text", async () => {
+  const body = "The template prints <#part type=text/plain> for each block, then <#/part> at the end.";
+  const root = await fetchedBody("1007", body, "w2e-inline-marker");
+  assert.equal(text(root.querySelector(".cw-mail-plain")), body, "a marker counts only on its own line, so every word here is kept");
+});
+
+test("an attached text file is not the message, and an empty plain part falls back to the html part", async () => {
+  const body = [
+    "<#multipart type=mixed>",
+    '<#part type=text/plain filename="notes.txt" disposition=attachment>',
+    "ATTACHED",
+    "<#/part>",
+    "<#part type=text/plain>",
+    "",
+    "<#/part>",
+    "<#part type=text/html>",
+    "The real message.",
+    "<#/part>",
+    "<#/multipart>",
+  ].join("\n");
+  const root = await fetchedBody("1008", body, "w2e-attachment");
+  const shown = text(root.querySelector(".cw-mail-plain"));
+  assert.ok(shown.includes("The real message."), "an empty plain part falls back to the html part");
+  assert.ok(!shown.includes("ATTACHED"), "an attachment is not the message");
+  assert.ok(!shown.includes("<#"), "and no wrapper is left behind");
+});
+
+test("a JAVASCRIPT: url, or an http one behind a control character, is not a link", async () => {
+  const ctl = String.fromCharCode(0);
+  const body = `Open (JAVASCRIPT:alert(1)) or ${ctl}https://example.com/ok now, or https://example.com/fine after.`;
+  const root = await fetchedBody("1009", body, "w2e-scheme-case");
+  const links = [...root.querySelectorAll("a")];
+  assert.deepEqual(links.map((a) => a.getAttribute("href")), ["https://example.com/fine"], "only the plain https url is a link");
+  assert.ok(text(root).includes("(JAVASCRIPT:alert(1))"), "the shouting scheme stays text");
+  assert.ok(text(root).includes(`${ctl}https://example.com/ok`), "and so does the url a control character hides behind");
+});
+
+test("a link href from a fetched body is capped at 2000 chars", async () => {
+  const long = `https://example.com/${"p".repeat(3000)}`;
+  const root = await fetchedBody("1010", `Read more (${long})`, "w2e-href-cap");
+  const [a] = root.querySelectorAll("a");
+  assert.equal(a.getAttribute("href").length, 2000, "a body cannot hand the card a longer href than cwHref takes");
+});
+
+test("a mail row's peek shows the body as text, not MML and tracking urls", async () => {
+  const spec = { type: "triage-deck", items: [{ id: "1021", source: "email", account: "acme", from: "Dana Park", title: "This Week", summary: "News" }] };
+  const el = render.renderWidget(spec, { sectionId: "w2e-peek-clean", onDirectAction: async () => ({ ok: true, body: NEWSLETTER_MML }) });
+  await tick();
+  const peek = text(topCard(el).querySelector(".cw-deck-stack-peek"));
+  assert.ok(peek.includes("This Week @ School"), `the words are there: ${peek}`);
+  assert.ok(!peek.includes("<#"), "no MML marker in the peek");
+  assert.ok(!/https?:\/\//.test(peek), `no raw tracking url in the peek: ${peek}`);
+  assert.ok(peek.includes("canva.example/this-week"), "a url shows as its host and path");
+  assert.ok(peek.length <= 320, "and the peek keeps its own cap");
+});
+
 test("a host that answers only clicks is not asked at mount", async () => {
   const asked = [];
   const el = render.renderWidget(
