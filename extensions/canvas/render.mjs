@@ -2745,6 +2745,7 @@ const cwHref = (v) => (typeof v === "string" && /^(?:https:\/\/\S+|(?:message|ms
 // A Join or an Open link leaves the page, so it is https or nothing.
 const cwHttpsHref = (v) => (typeof v === "string" && /^https:\/\/\S+$/i.test(v.trim()) ? v.trim().slice(0, 2000) : "");
 const cwSendable = (opts) => typeof opts?.onSend === "function";
+const cwReplyDirect = (spec) => (spec?.reply && typeof spec.reply === "object" && spec.reply.direct && typeof spec.reply.direct === "object" ? spec.reply.direct : null);
 
 /** Inline text as DOM: `code`, **bold**, [links](https://…), @mentions, text. */
 const cwRich = (text) =>
@@ -2847,39 +2848,63 @@ function cwReactionRow(reactions, build, opts) {
 }
 
 /** A composer: a textarea, an optional row of extras, and one send button (or "Draft for me" while empty). */
-function cwComposer(opts, { placeholder, label, send, draft = null, cls = "", fill = "", extras = null, onSent = null }) {
-  const ta = h("textarea", { class: "cw-input", rows: 3, placeholder });
+function cwComposer(opts, { placeholder, label, send, draft = null, cls = "", fill = "", extras = null, onSent = null, direct = null, itemId = "", to = "", off = null }) {
+  const ta = h("textarea", { class: "cw-input", rows: 3, placeholder, maxlength: "4000" });
   ta.value = fill;
   const btn = h("button", { class: `cw-btn${cls ? ` ${cls}` : ""}`, type: "button", disabled: true }, label);
-  if (!cwSendable(opts)) btn.title = "This canvas can't send to pi";
+  const canDirect = () => Boolean(direct) && !off?.() && typeof opts?.onDirectAction === "function";
+  if (!cwSendable(opts) && !canDirect()) btn.title = "This canvas can't send to pi";
   const refresh = () => {
     const empty = !ta.value.trim();
     const drafting = empty && typeof draft === "function";
     btn.textContent = drafting ? "Draft for me" : label;
     btn.className = `cw-btn${drafting ? " cw-draft-btn" : cls ? ` ${cls}` : ""}`;
-    btn.disabled = !cwSendable(opts) || (empty && !drafting);
+    btn.disabled = !(cwSendable(opts) || canDirect()) || (empty && !drafting);
   };
   ta.addEventListener("input", refresh);
-  btn.addEventListener("click", (e) => {
+  btn.addEventListener("click", async (e) => {
     e.preventDefault();
     e.stopPropagation();
     const text = ta.value.trim();
     if (!text) {
-      if (typeof draft !== "function") return;
+      if (typeof draft !== "function" || !cwSendable(opts)) return;
       const p = draft();
       if (p) opts.onSend(p, e);
       return;
     }
-    const p = send(text);
-    if (!p) return;
-    opts.onSend(p, e);
-    onSent?.(text, e);
+    if (!canDirect()) {
+      const p = send(text);
+      if (!p) return;
+      opts.onSend(p, e);
+      onSent?.(text, e);
+      ta.value = "";
+      refresh();
+      return;
+    }
+    cwClearErr(btn);
+    btn.classList.add("cw-busy");
+    btn.disabled = true;
+    let r;
+    try {
+      r = await opts.onDirectAction({ ...direct, text }, { itemId: cwLine(itemId, 40), label: cwLine(label, 40) });
+    } catch (err) {
+      r = { ok: false, message: err?.message };
+    }
+    btn.classList.remove("cw-busy");
+    if (r && r.ok === false) {
+      if (cwMayHaveSent(r)) ta.value = "";
+      refresh();
+      cwShowErr(btn, r.message);
+      return;
+    }
+    btn.classList.add("cw-done");
     ta.value = "";
     refresh();
+    onSent?.(text, e, { direct: true });
   });
   refresh();
   const btns = h("div", { class: "cw-btns" }, btn);
-  return { el: h("div", { class: "cw-compose" }, ta, h("div", { class: "cw-compose-foot" }, extras ?? h("span"), btns)), ta, btn, btns, refresh };
+  return { el: h("div", { class: "cw-compose" }, ta, direct && to ? h("div", { class: "cw-compose-to" }, to) : null, h("div", { class: "cw-compose-foot" }, extras ?? h("span"), btns)), ta, btn, btns, refresh };
 }
 
 /** A spec's own actions (the envelope's actions[]), as buttons beside the built-in ones. */
@@ -2893,6 +2918,8 @@ function cwSpecActions(spec, opts) {
     return cwAction(label, a?.style === "primary" ? "cw-primary" : "", prompt, opts);
   });
 }
+
+const cwMayHaveSent = (r) => typeof r?.message === "string" && r.message.includes("may have been sent");
 
 /** An error chip after a control, replaced on the next try. */
 function cwShowErr(btn, message) {
@@ -3392,36 +3419,48 @@ function cwSlack(spec, opts) {
 
   const broadcast = h("input", { class: "cw-checkbox", type: "checkbox" });
   broadcast.checked = spec.broadcastDefault === true;
+  const replyDirect = cwReplyDirect(spec);
+  const memo = cwSentMemo(spec, opts);
+  const appendSent = (text, direct) => {
+    msgCount += 1;
+    renderCount(msgCount);
+    if (msgCount === 2) {
+      list.firstElementChild?.classList.add("parent");
+      list.append(h("div", { class: "cw-divider" }, "1 reply"));
+    } else {
+      const div = list.querySelector(".cw-divider");
+      if (div) div.textContent = `${msgCount - 1} replies`;
+    }
+    list.append(
+      h(
+        "div",
+        { class: "cw-msg cw-sent" },
+        cwAvatar("You", "#007a5a", "cw-square"),
+        h("div", { class: "cw-msg-main" }, h("div", { class: "cw-who" }, h("span", { class: "cw-name" }, "You"), h("span", { class: "cw-badge cw-sent-badge" }, direct ? "Sent" : "Sent to pi")), h("div", { class: "cw-text cw-pre" }, cwRich(text))),
+      ),
+    );
+  };
   const composer = cwComposer(opts, {
     placeholder: `Reply in thread to ${chan}…`,
     label: "Send reply",
     cls: "cw-send",
-    fill: cwText(spec.draft),
+    fill: memo.sent ? "" : cwText(spec.draft),
+    direct: replyDirect,
+    itemId: cwLine(spec.id, 40),
+    to: replyDirect ? `Sends to ${cwLine(replyDirect.workspace, 40)} ${cwLine(replyDirect.channel, 80)}` : "",
+    off: () => broadcast.checked,
     send: (text) => widgetPrompt("slack-thread", spec, { kind: "reply", text, broadcast: broadcast.checked }),
     draft: () => widgetPrompt("slack-thread", spec, { kind: "draft" }),
-    onSent: (text) => {
-      msgCount += 1;
-      renderCount(msgCount);
-      if (msgCount === 2) {
-        list.firstElementChild?.classList.add("parent");
-        list.append(h("div", { class: "cw-divider" }, "1 reply"));
-      } else {
-        const div = list.querySelector(".cw-divider");
-        if (div) div.textContent = `${msgCount - 1} replies`;
-      }
-      list.append(
-        h(
-          "div",
-          { class: "cw-msg cw-sent" },
-          cwAvatar("You", "#007a5a", "cw-square"),
-          h("div", { class: "cw-msg-main" }, h("div", { class: "cw-who" }, h("span", { class: "cw-name" }, "You"), h("span", { class: "cw-badge cw-sent-badge" }, "Sent to pi")), h("div", { class: "cw-text cw-pre" }, cwRich(text))),
-        ),
-      );
+    onSent: (text, e, meta) => {
+      memo.sent = text;
+      memo.direct = Boolean(meta?.direct);
+      appendSent(text, meta?.direct);
     },
     extras: h("label", { class: "cw-chk" }, broadcast, ` Also send to ${chan}`),
   });
   if (spec.quickReplies?.length) root.append(cwQuickReplies(spec.quickReplies, composer));
   root.append(composer.el);
+  if (memo.sent) appendSent(memo.sent, memo.direct);
   return root;
 }
 
@@ -3660,6 +3699,16 @@ const CW_MAIL_MEMO = new Map();
 const CW_UNDO_TTL_MS = 10 * 60_000;
 
 const cwSectionOf = (opts) => cwLine(opts?.sectionId, 64);
+const CW_SENT_MEMO = new Map();
+function cwSentMemo(spec, opts) {
+  const key = `${cwSectionOf(opts)}:${cwLine(spec?.id, 80)}`;
+  let memo = CW_SENT_MEMO.get(key);
+  if (!memo) {
+    memo = { sent: "", direct: false };
+    CW_SENT_MEMO.set(key, memo);
+  }
+  return memo;
+}
 function cwDoneOf(list) {
   const out = new Map();
   for (const e of Array.isArray(list) ? list : []) {
@@ -3675,11 +3724,11 @@ const cwDoneRole = (op) => (op ? cwLine(op.slice(op.lastIndexOf(".") + 1), 16) :
 
 function cwMailMemo(spec, opts) {
   const id = cwLine(spec?.id, 80);
-  if (!id) return { folded: false, done: "", role: "", undo: "", undoAccount: "", undoUntil: 0 };
+  if (!id) return { folded: false, done: "", role: "", undo: "", undoAccount: "", undoUntil: 0, sent: "" };
   const key = `${cwLine(opts?.sectionId, 80)}:${id}`;
   let memo = CW_MAIL_MEMO.get(key);
   if (!memo) {
-    memo = { folded: false, done: "", role: "", undo: "", undoAccount: "", undoUntil: 0 };
+    memo = { folded: false, done: "", role: "", undo: "", undoAccount: "", undoUntil: 0, sent: "" };
     CW_MAIL_MEMO.set(key, memo);
   }
   return memo;
@@ -3750,10 +3799,12 @@ function cwMailParts(spec, opts, cfg = {}) {
     return h("div", { class: "cw-mail-bd" }, ...nodes);
   };
 
+  const replyDirect = cwReplyDirect(spec);
+  const canDirect = Boolean(replyDirect) && typeof opts?.onDirectAction === "function";
   const composer = (() => {
     const seg = h(
       "div",
-      { class: "cw-seg" },
+      { class: "cw-seg", hidden: canDirect },
       ...Object.entries(CW_MAIL_MODES).map(([m, label]) => {
         const b = h("button", { class: `cw-seg-btn${st.mode === m ? " active" : ""}`, type: "button", "data-mode": m }, label);
         b.addEventListener("click", (e) => {
@@ -3771,7 +3822,7 @@ function cwMailParts(spec, opts, cfg = {}) {
       e.stopPropagation();
       setComposer(false);
     });
-    const ta = h("textarea", { class: "cw-input cw-draft-body", rows: 4 });
+    const ta = h("textarea", { class: "cw-input cw-draft-body", rows: 4, maxlength: "4000" });
     ta.value = st.body;
     ta.addEventListener("input", () => {
       st.body = ta.value;
@@ -3786,14 +3837,46 @@ function cwMailParts(spec, opts, cfg = {}) {
     };
     const draftBtn = cwAction("Draft for me", "", () => widgetPrompt("email", spec, { kind: "ai-draft", mode: st.mode, to: st.to }), opts, () => markSent("Sent draft request to pi"));
     const sendBtn = h("button", { class: "cw-btn cw-primary", type: "button" }, "Send");
-    if (!cwSendable(opts)) sendBtn.title = "This canvas can't send to pi";
+    const directHint = canDirect ? h("div", { class: "cw-compose-to" }) : null;
+    if (directHint) ui.directHint = directHint;
+    if (!cwSendable(opts) && !canDirect) sendBtn.title = "This canvas can't send to pi";
     function refresh() {
-      sendBtn.disabled = !cwSendable(opts) || !st.body.trim();
+      sendBtn.disabled = !(cwSendable(opts) || canDirect) || !st.body.trim();
     }
+    const sendDirect = async (text, e) => {
+      cwClearErr(sendBtn);
+      sendBtn.classList.add("cw-busy");
+      sendBtn.disabled = true;
+      let r;
+      try {
+        r = await opts.onDirectAction({ ...replyDirect, text }, { itemId: cwMailItemId(spec), label: "Send reply", section: cwSectionOf(opts) });
+      } catch (err) {
+        r = { ok: false, message: err?.message };
+      }
+      sendBtn.classList.remove("cw-busy");
+      if (r && r.ok === false) {
+        if (cwMayHaveSent(r)) {
+          st.body = "";
+          ta.value = "";
+        }
+        refresh();
+        cwShowErr(sendBtn, r.message);
+        return;
+      }
+      sendBtn.classList.add("cw-done");
+      memo.sent = text;
+      showSent(text);
+      st.body = "";
+      ta.value = "";
+      refresh();
+      setComposer(false);
+    };
     sendBtn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      if (!cwSendable(opts) || !st.body.trim()) return;
+      if (!st.body.trim()) return;
+      if (canDirect && st.mode === "reply") return void sendDirect(st.body.trim(), e);
+      if (!cwSendable(opts)) return;
       const p = payload("send")();
       if (!p) return;
       opts.onSend(p, e);
@@ -3803,7 +3886,7 @@ function cwMailParts(spec, opts, cfg = {}) {
       markSent("Sent reply to pi");
     });
     refresh();
-    return h("div", { class: "cw-mail-cmp", hidden: true }, h("div", { class: "cw-mail-cmp-top" }, seg, close), ta, h("div", { class: "cw-mail-cmp-act" }, draftBtn, sendBtn), status);
+    return h("div", { class: "cw-mail-cmp", hidden: true }, h("div", { class: "cw-mail-cmp-top" }, seg, close), ta, directHint, h("div", { class: "cw-mail-cmp-act" }, draftBtn, sendBtn), status);
   })();
 
   const mailTool = (role, title) => {
@@ -3921,6 +4004,7 @@ function cwMailParts(spec, opts, cfg = {}) {
     foldDone.textContent = doneLine();
     foldDone.hidden = !doneLine();
     undoBtn.hidden = !(doneLine() && st.undo && Date.now() < memo.undoUntil && typeof opts?.onDirectAction === "function");
+    if (ui.directHint) ui.directHint.textContent = `Replies to ${st.to || cwLine(from.addr, 200) || sender}`;
     for (const row of [src, headRow]) {
       row.setAttribute("role", "button");
       row.setAttribute("tabindex", "0");
@@ -4000,6 +4084,7 @@ function cwMailParts(spec, opts, cfg = {}) {
     memo.undoAccount = "";
     memo.undoUntil = 0;
     memo.folded = false;
+    memo.sent = "";
     for (const role of ["archive", "trash"]) {
       const btn = ui.tools?.get(role);
       if (!btn) continue;
@@ -4027,6 +4112,12 @@ function cwMailParts(spec, opts, cfg = {}) {
     setFold(!st.folded);
   };
 
+  const sentBox = h("div", { class: "cw-mail-sent", hidden: true });
+  function showSent(text) {
+    sentBox.hidden = false;
+    sentBox.replaceChildren(h("b", {}, "Sent"), h("blockquote", {}, cwText(text)));
+  }
+
   showBtn.addEventListener("click", (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -4036,20 +4127,21 @@ function cwMailParts(spec, opts, cfg = {}) {
 
   function draw() {
     src = sourceRow();
-    root.append(foldRow, src, headRow, body(), foot, composer);
+    root.append(foldRow, src, headRow, body(), foot, composer, sentBox);
     src.addEventListener("click", headerTap);
     src.addEventListener("keydown", headerKey);
     headRow.addEventListener("click", headerTap);
     headRow.addEventListener("keydown", headerKey);
   }
 
-  setMode(CW_MAIL_MODES[draft.mode] ? draft.mode : "reply-all");
+  setMode(canDirect ? "reply" : CW_MAIL_MODES[draft.mode] ? draft.mode : "reply-all");
   if (draft.subject) st.subject = cwLine(draft.subject, 300);
   if (draft.to) st.to = cwAddrList(draft.to);
   if (draft.cc) st.cc = cwAddrList(draft.cc);
   draw();
   paint();
   applyDone();
+  if (memo.sent) showSent(memo.sent);
   return { root, source: src, foldRow, headRow };
 }
 
@@ -4481,6 +4573,7 @@ function cwTriageDeck(spec, opts) {
       messageId: it.messageId,
       to: it.to,
       id: it.id,
+      ...(it.reply ? { reply: it.reply } : {}),
       actions: Array.isArray(it.actions) ? it.actions : [],
     };
     const parts = cwMailParts(mailSpec, opts, {

@@ -27,7 +27,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { systemTheme, themeDefault } from "./theme.mjs";
-import { run as runDirectAction } from "./actions.mjs";
+import { run as runDirectAction, noteFor } from "./actions.mjs";
 import { IMG_HEADERS, createImageProxy, readImageSecret } from "./image-proxy.mjs";
 
 import { MEETING_STATE_DIR, MeetingFeed, notesDirPath, notesFilePath } from "./meeting-feed.mjs";
@@ -1087,7 +1087,7 @@ const logAction = (op, args, outcome, detail = "") => {
       .slice(0, 40) || "-");
   // The failure detail is log-only and already one clean line (actions.mjs); no message content or label ever reaches it.
   const extra = detail ? ` (${safe(detail)})` : "";
-  console.error(`${new Date().toISOString()} canvas action: ${safe(op)} ${safe(args?.account)} ${safe(args?.id)} ${outcome}${extra}`);
+  console.error(`${new Date().toISOString()} canvas action: ${safe(op)} ${safe(args?.workspace || args?.account)} ${safe(args?.channel || args?.id)} ${outcome}${extra}`);
 };
 
 const SECTION_REF = /^[A-Za-z0-9_-]{1,64}$/;
@@ -1122,7 +1122,7 @@ export function recordDone(root, id, { section, item, op } = {}) {
 
 /** POST /s/<id>/action { direct, itemId?, label?, section?, undone? }: one allowlisted action, never a shell and never free text. */
 async function directAction(req, res, id) {
-  const body = await readBody(req, 8 * 1024);
+  const body = await readBody(req, 24 * 1024);
   if (!body) return;
   const meta = readJson(join(ROOT, id, "meta.json"), null);
   if (!meta) return send(res, 404, "not found");
@@ -1155,14 +1155,23 @@ async function directAction(req, res, id) {
     return send(res, 400, "direct must be an object");
   }
   const { op, ...args } = direct;
+  if ("text" in args && body.composer !== true) {
+    logAction(op, args, "error 400 text needs composer");
+    return send(res, 400, "text needs composer: true");
+  }
   const r = await runDirectAction(op, args, { session: id });
   logAction(op, args, r.ok ? "ok" : `error ${r.status || 502}`, r.detail);
+  try {
+    if (r.status !== 400) queueNote(ROOT, id, noteFor(op, args, r, body));
+  } catch {}
   if (!r.ok) return send(res, r.status || 502, r.error);
+  if (op === "slack.reply" || op === "mail.reply") return json(res, { ok: true });
   return settled(op === "mail.undo" ? null : op, r.undo);
 }
 
 export const SEND_MAX = 20_000;
 const INBOX_MAX = 20;
+const NOTE_MAX = 500;
 // claimInbox sorts names. Two writes in one millisecond would otherwise order
 // by the random suffix, so a per-process counter keeps oldest first.
 let inboxSeq = 0;
@@ -1179,6 +1188,17 @@ export function queueMessage(root, id, body, now = Date.now) {
   if (!text) return { status: 400, error: "text is empty" };
   if (text.length > SEND_MAX) return { status: 413, error: `text is over ${SEND_MAX} characters` };
   const mode = body.mode === "followUp" ? "followUp" : "steer";
+  return enqueue(root, id, { text, mode }, now);
+}
+
+export function queueNote(root, id, text, now = Date.now) {
+  const note = typeof text === "string" ? text.trim() : "";
+  if (!note) return { status: 400, error: "text is empty" };
+  if (note.length > NOTE_MAX) return { status: 413, error: `note is over ${NOTE_MAX} characters` };
+  return enqueue(root, id, { text: note, kind: "note" }, now);
+}
+
+function enqueue(root, id, payload, now) {
   const meta = readJson(join(root, id, "meta.json"), null);
   if (!meta || meta.ended || !pidAlive(meta.pid)) return { status: 409, error: "that session is not running" };
   const inbox = join(root, id, "inbox");
@@ -1187,7 +1207,7 @@ export function queueMessage(root, id, body, now = Date.now) {
   const seq = String(inboxSeq++ % 1_000_000).padStart(6, "0");
   const name = `${now()}${seq}-${createHash("sha1").update(`${Math.random()}${process.hrtime.bigint()}`).digest("hex").slice(0, 8)}`;
   const tmp = join(inbox, `.${name}.tmp`);
-  writeFileSync(tmp, JSON.stringify({ text, mode, at: new Date().toISOString() }), { mode: 0o600 });
+  writeFileSync(tmp, JSON.stringify({ ...payload, at: new Date().toISOString() }), { mode: 0o600 });
   renameSync(tmp, join(inbox, `${name}.json`));
   return { id: name };
 }

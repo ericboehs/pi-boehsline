@@ -3493,3 +3493,149 @@ test("a direct action names the section it was drawn in, and Undo asks for the i
   await flush();
   assert.deepEqual(calls, [{ itemId: "ev-1", label: "Mark read", section: "s-w2b-undo" }], "the committed action carries its section too");
 });
+
+test("a slack composer's Send runs reply.direct with the typed text, and falls back to the prompt without one", async () => {
+  const seen = [];
+  const opts = {
+    onSend: () => {
+      throw new Error("a direct reply never builds a prompt");
+    },
+    onDirectAction: async (d, m) => {
+      seen.push([d, m]);
+      return { ok: true };
+    },
+  };
+  const reply = { direct: { op: "slack.reply", workspace: "acme", channel: "#platform-dev", thread: "1764878120.441900" } };
+  const el = render.renderWidget({ ...SLACK_SPEC, id: "slack-reply", broadcastDefault: false, reply }, opts);
+  const ta = el.querySelector(".cw-compose textarea");
+  typeInto(ta, "On it, rolling back now");
+  click(buttonWith(el, "Send reply"));
+  await tick();
+  assert.deepEqual(seen, [[{ op: "slack.reply", workspace: "acme", channel: "#platform-dev", thread: "1764878120.441900", text: "On it, rolling back now" }, { itemId: "slack-reply", label: "Send reply" }]]);
+  assert.equal(ta.value, "", "sending clears the composer");
+  assert.equal(el.querySelector(".cw-sent-badge").textContent, "Sent", "a direct send says Sent, never Sent to pi");
+  assert.match(text(el.querySelector(".cw-msg.cw-sent")), /rolling back now/, "and shows what went");
+  assert.equal(text(el.querySelector(".cw-compose-to")), "Sends to acme #platform-dev", "and where it goes");
+
+  const reDrawn = render.renderWidget({ ...SLACK_SPEC, id: "slack-reply", broadcastDefault: false, draft: "Same words, other tab", reply }, opts);
+  assert.equal(reDrawn.querySelector(".cw-compose textarea").value, "", "a redraw never refills a sent draft");
+  assert.match(text(reDrawn.querySelector(".cw-msg.cw-sent")), /rolling back now/, "the sent bubble survives the redraw");
+  assert.equal(seen.length, 1, "and the redraw never sends it again");
+
+  const broadcastEl = render.renderWidget({ ...SLACK_SPEC, id: "slack-broadcast", reply }, { ...opts, onSend: (p) => seen.push(["prompt", p]) });
+  typeInto(broadcastEl.querySelector(".cw-compose textarea"), "On it");
+  click(buttonWith(broadcastEl, "Send reply"));
+  assert.equal(seen.at(-1)[0], "prompt", "broadcast checked: the prompt path, never a direct post");
+  assert.match(seen.at(-1)[1], /^Send this Slack reply via slk in #platform-dev/);
+
+  const promptEl = render.renderWidget({ ...SLACK_SPEC, id: "slack-prompt" }, { ...opts, onSend: (p) => seen.push(["prompt", p]) });
+  const ta2 = promptEl.querySelector(".cw-compose textarea");
+  typeInto(ta2, "LGTM");
+  click(buttonWith(promptEl, "Send reply"));
+  assert.match(seen.pop()[1], /^Send this Slack reply via slk in #platform-dev/, "no reply.direct: today's prompt");
+  assert.match(text(promptEl.querySelector(".cw-msg.cw-sent")), /Sent to pi/);
+});
+
+test("a mail card's Send runs mail.reply, shows the sent text under the card, and a redraw never sends it again", async () => {
+  const seen = [];
+  const opts = {
+    sectionId: "w2c-mail-reply",
+    onSend: () => {
+      throw new Error("a direct reply never builds a prompt");
+    },
+    onDirectAction: async (d, m) => {
+      seen.push([d, m]);
+      return { ok: true };
+    },
+  };
+  const spec = MAIL_DIRECT("w2c-reply", { draft: { subject: "Re: Release 4.16" }, reply: { direct: { op: "mail.reply", account: "acme", id: "42" } } });
+  const el = render.renderWidget(spec, opts);
+  click(el.querySelector(".cw-mail-reply"));
+  assert.equal(el.querySelector(".cw-mail-cmp").hidden, false);
+  const ta = el.querySelector(".cw-mail-cmp textarea");
+  typeInto(ta, "Thanks, both items are fine.");
+  click(buttonWith(el, "Send"));
+  await tick();
+  assert.deepEqual(seen, [[{ op: "mail.reply", account: "acme", id: "42", text: "Thanks, both items are fine." }, { itemId: "w2c-reply", label: "Send reply", section: "w2c-mail-reply" }]]);
+  const sent = el.querySelector(".cw-mail-sent");
+  assert.equal(sent.hidden, false);
+  assert.equal(text(sent.querySelector("b")), "Sent");
+  assert.equal(text(sent.querySelector("blockquote")), "Thanks, both items are fine.", "the sent text is quoted under the card");
+  assert.equal(el.querySelector(".cw-mail-cmp").hidden, true, "the composer closes on success");
+
+  const again = render.renderWidget(spec, opts);
+  assert.equal(text(again.querySelector(".cw-mail-sent blockquote")), "Thanks, both items are fine.", "a redraw keeps the Sent state");
+  assert.equal(seen.length, 1, "and never sends the same reply again");
+});
+
+test("a failed direct reply keeps the typed text and shows the fixed line, and a card without reply.direct still prompts", async () => {
+  const spec = MAIL_DIRECT("w2c-fail", { reply: { direct: { op: "mail.reply", account: "acme", id: "42" } } });
+  const el = render.renderWidget(spec, { onDirectAction: async () => ({ ok: false, message: "the mail command failed (exit 3)" }) });
+  click(el.querySelector(".cw-mail-reply"));
+  const ta = el.querySelector(".cw-mail-cmp textarea");
+  typeInto(ta, "On it.");
+  click(buttonWith(el, "Send"));
+  await tick();
+  assert.equal(ta.value, "On it.", "a failure leaves the words in the box");
+  assert.match(text(el.querySelector(".cw-mail-cmp .cw-direct-err")), /the mail command failed \(exit 3\)/);
+  assert.equal(el.querySelector(".cw-mail-sent").textContent, "", "and nothing says Sent");
+
+  const sent = [];
+  const plain = render.renderWidget(MAIL_DIRECT("w2c-prompt"), { onSend: (p) => sent.push(p) });
+  click(plain.querySelector(".cw-mail-reply"));
+  typeInto(plain.querySelector(".cw-mail-cmp textarea"), "Fine by me.");
+  click(buttonWith(plain, "Send"));
+  assert.match(sent.pop(), /^Send this email/, "no reply.direct: today's prompt");
+  assert.equal(plain.querySelector(".cw-mail-sent").textContent, "", "a prompt send is not a Sent card");
+  assert.match(text(plain.querySelector(".cw-sent-bar")), /Sent reply to pi/);
+});
+
+test("a deck item's reply.direct reaches its open mail card's composer", async () => {
+  const seen = [];
+  const item = { id: "ev-42", source: "email", from: "Dana Park", title: "Sign-off", summary: "Two items", reply: { direct: { op: "mail.reply", account: "acme", id: "42" } } };
+  const el = render.renderWidget({ type: "triage-deck", items: [item] }, { sectionId: "w2c-deck-reply", onDirectAction: async (d, m) => (seen.push([d, m]), { ok: true }) });
+  click(el.querySelector(".cw-deck-row"));
+  click(el.querySelector(".cw-deck-item.open .cw-mail-reply"));
+  typeInto(el.querySelector(".cw-mail-cmp textarea"), "Confirmed.");
+  click(buttonWith(el.querySelector(".cw-deck-item.open"), "Send"));
+  await tick();
+  assert.deepEqual(seen, [[{ op: "mail.reply", account: "acme", id: "42", text: "Confirmed." }, { itemId: "ev-42", label: "Send reply", section: "w2c-deck-reply" }]]);
+  assert.equal(text(el.querySelector(".cw-mail-sent blockquote")), "Confirmed.");
+});
+
+test("a mail card's direct Send is pinned to Reply to the sender: no mode buttons, no To or Cc, and a Forward draft still only replies", async () => {
+  const seen = [];
+  const opts = { onDirectAction: async (d, m) => (seen.push([d, m]), { ok: true }) };
+  const spec = MAIL_DIRECT("w2c-pinned", { draft: { mode: "forward", subject: "Fwd: Release 4.16" }, reply: { direct: { op: "mail.reply", account: "acme", id: "42" } } });
+  const el = render.renderWidget(spec, opts);
+  assert.equal(el.querySelector(".cw-mail-sent").hidden, true, "no Sent box until something is sent");
+  click(el.querySelector(".cw-mail-reply"));
+  assert.equal(el.querySelector(".cw-seg").hidden, true, "Reply all and Forward are hidden when the card has a direct reply");
+  assert.equal(text(el.querySelector(".cw-mail-cmp .cw-compose-to")), "Replies to dana.park@example.com", "the composer says where it goes, not just Send");
+  typeInto(el.querySelector(".cw-mail-cmp textarea"), "Only for Dana.");
+  click(buttonWith(el, "Send"));
+  await tick();
+  assert.deepEqual(seen, [[{ op: "mail.reply", account: "acme", id: "42", text: "Only for Dana." }, { itemId: "w2c-pinned", label: "Send reply", section: "" }]], "no mode, To, Cc or Subject rides along: the op replies to the sender only");
+  assert.equal(el.querySelector(".cw-mail-sent").hidden, false);
+  assert.equal(text(el.querySelector(".cw-mail-sent blockquote")), "Only for Dana.");
+});
+
+test("a reply that may have gone out says so and clears the box, so a tap cannot send it twice", async () => {
+  const queued = async () => ({ ok: false, message: "the reply may have been sent; check before sending again" });
+  const mail = render.renderWidget(MAIL_DIRECT("w2c-maybe", { reply: { direct: { op: "mail.reply", account: "acme", id: "42" } } }), { onDirectAction: queued });
+  click(mail.querySelector(".cw-mail-reply"));
+  const ta = mail.querySelector(".cw-mail-cmp textarea");
+  typeInto(ta, "On it.");
+  click(buttonWith(mail, "Send"));
+  await tick();
+  assert.equal(ta.value, "", "the words are gone, so a second tap cannot resend them");
+  assert.match(text(mail.querySelector(".cw-mail-cmp .cw-direct-err")), /may have been sent/);
+
+  const el = render.renderWidget({ ...SLACK_SPEC, id: "slack-maybe", broadcastDefault: false, reply: { direct: { op: "slack.reply", workspace: "acme", channel: "#platform-dev" } } }, { onDirectAction: queued });
+  const sta = el.querySelector(".cw-compose textarea");
+  typeInto(sta, "On it.");
+  click(buttonWith(el, "Send reply"));
+  await tick();
+  assert.equal(sta.value, "", "the slack composer clears too");
+  assert.match(text(el.querySelector(".cw-compose .cw-direct-err")), /may have been sent/);
+});

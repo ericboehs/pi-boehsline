@@ -304,7 +304,7 @@ export function nextSteps(text: string): string[] {
 
 // ── talk-back: the page's messages ──
 
-export type InboxMessage = { id: string; text: string; mode: "steer" | "followUp" };
+export type InboxMessage = { id: string; text: string; mode: "steer" | "followUp"; note?: boolean };
 export const INBOX_ACKS = 10;
 
 /**
@@ -334,7 +334,7 @@ export function claimInbox(dir: string): InboxMessage[] {
     try {
       const m = JSON.parse(raw);
       if (typeof m?.text !== "string" || !m.text.trim()) continue;
-      out.push({ id: n.slice(0, -5), text: m.text.slice(0, 20_000), mode: m.mode === "followUp" ? "followUp" : "steer" });
+      out.push({ id: n.slice(0, -5), text: m.text.slice(0, 20_000), mode: m.mode === "followUp" ? "followUp" : "steer", ...(m.kind === "note" ? { note: true } : {}) });
     } catch {}
   }
   return out;
@@ -346,6 +346,29 @@ export function ackInbox(dir: string, acks: { id: string; how: string }[], at = 
   const prev = readJson<{ acks?: unknown[] }>(p, {}).acks;
   const all = [...(Array.isArray(prev) ? prev : []), ...acks.map((a) => ({ ...a, at }))].slice(-INBOX_ACKS);
   writeAtomic(p, JSON.stringify({ acks: all }));
+}
+
+export type InboxSender = {
+  sendMessage: (message: { customType: string; content: string; display: boolean }, options: { deliverAs: "nextTurn" }) => unknown;
+  sendUserMessage: (text: string, options?: { deliverAs: "steer" | "followUp" }) => unknown;
+};
+
+export function deliverInbox(msgs: InboxMessage[], pi: InboxSender, idle: boolean): { id: string; how: string }[] {
+  const acks: { id: string; how: string }[] = [];
+  let started = false;
+  for (const m of msgs) {
+    const how = m.note ? "note" : idle && !started ? "prompt" : started ? "followUp" : m.mode;
+    try {
+      if (m.note) pi.sendMessage({ customType: "canvas-action", content: m.text, display: true }, { deliverAs: "nextTurn" });
+      else if (how === "prompt") pi.sendUserMessage(m.text);
+      else pi.sendUserMessage(m.text, { deliverAs: how as "steer" | "followUp" });
+      if (!m.note) started = true;
+      acks.push({ id: m.id, how });
+    } catch {
+      acks.push({ id: m.id, how: "failed" });
+    }
+  }
+  return acks;
 }
 
 /**
@@ -2290,9 +2313,19 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string): st
       if (!a || typeof a !== "object") throw new Error(`${where}[${i}] must be an object`);
       const prompt = body(a.prompt, `${where}[${i}].prompt`);
       const act = a.direct == null ? undefined : direct(a.direct, `${where}[${i}].direct`);
+      if (act && (act.op === "slack.reply" || act.op === "mail.reply" || "text" in act)) throw new Error(`${where}[${i}].direct: a typed reply comes from the composer, never a button`);
       if (!prompt.trim() && !act) throw new Error(`${where}[${i}] needs a prompt or a direct action`);
       return { label: need(a.label, `${where}[${i}].label`, 40), prompt: prompt.slice(0, 3800), ...(act ? { direct: act } : {}), ...(a.role === "flag" || a.role === "trash" || a.role === "archive" ? { role: a.role } : {}), style: a.style === "primary" ? "primary" : "plain" };
     });
+  const replyDirect = (v: unknown, where: string, mailId = ""): Record<string, unknown> | undefined => {
+    if (v == null) return undefined;
+    if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error(`${where} must be an object`);
+    const d = (v as any).direct;
+    if (d == null) return undefined;
+    const out = direct(d, `${where}.direct`) as Record<string, unknown>;
+    if (out.op === "mail.reply" && mailId && typeof out.messageId !== "string") return { ...out, messageId: mailId };
+    return out;
+  };
   const diff = (v: unknown) => {
     const one = (f: any, where: string) => {
       if (typeof f === "string") return { file: "changes.patch", patch: body(f, where) };
@@ -2413,6 +2446,7 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string): st
     });
     if (!messages.length) throw new Error("messages needs at least one message");
     if (type === "slack-thread") {
+      const reply = replyDirect(s.reply, "reply");
       out = {
         ...common,
         ...(line(s.workspace, "workspace", 80) ? { workspace: oneLine(s.workspace, 80) } : {}),
@@ -2421,6 +2455,7 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string): st
         messages,
         ...(s.quickReplies != null ? { quickReplies: quick(s.quickReplies, "quickReplies") } : {}),
         ...(body(s.draft, "draft") ? { draft: body(s.draft, "draft") } : {}),
+        ...(reply ? { reply: { direct: reply } } : {}),
         ...(s.broadcastDefault != null ? { broadcastDefault: s.broadcastDefault === true } : {}),
       };
     } else {
@@ -2467,12 +2502,14 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string): st
     const emailHtml = withoutExternalBanner(rawHtml);
     const look = openHref(s.url, "url");
     const msgId = messageId(s.messageId, "messageId");
+    const reply = replyDirect(s.reply, "reply", msgId ?? "");
     out = {
       ...common,
       ...(external ? { external: true } : {}),
       ...(s.client === "outlook" || s.client === "mail" ? { client: s.client } : {}),
       ...(look ? { url: look } : {}),
       ...(msgId ? { messageId: msgId } : {}),
+      ...(reply ? { reply: { direct: reply } } : {}),
       ...(line(s.account, "account", 200) ? { account: oneLine(s.account, 200) } : {}),
       ...(line(s.mailbox, "mailbox", 120) ? { mailbox: oneLine(s.mailbox, 120) } : {}),
       ...(line(s.folder, "folder", 120) ? { folder: oneLine(s.folder, 120) } : {}),
@@ -2516,6 +2553,7 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string): st
       const reply = it.reply && typeof it.reply === "object" && !Array.isArray(it.reply) ? it.reply : undefined;
       const draftPrompt = reply ? body(reply.draftPrompt, `items[${i}].reply.draftPrompt`) : "";
       const sendPrompt = reply ? body(reply.sendPrompt, `items[${i}].reply.sendPrompt`) : "";
+      const replyAct = replyDirect(reply, `items[${i}].reply`, messageId(it.messageId, `items[${i}].messageId`) ?? "");
       const itemMsgId = messageId(it.messageId, `items[${i}].messageId`);
       const itemHtml = body(it.bodyHtml, `items[${i}].bodyHtml`, WIDGET_MAX_EMAIL_BODY);
       return {
@@ -2539,6 +2577,7 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string): st
                 ...(line(reply.placeholder, `items[${i}].reply.placeholder`, 80) ? { placeholder: oneLine(reply.placeholder, 80) } : {}),
                 ...(draftPrompt.trim() ? { draftPrompt: draftPrompt.slice(0, 3800) } : {}),
                 ...(sendPrompt.trim() ? { sendPrompt: sendPrompt.slice(0, 3800) } : {}),
+                ...(replyAct ? { direct: replyAct } : {}),
               },
             }
           : {}),
@@ -3147,21 +3186,7 @@ export default function canvas(pi: ExtensionAPI) {
     }
     const msgs = claimInbox(dir());
     if (!msgs.length) return;
-    const acks: { id: string; how: string }[] = [];
-    let started = false;
-    for (const m of msgs) {
-      // Idle: the first message starts a turn and the rest queue behind it.
-      // Busy: steer (Enter) or follow-up (⌥Enter), as the page asked.
-      const how = idle && !started ? "prompt" : started ? "followUp" : m.mode;
-      try {
-        if (how === "prompt") pi.sendUserMessage(m.text);
-        else pi.sendUserMessage(m.text, { deliverAs: how as "steer" | "followUp" });
-        started = true;
-        acks.push({ id: m.id, how });
-      } catch {
-        acks.push({ id: m.id, how: "failed" });
-      }
-    }
+    const acks = deliverInbox(msgs, pi, idle);
     try {
       ackInbox(dir(), acks);
     } catch {}
@@ -3590,7 +3615,7 @@ export default function canvas(pi: ExtensionAPI) {
       "- tree: a repo layout or the files a change touches. {root?,caption?,entries:{path: added|changed|deleted|renamed|moved|note|{tag,note}}}|[paths]; trailing / = folder",
       "- diff: a change. Patch in body/path, or git makes it from ref/paths",
       "- options: a decision between approaches (not a pros/cons table). {question?,options:[{label,summary?,pros?,cons?,cost?,scores?:{Effort:0-5},recommended?(one),pick?(prompt for its Pick button)}]}, 2-6",
-      "- widget: a source you are replying to, drawn natively with its own composer. {type:github-pr|github-issue|slack-thread|teams-thread|email|imessage, plus that source's fields: repo/number/title/body/diff/comments or channel/messages or subject/from/to/summary/body/bodyHtml/url/messageId/external or contact/messages, actions?:[{label,prompt,style?}]}; every button hands a short editable prompt back to pi and never acts itself",
+      "- widget: a source you are replying to, drawn natively with its own composer. {type:github-pr|github-issue|slack-thread|teams-thread|email|imessage, plus that source's fields: repo/number/title/body/diff/comments or channel/messages or subject/from/to/summary/body/bodyHtml/url/messageId/external or contact/messages, actions?:[{label,prompt?,style?,direct?:{op,...}}], reply?:{direct:{op,...}}}; a button with a prompt hands a short editable prompt back to pi; a button with direct acts at once with no prompt and no turn, and pi hears one fixed line on its next turn. Ops and their args: slack.read {workspace,channel}, slack.reply {workspace,channel,thread?,text}, mail.archive/mail.read/mail.trash {account,id}, mail.reply {account,id,messageId?,text} (INBOX only, In-Reply-To but no References); actions[] omit text, reply.direct (a triage-deck item's reply, a slack-thread, an email) fills the typed text in on Send",
       "- video: a screen recording of a UI flow or bug, via path",
       "- pdf: a document, via path",
       "- html-plan: a packed /html-plan file, via path",

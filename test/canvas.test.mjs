@@ -16,9 +16,9 @@ import { basename, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import canvasExtension, { ActivityTracker, daemonVersion, STATUS_PROMPT, checkChart, compareOptions, normalizeSpec, parseDelimited, diffSkipReason, fileId, filesMarkdown, refreshFiles, snapshotBase, syncCopies, gitDiff, isSensitivePath, jobsSpec, jobsCard, durableViews, readDurableViews, scheduledSpec, sessionViews, MAX_SCHEDULED, logTail, looksLikeDiff, makePatch, isSectionId, parseExtras, shotsMarkdown, agentTraffic, agentsMarkdown, bashExit, runSpec, streamable, tailLines, readPeers, resolvePeerName, tallyFiles, lastReply, sessionInfo, uniichatInfo, lastTurn, mergeOps, normalizeCode, normalizeOptions, normalizeTracker, normalizeTree, normalizeWidget, hasExternalSenderBanner, withoutExternalBanner, slackCachedAvatar, teemsCachedAvatar, githubCachedAvatar, imessageCachedAvatar, WIDGET_TYPES, WIDGET_MAX_TEXT, WIDGET_MAX_EMAIL_BODY, WIDGET_MAX_BYTES, WIDGET_MAX_DECK_ITEMS, WIDGET_MAX_REMINDERS, WIDGET_MAX_EVENTS, parseLineRange, nextSteps, claimInbox, ackInbox, withoutNextSteps, leftHalfBounds, openTodos, parseStatus, tmuxMeta, todoBoard, turnDigest, upsertSection, worthStatus } from "../extensions/canvas/index.ts";
+import canvasExtension, { ActivityTracker, daemonVersion, STATUS_PROMPT, checkChart, compareOptions, deliverInbox, normalizeSpec, parseDelimited, diffSkipReason, fileId, filesMarkdown, refreshFiles, snapshotBase, syncCopies, gitDiff, isSensitivePath, jobsSpec, jobsCard, durableViews, readDurableViews, scheduledSpec, sessionViews, MAX_SCHEDULED, logTail, looksLikeDiff, makePatch, isSectionId, parseExtras, shotsMarkdown, agentTraffic, agentsMarkdown, bashExit, runSpec, streamable, tailLines, readPeers, resolvePeerName, tallyFiles, lastReply, sessionInfo, uniichatInfo, lastTurn, mergeOps, normalizeCode, normalizeOptions, normalizeTracker, normalizeTree, normalizeWidget, hasExternalSenderBanner, withoutExternalBanner, slackCachedAvatar, teemsCachedAvatar, githubCachedAvatar, imessageCachedAvatar, WIDGET_TYPES, WIDGET_MAX_TEXT, WIDGET_MAX_EMAIL_BODY, WIDGET_MAX_BYTES, WIDGET_MAX_DECK_ITEMS, WIDGET_MAX_REMINDERS, WIDGET_MAX_EVENTS, parseLineRange, nextSteps, claimInbox, ackInbox, withoutNextSteps, leftHalfBounds, openTodos, parseStatus, tmuxMeta, todoBoard, turnDigest, upsertSection, worthStatus } from "../extensions/canvas/index.ts";
 import { checkImagePath, signBodyHtml } from "../extensions/canvas/image-proxy.mjs";
-import { allowedHost, byteRange, clipTarget, hiddenChange, newestMtime, sectionsChanged, sessionOf, visibleSections, latestClient, listSessions, pageSections, prune, queueMessage, readAcks, readReply, readWatch, replyPreview, sessionForPane, sessionState, tmuxOf, withKit, PLAN_JS, SANDBOXED_SECTION_CSP, scriptableType, parseGitStatus, usageRows, gitInfo, sessionInfoOf } from "../extensions/canvas/daemon.mjs";
+import { allowedHost, byteRange, clipTarget, hiddenChange, newestMtime, sectionsChanged, sessionOf, visibleSections, latestClient, listSessions, pageSections, prune, queueMessage, queueNote, readAcks, readReply, readWatch, replyPreview, sessionForPane, sessionState, tmuxOf, withKit, PLAN_JS, SANDBOXED_SECTION_CSP, scriptableType, parseGitStatus, usageRows, gitInfo, sessionInfoOf } from "../extensions/canvas/daemon.mjs";
 
 const msg = (role, content, extra = {}) => ({ type: "message", message: { role, content, ...extra } });
 
@@ -121,6 +121,43 @@ test("talk-back: queueMessage writes the inbox, claimInbox takes it once, ackInb
     ackInbox(join(root, "live"), Array.from({ length: 12 }, (_, i) => ({ id: `x${i}`, how: "steer" })));
     assert.equal(readAcks(join(root, "live")).length, 10, "only the last ten");
     assert.deepEqual(sessionState(root, "gone").acks, [], "not for ended sessions");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a direct action's note waits in the same inbox, and pi hears it on the next turn only", () => {
+  const { root, mk } = tempRoot();
+  try {
+    mk("live", { pid: process.pid });
+    mk("gone", { pid: process.pid, ended: "2026-01-01T00:00:00Z" });
+    assert.deepEqual(queueNote(root, "live", "  "), { status: 400, error: "text is empty" });
+    assert.equal(queueNote(root, "live", "x".repeat(501)).status, 413);
+    assert.equal(queueNote(root, "gone", "hi").status, 409, "an ended session takes no note");
+    const n = queueNote(root, "live", " Canvas: Eric marked acme #notifications read ");
+    assert.match(n.id, /^\d+-[a-f0-9]{8}$/);
+    assert.equal(statSync(join(root, "live", "inbox", `${n.id}.json`)).mode & 0o777, 0o600);
+    const got = claimInbox(join(root, "live"));
+    assert.deepEqual(got, [{ id: n.id, text: "Canvas: Eric marked acme #notifications read", mode: "steer", note: true }], "a note arrives trimmed, marked, and no longer a message");
+
+    const sent = [];
+    const pi = {
+      sendMessage: (message, options) => sent.push(["note", message, options]),
+      sendUserMessage: (text, options) => sent.push(["user", text, options]),
+    };
+    const acks = deliverInbox([...got, { id: "m1", text: "also this", mode: "followUp" }, { id: "m2", text: "and this", mode: "steer" }], pi, true);
+    assert.deepEqual(acks, [{ id: n.id, how: "note" }, { id: "m1", how: "prompt" }, { id: "m2", how: "followUp" }], "a note is acked as a note, and never takes the prompt slot");
+    assert.deepEqual(sent[0], ["note", { customType: "canvas-action", content: "Canvas: Eric marked acme #notifications read", display: true }, { deliverAs: "nextTurn" }]);
+    assert.deepEqual(sent.slice(1), [["user", "also this", undefined], ["user", "and this", { deliverAs: "followUp" }]]);
+    assert.ok(sent.filter((x) => x[0] === "note").every((x) => x[2].deliverAs === "nextTurn" && !("triggerTurn" in x[2])));
+
+    const busy = [];
+    const busyPi = { sendMessage: (m, o) => busy.push([m.content, o.deliverAs]), sendUserMessage: (t) => busy.push(["user", t]) };
+    assert.deepEqual(deliverInbox([{ id: "a", text: "Canvas: Eric archived personal message 783", mode: "steer", note: true }], busyPi, false), [{ id: "a", how: "note" }]);
+    assert.deepEqual(busy, [["Canvas: Eric archived personal message 783", "nextTurn"]], "a busy agent still gets the note, and no turn");
+
+    const broken = { sendMessage: () => { throw new Error("no"); }, sendUserMessage: () => {} };
+    assert.deepEqual(deliverInbox([{ id: "z", text: "n", mode: "steer", note: true }], broken, true), [{ id: "z", how: "failed" }]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -2115,6 +2152,40 @@ test("normalizeWidget signs an email's remote images for its session and keeps a
   const deck = JSON.parse(normalizeWidget({ type: "triage-deck", items: [{ id: "i1", source: "email", title: "T", bodyHtml: html }] }, sign));
   assert.ok(deck.items[0].bodyHtml.includes("/s/sess-1/img/"), "a deck item's bodyHtml is signed the same way");
   assert.ok(!deck.items[0].bodyHtml.includes("example.com/a.png"), "its tracking pixel is gone too");
+});
+
+test("normalizeWidget carries a reply's direct op for the composer's Send", () => {
+  const slack = JSON.parse(normalizeWidget({ type: "slack-thread", workspace: "acme", channel: "platform-dev", reply: { direct: { op: "slack.reply", workspace: "acme", channel: "#platform-dev", thread: "1764878120.441900" } }, messages: [{ name: "Alex Rivera", text: "did the CR get drafted?" }] }));
+  assert.deepEqual(slack.reply, { direct: { op: "slack.reply", workspace: "acme", channel: "#platform-dev", thread: "1764878120.441900" } });
+  const mail = JSON.parse(normalizeWidget({ type: "email", subject: "Release 4.16", from: { name: "Dana Park", addr: "dana.park@example.com" }, body: "Two items.", reply: { direct: { op: "mail.reply", account: "acme", id: "42" } } }));
+  assert.deepEqual(mail.reply, { direct: { op: "mail.reply", account: "acme", id: "42" } });
+  const deck = JSON.parse(normalizeWidget({ type: "triage-deck", items: [{ id: "ev-1", source: "slack", title: "T", reply: { sendPrompt: "Reply: {text}", direct: { op: "slack.reply", workspace: "acme", channel: "#general" } } }] }));
+  assert.deepEqual(deck.items[0].reply, { sendPrompt: "Reply: {text}", direct: { op: "slack.reply", workspace: "acme", channel: "#general" } }, "a deck item's reply keeps its fallback prompt and its direct op");
+  const deckMail = JSON.parse(normalizeWidget({ type: "triage-deck", items: [{ id: "ev-2", source: "email", title: "T", messageId: "abc123@example.com", reply: { direct: { op: "mail.reply", account: "acme", id: "42" } } }] }));
+  assert.deepEqual(deckMail.items[0].reply.direct, { op: "mail.reply", account: "acme", id: "42", messageId: "abc123@example.com" }, "a deck item's mail reply carries the card's messageId, so a shifted id never replies to somebody else");
+  const mailWithId = JSON.parse(normalizeWidget({ type: "email", subject: "S", messageId: "abc123@example.com", reply: { direct: { op: "mail.reply", account: "acme", id: "42" } } }));
+  assert.equal(mailWithId.reply.direct.messageId, "abc123@example.com", "the email card's reply is pinned to its own message too");
+  const own = JSON.parse(normalizeWidget({ type: "email", subject: "S", messageId: "abc123@example.com", reply: { direct: { op: "mail.reply", account: "acme", id: "42", messageId: "given@example.com" } } }));
+  assert.equal(own.reply.direct.messageId, "given@example.com", "a messageId the spec states wins");
+  assert.equal(JSON.parse(normalizeWidget({ type: "email", subject: "S", reply: { direct: null } })).reply, undefined, "no direct, no reply block");
+  assert.throws(() => normalizeWidget({ type: "email", subject: "S", reply: { direct: { op: "Mail Reply" } } }), /reply\.direct\.op/);
+  assert.throws(() => normalizeWidget({ type: "email", subject: "S", reply: "mail.reply" }), /reply must be an object/);
+});
+
+test("actions[] can never carry text or a send op: a typed reply comes from the composer only", () => {
+  const base = { type: "email", subject: "Release 4.16", from: { name: "Dana Park", addr: "dana.park@example.com" } };
+  for (const op of ["slack.reply", "mail.reply"]) {
+    assert.throws(
+      () => normalizeWidget({ ...base, actions: [{ label: "Send", direct: { op, account: "acme", id: "42" } }] }),
+      /a typed reply comes from the composer, never a button/,
+      `${op} is never a button`,
+    );
+  }
+  assert.throws(() => normalizeWidget({ ...base, actions: [{ label: "Mark read", direct: { op: "mail.read", account: "acme", id: "42", text: "agent words" } }] }), /a typed reply comes from the composer, never a button/, "a text key is refused whatever the op");
+  const dropped = JSON.parse(normalizeWidget({ ...base, actions: [{ label: "Mark read", direct: { op: "mail.read", account: "acme", id: "42" }, text: "agent words" }] }));
+  assert.equal(dropped.actions[0].text, undefined, "a text beside direct is never carried to the page");
+  const ok = JSON.parse(normalizeWidget({ ...base, actions: [{ label: "Mark read", direct: { op: "mail.read", account: "acme", id: "42" } }] }));
+  assert.deepEqual(ok.actions[0].direct, { op: "mail.read", account: "acme", id: "42" }, "a read op with no text is still a fine button");
 });
 
 test("normalizeWidget takes the triage deck, reminders and calendar, and carries direct actions", () => {
