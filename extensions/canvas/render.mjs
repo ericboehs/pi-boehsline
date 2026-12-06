@@ -4901,7 +4901,7 @@ function cwTriageDeck(spec, opts) {
     const inline = inlineFor(it, true);
     if (!isMail(it)) return inline.map((slot) => inlineBtn(it, slot, true));
     const slotFor = (icon) => inline.find((s) => s.icon === icon) ?? null;
-    return [slotFor("trash"), KEEP_UNREAD, slotFor("archive")].filter(Boolean).map((slot) => inlineBtn(it, slot, true));
+    return [slotFor("check"), KEEP_UNREAD, slotFor("archive")].filter(Boolean).map((slot) => inlineBtn(it, slot, true));
   }
 
   function mailSpecOf(it) {

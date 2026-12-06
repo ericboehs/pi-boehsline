@@ -665,12 +665,13 @@ recorded for it.
 **The stack's gestures.** A triage deck's stack handles its top card through
 the same direct actions its own buttons send. A mail card swipes right to
 `mail.read` (stamped READ) and left to `mail.archive` (stamped ARCHIVE), and a
-mail card's three buttons are Trash, Keep Unread and Archive; any other source
-keeps right for Archive and left for Trash. ArrowRight and ArrowLeft are those
-same two directions, and a card carrying no such role springs back. Keep Unread
+mail card's three buttons are Mark read, Keep Unread and Archive; any other
+source keeps right for Archive and left for Trash. ArrowRight and ArrowLeft are
+those same two directions, and a card carrying no such role springs back. A
+mail card with no read action shows only Keep Unread and Archive. Keep Unread
 is a local skip: nothing is sent, the card leaves the stack, the tally counts it
 as kept unread, Undo brings it back, and the message stays unread on the server.
-Mark read stays an action of the list row and of the opened card.
+Trash stays an action of the list row and of the opened card.
 
 **Where an action runs.** The daemon runs an allowlisted op with `execFile`,
 never a shell, on the machine the daemon lives on: `himalaya` for `mail.*`,

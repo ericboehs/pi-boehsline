@@ -4341,7 +4341,7 @@ test("only the top card of the stack is interactive", () => {
   assert.equal(top.getAttribute("aria-label"), "Dana Park: Sign-off", "and reads as one control");
   assert.equal(wrap.getAttribute("data-cw-hswipe"), "", "the bubble's own swipe steps aside for this one");
   assert.equal(top.querySelectorAll("button").length, 0, "the buttons sit outside the card, so VoiceOver keeps them");
-  assert.deepEqual([...wrap.querySelectorAll(".cw-deck-stack-btns button")].map((b) => text(b)), ["Trash", "Keep Unread", "Archive"], "a mail card's own roles, with Keep Unread between them");
+  assert.deepEqual([...wrap.querySelectorAll(".cw-deck-stack-btns button")].map((b) => text(b)), ["Mark read", "Keep Unread", "Archive"], "a mail card's own roles, with Keep Unread between them");
   for (const back of el.querySelectorAll(".cw-deck-stack-2, .cw-deck-stack-3")) {
     assert.equal(back.getAttribute("role"), null, "a card behind is not a control");
     assert.equal(back.getAttribute("tabindex"), null);
@@ -4538,7 +4538,7 @@ test("a swipe sends the label its own button sends", async (t) => {
     ],
   };
   const el = render.renderWidget(spec, { sectionId: "s-ds-label", onSend: () => {}, onDirectAction: async (d, m) => (seen.push([d, m]), { ok: true }) });
-  assert.deepEqual([...el.querySelectorAll(".cw-deck-stack-btns button")].map((b) => b.getAttribute("aria-label")), ["Trash", "Keep Unread", "Archive"], "the card shows the deck's own names");
+  assert.deepEqual([...el.querySelectorAll(".cw-deck-stack-btns button")].map((b) => b.getAttribute("aria-label")), ["Keep Unread", "Archive"], "a card with no read role shows only what it carries");
   const card = dragCard(el, [10, 10], [160, 12], { hold: true });
   assert.equal(card.style.transform, "translateX(24px) rotate(0.6deg)", "a card with no read role only nudges to the right");
   assert.equal(card.querySelector(".cw-deck-stack-stamp").hidden, true, "and shows no stamp");
@@ -4588,6 +4588,39 @@ test("a mail card swipes right to mark it read and left to archive, and its arro
     assert.deepEqual(seen.at(-1)[0], { op, account: "acme", id: "7" }, `${key} is the ${op} swipe`);
     el.remove();
   }
+});
+
+test("the stack's buttons are Mark read, Keep Unread and Archive, and Mark read sends the card's own read", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const seen = [];
+  const opts = (id) => ({ sectionId: id, onSend: () => {}, onDirectAction: async (d, m) => (seen.push([d, m]), { ok: true }) });
+  const emailed = { ...STACK_SPEC, items: [MAIL_STACK_ITEM, ...STACK_SPEC.items] };
+  const el = render.renderWidget(emailed, opts("s-ds-stack-order"));
+  const btns = [...el.querySelectorAll(".cw-deck-stack-btns button")];
+  assert.deepEqual(btns.map((b) => text(b)), ["Mark read", "Keep Unread", "Archive"], "the read slot takes the first place");
+  const read = btns[0];
+  assert.equal(read.title, "Mark read");
+  assert.equal(read.getAttribute("aria-label"), "Mark read");
+  assert.ok(read.classList.contains("cw-deck-stack-check"), "it carries the check glyph's class");
+  click(read);
+  assert.match(text(el.querySelector(".cw-deck-toast")), /Handled Sign-off/);
+  assert.equal(text(topCard(el).querySelector(".cw-deck-stack-who")), "Alex Rivera", "the card leaves at once");
+  t.mock.timers.tick(3000);
+  await flush();
+  assert.deepEqual(seen, [[{ op: "mail.read", account: "acme", id: "7" }, { itemId: "701", label: "Mark read", section: "s-ds-stack-order" }]], "the direct the right swipe sends");
+
+  const noRead = { ...MAIL_STACK_ITEM, id: "702", actions: MAIL_STACK_ITEM.actions.filter((a) => a.role !== "read") };
+  const two = render.renderWidget({ type: "triage-deck", items: [noRead, STACK_SPEC.items[1]] }, opts("s-ds-stack-two"));
+  assert.deepEqual([...two.querySelectorAll(".cw-deck-stack-btns button")].map((b) => text(b)), ["Keep Unread", "Archive"], "a card with no read action shows two buttons");
+  t.mock.timers.tick(3000);
+  await flush();
+  assert.equal(seen.length, 1, "and nothing else was sent");
+
+  const rows = render.renderWidget({ ...emailed, layout: "list" }, opts("s-ds-stack-list"));
+  assert.deepEqual([...rows.querySelector(".cw-deck-row").querySelectorAll(".cw-deck-ia-btn")].map((b) => b.getAttribute("aria-label")), ["Trash", "Archive"], "Trash stays on the list row");
+  click(rows.querySelector(".cw-deck-row"));
+  assert.ok(mailToolOf(rows, "Trash"), "and in the opened card's icon row");
+  assert.ok(mailToolOf(rows, "Mark read"), "beside Mark read");
 });
 
 test("a mail card whose actions carry no role still swipes right to read", async (t) => {
@@ -4728,7 +4761,6 @@ test("Keep Unread sends nothing, moves the card on as kept unread, and Undo brin
   assert.ok(keep, "a mail card offers Keep Unread");
   assert.equal(keep.title, "Keep Unread");
   click(keep);
-  assert.equal(el.querySelector('.cw-deck-stack-btns button[aria-label="Mark read"]'), null, "Mark read is not a stack button");
   assert.equal(text(topCard(el).querySelector(".cw-deck-stack-who")), "Alex Rivera", "the next card rises");
   assert.equal(text(el.querySelector(".cw-deck-count")), "4 left");
   assert.match(text(el.querySelector(".cw-deck-toast")), /Kept Sign-off unread/);
