@@ -3651,8 +3651,9 @@ const CW_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep"
 const cwClock = (d) => `${d.getHours() % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")} ${d.getHours() < 12 ? "AM" : "PM"}`;
 const cwSameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
 
+const CW_ISO_DATE = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(?::(\d{2}))?(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?$/;
 const cwIsoish = (raw) => {
-  const m = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(?::(\d{2}))?(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?$/.exec(raw);
+  const m = CW_ISO_DATE.exec(raw);
   if (!m) return raw;
   const zone = m[4] ? m[4].replace(/^([+-]\d{2})(\d{2})$/, "$1:$2") : "";
   return `${m[1]}T${m[2]}:${m[3] ?? "00"}${zone}`;
@@ -3672,6 +3673,11 @@ function cwMailWhen(value, now = new Date()) {
   if (cwSameDay(at, yesterday)) return `Yesterday ${cwClock(at)}`;
   return `${CW_WEEKDAYS[at.getDay()]} ${CW_MONTHS[at.getMonth()]} ${at.getDate()}`;
 }
+
+const cwRowWhen = (value) => {
+  const raw = cwLine(value, 80);
+  return /^\d{10,13}$/.test(raw) || /^\d{4}-\d{2}-\d{2}$/.test(raw) || CW_ISO_DATE.test(raw) ? cwMailWhen(raw) : cwLine(value, 60);
+};
 
 const CW_HTML_SHADOW_CSS =
   ":host{display:block;font-size:13px;line-height:1.5;word-break:break-word}img{max-width:100%;height:auto;border-radius:4px}a{color:var(--cw-accent,#2f6fd6)}p{margin:0 0 9px}h1,h2,h3{margin:10px 0 4px;font-size:15px}table{width:100%;border-collapse:collapse;margin:8px 0;font-size:12.5px}th,td{padding:5px 8px;border:1px solid var(--cw-line,#e5e5ea);text-align:left}blockquote{margin:6px 0;padding-left:10px;border-left:2px solid var(--cw-line,#e5e5ea);color:var(--cw-dim,#8e8e93)}ul,ol{margin:4px 0 8px;padding-left:20px}";
@@ -3693,7 +3699,14 @@ function cwShadow(content, cls, clip = false) {
   return host;
 }
 
-const cwMailRole = (spec, role) => (Array.isArray(spec.actions) ? spec.actions.find((a) => a && a.role === role) : undefined);
+const CW_MAIL_ROLE_LABELS = { trash: "trash", archive: "archive", read: "mark read" };
+const cwMailRole = (spec, role) => {
+  const acts = Array.isArray(spec.actions) ? spec.actions.filter((a) => a && typeof a === "object") : [];
+  const byRole = acts.find((a) => a.role === role);
+  if (byRole) return byRole;
+  const want = CW_MAIL_ROLE_LABELS[role];
+  return want ? acts.find((a) => String(a.label ?? "").trim().toLowerCase() === want) : undefined;
+};
 
 const cwExternal = (spec) => spec?.external === true || hasProofpointBanner(spec?.bodyHtml) || hasProofpointBanner(spec?.body);
 
@@ -4848,28 +4861,6 @@ function cwTriageDeck(spec, opts) {
     return out;
   }
 
-  function inlineBtn(it, slot) {
-    const { icon, label, act } = slot;
-    const cls = `cw-deck-ia-btn cw-deck-ia-${icon}`;
-    const prompt = act.prompt ? () => widgetPrompt("triage-deck", it, { kind: "custom", prompt: act.prompt }) : null;
-    const direct = cwMailFolderLocked(it) ? null : cwMailDirectFor(it, act.direct);
-    let btn;
-    if (direct && typeof opts?.onDirectAction === "function") {
-      btn = h("button", { class: cls, type: "button" }, cwMailIcon(icon, 20));
-      btn.addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (btn.disabled) return;
-        queueDirect(it, direct, label);
-      });
-    } else {
-      btn = cwDirectBtn(cwMailIcon(icon, 20), cls, { opts, prompt, itemId: it.id, name: label });
-    }
-    btn.title = label;
-    btn.setAttribute("aria-label", label);
-    return btn;
-  }
-
   function inlineBtn(it, slot, asText = false) {
     const { icon, label, act } = slot;
     const cls = asText ? `cw-btn cw-deck-stack-btn cw-deck-stack-${icon}` : `cw-deck-ia-btn cw-deck-ia-${icon}`;
@@ -5029,7 +5020,7 @@ function cwTriageDeck(spec, opts) {
           "div",
           { class: "cw-deck-top" },
           h("div", { class: "cw-deck-who-row" }, h("b", { class: "cw-deck-who" }, cwLine(it.from, 80) || it.source.label), it.badge ? h("span", { class: "cw-deck-badge" }, cwLine(it.badge, 160)) : null),
-          it.at ? h("span", { class: "cw-deck-at" }, cwMailWhen(it.at)) : null,
+          it.at ? h("span", { class: "cw-deck-at" }, cwRowWhen(it.at)) : null,
         ),
         h("div", { class: "cw-deck-subj" }, cwLine(it.title, 300)),
         h("div", { class: "cw-deck-sum" }, cwSourceIcon(it.source.key, 14), h("span", { class: "cw-deck-sum-text" }, cwLine(it.summary, 400))),
@@ -5075,7 +5066,7 @@ function cwTriageDeck(spec, opts) {
       const direct = cwMailFolderLocked(it) ? null : cwMailDirectFor(it, slot.act?.direct);
       return direct ? { direct, label: slot.label } : null;
     };
-    const known = inlineFor(it, true).find((slot) => slot.icon === role);
+    const known = inlineFor(it, true).find((slot) => slot.icon === (role === "read" ? "check" : role));
     if (known) return usable(known);
     const act = (Array.isArray(it.actions) ? it.actions : []).find((a) => String(a?.role ?? "").trim().toLowerCase() === role);
     if (!act) return null;
@@ -5102,7 +5093,7 @@ function cwTriageDeck(spec, opts) {
       { class: "cw-deck-stack-hd" },
       cwAvatar(it.from || it.source.label, it.source.color, "cw-deck-av", it.avatarData),
       h("div", { class: "cw-deck-stack-who-row" }, h("b", { class: "cw-deck-stack-who" }, cwLine(it.from, 80) || it.source.label), it.badge ? h("span", { class: "cw-deck-badge" }, cwLine(it.badge, 160)) : null),
-      it.at ? h("span", { class: "cw-deck-stack-at" }, cwMailWhen(it.at)) : null,
+      it.at ? h("span", { class: "cw-deck-stack-at" }, cwRowWhen(it.at)) : null,
     );
   }
 

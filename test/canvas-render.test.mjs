@@ -2446,10 +2446,17 @@ test("a deck's timestamp is the detail's, never the raw ISO string", () => {
   assert.equal(rowAt("11:42 AM"), "11:42 AM", "a stamp that is already words stays as written");
   assert.equal(rowAt("Yesterday"), "Yesterday");
   assert.equal(rowAt("not a date"), "not a date", "a stamp it cannot read stays as written");
+  assert.equal(rowAt("Dec 5"), "Dec 5", "a short month-and-day stamp stays as written, not a guessed 2001 date");
+  assert.equal(rowAt("12/5"), "12/5", "nor a slash date");
+  assert.equal(rowAt("5 min ago"), "5 min ago");
+  assert.equal(rowAt("3"), "3", "a bare number is not read as an epoch");
   const iso = rowAt("2026-12-06T14:12:00+00:00");
   assert.equal(iso.includes("T14:12"), false, "no raw ISO on the row");
   assert.match(iso, /^(Today|Yesterday|(Sun|Mon|Tue|Wed|Thu|Fri|Sat) [A-Z][a-z]{2} \d{1,2})( \d{1,2}:\d{2} (AM|PM))?$/);
   assert.equal(rowAt("2026-12-06 14:12+00:00"), iso, "himalaya's space form with no seconds is the same instant");
+  assert.equal(rowAt(String(Date.parse("2026-12-06T14:12:00Z") / 1000)), iso, "an epoch is the same instant too");
+  assert.notEqual(rowAt("2026-12-06"), "2026-12-06", "a plain date is formatted");
+  assert.match(rowAt("2026-12-06"), /^(Today|Yesterday|(Sun|Mon|Tue|Wed|Thu|Fri|Sat) [A-Z][a-z]{2} \d{1,2})( \d{1,2}:\d{2} (AM|PM))?$/);
 
   const el = render.renderWidget(
     { type: "triage-deck", layout: "stack", items: [{ id: "t2", source: "email", from: "Dana Park", at: "2026-12-06T14:12:00+00:00", title: "T", summary: "s", body: "b" }] },
@@ -4583,6 +4590,133 @@ test("a mail card swipes right to mark it read and left to archive, and its arro
   }
 });
 
+test("a mail card whose actions carry no role still swipes right to read", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const seen = [];
+  const opts = (id) => ({ sectionId: id, onSend: () => {}, onDirectAction: async (d, m) => (seen.push([d, m]), { ok: true }) });
+  const bare = {
+    type: "triage-deck",
+    items: [
+      {
+        id: "lb1",
+        source: "email",
+        from: "Dana Park",
+        title: "Sign-off",
+        summary: "Two items for Thursday",
+        actions: [
+          { label: "Trash", direct: { op: "mail.trash", account: "acme", id: "11" } },
+          { label: "Mark read", direct: { op: "mail.read", account: "acme", id: "11" } },
+          { label: "Archive", direct: { op: "mail.archive", account: "acme", id: "11" } },
+        ],
+      },
+      { id: "lb2", source: "email", from: "Sam Rivera", title: "Parking" },
+    ],
+  };
+  const el = render.renderWidget(bare, opts("s-fx-label-swipe"));
+  const card = dragCard(el, [10, 10], [160, 12], { hold: true });
+  const stamp = card.querySelector(".cw-deck-stack-stamp");
+  assert.equal(stamp.hidden, false, "the right swipe finds the label-only Mark read");
+  assert.equal(text(stamp), "READ");
+  card.dispatchEvent(new dom.window.MouseEvent("pointerup", { bubbles: true, clientX: 160, clientY: 12 }));
+  assert.equal(text(topCard(el).querySelector(".cw-deck-stack-who")), "Sam Rivera", "and the card leaves");
+  t.mock.timers.tick(3000);
+  await flush();
+  assert.deepEqual(seen.at(-1), [{ op: "mail.read", account: "acme", id: "11" }, { itemId: "lb1", label: "Mark read", section: "s-fx-label-swipe" }], "with the read op its own action carries");
+});
+
+test("a label-only Trash or Archive in the opened card fires its own direct op", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const seen = [];
+  const opts = (id) => ({ sectionId: id, onSend: () => {}, onDirectAction: async (d, m) => (seen.push([d, m]), { ok: true }) });
+  const spec = {
+    type: "triage-deck",
+    layout: "stack",
+    items: [
+      {
+        id: "lb3",
+        source: "email",
+        host: "Work \u00b7 Inbox",
+        from: "Dana Park",
+        title: "Sign-off",
+        summary: "Two items for Thursday",
+        body: "Body.",
+        actions: [
+          { label: "Trash", direct: { op: "mail.trash", account: "acme", id: "12" } },
+          { label: "Mark read", direct: { op: "mail.read", account: "acme", id: "12" } },
+          { label: "Archive", direct: { op: "mail.archive", account: "acme", id: "12" } },
+        ],
+      },
+    ],
+  };
+  const el = render.renderWidget(spec, opts("s-fx-label-tool"));
+  click(topCard(el));
+  const names = [...el.querySelectorAll(".cw-mail-tools button")].map((b) => b.getAttribute("aria-label"));
+  assert.deepEqual(names, ["Mark read", "Trash", "Archive", "Reply"], "every label reaches the card's icon row");
+  assert.equal(el.querySelector(".cw-deck-more"), null, "and no pill is left under the card");
+  click(mailToolOf(el, "Archive"));
+  t.mock.timers.tick(3000);
+  await flush();
+  assert.deepEqual(seen.at(-1), [{ op: "mail.archive", account: "acme", id: "12" }, { itemId: "lb3", label: "Archive", section: "s-fx-label-tool" }], "the icon sends the action's direct, not a prompt");
+});
+
+test("Undo of a Keep Unread skip never calls onUndone, and a skip outlives the Undo of a real action", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const sent = [];
+  const undone = [];
+  const opts = (id) => ({
+    sectionId: id,
+    onSend: () => {},
+    onDirectAction: async (d, m) => (sent.push([d, m]), { ok: true }),
+    onUndone: (m) => (undone.push(m), Promise.resolve({ ok: true })),
+  });
+  const keep = (el) => el.querySelector('.cw-deck-stack-btns button[aria-label="Keep Unread"]');
+  const twoMail = {
+    type: "triage-deck",
+    items: [
+      {
+        id: "u1",
+        source: "email",
+        from: "Dana Park",
+        title: "Sign-off",
+        summary: "Two items for Thursday",
+        actions: [{ role: "read", label: "Mark read", direct: { op: "mail.read", account: "acme", id: "21" } }],
+      },
+      {
+        id: "u2",
+        source: "email",
+        from: "Sam Rivera",
+        title: "Parking",
+        summary: "A permit for Friday",
+        actions: [{ role: "archive", label: "Archive", direct: { op: "mail.archive", account: "acme", id: "22" } }],
+      },
+    ],
+  };
+
+  const lone = render.renderWidget(twoMail, opts("s-fx-skip-undo"));
+  click(keep(lone));
+  assert.match(text(lone.querySelector(".cw-deck-toast")), /Kept Sign-off unread/);
+  click(lone.querySelector(".cw-deck-undo"));
+  t.mock.timers.tick(3000);
+  await flush();
+  assert.deepEqual(undone, [], "a skip changed nothing on the server, so there is nothing to undo there");
+  assert.deepEqual(sent, [], "and nothing was ever sent");
+
+  const el = render.renderWidget(twoMail, opts("s-fx-skip-then"));
+  click(keep(el));
+  click(el.querySelector('.cw-deck-stack-btns button[aria-label="Archive"]'));
+  assert.equal(text(el.querySelector(".cw-deck-done-count")), "1 archived, 1 kept unread", "the tally counts the skip and the queued action");
+  assert.match(text(el.querySelector(".cw-deck-toast")), /Handled Parking/, "Undo now belongs to the action");
+  click(el.querySelector(".cw-deck-undo"));
+  assert.equal(text(el.querySelector(".cw-deck-count")), "1 left", "Undo brings the archived card back");
+  assert.deepEqual(undone.map((m) => m.itemId), ["u2"], "a real action is the only one that tells the daemon");
+  t.mock.timers.tick(3000);
+  await flush();
+  assert.deepEqual(sent, [], "the undone action never runs, and the skip sent nothing");
+  click(el.querySelector('.cw-deck-stack-btns button[aria-label="Archive"]'));
+  assert.equal(text(el.querySelector(".cw-deck-done-count")), "1 archived, 1 kept unread", "the skip was never undone with it");
+  assert.deepEqual(undone.map((m) => m.itemId), ["u2"], "and no second onUndone was called");
+});
+
 test("Keep Unread sends nothing, moves the card on as kept unread, and Undo brings it back", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const sent = [];
@@ -4668,7 +4802,7 @@ test("a swipe runs the same handler as the button, and Undo brings the card back
   const byButton = render.renderWidget(emailed, opts("s-ds-same-btn"));
   click(byButton.querySelector('.cw-deck-stack-btns button[aria-label="Archive"]'));
   const bySwipe = render.renderWidget(emailed, opts("s-ds-same-swipe"));
-  dragCard(bySwipe, [10, 10], [160, 12]);
+  dragCard(bySwipe, [200, 10], [40, 12]);
   for (const el of [byButton, bySwipe]) {
     assert.match(text(el.querySelector(".cw-deck-toast")), /Handled Sign-off/, "both toast the same line");
     assert.equal(text(topCard(el).querySelector(".cw-deck-stack-who")), "Alex Rivera", "both hide the card at once");
