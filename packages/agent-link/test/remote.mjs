@@ -12,13 +12,16 @@ import { makeFakeSsh } from "./fake-ssh.mjs";
 const base = mkdtempSync(path.join(tmpdir(), "al-remote-"));
 const home = path.join(base, "local");
 const remoteHome = path.join(base, "remote");
+const emptyHome = path.join(base, "empty");
 const logs = path.join(base, "ssh.log");
 const localRuntime = path.join(home, "run");
 const remoteRuntime = path.join(remoteHome, "run");
-for (const dir of [localRuntime, path.join(home, ".claude", "sessions"), remoteRuntime, path.join(remoteHome, ".claude", "sessions"), path.join(remoteHome, ".config", "pi-agent-link")]) {
+const emptyRuntime = path.join(emptyHome, "run");
+for (const dir of [localRuntime, path.join(home, ".claude", "sessions"), remoteRuntime, path.join(remoteHome, ".claude", "sessions"), path.join(remoteHome, ".config", "pi-agent-link"), emptyRuntime, path.join(emptyHome, ".claude", "sessions"), path.join(emptyHome, ".config", "pi-agent-link")]) {
   mkdirSync(dir, { recursive: true });
 }
 writeFileSync(path.join(remoteHome, ".config", "pi-agent-link", "hosts.json"), JSON.stringify({ self: "devbox", hosts: {} }));
+writeFileSync(path.join(emptyHome, ".config", "pi-agent-link", "hosts.json"), JSON.stringify({ self: "emptybox", hosts: {} }));
 
 const ssh = makeFakeSsh(base);
 const relay = path.join(import.meta.dirname, "..", "bin", "pi-agent-link-relay");
@@ -29,6 +32,10 @@ writeFileSync(hostsFile, JSON.stringify({
   hosts: { devbox: { ssh: "user@devbox.example.com" }, downbox: { ssh: "downbox" } },
 }));
 writeFileSync(path.join(base, "slow.json"), JSON.stringify({ self: "alpha", hosts: { slowbox: { ssh: "slowbox" } } }));
+writeFileSync(path.join(base, "empty.json"), JSON.stringify({
+  self: "alpha",
+  hosts: { emptybox: { ssh: "emptybox" }, garblebox: { ssh: "garblebox" }, nolistbox: { ssh: "nolistbox" } },
+}));
 
 Object.assign(process.env, {
   HOME: home,
@@ -41,6 +48,8 @@ Object.assign(process.env, {
   FAKE_RELAY: relay,
   FAKE_REMOTE_HOME: remoteHome,
   FAKE_REMOTE_RUNTIME: remoteRuntime,
+  FAKE_EMPTY_HOME: emptyHome,
+  FAKE_EMPTY_RUNTIME: emptyRuntime,
 });
 delete process.env.PI_SUBAGENT_CHILD;
 
@@ -172,6 +181,16 @@ test("list merges every host, and a host that is down becomes one line", async (
   assert.equal(listing.sessions.find((s) => s.name === "n".repeat(64)).pid, 8104, "a long name is capped, not dropped");
   assert.deepEqual(listing.offline.map((o) => o.host), ["downbox"]);
   assert.equal(RM.offlineLine(listing.offline[0]), "downbox: offline (ssh: connect to host downbox port 22: Connection refused)");
+});
+
+test("a broken answer is offline, and only a real empty answer is empty", async () => {
+  const listing = await RM.listHosts(H.loadHosts(path.join(base, "empty.json")));
+  assert.deepEqual(listing.sessions, []);
+  assert.deepEqual(listing.empty, ["emptybox"], "a host that answered with nothing is the only empty one");
+  assert.deepEqual(listing.offline.map((o) => o.host), ["garblebox", "nolistbox"], "a reply with no readable rows is offline");
+  const reason = (host) => RM.offlineLine(listing.offline.find((o) => o.host === host));
+  assert.equal(reason("garblebox"), "garblebox: offline (the relay sent 2 unreadable session rows)");
+  assert.equal(reason("nolistbox"), "nolistbox: offline (the relay sent no session list)");
 });
 
 test("a host that never answers costs the timeout, and the rest of the list", async () => {

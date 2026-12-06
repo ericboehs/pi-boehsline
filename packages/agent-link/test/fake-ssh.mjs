@@ -4,7 +4,7 @@
 //
 // The environment it reads (set by the test): FAKE_SSH_LOG, FAKE_NODE,
 // FAKE_RELAY, FAKE_REMOTE_HOME, FAKE_REMOTE_RUNTIME, FAKE_EMPTY_HOME.
-// "downbox" always refuses, "slowbox" never answers, "emptybox" has no sessions.
+// "downbox" refuses, "slowbox" hangs, "emptybox" is empty, "garblebox" and "nolistbox" answer badly.
 import { chmodSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
@@ -25,6 +25,8 @@ case "$target" in
   downbox) echo "ssh: connect to host downbox port 22: Connection refused" >&2; exit 255 ;;
   slowbox) while :; do :; done ;;
   emptybox) home=$FAKE_EMPTY_HOME; runtime=$FAKE_EMPTY_RUNTIME ;;
+  garblebox) echo '{"ok":true,"sessions":[1,2]}'; exit 0 ;;
+  nolistbox) echo '{"ok":true}'; exit 0 ;;
 esac
 relay=$1; shift
 if [ "$relay" = "pi-agent-link-relay" ]; then relay="$FAKE_NODE $FAKE_RELAY"; fi

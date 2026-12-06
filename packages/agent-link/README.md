@@ -278,7 +278,8 @@ What a cross-host action does:
   answers with the local list. An unreachable host is one line, not a failure:
   `buildbox: offline (ssh: connect to host buildbox port 22: Connection refused)`.
   A host that answers with no sessions is one line too, `buildbox: 0 sessions`,
-  so reachable-but-idle is never confused with not configured or down. A host
+  so reachable-but-idle is never confused with not configured or down, and a
+  reply that carries no readable session list counts as down, not idle. A host
   with sessions adds no line of its own: its sessions are the line.
 - Remote sessions are listed and addressed as `name@host`; `@` autocomplete
   offers them `name@host` too, from the last `list` (never one ssh per keystroke).

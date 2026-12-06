@@ -172,7 +172,8 @@ export async function listHosts(config: HostsConfig, opts: { timeoutMs?: number;
   const empty: string[] = [];
   for (const { host, res } of answers) {
     if (!res.ok) { offline.push({ host, reason: res.error || "unreachable" }); continue; }
-    const rows = Array.isArray(res.data.sessions) ? res.data.sessions : [];
+    if (!Array.isArray(res.data.sessions)) { offline.push({ host, reason: "the relay sent no session list" }); continue; }
+    const rows = res.data.sessions;
     const before = sessions.length;
     for (const row of rows) {
       if (!row || typeof row !== "object") continue;
@@ -186,7 +187,10 @@ export async function listHosts(config: HostsConfig, opts: { timeoutMs?: number;
         ...(row.printMode === true && { printMode: true }),
       });
     }
-    if (sessions.length === before) empty.push(host);
+    if (sessions.length === before) {
+      if (rows.length) offline.push({ host, reason: `the relay sent ${rows.length} unreadable session rows` });
+      else empty.push(host);
+    }
   }
   return { sessions, offline, empty };
 }
@@ -194,6 +198,15 @@ export async function listHosts(config: HostsConfig, opts: { timeoutMs?: number;
 export const offlineLine = (o: HostOffline): string => `${o.host}: offline (${o.reason})`;
 
 export const emptyLine = (host: string): string => `${host}: 0 sessions`;
+
+export type HostState = "empty" | { offline: string };
+
+export function hostStates(offline: HostOffline[], empty: string[]): Record<string, HostState> {
+  const states: Record<string, HostState> = {};
+  for (const host of empty) states[host] = "empty";
+  for (const o of offline) states[o.host] = { offline: o.reason };
+  return states;
+}
 
 export function hostLines(offline: HostOffline[], empty: string[]): string[] {
   return [...offline.map((o) => ({ host: o.host, line: offlineLine(o) })), ...empty.map((h) => ({ host: h, line: emptyLine(h) }))]

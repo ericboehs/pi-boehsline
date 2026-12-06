@@ -40,7 +40,7 @@ import {
 import { defaultSelfName, hostsFile, loadHosts, remoteLabel, splitRemote, type HostsConfig, type RemoteTarget } from "./hosts.ts";
 import {
   ASK_CALL_TIMEOUT_MS, RELOAD_CALL_TIMEOUT_MS, SEND_TIMEOUT_MS, callHost, describeRemoteReload,
-  describeRemoteSend, hostLines, listHosts, originTag, type HostOffline, type RemoteSession,
+  describeRemoteSend, hostLines, hostStates, listHosts, originTag, type HostOffline, type RemoteSession,
 } from "./remote.ts";
 
 // Debug logging: enabled by env PI_AGENT_LINK_DEBUG or the sentinel /tmp/pi-agent-link-debug.on
@@ -778,9 +778,11 @@ export default function piMeshExtension(pi: ExtensionAPI) {
         const all = [...rows, ...remoteRows()];
         const lines = all.map((r) => `- ${listLabel(r, all)}  ·  ${r.cwd}  ·  ${r.status}`);
         const notes = hostLines(offline, empty);
+        const hosts = hostStates(offline, empty);
         const config = configError ? `hosts.json: ${configError}` : "";
         if (!all.length) {
-          return text(["No live agent sessions found.", ...notes, config].filter(Boolean).join("\n"));
+          const body = ["No live agent sessions found.", ...notes, config].filter(Boolean).join("\n");
+          return { ...text(body), details: { hosts } };
         }
         const sessions = all.map((r) => ({
           name: r.name, pid: r.pid, cwd: r.cwd, status: r.status, entrypoint: r.entrypoint,
@@ -789,7 +791,7 @@ export default function piMeshExtension(pi: ExtensionAPI) {
           ...(r.printMode && { printMode: true }),
         }));
         const head = `Live sessions (${all.length}):\n${lines.join("\n")}`;
-        return { ...text([head, ...notes, config].filter(Boolean).join("\n")), details: { sessions } };
+        return { ...text([head, ...notes, config].filter(Boolean).join("\n")), details: { sessions, hosts } };
       }
       if (params.action === "pending") {
         if (!pendingReplies.size) return text("No pending inbound asks.");

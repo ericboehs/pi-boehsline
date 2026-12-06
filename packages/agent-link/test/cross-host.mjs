@@ -108,13 +108,14 @@ const localAt = await (async () => {
 
 function stubPi() {
   const handlers = new Map();
+  const commands = new Map();
   const tools = [];
   const sent = [];
   const messages = [];
   let autocomplete;
   const pi = {
     on: (event, fn) => handlers.set(event, [...(handlers.get(event) ?? []), fn]),
-    registerCommand: () => {},
+    registerCommand: (name, options) => commands.set(name, options),
     registerTool: (tool) => tools.push(tool),
     sendUserMessage: (content, options) => { sent.push({ content, options }); },
     sendMessage: (message, options) => { messages.push({ message, options }); },
@@ -125,7 +126,7 @@ function stubPi() {
     events: { on: () => {} },
   };
   const fire = async (event, payload, ctx) => Promise.all((handlers.get(event) ?? []).map((fn) => fn(payload, ctx)));
-  return { pi, tools, sent, messages, fire, autocomplete: () => autocomplete, gotAutocomplete: (fn) => { autocomplete = fn; }, tool: () => tools.find((t) => t.name === "agent-link") };
+  return { pi, commands, tools, sent, messages, fire, autocomplete: () => autocomplete, gotAutocomplete: (fn) => { autocomplete = fn; }, tool: () => tools.find((t) => t.name === "agent-link") };
 }
 
 const state = { idle: true };
@@ -181,6 +182,23 @@ extTest("list keeps the three host states apart: sessions, 0 sessions, offline",
   assert.deepEqual(notes(first), ["downbox: offline (ssh: connect to host downbox port 22: Connection refused)", "emptybox: 0 sessions"], "host lines are sorted by host and stable");
   const second = textOf(await run({ action: "list" }));
   assert.deepEqual(notes(second), notes(first), "a second list prints the same host lines");
+  assert.deepEqual(await run({ action: "list" }).then((r) => r.details.hosts), {
+    downbox: { offline: "ssh: connect to host downbox port 22: Connection refused" },
+    emptybox: "empty",
+  }, "details carry the same host states for an agent that reads structure");
+});
+
+extTest("the /agent-link command shows the same host states as the tool", async () => {
+  notes.length = 0;
+  await stub.commands.get("agent-link").handler("", ctx);
+  const [level, message] = notes.at(-1);
+  assert.equal(level, "info");
+  const lines = message.split("\n");
+  assert.match(lines[0], /^Reachable: .*worker@devbox \[idle\]/, "the command lists the reachable sessions first");
+  assert.deepEqual(lines.slice(1), [
+    "downbox: offline (ssh: connect to host downbox port 22: Connection refused)",
+    "emptybox: 0 sessions",
+  ], "the command names the empty host too, in host order");
 });
 
 extTest("send to name@host goes over ssh, and the receiver sees the origin", async () => {
