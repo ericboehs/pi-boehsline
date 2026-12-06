@@ -5008,13 +5008,17 @@ function cwTriageDeck(spec, opts) {
 
   const topItem = () => shownNow()[0] ?? null;
 
-  function deckRole(it, role) {
+  function deckSlot(it, role) {
     if (typeof opts?.onDirectAction !== "function") return null;
+    const usable = (slot) => {
+      const direct = cwMailFolderLocked(it) ? null : cwMailDirectFor(it, slot.act?.direct);
+      return direct ? { direct, label: slot.label } : null;
+    };
+    const known = inlineFor(it, true).find((slot) => slot.icon === role);
+    if (known) return usable(known);
     const act = (Array.isArray(it.actions) ? it.actions : []).find((a) => String(a?.role ?? "").trim().toLowerCase() === role);
     if (!act) return null;
-    const direct = cwMailFolderLocked(it) ? null : cwMailDirectFor(it, act.direct);
-    if (!direct) return null;
-    return { direct, label: cwLine(act.label, 40) || (role === "archive" ? "Archive" : "Trash") };
+    return usable({ icon: role, label: cwLine(act.label, 40) || (role === "archive" ? "Archive" : "Trash"), act });
   }
 
   function tallyText() {
@@ -5054,6 +5058,8 @@ function cwTriageDeck(spec, opts) {
     const widthOf = () => el.getBoundingClientRect?.().width || el.offsetWidth || 300;
     const calm = () => Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
     const reach = () => widthOf() * 0.35;
+    const flingReach = () => Math.max(40, widthOf() * 0.12);
+    const mine = (e) => !drag || e.pointerId == null || e.pointerId === drag.id;
     const mark = (role, show) => {
       if (!role || show <= 0) {
         stamp.hidden = true;
@@ -5071,17 +5077,13 @@ function cwTriageDeck(spec, opts) {
       mark("", 0);
     };
     el.addEventListener("pointerdown", (e) => {
-      if (e.button > 0) return;
+      if (e.button > 0 || e.isPrimary === false || drag) return;
+      if (e.target !== el && e.target.closest?.("button, a, input, textarea, select")) return;
       dragged = false;
-      drag = { x: e.clientX || 0, y: e.clientY || 0, dx: 0, t: Date.now(), axis: "" };
-      if (e.pointerId != null) {
-        try {
-          el.setPointerCapture?.(e.pointerId);
-        } catch {}
-      }
+      drag = { id: e.pointerId ?? null, x: e.clientX || 0, y: e.clientY || 0, dx: 0, t: Date.now(), axis: "" };
     });
     el.addEventListener("pointermove", (e) => {
-      if (!drag) return;
+      if (!drag || !mine(e)) return;
       const dx = (e.clientX || 0) - drag.x;
       const dy = (e.clientY || 0) - drag.y;
       if (!drag.axis) {
@@ -5093,9 +5095,14 @@ function cwTriageDeck(spec, opts) {
         drag.axis = "x";
         dragged = true;
         el.classList.add("cw-deck-dragging");
+        if (drag.id != null) {
+          try {
+            el.setPointerCapture?.(drag.id);
+          } catch {}
+        }
       }
       drag.dx = dx;
-      const slot = deckRole(it, dx >= 0 ? "archive" : "trash");
+      const slot = deckSlot(it, dx >= 0 ? "archive" : "trash");
       const held = slot ? dx : Math.max(-24, Math.min(24, dx));
       el.style.transform = calm() ? `translateX(${held}px)` : `translateX(${held}px) rotate(${held / 40}deg)`;
       mark(slot ? (dx >= 0 ? "archive" : "trash") : "", slot ? Math.abs(dx) / reach() : 0);
@@ -5109,33 +5116,47 @@ function cwTriageDeck(spec, opts) {
       if (moved.axis !== "x") return;
       const ms = Math.max(1, Date.now() - moved.t);
       const speed = Math.abs(moved.dx) / ms;
-      const past = Math.abs(moved.dx) >= reach() || (ms >= 16 && Math.abs(moved.dx) > 10 && speed > 0.6);
+      const past = Math.abs(moved.dx) >= reach() || (ms >= 16 && Math.abs(moved.dx) >= flingReach() && speed > 0.6);
       if (!past) return;
-      const slot = deckRole(it, moved.dx >= 0 ? "archive" : "trash");
+      const slot = deckSlot(it, moved.dx >= 0 ? "archive" : "trash");
       if (!slot) return;
       queueDirect(it, slot.direct, slot.label);
     };
-    el.addEventListener("pointerup", release);
-    el.addEventListener("pointercancel", release);
+    el.addEventListener("pointerup", (e) => {
+      if (!mine(e)) return;
+      release();
+    });
+    el.addEventListener("pointercancel", (e) => {
+      if (!mine(e)) return;
+      drag = null;
+      dragged = false;
+      settle();
+    });
   }
 
   function stackTop(it) {
-    const el = h("div", { class: "cw-deck-stack-card cw-deck-stack-top", role: "button", tabindex: "0", "aria-expanded": "false" });
+    const el = h("div", {
+      class: "cw-deck-stack-card cw-deck-stack-top",
+      role: "button",
+      tabindex: "0",
+      "aria-expanded": "false",
+      "aria-keyshortcuts": "ArrowLeft ArrowRight Enter",
+      "aria-label": cwLine([it.from || it.source.label, it.title].filter(Boolean).join(": "), 200),
+    });
     el.append(stackHead(it), h("div", { class: "cw-deck-stack-subj" }, cwLine(it.title, 300)));
     if (cwText(it.summary).trim()) el.append(h("div", { class: "cw-deck-stack-sum" }, cwSourceIcon(it.source.key, 14), h("span", { class: "cw-deck-stack-sum-text" }, cwLine(it.summary, 400))));
     const peek = stackPeek(it);
     if (peek) el.append(h("div", { class: "cw-deck-stack-peek" }, peek));
     const btns = inlineFor(it, true).map((slot) => inlineBtn(it, slot, true));
-    if (btns.length) el.append(h("div", { class: "cw-deck-stack-btns" }, ...btns));
     const stamp = h("div", { class: "cw-deck-stack-stamp", hidden: true });
-    el.append(stamp);
+    const wrap = h("div", { class: "cw-deck-stack-wrap", "data-cw-hswipe": "" }, el, btns.length ? h("div", { class: "cw-deck-stack-btns" }, ...btns) : null, stamp);
     const open = (e) => {
       e?.preventDefault?.();
       st.open = it.id;
       draw();
     };
     el.addEventListener("click", (e) => {
-      if (dragged) {
+      if (dragged || !list.contains(el)) {
         dragged = false;
         return;
       }
@@ -5146,12 +5167,13 @@ function cwTriageDeck(spec, opts) {
       if (e.target !== el) return;
       if (e.key === "Enter" || e.key === " ") open(e);
     });
-    wireSwipe(el, it, stamp);
-    return el;
+    wireSwipe(wrap, it, stamp);
+    return wrap;
   }
 
   function drawStack(shown) {
     const top = shown[0];
+    dragged = false;
     const stack = h("div", { class: "cw-deck-stack" });
     if (st.open === top.id) {
       const el = card(top);
@@ -5166,31 +5188,30 @@ function cwTriageDeck(spec, opts) {
     list.append(stack);
     const mail = isMail(top) ? mailSpecOf(top) : null;
     const body = mail ? cwMailBodyHeld(mail) : null;
-    if (mail && opts?.fetchBody !== false && !cwText(top.body).trim() && !cwText(top.bodyHtml).trim() && body?.state !== "ok" && body?.state !== "failed") cwMailBodyAsk(mail, opts, () => drawList());
+    if (mail && opts?.fetchBody !== false && !cwText(top.body).trim() && !cwText(top.bodyHtml).trim() && body?.state !== "ok" && body?.state !== "failed") {
+      const id = top.id;
+      cwMailBodyAsk(mail, opts, () => {
+        if (st.layout === "stack" && st.open == null && topItem()?.id === id && !list.querySelector(".cw-deck-dragging")) drawList();
+      });
+    }
   }
 
   function drawList() {
+    const focused = list.contains(document.activeElement);
     st.rows.clear();
     list.replaceChildren();
     const live = active();
-    if (!live.length) {
-      list.append(doneBox());
-      return;
-    }
-    const shown = shownNow();
-    if (!shown.length) {
-      list.append(h("div", { class: "cw-empty" }, "Nothing left in this filter."));
-      return;
-    }
-    if (st.layout === "stack") {
-      drawStack(shown);
-      return;
-    }
-    for (const it of shown) {
-      const el = card(it);
-      st.rows.set(it.id, el);
-      list.append(el);
-    }
+    const shown = live.length ? shownNow() : [];
+    if (!live.length) list.append(doneBox());
+    else if (!shown.length) list.append(h("div", { class: "cw-empty" }, "Nothing left in this filter."));
+    else if (st.layout === "stack") drawStack(shown);
+    else
+      for (const it of shown) {
+        const el = card(it);
+        st.rows.set(it.id, el);
+        list.append(el);
+      }
+    if (focused && !list.contains(document.activeElement)) list.querySelector(".cw-deck-stack-top")?.focus?.({ preventScroll: true });
   }
 
   function draw() {
@@ -5207,22 +5228,29 @@ function cwTriageDeck(spec, opts) {
     return typeof t.closest !== "function" || !t.closest("button, a, input, textarea, select, [contenteditable=true]");
   };
 
+  const focusTop = () => list.querySelector(".cw-deck-stack-top")?.focus?.({ preventScroll: true });
+
   root.addEventListener("keydown", (e) => {
     if (st.layout !== "stack") return;
     if (e.key === "Escape") {
       if (st.open == null) return;
+      const t = e.target;
+      if (t?.isContentEditable || /^(input|textarea|select)$/i.test(t?.tagName ?? "")) return;
       e.preventDefault();
       st.open = null;
       draw();
+      focusTop();
       return;
     }
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    if (e.repeat) return;
     if (!keyFree(e)) return;
     const top = topItem();
-    const slot = top ? deckRole(top, e.key === "ArrowRight" ? "archive" : "trash") : null;
+    const slot = top ? deckSlot(top, e.key === "ArrowRight" ? "archive" : "trash") : null;
     if (!slot) return;
     e.preventDefault();
     queueDirect(top, slot.direct, slot.label);
+    focusTop();
   });
 
   paintLayout();

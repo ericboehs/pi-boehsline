@@ -4174,9 +4174,17 @@ const storeLocal = (store) => {
 };
 
 const topCard = (el) => el.querySelector(".cw-deck-stack-top");
+const topWrap = (el) => el.querySelector(".cw-deck-stack-wrap");
+
+const press = (el, type, x, y, pointerId) => {
+  const ev = new dom.window.MouseEvent(type, { bubbles: true, clientX: x, clientY: y });
+  if (pointerId != null) ev.pointerId = pointerId;
+  el.dispatchEvent(ev);
+  return ev;
+};
 
 const dragCard = (el, from, to, opts = {}) => {
-  const card = topCard(el);
+  const card = topWrap(el);
   card.dispatchEvent(new dom.window.MouseEvent("pointerdown", { bubbles: true, clientX: from[0], clientY: from[1] }));
   if (to) card.dispatchEvent(new dom.window.MouseEvent("pointermove", { bubbles: true, clientX: to[0], clientY: to[1] }));
   if (!opts.hold) card.dispatchEvent(new dom.window.MouseEvent("pointerup", { bubbles: true, clientX: (to ?? from)[0], clientY: (to ?? from)[1] }));
@@ -4228,9 +4236,14 @@ test("the deck is a stack of one card and two behind it, and the toggle remember
 test("only the top card of the stack is interactive", () => {
   const el = render.renderWidget({ ...STACK_SPEC, items: [MAIL_STACK_ITEM, ...STACK_SPEC.items] }, { onSend: () => {}, onDirectAction: async () => ({ ok: true }) });
   const top = topCard(el);
+  const wrap = topWrap(el);
   assert.equal(top.getAttribute("role"), "button");
   assert.equal(top.getAttribute("tabindex"), "0");
-  assert.deepEqual([...top.querySelectorAll(".cw-deck-stack-btns button")].map((b) => text(b)), ["Trash", "Mark read", "Archive"], "a mail card's own roles, in order");
+  assert.equal(top.getAttribute("aria-keyshortcuts"), "ArrowLeft ArrowRight Enter", "the card names the keys it takes");
+  assert.equal(top.getAttribute("aria-label"), "Dana Park: Sign-off", "and reads as one control");
+  assert.equal(wrap.getAttribute("data-cw-hswipe"), "", "the bubble's own swipe steps aside for this one");
+  assert.equal(top.querySelectorAll("button").length, 0, "the buttons sit outside the card, so VoiceOver keeps them");
+  assert.deepEqual([...wrap.querySelectorAll(".cw-deck-stack-btns button")].map((b) => text(b)), ["Trash", "Mark read", "Archive"], "a mail card's own roles, in order");
   for (const back of el.querySelectorAll(".cw-deck-stack-2, .cw-deck-stack-3")) {
     assert.equal(back.getAttribute("role"), null, "a card behind is not a control");
     assert.equal(back.getAttribute("tabindex"), null);
@@ -4269,6 +4282,10 @@ test("a swipe past the threshold archives, a short one springs back, and left tr
   assert.equal(text(topCard(right).querySelector(".cw-deck-stack-who")), "GitHub", "the next card rises");
   assert.match(text(right.querySelector(".cw-deck-toast")), /Handled Mentioned @channel on the deploy/);
   assert.equal(right.querySelector(".cw-deck-undo").hidden, false);
+  click(topCard(right));
+  assert.equal(right.querySelectorAll(".cw-deck-item.open").length, 1, "and a plain click with no press still opens the card that rose");
+  right.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  assert.equal(right.querySelectorAll(".cw-deck-item.open").length, 0, "and Escape closes it again");
   t.mock.timers.tick(3000);
   await flush();
   assert.deepEqual(seen, [[{ op: "slack.archive", workspace: "acme", channel: "#platform-dev" }, { itemId: "k1", label: "Archive", section: "s-ds-swipe-right" }]], "the same payload a button sends");
@@ -4292,6 +4309,157 @@ test("a fling handles the card even short of the distance threshold", async (t) 
   t.mock.timers.tick(3000);
   await flush();
   assert.deepEqual(seen, ["k1"], "40px in 20ms is a fling");
+});
+
+test("a press that starts on a button is neither a drag nor a swipe", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const seen = [];
+  const emailed = { ...STACK_SPEC, items: [MAIL_STACK_ITEM, ...STACK_SPEC.items] };
+  const el = render.renderWidget(emailed, { sectionId: "s-ds-btn-press", onSend: () => {}, onDirectAction: async (d, m) => (seen.push([d, m]), { ok: true }) });
+  const btn = el.querySelector('.cw-deck-stack-btns button[aria-label="Archive"]');
+  press(btn, "pointerdown", 10, 12, 1);
+  press(topWrap(el), "pointermove", 200, 12, 1);
+  press(btn, "pointerup", 200, 12, 1);
+  assert.equal(topWrap(el).style.transform, "", "nothing follows the finger");
+  assert.equal(topWrap(el).classList.contains("cw-deck-dragging"), false, "the card never starts a drag");
+  assert.equal(el.querySelector(".cw-deck-toast").hidden, true, "and nothing is handled");
+  assert.equal(text(topCard(el).querySelector(".cw-deck-stack-subj")), "Sign-off", "the card stays where it was");
+  t.mock.timers.tick(3000);
+  await flush();
+  assert.deepEqual(seen, [], "a press on a button is not a swipe");
+  click(btn);
+  assert.match(text(el.querySelector(".cw-deck-toast")), /Handled Sign-off/, "the button still does its own job");
+  t.mock.timers.tick(3000);
+  await flush();
+  assert.deepEqual(seen.map(([d]) => d), [{ op: "mail.archive", account: "acme", id: "7" }], "and sends its own action");
+});
+
+test("a cancelled press springs back and handles nothing", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const seen = [];
+  const el = render.renderWidget(STACK_SPEC, { sectionId: "s-ds-cancel", onSend: () => {}, onDirectAction: async (d, m) => (seen.push(m), { ok: true }) });
+  const card = dragCard(el, [10, 10], [160, 12], { hold: true });
+  assert.match(card.style.transform, /^translateX\(150px\)/, "the card was being dragged past the mark");
+  press(card, "pointercancel", 160, 12);
+  assert.equal(card.style.transform, "", "a system gesture springs the card back");
+  assert.equal(card.classList.contains("cw-deck-dragging"), false);
+  assert.equal(card.querySelector(".cw-deck-stack-stamp").hidden, true);
+  assert.equal(el.querySelector(".cw-deck-toast").hidden, true, "and nothing is queued");
+  assert.equal(text(topCard(el).querySelector(".cw-deck-stack-subj")), "Mentioned @channel on the deploy", "the card is still the top one");
+  press(card, "pointerup", 160, 12);
+  assert.equal(el.querySelector(".cw-deck-toast").hidden, true, "and the lift after a cancel does nothing either");
+  t.mock.timers.tick(3000);
+  await flush();
+  assert.deepEqual(seen, []);
+});
+
+test("a second finger cannot drag or fling the card", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const seen = [];
+  const el = render.renderWidget(STACK_SPEC, { sectionId: "s-ds-multi", onSend: () => {}, onDirectAction: async (d, m) => (seen.push(m), { ok: true }) });
+  const wrap = topWrap(el);
+  press(wrap, "pointerdown", 10, 10, 1);
+  const second = new dom.window.MouseEvent("pointerdown", { bubbles: true, clientX: 120, clientY: 12 });
+  second.pointerId = 2;
+  second.isPrimary = false;
+  wrap.dispatchEvent(second);
+  press(wrap, "pointermove", 200, 12, 2);
+  press(wrap, "pointerup", 200, 12, 2);
+  assert.equal(wrap.style.transform, "", "the second finger moves nothing");
+  press(wrap, "pointermove", 30, 12, 1);
+  assert.equal(wrap.style.transform, "translateX(20px) rotate(0.5deg)", "the first finger still has the card");
+  press(wrap, "pointermove", 200, 12, 2);
+  assert.equal(wrap.style.transform, "translateX(20px) rotate(0.5deg)", "and the second finger cannot take it");
+  press(wrap, "pointerup", 30, 12, 1);
+  assert.equal(wrap.style.transform, "", "a short drag springs back");
+  assert.equal(el.querySelector(".cw-deck-toast").hidden, true);
+
+  const lone = render.renderWidget(STACK_SPEC, { sectionId: "s-ds-multi-lone", onSend: () => {}, onDirectAction: async (d, m) => (seen.push(m), { ok: true }) });
+  const loneWrap = topWrap(lone);
+  const foreign = new dom.window.MouseEvent("pointerdown", { bubbles: true, clientX: 10, clientY: 10 });
+  foreign.pointerId = 3;
+  foreign.isPrimary = false;
+  loneWrap.dispatchEvent(foreign);
+  press(loneWrap, "pointermove", 200, 12, 3);
+  assert.equal(topWrap(lone).style.transform, "", "a press that is not the primary one never starts a drag");
+  t.mock.timers.tick(3000);
+  await flush();
+  assert.deepEqual(seen, [], "no action from any of it");
+});
+
+test("a fling needs 40 px, not a flick", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const seen = [];
+  const el = render.renderWidget(STACK_SPEC, { sectionId: "s-ds-flick", onSend: () => {}, onDirectAction: async (d, m) => (seen.push(m.itemId), { ok: true }) });
+  dragCard(el, [10, 10], [30, 12], { hold: true });
+  t.mock.timers.tick(20);
+  press(topWrap(el), "pointerup", 30, 12);
+  t.mock.timers.tick(3000);
+  await flush();
+  assert.deepEqual(seen, [], "20 px in 20 ms is a flick, not a fling");
+  assert.equal(text(topCard(el).querySelector(".cw-deck-stack-subj")), "Mentioned @channel on the deploy");
+});
+
+test("a device that refuses localStorage still gets the stack and the toggle", () => {
+  const restore = storeLocal({
+    getItem: () => {
+      throw new Error("denied");
+    },
+    setItem: () => {
+      throw new Error("denied");
+    },
+  });
+  try {
+    const el = render.renderWidget(STACK_SPEC, { onSend: () => {} });
+    assert.ok(el.querySelector(".cw-deck-stack"), "the stack is still the default");
+    click(el.querySelector(".cw-deck-layout"));
+    assert.equal(el.querySelectorAll(".cw-deck-item").length, 4, "the toggle still switches");
+    assert.equal(text(el.querySelector(".cw-deck-layout")), "Stack", "and names the way back");
+  } finally {
+    restore();
+  }
+});
+
+test("a swipe sends the label its own button sends", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const seen = [];
+  const spec = {
+    type: "triage-deck",
+    items: [
+      {
+        id: "801",
+        source: "email",
+        from: "Dana Park",
+        title: "Expenses",
+        actions: [
+          { role: "archive", label: "Archive to Done", direct: { op: "mail.archive", account: "acme", id: "8" } },
+          { role: "trash", label: "Trash", direct: { op: "mail.trash", account: "acme", id: "8" } },
+        ],
+      },
+      { id: "802", source: "email", from: "Sam Rivera", title: "Parking" },
+    ],
+  };
+  const el = render.renderWidget(spec, { sectionId: "s-ds-label", onSend: () => {}, onDirectAction: async (d, m) => (seen.push([d, m]), { ok: true }) });
+  assert.deepEqual([...el.querySelectorAll(".cw-deck-stack-btns button")].map((b) => b.getAttribute("aria-label")), ["Trash", "Archive"], "the card shows the deck's own names");
+  dragCard(el, [10, 10], [160, 12]);
+  t.mock.timers.tick(3000);
+  await flush();
+  assert.deepEqual(seen[0][0], { op: "mail.archive", account: "acme", id: "8" });
+  assert.deepEqual(seen[0][1], { itemId: "801", label: "Archive", section: "s-ds-label" }, "the swipe sends what the button would");
+});
+
+test("a body that lands mid-drag leaves the drag alone", async () => {
+  let answer;
+  const el = render.renderWidget(
+    { type: "triage-deck", items: [{ id: "901", source: "email", account: "acme", from: "Dana Park", title: "Release 4.16", summary: "Depth 4.16 is close.", actions: [{ role: "archive", label: "Archive", direct: { op: "mail.archive", account: "acme", id: "9" } }] }] },
+    { sectionId: "s-ds-body-drag", onDirectAction: () => new Promise((res) => (answer = res)) },
+  );
+  const card = dragCard(el, [10, 10], [60, 12], { hold: true });
+  assert.match(card.style.transform, /^translateX\(50px\)/, "the card is under the finger");
+  answer({ ok: true, body: "Bond sale on Monday." });
+  await tick();
+  assert.equal(topWrap(el), card, "the same card is still on screen");
+  assert.match(card.style.transform, /^translateX\(50px\)/, "and still under the finger");
 });
 
 test("a vertical drag scrolls the chat and handles nothing", () => {
@@ -4362,24 +4530,29 @@ test("the deck's arrow keys handle the top card, Enter opens it and Escape close
     items: [STACK_SPEC.items[0], { ...STACK_SPEC.items[1], actions: [{ role: "archive", label: "Archive", direct: { op: "slack.archive", workspace: "acme", channel: "#releases" } }] }, ...STACK_SPEC.items.slice(2)],
   };
   const el = render.renderWidget(keysSpec, { sectionId: "s-ds-keys", onSend: () => {}, onDirectAction: async (d, m) => (seen.push([d, m]), { ok: true }) });
+  document.body.append(el);
   const key = (name, where) => (where ?? topCard(el)).dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: name, bubbles: true }));
 
   key("ArrowRight");
   assert.equal(text(topCard(el).querySelector(".cw-deck-stack-who")), "GitHub", "the right arrow archives and the next card rises");
+  assert.equal(el.ownerDocument.activeElement, topCard(el), "and focus follows the card that rose");
   t.mock.timers.tick(3000);
   await flush();
   assert.deepEqual(seen[0], [{ op: "slack.archive", workspace: "acme", channel: "#platform-dev" }, { itemId: "k1", label: "Archive", section: "s-ds-keys" }]);
 
-  key("ArrowLeft");
+  key("ArrowLeft", el.ownerDocument.activeElement);
   assert.equal(text(topCard(el).querySelector(".cw-deck-stack-who")), "GitHub", "an item with no trash role ignores the left arrow");
   assert.equal(el.querySelector(".cw-deck-toast").hidden, true, "and nothing is queued");
   assert.equal(seen.length, 1);
+  assert.equal(el.ownerDocument.activeElement, topCard(el), "focus stays where it was");
 
-  key("Enter");
+  key("Enter", el.ownerDocument.activeElement);
   assert.equal(el.querySelectorAll(".cw-deck-item.open").length, 1, "Enter opens the top card");
   el.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   assert.equal(el.querySelectorAll(".cw-deck-item.open").length, 0, "Escape closes it");
   assert.ok(topCard(el), "and the stack is back");
+  assert.equal(el.ownerDocument.activeElement, topCard(el), "with focus on the card it closed onto");
+  el.remove();
 
   const typed = render.renderWidget({ ...STACK_SPEC, items: [{ ...MAIL_STACK_ITEM, body: "" }, ...STACK_SPEC.items] }, { sectionId: "s-ds-keys-type", onSend: () => {}, onDirectAction: async (d, m) => (seen.push([d, m]), { ok: true }) });
   click(topCard(typed));
@@ -4388,6 +4561,10 @@ test("the deck's arrow keys handle the top card, Enter opens it and Escape close
   ta.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
   assert.equal(text(topCard(typed) ?? typed.querySelector(".cw-deck-item.open")).includes("Sign-off"), true);
   assert.equal(typed.querySelectorAll(".cw-deck-item.open").length, 1, "the composer keeps its arrow keys");
+  ta.value = "Half a reply";
+  ta.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  assert.equal(typed.querySelectorAll(".cw-deck-item.open").length, 1, "and its Escape: the card stays open");
+  assert.equal(typed.querySelector(".cw-mail-cmp textarea").value, "Half a reply", "with the draft intact");
 });
 
 test("a tap on the top card opens the list's expanded card, full message and all", () => {
