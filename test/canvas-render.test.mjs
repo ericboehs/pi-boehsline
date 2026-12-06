@@ -4880,6 +4880,31 @@ test("a swiped stack card is opaque, and so is the pile under it", () => {
   assert.equal(wrap.querySelector(".cw-deck-stack-stamp").parentElement, wrap, "inside the wrapper that lifts");
 });
 
+test("a deck card opens to the full message, while an email widget on its own still starts clipped", () => {
+  const html = "<p>Sign-off body</p>";
+  stubHost({ html });
+  const item = { ...MAIL_STACK_ITEM, body: "", bodyHtml: html };
+  const el = render.renderWidget({ ...STACK_SPEC, layout: "stack", items: [item, ...STACK_SPEC.items] }, { onSend: () => {}, onDirectAction: async () => ({ ok: true }) });
+  click(topCard(el));
+  const card = el.querySelector(".cw-deck-item.open .cw-deck-mail");
+  assert.ok(card, "the tap opens the mail card");
+  assert.ok(card.classList.contains("cw-mail-exp"), "and it is already expanded, with no second tap");
+  const frame = card.querySelector(".cw-mail-frame");
+  assert.ok(frame.classList.contains("exp"), "the frame itself is marked, which the shadow CSS sees");
+  assert.match(frame.shadowRoot.querySelector("style").textContent, /:host\(\.exp\) \.cw-clip\{max-height:none/, "so the clip stops clipping");
+  const less = buttonWith(card, "Show less");
+  assert.ok(less, "Show less is still there to fold it back");
+  assert.equal(less.getAttribute("aria-expanded"), "true");
+  click(less);
+  assert.equal(card.classList.contains("cw-mail-exp"), false, "and folding it works");
+  assert.equal(frame.classList.contains("exp"), false, "the frame folds with it");
+
+  stubHost({ html });
+  const own = render.renderWidget({ ...EMAIL_SPEC, body: "", bodyHtml: html }, {});
+  assert.equal(own.classList.contains("cw-mail-exp"), false, "an email widget posted on its own still starts clipped");
+  assert.ok(buttonWith(own, "Show full message"), "with the same one-tap reveal as before");
+});
+
 test("a swipe past the threshold archives, a short one springs back, and left trashes", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const seen = [];

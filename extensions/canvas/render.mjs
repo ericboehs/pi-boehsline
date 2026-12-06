@@ -4226,7 +4226,7 @@ function cwMailParts(spec, opts, cfg = {}) {
     cc: "",
     subject: "",
     body: cwText(draft.body),
-    expanded: false,
+    expanded: cfg.expanded === true,
     plain: memo.plain === true,
     composer: false,
     folded: memo.folded === true || (heldOp !== undefined && held !== "read"),
@@ -4238,6 +4238,7 @@ function cwMailParts(spec, opts, cfg = {}) {
   };
   const ui = {};
   const root = h("div", { class: cfg.cls || "cw cw-mail" });
+  if (st.expanded) root.classList.add("cw-mail-exp");
 
   const setMode = (next) => {
     st.mode = CW_MAIL_MODES[next] ? next : "reply-all";
@@ -4305,6 +4306,7 @@ function cwMailParts(spec, opts, cfg = {}) {
     box.replaceChildren();
     if (hasBody()) {
       ui.frame = cwShadow(messageContent(st.plain ? null : drawable), "cw-mail-frame", true, CW_EMAIL_SHADOW_CSS);
+      ui.frame.classList.toggle("exp", st.expanded);
       box.append(ui.frame);
       const note = seenNote();
       if (note) box.append(note);
@@ -4466,7 +4468,7 @@ function cwMailParts(spec, opts, cfg = {}) {
   function syncMore() {
     const box = clippedBody();
     const short = box ? bodyFits(box) : !hasHtml;
-    moreBtn.hidden = short && !st.expanded;
+    moreBtn.hidden = !hasBody() || (short && !st.expanded);
     root.classList.toggle("cw-mail-fits", short);
     return box;
   }
@@ -4484,7 +4486,7 @@ function cwMailParts(spec, opts, cfg = {}) {
     fonts?.ready?.then?.(syncMore, () => {});
     syncMore();
   }
-  const moreBtn = h("button", { class: "cw-mail-more", type: "button", "aria-expanded": "false" }, h("span", {}, "Show full message"), cwMailIcon("down", 14));
+  const moreBtn = h("button", { class: "cw-mail-more", type: "button", "aria-expanded": String(st.expanded) }, h("span", {}, st.expanded ? "Show less" : "Show full message"), cwMailIcon("down", 14));
   const viewBtn = h("button", { class: "cw-mail-view", type: "button", hidden: true }, "Show text");
   viewBtn.addEventListener("click", (e) => {
     e.preventDefault();
@@ -5282,6 +5284,7 @@ function cwTriageDeck(spec, opts) {
     const read = inlineFor(it, true).find((slot) => slot.label === "Mark read") ?? null;
     const parts = cwMailParts(mailSpec, opts, {
       cls: "cw-mail cw-deck-mail",
+      expanded: true,
       source: it.host || it.source.label,
       showFlag: Boolean(cwMailRole(mailSpec, "flag")),
       showRead: Boolean(read),
