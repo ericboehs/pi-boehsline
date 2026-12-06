@@ -3734,12 +3734,54 @@ const cwMailItemId = (spec) => cwLine(spec?.id, 40) || cwLine(spec?.messageId, 4
 // A card that names its account and envelope id can fetch the message itself:
 // `mail.body` is read-only, so the daemon answers with the text and records nothing.
 const CW_MAIL_ID = /^[0-9]{1,10}$/;
-const cwMailBodyDirect = (spec) => {
-  const account = cwLine(spec?.account, 32) || cwLine(spec?.mailbox, 32);
-  const id = cwLine(spec?.id, 10);
-  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(account) || !CW_MAIL_ID.test(id)) return null;
-  return { op: "mail.body", account, id };
+const CW_MAIL_ACCOUNT = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
+const CW_MAIL_FOLDER = /^[A-Za-z0-9[][A-Za-z0-9 ._+&()/[\]-]{0,119}$/;
+// The card's own folder, or "" for INBOX: the same shape actions.mjs accepts.
+const cwMailFolderArg = (value) => {
+  const name = cwLine(value, 120);
+  if (!name || !CW_MAIL_FOLDER.test(name) || /(^|\/)\.\.(\/|$)/.test(name)) return "";
+  return name.toLowerCase() === "inbox" ? "INBOX" : name;
 };
+const cwMailBodyDirect = (spec) => {
+  // The whole value, never a cut one: a truncated id or account would read
+  // another message on another account and still look valid.
+  const account = cwText(spec?.account ?? spec?.mailbox).trim();
+  const id = cwText(spec?.id).trim();
+  if (!CW_MAIL_ACCOUNT.test(account) || !CW_MAIL_ID.test(id)) return null;
+  const folder = cwMailFolderArg(spec?.folder);
+  return { op: "mail.body", account, id, ...(folder ? { folder } : {}) };
+};
+
+// Message bodies live once per account, folder and id for the life of the page,
+// with the request still in flight kept alongside them: a redraw draws from here
+// rather than asking again.
+const CW_MAIL_BODY = new Map();
+const CW_MAIL_FETCH_MAX = 2;
+let cwMailFetching = 0;
+const cwMailFetchWaiting = [];
+
+/** Run one body fetch, with at most two in flight per page and the rest queued. */
+function cwMailFetch(ask) {
+  return new Promise((ok, fail) => {
+    const go = () => {
+      cwMailFetching++;
+      let asked;
+      try {
+        asked = ask();
+      } catch (e) {
+        asked = Promise.reject(e);
+      }
+      Promise.resolve(asked)
+        .then(ok, fail)
+        .finally(() => {
+          cwMailFetching--;
+          cwMailFetchWaiting.shift()?.();
+        });
+    };
+    if (cwMailFetching < CW_MAIL_FETCH_MAX) go();
+    else cwMailFetchWaiting.push(go);
+  });
+}
 
 const cwDoneRole = (op) => (op ? cwLine(op.slice(op.lastIndexOf(".") + 1), 16) : "");
 
@@ -3765,9 +3807,12 @@ function cwMailParts(spec, opts, cfg = {}) {
   const specHtml = Boolean(String(spec.bodyHtml ?? "").trim() && window.DOMPurify);
   const specPlain = Boolean(cwText(spec.body).trim());
   let hasHtml = specHtml;
-  let hasBody = specHtml || specPlain;
   const memo = cwMailMemo(spec, opts);
-  const bodyDirect = hasBody ? null : cwMailBodyDirect(spec);
+  const bodyDirect = specHtml || specPlain ? null : cwMailBodyDirect(spec);
+  const bodyKey = bodyDirect ? `${bodyDirect.account}\n${bodyDirect.folder ?? ""}\n${bodyDirect.id}` : "";
+  // A body fetched by an earlier draw of this card is this card's body too.
+  const bodyHeld = () => (bodyKey ? CW_MAIL_BODY.get(bodyKey) : null);
+  const hasBody = () => specHtml || specPlain || bodyHeld()?.state === "ok";
   const undoLive = memo.undoUntil > Date.now();
   const heldOp = cwDoneOf(opts?.done).get(cwMailItemId(spec));
   const held = cwDoneRole(heldOp ?? "");
@@ -3823,19 +3868,20 @@ function cwMailParts(spec, opts, cfg = {}) {
 
   // The message itself: what the spec carried (option A, no fetch), else what
   // `mail.body` answered, else one quiet line while it loads or when it could not.
-  const msgState = () => memo.msg ?? { state: "idle" };
+  const msgState = () => bodyHeld() ?? { state: "idle" };
   const plainOf = (text) => h("div", { class: "cw-mail-plain" }, ...cwParas(cleanPlainBody(text)));
   function messageContent() {
-    const m = msgState();
-    if (m.state === "ok") return m.html && window.DOMPurify ? (renderSanitizedHtml(m.html, opts) ?? plainOf(m.body)) : plainOf(m.body);
-    return specHtml ? (renderSanitizedHtml(spec.bodyHtml, opts) ?? plainOf(spec.body)) : plainOf(spec.body);
+    if (specHtml) return renderSanitizedHtml(spec.bodyHtml, opts) ?? plainOf(spec.body);
+    // A fetched body is text as himalaya printed it: nothing to sanitize, and
+    // no HTML to draw, so a sender cannot pick the richer of the two paths.
+    return plainOf(bodyHeld()?.body ?? spec.body);
   }
   function drawMsg() {
     const box = ui.msg;
     if (!box) return;
     const m = msgState();
     box.replaceChildren();
-    if (hasBody) {
+    if (hasBody()) {
       ui.frame = cwShadow(messageContent(), "cw-mail-frame", true);
       box.append(ui.frame);
       watchFit();
@@ -3846,33 +3892,39 @@ function cwMailParts(spec, opts, cfg = {}) {
     else if (m.state === "failed") box.append(h("div", { class: "cw-mail-msg-fail" }, "Couldn't load the message"));
     syncMore();
   }
-  function ensureMsg() {
-    if (hasBody || !bodyDirect || typeof opts?.onDirectAction !== "function" || st.folded) return;
-    const m = msgState();
-    if (m.state === "loading" || m.state === "ok") return;
-    memo.msg = { state: "loading" };
+  // `auto` is the mount-time ask, which a host that draws many cards at once and
+  // answers only clicks opts out of (`fetchBody: false`).
+  function ensureMsg(auto) {
+    if (auto && opts?.fetchBody === false) return;
+    if (!bodyDirect || typeof opts?.onDirectAction !== "function" || st.folded || hasBody()) return;
+    const held = bodyHeld();
+    if (held?.state === "loading") {
+      // A redraw while the request is out: wait for the same answer and draw it
+      // into this instance's own box, which the old one may no longer hold.
+      held.p?.then(() => {
+        drawMsg();
+        syncMore();
+      });
+      return;
+    }
+    if (held) return;
+    const entry = { state: "loading" };
+    CW_MAIL_BODY.set(bodyKey, entry);
     drawMsg();
     let asked;
     try {
-      asked = opts.onDirectAction(bodyDirect, { itemId: cwMailItemId(spec) });
+      asked = cwMailFetch(() => opts.onDirectAction(bodyDirect, { itemId: cwMailItemId(spec) }));
     } catch {
       asked = Promise.reject(new Error("no answer"));
     }
-    Promise.resolve(asked)
+    entry.p = Promise.resolve(asked)
       .then((r) => {
-        if (!r || r.ok === false) return { state: "failed" };
-        const html = typeof r.html === "string" ? r.html : "";
-        const text = typeof r.body === "string" ? r.body : "";
-        if (!html && !text.trim()) return { state: "failed" };
-        return { state: "ok", body: text, html };
+        const text = r && r.ok !== false && typeof r.body === "string" ? r.body : "";
+        return text.trim() ? { state: "ok", body: text } : { state: "failed" };
       })
       .catch(() => ({ state: "failed" }))
       .then((next) => {
-        memo.msg = next;
-        if (next.state === "ok") {
-          hasHtml = Boolean(next.html && window.DOMPurify);
-          hasBody = true;
-        }
+        CW_MAIL_BODY.set(bodyKey, { ...next, p: entry.p });
         drawMsg();
         syncMore();
       });
@@ -4254,7 +4306,7 @@ function cwMailParts(spec, opts, cfg = {}) {
   paint();
   applyDone();
   watchFit();
-  ensureMsg();
+  ensureMsg(true);
   if (memo.sent) showSent(memo.sent);
   return { root, source: src, foldRow, headRow };
 }
@@ -4676,6 +4728,12 @@ function cwTriageDeck(spec, opts) {
   }
 
   function mailCard(it) {
+    // A row that carries no account still names one in its own mail actions:
+    // that is the account the card's message lives on.
+    const actAccount = (Array.isArray(it.actions) ? it.actions : [])
+      .map((a) => a?.direct)
+      .find((d) => d && typeof d.op === "string" && d.op.startsWith("mail.") && String(d.id) === String(it.id) && cwText(d.account).trim());
+    const mailAccount = cwText(it.account ?? it.mailbox).trim() || cwText(actAccount?.account).trim();
     const mailSpec = {
       from: { name: it.from || "" },
       subject: it.title,
@@ -4687,7 +4745,8 @@ function cwTriageDeck(spec, opts) {
       messageId: it.messageId,
       to: it.to,
       id: it.id,
-      ...(it.account || it.mailbox ? { account: it.account || it.mailbox } : {}),
+      ...(mailAccount ? { account: mailAccount } : {}),
+      ...(it.folder ? { folder: it.folder } : {}),
       ...(it.reply ? { reply: it.reply } : {}),
       actions: Array.isArray(it.actions) ? it.actions : [],
     };
