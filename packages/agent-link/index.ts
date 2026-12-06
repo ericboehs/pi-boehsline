@@ -315,12 +315,12 @@ export default function piMeshExtension(pi: ExtensionAPI) {
   }
 
   /** The tool's and /agent-link's reload: one target, or every idle pi session. */
-  async function reloadTargets(to: string, force: boolean): Promise<{ text: string; isError: boolean }> {
+  async function reloadTargets(to: string, force: boolean, signal?: AbortSignal): Promise<{ text: string; isError: boolean }> {
     await starting;
     if (!started) return { text: "Error: agent-link is not running in this session.", isError: true };
     const elsewhere = splitRemote(to);
     const remote = elsewhere && unhostSelf(elsewhere);
-    if (remote) return remoteReload(remote, force);
+    if (remote) return remoteReload(remote, force, signal);
     if (to === IDLE_TARGETS) {
       const rows = await listClaudeSessions({ excludeSock: sockPath });
       const idle = rows.filter((r) => r.entrypoint === "pi" && r.status === "idle");
@@ -676,10 +676,12 @@ export default function piMeshExtension(pi: ExtensionAPI) {
     try { return { config: loadHosts() }; } catch (e) { return { error: (e as Error).message }; }
   };
 
-  /** `name@host` naming this host is a local call: the session is right here. */
+  /** `name@host` is local when it names this host, or no configured host. */
   function unhostSelf(target: RemoteTarget): RemoteTarget | undefined {
     const loaded = loadHostsOrError();
-    return "config" in loaded && loaded.config.self === target.host ? undefined : target;
+    if (!("config" in loaded)) return target;
+    if (loaded.config.self === target.host) return undefined;
+    return loaded.config.hosts[target.host] ? target : undefined;
   }
 
   function remoteHost(name: string): { host?: HostsConfig["hosts"][string]; error?: string } {
@@ -691,15 +693,18 @@ export default function piMeshExtension(pi: ExtensionAPI) {
     return { error: `no host "${name}" in ${hostsFile()}${known ? ` (known: ${known})` : ""}` };
   }
 
-  async function listAll(excludeSock: string): Promise<{ rows: ClaudePeer[]; offline: HostOffline[]; configError?: string }> {
+  async function listAll(excludeSock: string, signal?: AbortSignal): Promise<{ rows: ClaudePeer[]; offline: HostOffline[]; configError?: string }> {
     const rows = await listClaudeSessions({ excludeSock });
     const loaded = loadHostsOrError();
-    if ("error" in loaded) return { rows, offline: [], configError: loaded.error };
+    if ("error" in loaded) {
+      remotePeers = [];
+      return { rows, offline: [], configError: loaded.error };
+    }
     if (!Object.keys(loaded.config.hosts).length) {
       remotePeers = [];
       return { rows, offline: [] };
     }
-    const listing = await listHosts(loaded.config);
+    const listing = await listHosts(loaded.config, { signal });
     remotePeers = listing.sessions;
     return { rows, offline: listing.offline };
   }
@@ -710,12 +715,12 @@ export default function piMeshExtension(pi: ExtensionAPI) {
     return originTag(selfName, "config" in loaded ? loaded.config.self : defaultSelfName());
   };
 
-  async function remoteAction(action: "send" | "ask", target: RemoteTarget, message: string) {
+  async function remoteAction(action: "send" | "ask", target: RemoteTarget, message: string, signal?: AbortSignal) {
     const found = remoteHost(target.host);
     if (!found.host) return text(`Error: ${found.error}.`, true);
     const label = remoteLabel(target.name, target.host);
     const res = await callHost(found.host, action, { to: target.name, message, from: senderOrigin() },
-      action === "send" ? SEND_TIMEOUT_MS : ASK_CALL_TIMEOUT_MS);
+      action === "send" ? SEND_TIMEOUT_MS : ASK_CALL_TIMEOUT_MS, { signal });
     if (!res.ok) return text(`Error: ${label}: ${res.error}.`, true);
     if (action === "send") {
       const described = describeRemoteSend(label, res.data);
@@ -727,7 +732,7 @@ export default function piMeshExtension(pi: ExtensionAPI) {
     return text(`Reply from "${label}":\n${String(res.data.reply)}`);
   }
 
-  async function remoteReload(target: RemoteTarget, force: boolean): Promise<{ text: string; isError: boolean }> {
+  async function remoteReload(target: RemoteTarget, force: boolean, signal?: AbortSignal): Promise<{ text: string; isError: boolean }> {
     const found = remoteHost(target.host);
     if (!found.host) return { text: `Error: ${found.error}.`, isError: true };
     const bulk = target.name === IDLE_TARGETS;
@@ -735,7 +740,7 @@ export default function piMeshExtension(pi: ExtensionAPI) {
       const wait = claimBulkReload(sharedReloadState(), Date.now());
       if (wait) return { text: `Error: ${IDLE_TARGETS} reloads at most once per ${BULK_COOLDOWN_MS / 1000}s from one session; try again in ${wait}s.`, isError: true };
     }
-    const res = await callHost(found.host, "reload", { to: target.name, force }, RELOAD_CALL_TIMEOUT_MS);
+    const res = await callHost(found.host, "reload", { to: target.name, force }, RELOAD_CALL_TIMEOUT_MS, { signal });
     if (!res.ok) return { text: `Error: ${target.host}: ${res.error}.`, isError: true };
     return describeRemoteReload(bulk ? target.host : remoteLabel(target.name, target.host), res.data);
   }
@@ -766,10 +771,10 @@ export default function piMeshExtension(pi: ExtensionAPI) {
       "sending the text \"/reload\" does nothing, the receiving model can't run slash commands.",
     promptSnippet: "Message other agent sessions on this machine or another host. @name (or @name@host) in the user prompt addresses a live session (use this tool, not read).",
     parameters: PARAMS,
-    async execute(_id, params) {
+    async execute(_id, params, signal) {
       const excludeSock = sockPath;
       if (params.action === "list") {
-        const { rows, offline, configError } = await listAll(excludeSock);
+        const { rows, offline, configError } = await listAll(excludeSock, signal);
         const all = [...rows, ...remoteRows()];
         const lines = all.map((r) => `- ${listLabel(r, all)}  ·  ${r.cwd}  ·  ${r.status}`);
         const unreachable = offline.map(offlineLine);
@@ -803,7 +808,7 @@ export default function piMeshExtension(pi: ExtensionAPI) {
           // terminate ends the run here, so the reload follows this response.
           return { ...text("Reload requested: this session reloads once this response ends."), terminate: true };
         }
-        const result = await reloadTargets(to, force);
+        const result = await reloadTargets(to, force, signal);
         return text(result.text, result.isError);
       }
       const message = String(params.message ?? "");
@@ -851,7 +856,7 @@ export default function piMeshExtension(pi: ExtensionAPI) {
       if (!to) return text("Error: 'to' is required.", true);
       const elsewhere = splitRemote(to);
       const remote = elsewhere && unhostSelf(elsewhere);
-      if (remote) return remoteAction(params.action, remote, message);
+      if (remote) return remoteAction(params.action, remote, message, signal);
       const res = await resolveTarget(to, { excludeSock });
       if (res.error) {
         const hint = res.candidates?.length ? ` Available: ${res.candidates.join(", ")}.` : "";
@@ -881,7 +886,7 @@ export default function piMeshExtension(pi: ExtensionAPI) {
       // must never beat it and be injected as a fresh message instead.
       let waiter!: AskWaiter;
       const reply = new Promise<string | { dropped: string } | null>((resolve) => {
-        const timer = setTimeout(() => { unwait(); resolve(null); }, 120000);
+        const timer = setTimeout(() => { unwait(); resolve(null); }, ASK_TIMEOUT_MS);
         waiter = { resolve: (b) => { clearTimeout(timer); resolve(b); }, timer };
         const list = askWaiters.get(target.sock) || [];
         list.push(waiter);
@@ -916,7 +921,7 @@ export default function piMeshExtension(pi: ExtensionAPI) {
       outbox.forget(sent.msgId);
       if (answer !== null && typeof answer === "object") return text(`Error: not delivered to "${target.name}": dropped: ${answer.dropped}`, true);
       return answer === null
-        ? text(`Sent to "${target.name}", but no reply within 120s.`)
+        ? text(`Sent to "${target.name}", but no reply within ${Math.round(ASK_TIMEOUT_MS / 1000)}s.`)
         : text(`Reply from "${target.name}":\n${answer}`);
     },
   });

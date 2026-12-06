@@ -128,3 +128,29 @@ test("formatAgentItem completes spaced names as their handle", () => {
     description: "agent · idle · /tmp/coop",
   });
 });
+
+const localWorker = { name: "worker", pid: 88, cwd: "/tmp/w", status: "idle" };
+const remoteWorker = { name: "worker@devbox", pid: 77, cwd: "/srv/app", status: "idle", host: "devbox" };
+const remotePi = { name: "pi@devbox", pid: 78, cwd: "/srv/app", status: "idle", host: "devbox" };
+const remotePi2 = { name: "pi-2@devbox", pid: 79, cwd: "/srv/app", status: "idle", host: "devbox" };
+
+test("matchPeer strips @host before matching a remote name", () => {
+  assert.equal(matchPeer("worker@devbox", [remoteWorker]), remoteWorker);
+  assert.equal(matchPeer("pi@devbox", [remotePi, remotePi2]), remotePi, "a shared prefix does not make it ambiguous");
+  assert.equal(matchPeer("pi-2@devbox", [remotePi, remotePi2]), remotePi2);
+  assert.equal(matchPeer("worker@laptop", [remoteWorker]), undefined, "only that host");
+});
+
+test("a host-less token prefers the local session", () => {
+  assert.equal(matchPeer("wor", [localWorker, remoteWorker]), localWorker);
+  assert.equal(matchPeer("worker", [localWorker, remoteWorker]), localWorker);
+  assert.equal(matchPeer("worker@devbox", [localWorker, remoteWorker]), remoteWorker);
+  assert.equal(matchPeer("worker", [remoteWorker]), remoteWorker, "with no local peer the remote still resolves");
+});
+
+test("findAgentMentions resolves a remote name@host token", () => {
+  assert.deepEqual(findAgentMentions("ping @worker@devbox now", [remoteWorker]), [
+    { raw: "@worker@devbox", peer: remoteWorker },
+  ]);
+  assert.match(mentionHint([{ raw: "@worker@devbox", peer: remoteWorker }]), /"worker@devbox".*on host devbox/);
+});

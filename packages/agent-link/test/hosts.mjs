@@ -32,11 +32,39 @@ test("a hosts file names its hosts, this host, and an optional relay command", (
     hosts: {
       devbox: { ssh: "user@host.example.com" },
       laptop: { ssh: "laptop", pi: "node /opt/pi-agent-link/relay.ts" },
+      builder: { ssh: "builder", sshOptions: ["Port=2222", "IdentitiesOnly=yes", "StrictHostKeyChecking=yes"] },
     },
   }));
   assert.equal(config.self, "alpha");
   assert.deepEqual(config.hosts.devbox, { ssh: "user@host.example.com" });
   assert.deepEqual(config.hosts.laptop, { ssh: "laptop", pi: "node /opt/pi-agent-link/relay.ts" });
+  assert.deepEqual(config.hosts.builder.sshOptions, ["Port=2222", "IdentitiesOnly=yes", "StrictHostKeyChecking=yes"]);
+});
+
+test("an ssh target cannot become an ssh option, and sshOptions are allowlisted", () => {
+  const bad = [
+    { hosts: { devbox: { ssh: "-oProxyCommand=sh -c id" } } },
+    { hosts: { devbox: { ssh: "-devbox" } } },
+    { hosts: { devbox: { ssh: "user@host -p 2222" } } },
+    { hosts: { devbox: { ssh: "user@host\u0001" } } },
+    { hosts: { devbox: { ssh: "x", pi: "node\u0001relay" } } },
+    { hosts: { devbox: { ssh: "x", sshOptions: "Port=22" } } },
+    { hosts: { devbox: { ssh: "x", sshOptions: [""] } } },
+    { hosts: { devbox: { ssh: "x", sshOptions: ["Port"] } } },
+    { hosts: { devbox: { ssh: "x", sshOptions: ["ProxyCommand=sh -c id"] } } },
+    { hosts: { devbox: { ssh: "x", sshOptions: ["LocalCommand=sh -c id"] } } },
+    { hosts: { devbox: { ssh: "x", sshOptions: ["ForwardAgent=yes"] } } },
+    { hosts: { devbox: { ssh: "x", sshOptions: ["Match=all"] } } },
+    { hosts: { devbox: { ssh: "x", sshOptions: ["StrictHostKeyChecking=no"] } } },
+    { hosts: { devbox: { ssh: "x", sshOptions: ["User=me\u0001"] } } },
+  ];
+  for (const body of bad) {
+    assert.throws(() => H.loadHosts(file(body)), H.HostsConfigError, JSON.stringify(body));
+  }
+  assert.throws(() => H.loadHosts(file({ hosts: { devbox: { ssh: "-oProxyCommand=sh -c id" } } })), /starts with "-" or contains/);
+  assert.throws(() => H.loadHosts(file({ hosts: { devbox: { ssh: "x", sshOptions: ["ProxyCommand=sh -c id"] } } })), /"ProxyCommand" is not allowed/);
+  assert.throws(() => H.loadHosts(file({ hosts: { devbox: { ssh: "x", sshOptions: ["Port"] } } })), /must be Key=Value/);
+  assert.throws(() => H.loadHosts(file({ hosts: { devbox: { ssh: "x", sshOptions: ["StrictHostKeyChecking=no"] } } })), /only set StrictHostKeyChecking=yes/);
 });
 
 test("a bad host name or shape is an error, not a silent skip", () => {
@@ -48,6 +76,7 @@ test("a bad host name or shape is an error, not a silent skip", () => {
     { hosts: { devbox: {} } },
     { hosts: { devbox: { ssh: "   " } } },
     { hosts: { devbox: { ssh: "x", pi: "" } } },
+    { hosts: { devbox: { ssh: "x", sshOptions: null } } },
     { hosts: [] },
     { self: "Alpha" },
     {},

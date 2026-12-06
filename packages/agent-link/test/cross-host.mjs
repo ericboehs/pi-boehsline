@@ -17,7 +17,8 @@ const remoteRuntime = path.join(remoteHome, "run");
 const LOCAL_REG = path.join(home, ".claude", "sessions");
 const REMOTE_REG = path.join(remoteHome, ".claude", "sessions");
 const REMOTE_SOCKS = path.join(remoteRuntime, "sessions");
-for (const dir of [localRuntime, LOCAL_REG, REMOTE_REG, REMOTE_SOCKS]) mkdirSync(dir, { recursive: true });
+for (const dir of [localRuntime, LOCAL_REG, REMOTE_REG, REMOTE_SOCKS, path.join(remoteHome, ".config", "pi-agent-link")]) mkdirSync(dir, { recursive: true });
+writeFileSync(path.join(remoteHome, ".config", "pi-agent-link", "hosts.json"), JSON.stringify({ self: "devbox", hosts: {} }));
 
 const ssh = makeFakeSsh(base);
 const relay = path.join(import.meta.dirname, "..", "bin", "pi-agent-link-relay");
@@ -83,6 +84,22 @@ const answer = (peer, frame) => {
 
 const worker = await remotePeer({ pid: 7101, name: "worker", onFrame: (frame) => answer(worker, frame) });
 const helper = await remotePeer({ pid: 7102, name: "helper", onFrame: (frame) => answer(helper, frame) });
+
+const localFrames = [];
+const localAt = await (async () => {
+  const sock = path.join(LOCAL_REG, "7201.sock");
+  servers.push(await P.bindSocket(sock, (frame) => {
+    localFrames.push(frame);
+    if (frame.type === "user") {
+      void P.sendFrame(frame.from.slice(4), P.receiptFrame({ status: "delivered", ack: "conversation", origMsgId: frame.msg_id, from: `uds:${sock}` })).catch(() => {});
+      void P.sendFrame(frame.from.slice(4), P.receiptFrame({ status: "in_conversation", origMsgId: frame.msg_id, from: `uds:${sock}` })).catch(() => {});
+    }
+  }));
+  writeFileSync(path.join(LOCAL_REG, "7201.json"), JSON.stringify({
+    pid: 7201, name: "at@notahost", cwd: "/srv/app", status: "idle", startedAt: 7201, entrypoint: "pi", sessionId: "s-7201", messagingSocketPath: sock,
+  }));
+  return { sock, from: `uds:${sock}` };
+})();
 
 function stubPi() {
   const handlers = new Map();
@@ -214,10 +231,18 @@ extTest("reload reaches a session on another host", async () => {
   assert.equal(again.isError, true, "the sender's *idle cooldown holds across hosts too");
 });
 
+extTest("a name with an @ that is not a configured host stays local", async () => {
+  const r = await run({ action: "send", to: "at@notahost", message: "local only" });
+  assert.match(textOf(r), /^Delivered into "at@notahost"'s conversation\./);
+  const env = P.stripEnvelope(localFrames.filter((f) => f.type === "user").at(-1).message.content);
+  assert.equal(env.body, "local only", "it went to the local session, not over ssh");
+});
+
 extTest("a bad hosts.json is reported, and local sessions still work", async () => {
   writeHosts({ hosts: { "Dev Box": { ssh: "x" } } });
   const r = await run({ action: "list" });
   assert.match(textOf(r), /^hosts.json: .*"Dev Box" is not a valid host name/m);
+  assert.ok(!textOf(r).includes("worker@devbox"), "a bad config clears the previous list's remote peers");
   const local = await run({ action: "send", to: "worker@devbox", message: "hi" });
   assert.equal(local.isError, true);
   assert.match(textOf(local), /Error: .*is not a valid host name/);

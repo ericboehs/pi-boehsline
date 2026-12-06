@@ -1,7 +1,13 @@
 #!/usr/bin/env node
 // pi-agent-link-relay: the remote half of a cross-host agent-link call (relay.ts).
 // Node >= 22.18 runs the .ts directly. One JSON answer on stdout.
-import { main } from "../relay.ts";
+import { main, shutdown } from "../relay.ts";
+
+const stop = (code) => { void shutdown().finally(() => process.exit(code)); };
+process.on("SIGTERM", () => stop(0));
+process.on("SIGHUP", () => stop(0));
+process.stdout.on("error", () => stop(0));
+process.stderr.on("error", () => stop(0));
 
 process.exitCode = await main(process.argv.slice(2), {
 	stdin: process.stdin,

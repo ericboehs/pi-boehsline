@@ -2,7 +2,7 @@
 // Throwaway HOME, real sockets in a temp runtime dir, no ssh:
 //   node --test test/relay-cli.mjs
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -21,6 +21,7 @@ mkdirSync(REG, { recursive: true });
 const P = await import("../claude-protocol.ts");
 const R = await import("../relay.ts");
 const D = await import("../delivery.ts");
+const H = await import("../hosts.ts");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(fn, ms = 3000) {
@@ -48,8 +49,8 @@ async function session({ pid, name, entrypoint = "pi", status = "idle", onFrame 
   return { name, sock, frames, from: `uds:${sock}` };
 }
 
-const receipt = (frame, body, delay = 0) => setTimeout(() => {
-  void P.sendToClaude({ sock: frame.from.slice(4), body, from: frame.from, fromName: "peer", fromMode: "reply", hops: 1, msgId: undefined });
+const receipt = (own, frame, body, delay = 0) => setTimeout(() => {
+  void P.sendToClaude({ sock: frame.from.slice(4), body, from: own, fromName: "peer", fromMode: "reply", hops: 1 });
 }, delay);
 
 /** The sessions every test talks to, set up once. */
@@ -60,7 +61,7 @@ const triage = await session({
     if (kind === "user") {
       void P.sendFrame(frame.from.slice(4), P.receiptFrame({ status: "delivered", ack: D.ACK_CONVERSATION, origMsgId: frame.msg_id, from: `uds:${path.join(SOCK_DIR, "9101.sock")}` }));
       void P.sendFrame(frame.from.slice(4), P.receiptFrame({ status: "in_conversation", origMsgId: frame.msg_id, from: `uds:${path.join(SOCK_DIR, "9101.sock")}` }));
-      if (frame.message?.content?.includes('from-mode="ask"')) receipt(frame, "PONG-42", 20);
+      if (frame.message?.content?.includes('from-mode="ask"')) receipt(triage.from, frame, "PONG-42", 20);
     }
     if (kind === "control" && frame.action === "reload") {
       reloadAsks.push({ reqId: frame.req_id, from: P.peerNameBySock(frame.from.slice(4)) });
@@ -91,6 +92,16 @@ const done = await session({
   },
 });
 const worker = await session({ pid: 9104, name: "worker", entrypoint: "cli" });
+const spoofy = await session({
+  pid: 9106, name: "spoofy", entrypoint: "cli",
+  onFrame: (frame, kind) => {
+    if (kind === "user") {
+      void P.sendToClaude({
+        sock: frame.from.slice(4), body: "SPOOF", from: "uds:/not-the-target.sock", fromName: "spoofy", fromMode: "reply", hops: 1,
+      }).catch(() => {});
+    }
+  },
+});
 
 test("ping and --version answer without touching a session", async () => {
   const ping = await R.runRelay("ping");
@@ -101,10 +112,22 @@ test("ping and --version answer without touching a session", async () => {
   assert.equal((await R.runRelay("version")).ok, true);
 });
 
+test("ping reports this host the way its hosts file names it", async () => {
+  assert.equal((await R.runRelay("ping")).self, H.defaultSelfName());
+  const cfg = path.join(home, "hosts-ping.json");
+  writeFileSync(cfg, JSON.stringify({ self: "beta", hosts: {} }));
+  process.env.PI_AGENT_LINK_HOSTS = cfg;
+  try {
+    assert.equal((await R.runRelay("ping")).self, "beta");
+  } finally {
+    delete process.env.PI_AGENT_LINK_HOSTS;
+  }
+});
+
 test("list shows the sessions here, and not the relay itself", async () => {
   const res = await R.runRelay("list");
   const names = res.sessions.map((s) => s.name);
-  assert.deepEqual(names.sort(), ["done", "quiet", "triage", "worker"]);
+  assert.deepEqual(names.sort(), ["done", "quiet", "spoofy", "triage", "worker"]);
   assert.equal(res.sessions.find((s) => s.name === "worker").entrypoint, "cli");
   assert.equal(res.sessions.find((s) => s.name === "triage").cwd, "/srv/app");
 
@@ -131,6 +154,64 @@ test("send reports the receipt, and the receiver sees where it came from", async
   const env = P.stripEnvelope(frame.message.content);
   assert.equal(env.body, "build is green");
   assert.equal(env.fromName, "worker@alpha");
+});
+
+test("a forged origin is refused before it reaches a session", async () => {
+  for (const from of ["triage", "triage@", "@devbox", "triage@Devbox", "tri\nage@devbox", "triage@dev_box"]) {
+    const res = await R.runRelay("send", { to: "triage", message: "hi", from });
+    assert.equal(res.ok, false, JSON.stringify(from));
+  }
+  assert.match((await R.runRelay("send", { to: "triage", message: "hi", from: "triage" })).error, /name@host/);
+
+  const self = H.defaultSelfName();
+  const claims = await R.runRelay("ask", { to: "triage", message: "hi", from: `worker@${self}` });
+  assert.match(claims.error, /cannot claim this host/);
+
+  const cfg = path.join(home, "hosts-self.json");
+  writeFileSync(cfg, JSON.stringify({ self: "beta", hosts: {} }));
+  process.env.PI_AGENT_LINK_HOSTS = cfg;
+  try {
+    const configured = await R.runRelay("send", { to: "triage", message: "hi", from: "worker@beta" });
+    assert.match(configured.error, /cannot claim this host/);
+  } finally {
+    delete process.env.PI_AGENT_LINK_HOSTS;
+  }
+});
+
+test("the origin carries the hop count and the ssh peer address", async () => {
+  process.env.SSH_CONNECTION = "203.0.113.7 51234 198.51.100.9 22";
+  try {
+    const res = await R.runRelay("send", { to: "triage", message: "hop one", from: "worker@alpha", hops: 1 });
+    assert.equal(res.ok, true, res.error);
+  } finally {
+    delete process.env.SSH_CONNECTION;
+  }
+  const env = P.stripEnvelope(triage.frames.filter((f) => f.type === "user").at(-1).message.content);
+  assert.equal(env.via, "203.0.113.7");
+  assert.equal(env.hops, 1);
+});
+
+test("an origin name cannot smuggle control characters into the framing", () => {
+  const content = P.buildEnvelope({ from: "uds:/tmp/x.sock", fromName: "tri\nage\u0007", body: "hello" });
+  assert.equal(P.stripEnvelope(content).fromName, "triage");
+  const tag = content.split("\n")[0];
+  assert.ok(!/[\x00-\x1f\x7f]/.test(tag), "the opening tag stays one line");
+});
+
+test("only the session the ask went to can answer it", async () => {
+  const res = await R.runRelay("ask", { to: "spoofy", message: "status?", from: "worker@alpha", timeoutMs: 1200 });
+  assert.equal(res.ok, true, res.error);
+  assert.equal(res.reply, null, "a frame from another socket is not the answer");
+  assert.equal(res.timedOut, true);
+});
+
+test("a caller cannot choose an unbounded or a zero wait", async () => {
+  const t0 = Date.now();
+  const res = await R.runRelay("ask", { to: "quiet", message: "anyone?", timeoutMs: 1 });
+  assert.equal(res.timedOut, true);
+  const waited = Date.now() - t0;
+  assert.ok(waited >= 900, `waited ${waited}ms`);
+  assert.ok(waited < 5000, `waited ${waited}ms`);
 });
 
 test("send to a Claude session is delivered, with nothing waited on", async () => {
@@ -199,6 +280,68 @@ test("a bad target and a bad verb are errors, not crashes", async () => {
   const verb = await R.runRelay("frobnicate");
   assert.equal(verb.ok, false);
   assert.match(verb.error, /unknown verb "frobnicate"/);
+});
+
+test("the argument is a plain JSON object, and bounded", async () => {
+  const arr = [];
+  const arrCode = await R.main(["send"], {
+    stdin: Readable.from(["[1,2]"]),
+    stdout: { write: (s) => arr.push(s) },
+    stderr: { write: () => {} },
+  });
+  assert.equal(arrCode, 1);
+  assert.match(JSON.parse(arr[0]).error, /must be an object/);
+
+  const inline = [];
+  assert.equal(await R.main(["send", "[1,2]"], {
+    stdin: Readable.from([]),
+    stdout: { write: (s) => inline.push(s) },
+    stderr: { write: () => {} },
+  }), 1);
+  assert.match(JSON.parse(inline[0]).error, /not an object/);
+
+  const big = [];
+  const bigCode = await R.main(["ping"], {
+    stdin: Readable.from(["x".repeat(1024 * 1024 + 16)]),
+    stdout: { write: (s) => big.push(s) },
+    stderr: { write: () => {} },
+  });
+  assert.equal(bigCode, 1);
+  assert.match(JSON.parse(big[0]).error, /larger than 1024 KiB/);
+});
+
+test("the relay stops when its caller closes stdin, and cleans up", async () => {
+  const { PassThrough } = await import("node:stream");
+  const stdin = new PassThrough();
+  const out = [];
+  let exitCode;
+  const done = R.main(["ask"], {
+    stdin,
+    stdout: { write: (s) => out.push(s) },
+    stderr: { write: () => {} },
+    exit: (code) => { exitCode = code; },
+  });
+  stdin.write(JSON.stringify({ to: "quiet", message: "anyone?", timeoutMs: 60000, ackWaitMs: 1000 }));
+  const sockPath = path.join(SOCK_DIR, `relay-${process.pid}.sock`);
+  assert.ok(await until(() => existsSync(sockPath)), "the relay bound its socket");
+  stdin.end();
+  assert.equal(await done, 0);
+  assert.equal(exitCode, 0);
+  assert.deepEqual(out, [], "nothing is printed to a caller that went away");
+  assert.ok(!existsSync(sockPath), "the relay socket is gone");
+});
+
+test("SIGTERM stops a waiting relay and removes its socket", async () => {
+  const { spawn } = await import("node:child_process");
+  const bin = path.join(import.meta.dirname, "..", "bin", "pi-agent-link-relay");
+  const child = spawn(process.execPath, [bin, "ask"], { env: process.env, stdio: ["pipe", "pipe", "pipe"] });
+  child.stdin.write(JSON.stringify({ to: "quiet", message: "wait", timeoutMs: 60000, ackWaitMs: 1000 }));
+  const sockPath = path.join(SOCK_DIR, `relay-${child.pid}.sock`);
+  assert.ok(await until(() => existsSync(sockPath)), "the relay bound its socket");
+  child.kill("SIGTERM");
+  const code = await new Promise((resolve) => child.on("close", resolve));
+  assert.equal(code, 0);
+  assert.ok(!existsSync(sockPath), "SIGTERM unlinks the relay socket");
 });
 
 test("the CLI prints one JSON answer on stdout", async () => {

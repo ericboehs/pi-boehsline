@@ -1,11 +1,11 @@
 /**
  * The local half of a cross-host link: one `ssh` exec per call.
  *
- * `ssh -o BatchMode=yes -o ConnectTimeout=3 <target> <relay> <verb>` with the
- * JSON argument on stdin. There is no daemon and no tunnel on either side, and
- * nothing is ever handed to a shell: the argv is an array, so a session name
- * with spaces, quotes or a `;` stays one argument, and the payload travels on
- * stdin where no shell can see it.
+ * `ssh -T -o BatchMode=yes ... -- <target> <relay> <verb>` with the JSON
+ * argument on stdin. There is no daemon and no tunnel on either side, and the
+ * local argv is an array, so a session name with spaces, quotes or a `;` stays
+ * one argument. On the far side sshd runs `<relay> <verb>` through the remote
+ * login shell, so `relay` is trusted config; the payload is on stdin.
  *
  * Node built-ins only, like claude-protocol.ts.
  */
@@ -16,8 +16,22 @@ import { CONVERSATION_WAIT_MS, describeSend, type Outcome } from "./delivery.ts"
 import { describeOutcome, type ReloadOutcome } from "./reload.ts";
 import type { HostConfig, HostsConfig } from "./hosts.ts";
 
-/** Options every call carries: no password prompt, and a connect that doesn't hang. */
-export const SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=3"];
+/** Options every call carries: no prompt, no tty, no forwards, no agent. */
+export const SSH_OPTS = [
+  "-T",
+  "-o", "BatchMode=yes",
+  "-o", "ConnectTimeout=3",
+  "-o", "ClearAllForwardings=yes",
+  "-o", "ForwardAgent=no",
+  "-o", "ForwardX11=no",
+  "-o", "PermitLocalCommand=no",
+  "-o", "LogLevel=ERROR",
+  "-o", "RequestTTY=no",
+];
+export const MAX_CALL_OUTPUT = 1024 * 1024;
+export const MAX_REMOTE_NAME = 64;
+export const MAX_REMOTE_CWD = 256;
+const CONTROL = /[\x00-\x1f\x7f]/g;
 /** What to run on the other host unless the config names something else. */
 export const RELAY_COMMAND = "pi-agent-link-relay";
 /** `PI_AGENT_LINK_SSH` swaps the binary (the tests run a fake one). */
@@ -44,9 +58,10 @@ export interface RemoteSession {
 
 export interface RemoteCall { ok: boolean; data?: any; error?: string; }
 
-/** The argv for one call: ssh, its options, the target, the relay, the verb. */
+/** The argv for one call: ssh, its options, `--`, the target, the relay, the verb. */
 export function sshCommand(host: HostConfig, verb: string): string[] {
-  return [sshBinary(), ...SSH_OPTS, host.ssh, host.pi || RELAY_COMMAND, verb];
+  const extra = (host.sshOptions ?? []).flatMap((o) => ["-o", o]);
+  return [sshBinary(), ...SSH_OPTS, ...extra, "--", host.ssh, host.pi || RELAY_COMMAND, verb];
 }
 
 export interface ExecOutcome {
@@ -57,8 +72,12 @@ export interface ExecOutcome {
   failed?: string;
 }
 
+export interface ExecOptions {
+  signal?: AbortSignal | undefined;
+}
+
 /** Run a program with `payload` on stdin, killing it at `timeoutMs`. */
-export function execWithStdin(argv: string[], payload: string, timeoutMs: number): Promise<ExecOutcome> {
+export function execWithStdin(argv: string[], payload: string, timeoutMs: number, opts: ExecOptions = {}): Promise<ExecOutcome> {
   return new Promise((resolve) => {
     let stdout = "";
     let stderr = "";
@@ -68,24 +87,40 @@ export function execWithStdin(argv: string[], payload: string, timeoutMs: number
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      opts.signal?.removeEventListener("abort", onAbort);
+      try { child?.stdin?.destroy(); } catch { /* already gone */ }
       resolve(o);
     };
-    const timer = setTimeout(() => {
+    const kill = (why: ExecOutcome) => {
       try { child.kill("SIGKILL"); } catch { /* already gone */ }
-      finish({ stdout, stderr, code: null, timedOut: true });
-    }, timeoutMs);
+      finish(why);
+    };
+    const onAbort = () => kill({ stdout, stderr, code: null, timedOut: false, failed: "cancelled" });
+    const timer = setTimeout(() => kill({ stdout, stderr, code: null, timedOut: true }), timeoutMs);
+    if (opts.signal?.aborted) {
+      finish({ stdout, stderr, code: null, timedOut: false, failed: "cancelled" });
+      return;
+    }
+    opts.signal?.addEventListener("abort", onAbort, { once: true });
     try {
       child = spawn(argv[0]!, argv.slice(1), { stdio: ["pipe", "pipe", "pipe"] });
     } catch (e) {
       finish({ stdout, stderr, code: null, timedOut: false, failed: (e as Error).message });
       return;
     }
-    child.stdout?.on("data", (d) => { stdout += String(d); });
-    child.stderr?.on("data", (d) => { stderr += String(d); });
+    const collect = (buf: string, d: unknown, cap: string) => {
+      if (buf.length + String(d).length > MAX_CALL_OUTPUT) {
+        kill({ stdout, stderr, code: null, timedOut: false, failed: `${cap} exceeded ${MAX_CALL_OUTPUT / 1024} KiB` });
+        return buf;
+      }
+      return buf + String(d);
+    };
+    child.stdout?.on("data", (d) => { stdout = collect(stdout, d, "the answer"); });
+    child.stderr?.on("data", (d) => { stderr = collect(stderr, d, "its error output"); });
     child.on("error", (e) => finish({ stdout, stderr, code: null, timedOut: false, failed: e.message }));
     child.on("close", (code) => finish({ stdout, stderr, code, timedOut: false }));
     child.stdin?.on("error", () => { /* the child may exit without reading it */ });
-    child.stdin?.end(payload);
+    child.stdin?.write(payload);
   });
 }
 
@@ -107,8 +142,8 @@ function parseAnswer(stdout: string): any {
 }
 
 /** One verb on one host. */
-export async function callHost(host: HostConfig, verb: string, args: object | undefined, timeoutMs: number): Promise<RemoteCall> {
-  const r = await execWithStdin(sshCommand(host, verb), args ? JSON.stringify(args) : "", timeoutMs);
+export async function callHost(host: HostConfig, verb: string, args: object | undefined, timeoutMs: number, opts: ExecOptions = {}): Promise<RemoteCall> {
+  const r = await execWithStdin(sshCommand(host, verb), JSON.stringify(args ?? {}), timeoutMs, opts);
   if (r.timedOut) return { ok: false, error: `timed out after ${Math.round(timeoutMs / 1000)}s` };
   if (r.failed) return { ok: false, error: shortReason(r.failed) || "could not run ssh" };
   const data = parseAnswer(r.stdout);
@@ -122,13 +157,15 @@ export interface HostOffline { host: string; reason: string; }
 
 export interface RemoteListing { sessions: RemoteSession[]; offline: HostOffline[]; }
 
+const remoteText = (value: unknown, max: number): string => String(value ?? "").replace(CONTROL, "").slice(0, max);
+
 /** Every configured host at once, merged; an unreachable one becomes a line. */
-export async function listHosts(config: HostsConfig, opts: { timeoutMs?: number } = {}): Promise<RemoteListing> {
+export async function listHosts(config: HostsConfig, opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<RemoteListing> {
   const timeoutMs = opts.timeoutMs ?? LIST_TIMEOUT_MS;
   const hosts = Object.keys(config.hosts).sort();
   const answers = await Promise.all(hosts.map(async (host) => ({
     host,
-    res: await callHost(config.hosts[host]!, "list", undefined, timeoutMs),
+    res: await callHost(config.hosts[host]!, "list", undefined, timeoutMs, { signal: opts.signal }),
   })));
   const sessions: RemoteSession[] = [];
   const offline: HostOffline[] = [];
@@ -136,12 +173,14 @@ export async function listHosts(config: HostsConfig, opts: { timeoutMs?: number 
     if (!res.ok) { offline.push({ host, reason: res.error || "unreachable" }); continue; }
     const rows = Array.isArray(res.data.sessions) ? res.data.sessions : [];
     for (const row of rows) {
+      if (!row || typeof row !== "object") continue;
+      const name = remoteText(row.name, MAX_REMOTE_NAME);
       sessions.push({
-        name: String(row.name ?? ""), host, cwd: String(row.cwd ?? "?"), status: String(row.status ?? "unknown"),
+        name, host, cwd: remoteText(row.cwd, MAX_REMOTE_CWD) || "?", status: remoteText(row.status, 32) || "unknown",
         ...(typeof row.pid === "number" && { pid: row.pid }),
-        ...(typeof row.entrypoint === "string" && { entrypoint: row.entrypoint }),
+        ...(typeof row.entrypoint === "string" && { entrypoint: remoteText(row.entrypoint, 16) }),
         ...(row.subagent === true && { subagent: true }),
-        ...(typeof row.parent === "string" && { parent: row.parent }),
+        ...(typeof row.parent === "string" && { parent: remoteText(row.parent, MAX_REMOTE_NAME) }),
         ...(row.printMode === true && { printMode: true }),
       });
     }

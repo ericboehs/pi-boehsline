@@ -20,7 +20,15 @@ export interface HostConfig {
   ssh: string;
   /** How to run the relay there; defaults to `pi-agent-link-relay` on its PATH. */
   pi?: string;
+  sshOptions?: string[];
 }
+
+export const SSH_OPTION_KEYS = [
+  "Port", "User", "IdentityFile", "IdentitiesOnly", "ProxyJump", "HostKeyAlias",
+  "ServerAliveInterval", "ServerAliveCountMax", "StrictHostKeyChecking",
+] as const;
+
+const CONTROL = /[\x00-\x1f\x7f]/;
 
 export interface HostsConfig {
   /** This host's own name, as other hosts see it in `name@host`. */
@@ -50,6 +58,35 @@ export function defaultSelfName(host = hostname()): string {
   return HOST_NAME.test(short) ? short : "localhost";
 }
 
+function parseSshOptions(name: string, value: unknown, file: string): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) {
+    throw new HostsConfigError(`${file}: host "${name}" has "sshOptions" that is not a list of Key=Value strings`);
+  }
+  return value.map((raw) => {
+    if (typeof raw !== "string" || !raw.trim()) {
+      throw new HostsConfigError(`${file}: host "${name}" has an empty "sshOptions" entry`);
+    }
+    const opt = raw.trim();
+    if (CONTROL.test(opt)) {
+      throw new HostsConfigError(`${file}: host "${name}" has control characters in an "sshOptions" entry`);
+    }
+    const eq = opt.indexOf("=");
+    if (eq <= 0) {
+      throw new HostsConfigError(`${file}: host "${name}" sshOptions entries must be Key=Value (got "${opt.slice(0, 40)}")`);
+    }
+    const key = opt.slice(0, eq);
+    const val = opt.slice(eq + 1);
+    if (!(SSH_OPTION_KEYS as readonly string[]).includes(key)) {
+      throw new HostsConfigError(`${file}: host "${name}" ssh option "${key}" is not allowed (allowed: ${SSH_OPTION_KEYS.join(", ")})`);
+    }
+    if (key === "StrictHostKeyChecking" && val !== "yes") {
+      throw new HostsConfigError(`${file}: host "${name}" may only set StrictHostKeyChecking=yes`);
+    }
+    return `${key}=${val}`;
+  });
+}
+
 function parseHosts(text: string, file: string): HostsConfig {
   let raw: unknown;
   try { raw = JSON.parse(text); } catch (e) {
@@ -74,10 +111,22 @@ function parseHosts(text: string, file: string): HostsConfig {
     if (typeof entry.ssh !== "string" || !entry.ssh.trim()) {
       throw new HostsConfigError(`${file}: host "${name}" needs an "ssh" target (user@host or an ssh Host alias)`);
     }
+    const ssh = entry.ssh.trim();
+    if (/^-/.test(ssh) || /\s/.test(ssh) || CONTROL.test(ssh)) {
+      throw new HostsConfigError(`${file}: host "${name}" has an "ssh" target that starts with "-" or contains whitespace or control characters`);
+    }
     if (entry.pi !== undefined && (typeof entry.pi !== "string" || !entry.pi.trim())) {
       throw new HostsConfigError(`${file}: host "${name}" has an empty "pi" command`);
     }
-    hosts[name] = { ssh: entry.ssh.trim(), ...(typeof entry.pi === "string" && { pi: entry.pi.trim() }) };
+    if (typeof entry.pi === "string" && CONTROL.test(entry.pi)) {
+      throw new HostsConfigError(`${file}: host "${name}" has control characters in its "pi" command`);
+    }
+    const sshOptions = parseSshOptions(name, entry.sshOptions, file);
+    hosts[name] = {
+      ssh,
+      ...(typeof entry.pi === "string" && { pi: entry.pi.trim() }),
+      ...(sshOptions && { sshOptions }),
+    };
   }
   const self = o.self ?? defaultSelfName();
   if (typeof self !== "string" || !HOST_NAME.test(self)) {

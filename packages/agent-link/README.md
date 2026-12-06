@@ -208,38 +208,67 @@ overrides the path):
   "self": "devbox",
   "hosts": {
     "laptop": { "ssh": "user@laptop.example.com" },
-    "buildbox": { "ssh": "buildbox", "pi": "node /opt/pi-agent-link/relay.ts" }
+    "buildbox": {
+      "ssh": "buildbox",
+      "pi": "/opt/homebrew/bin/node /home/me/src/pi-boehsline/packages/agent-link/bin/pi-agent-link-relay",
+      "sshOptions": ["Port=2222", "ProxyJump=bastion"]
+    }
   }
 }
 ```
 
 - `self` is this host's name, which remote receivers see in the origin tag
-  (`from: worker@devbox`). It defaults to the short hostname.
+  (`from: worker@devbox`). It defaults to the short hostname. Give each host a
+  different one.
 - `ssh` is an ssh target, or a `Host` alias from `~/.ssh/config`. Host names are
   lowercase letters, digits and dashes, up to 32 characters; a bad name or shape
-  is an error naming the file, not a silent skip.
+  is an error naming the file, not a silent skip. For safety it may not start
+  with `-` or contain whitespace or control characters, and it is always passed
+  after a `--` so ssh can never read it as an option.
 - `pi` is how to run the relay there; the default is `pi-agent-link-relay` on
-  that host's PATH.
+  that host's PATH. Use an **absolute node path** (for example
+  `/opt/homebrew/bin/node` on macOS, `/usr/bin/node` on Linux, or whatever
+  `command -v node` says): a plain `ssh host command` does not get a login
+  shell, so Homebrew and `~/.local/bin` are usually not on that PATH.
+- `sshOptions` is optional, a list of `Key=Value` pairs passed as `-o` on every
+  call to that host. Only route and key settings are allowed (`Port`, `User`,
+  `IdentityFile`, `IdentitiesOnly`, `ProxyJump`, `HostKeyAlias`,
+  `ServerAliveInterval`, `ServerAliveCountMax`, and `StrictHostKeyChecking=yes`);
+  anything that runs a command or forwards a port is refused.
 - No file means local only, and nothing changes. The file is re-read when it
   changes, so no restart is needed after an edit.
 
 What it needs:
 
 - **Key-based ssh in both directions**, for the calls you want to work. Each
-  call is `ssh -o BatchMode=yes -o ConnectTimeout=3 <ssh> <relay> <verb>` with
-  the JSON argument on stdin, so a password prompt can't hang a session: a host
-  that wants one is reported offline instead.
+  call is
+  `ssh -T -o BatchMode=yes -o ConnectTimeout=3 -o ClearAllForwardings=yes ... -- <ssh> <relay> <verb>`
+  with the JSON argument on stdin, so a password prompt can't hang a session: a
+  host that wants one is reported offline instead. Your `~/.ssh/config`
+  forwards and agent/X11 forwarding are turned off for these calls; turn them
+  back on for a host with `sshOptions` if it needs a jump host.
 - **The relay on the other host**: `bin/pi-agent-link-relay` from this package,
-  with Node >= 22.18 there. Put it on PATH (for example
-  `ln -s /path/to/packages/agent-link/bin/pi-agent-link-relay ~/.local/bin/`)
-  or name it in `pi`.
+  with Node >= 22.18 there. It runs from a git checkout (it imports the
+  package's TypeScript), so point `pi` at that path or symlink it somewhere
+  stable:
+  `ln -s /path/to/packages/agent-link/bin/pi-agent-link-relay ~/.local/bin/`.
+  An absolute path to `node` in `pi` works even when that directory is not on
+  the non-login PATH.
 - The same extension version on both ends. `pi-agent-link-relay ping` prints the
-  relay's version and is the first thing to try when a host shows as offline:
+  relay's version, this host's `self`, and is the first thing to try when a host
+  shows as offline:
 
 ```bash
 pi-agent-link-relay ping                                # on that host
 ssh -o BatchMode=yes buildbox pi-agent-link-relay ping  # and from here
 ```
+
+If that fails with `command not found`, the relay is not on the PATH that ssh
+uses; set `hosts.<name>.pi` to its absolute path. If it fails with `env: node:
+No such file or directory`, the shebang found no node for the same reason; use
+`pi` with an absolute node path and the relay's path as its argument. If it
+prints nothing at all, `pi` names something that is not the relay (the relay
+prints exactly one JSON line).
 
 What a cross-host action does:
 
@@ -258,17 +287,27 @@ What a cross-host action does:
   waits.
 - `reload` works for one target, and `*idle@buildbox` reloads every idle pi
   session there. The sender's `*idle` cooldown applies across hosts.
-- Nothing is handed to a shell: the ssh argv is an array and the payload travels
-  on stdin, so a session name or message with spaces, quotes or `;` is data.
+- The local side uses an argv, so a session name or message with spaces, quotes
+  or `;` stays data and the payload travels on stdin. On the far side sshd runs
+  the `pi` value through your login shell, so treat `pi` as trusted config: the
+  verb is a fixed word and the payload is on stdin, but `pi` itself is a shell
+  fragment.
+- The relay only accepts a `from` of the form `name@host`, and refuses one that
+  claims the receiver's own host. The receiving envelope also records
+  `via="<peer address>"` from the ssh connection, for the audit trail.
 
 ### Security across hosts
 
 Anyone who can ssh to this machine as you can run the relay here and message
 your sessions: the boundary is your ssh account, not agent-link. There is no
 opt-in, allowlist or content filter, and the origin tag is a label rather than
-proof of who sent something. Keep ssh keys and `authorized_keys` tight (that is
-the real access control) and treat a `name@host` ask with the same suspicion as
-any other peer message.
+proof of who sent something. The same ssh account can also send `reload`
+requests (the relay registers as a peer so a session will answer it), and every
+call turns off your ssh config's forwards and agent/X11 forwarding (see
+`SSH_OPTS` in `remote.ts`), so a link cannot open a tunnel or hand your ssh
+agent to another host by accident. Keep ssh keys and `authorized_keys` tight
+(that is the real access control) and treat a `name@host` ask with the same
+suspicion as any other peer message.
 
 ## Recommended safety setting
 

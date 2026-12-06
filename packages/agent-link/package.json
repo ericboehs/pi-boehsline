@@ -52,8 +52,5 @@
     "LICENSE",
     "SECURITY.md",
     "CHANGELOG.md"
-  ],
-  "bin": {
-    "pi-agent-link-relay": "bin/pi-agent-link-relay"
-  }
+  ]
 }

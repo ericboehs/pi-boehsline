@@ -259,17 +259,20 @@ const TAG = "cross-session-message";
 const escapeBody = (b: string) => b.replace(new RegExp(`</(?=${TAG}(?:[>\\s/]|$))`, "gi"), "<\\/");
 const unescapeBody = (b: string) => b.replace(new RegExp(`<\\\\/(?=${TAG}(?:[>\\s/]|$))`, "gi"), "</");
 
-export function buildEnvelope(o: { from?: string; fromName?: string; fromMode?: string; hops?: number; body: string }): string {
+const cleanAttr = (v: unknown) => String(v).replace(/["<>\x00-\x1f\x7f]/g, "");
+
+export function buildEnvelope(o: { from?: string; fromName?: string; fromMode?: string; hops?: number; via?: string; body: string }): string {
   const attrs: string[] = [];
-  if (o.from) attrs.push(`from="${o.from}"`);
-  if (o.fromName) attrs.push(`from-name="${String(o.fromName).replace(/["<>]/g, "")}"`);
+  if (o.from) attrs.push(`from="${cleanAttr(o.from)}"`);
+  if (o.fromName) attrs.push(`from-name="${cleanAttr(o.fromName)}"`);
   if (o.fromMode) attrs.push(`from-mode="${o.fromMode}"`);
   if (o.hops) attrs.push(`hops="${Math.max(0, Math.trunc(o.hops))}"`);
+  if (o.via) attrs.push(`via="${cleanAttr(o.via)}"`);
   const a = attrs.length ? " " + attrs.join(" ") : "";
   return `<${TAG}${a}>\n${escapeBody(o.body)}\n</${TAG}>`;
 }
 
-export interface StrippedEnvelope { body: string; from?: string; fromName?: string; fromMode?: string; hops?: number; }
+export interface StrippedEnvelope { body: string; from?: string; fromName?: string; fromMode?: string; hops?: number; via?: string; }
 
 /** Extract the human body + attrs from an inbound content string. Non-envelope
  *  content is returned verbatim as the body. */
@@ -281,7 +284,7 @@ export function stripEnvelope(content: unknown): StrippedEnvelope {
   if (!m) return { body: content };
   const attrs: Record<string, string> = {};
   for (const a of m[1].matchAll(/([a-z-]+)="([^"]*)"/g)) attrs[a[1]] = a[2];
-  return { body: unescapeBody(m[2]), from: attrs["from"], fromName: attrs["from-name"], fromMode: attrs["from-mode"], hops: parseHops(attrs["hops"]) };
+  return { body: unescapeBody(m[2]), from: attrs["from"], fromName: attrs["from-name"], fromMode: attrs["from-mode"], hops: parseHops(attrs["hops"]), via: attrs["via"] };
 }
 
 // ------------------------------------------------------------------ wire I/O
@@ -312,8 +315,8 @@ export function sendFrame(sock: string, frame: unknown, opts: { timeout?: number
 }
 
 /** High-level: send a message to a Claude session, wrapped as a peer would. */
-export async function sendToClaude(o: { sock: string; body: string; from?: string; fromName?: string; fromMode?: string; hops?: number; priority?: string; msgId?: string; ack?: string }): Promise<string> {
-  const content = buildEnvelope({ from: o.from, fromName: o.fromName, fromMode: o.fromMode, hops: o.hops, body: o.body });
+export async function sendToClaude(o: { sock: string; body: string; from?: string; fromName?: string; fromMode?: string; hops?: number; via?: string; priority?: string; msgId?: string; ack?: string }): Promise<string> {
+  const content = buildEnvelope({ from: o.from, fromName: o.fromName, fromMode: o.fromMode, hops: o.hops, via: o.via, body: o.body });
   return sendFrame(o.sock, buildUserFrame({ content, from: o.from, priority: o.priority, msgId: o.msgId, ack: o.ack }));
 }
 

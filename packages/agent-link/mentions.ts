@@ -66,8 +66,23 @@ export function matchPeer(token: string, peers: MentionPeer[]): MentionPeer | un
   const at = token.lastIndexOf("@");
   if (at > 0) {
     const host = token.slice(at + 1);
-    return matchPeer(token.slice(0, at), peers.filter((p) => p.host === host));
+    const bare = token.slice(0, at).trim();
+    const onHost = peers
+      .filter((p) => p.host === host)
+      .map((p) => ({ peer: p, name: p.name.endsWith(`@${host}`) ? p.name.slice(0, -(host.length + 1)) : p.name }));
+    const hit = matchAmong(bare, onHost.map((e) => ({ ...e.peer, name: e.name })));
+    if (!hit) return undefined;
+    return onHost.find((e) => e.name === hit.name)?.peer ?? hit;
   }
+  const local = peers.filter((p) => !p.host);
+  if (local.length && local.length < peers.length) {
+    const hit = matchAmong(token, local);
+    if (hit) return hit;
+  }
+  return matchAmong(token, peers);
+}
+
+function matchAmong(token: string, peers: MentionPeer[]): MentionPeer | undefined {
   if (/^\d+$/.test(token)) {
     const byPid = peers.filter((p) => String(p.pid) === token);
     return byPid.length === 1 ? byPid[0] : undefined;

@@ -13,16 +13,17 @@
  */
 
 import { readFileSync } from "node:fs";
+import { unlink } from "node:fs/promises";
 import { hostname } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   ASK_MODE, ASK_TIMEOUT_MS, bindSocketOrPrivate, ccSocksDir, deregisterPeer, listClaudeSessions,
-  registerPeer, resolveTarget, sendFrame, sendToClaude, stripEnvelope, type ClaudePeer,
+  privateSocksDir, registerPeer, resolveTarget, sendFrame, sendToClaude, stripEnvelope, type ClaudePeer,
 } from "./claude-protocol.ts";
 import { ACK_CONVERSATION, CONVERSATION_WAIT_MS, Outbox, describeSend, type Outcome } from "./delivery.ts";
 import { RELOAD_REPLY_TIMEOUT_MS, IDLE_TARGETS, outcomeFromFrame, type ReloadOutcome } from "./reload.ts";
-import { defaultSelfName } from "./hosts.ts";
+import { defaultSelfName, loadHosts } from "./hosts.ts";
 
 /** What the relay registers as on the host it runs on, so reload requests are recognised. */
 export const RELAY_NAME = "agent-link-relay";
@@ -46,12 +47,42 @@ export interface RelayArgs {
   force?: boolean;
   ackWaitMs?: number;
   timeoutMs?: number;
+  hops?: number;
 }
+
+export const FROM_NAME = /^[\w.-][\w. -]{0,63}@[a-z0-9][a-z0-9-]{0,31}$/;
+export const MAX_STDIN = 1024 * 1024;
 
 export interface RelayReply {
   ok: boolean;
   error?: string;
   [key: string]: unknown;
+}
+
+function configuredSelf(): string {
+  try { return loadHosts().self; } catch { return defaultSelfName(); }
+}
+
+export function validateFrom(raw?: string): string | undefined {
+  if (raw === undefined || raw.trim() === "") return undefined;
+  const from = raw.trim();
+  if (!FROM_NAME.test(from)) return '"from" must be a sender name and a host, like name@host';
+  const host = from.slice(from.lastIndexOf("@") + 1);
+  if (host === defaultSelfName() || host === configuredSelf()) {
+    return `"from" cannot claim this host ("${host}")`;
+  }
+  return undefined;
+}
+
+function viaAddress(): string | undefined {
+  const first = (process.env.SSH_CONNECTION ?? "").trim().split(/\s+/)[0];
+  return first || undefined;
+}
+
+export function clampWait(value: unknown, ceiling: number): number {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return ceiling;
+  return Math.min(Math.max(Math.trunc(n), 1000), ceiling);
 }
 
 type FrameHandler = (frame: any) => void;
@@ -64,6 +95,9 @@ interface RelaySocket {
   close(): Promise<void>;
 }
 
+let activeConn: RelaySocket | undefined;
+const shutdownHooks = new Set<() => void>();
+
 async function openRelaySocket(): Promise<RelaySocket> {
   const handlers = new Set<FrameHandler>();
   const wanted = path.join(ccSocksDir(), `relay-${process.pid}.sock`);
@@ -72,17 +106,38 @@ async function openRelaySocket(): Promise<RelaySocket> {
       try { fn(frame); } catch { /* one verb's handler */ }
     }
   });
-  return {
+  let closed = false;
+  const conn: RelaySocket = {
     addr: `uds:${bound.sockPath}`,
     onFrame(fn) {
       handlers.add(fn);
       return () => handlers.delete(fn);
     },
     async close() {
+      if (closed) return;
+      closed = true;
+      if (activeConn === conn) activeConn = undefined;
       await new Promise<void>((resolve) => bound.server.close(() => resolve()));
+      await unlink(bound.sockPath).catch(() => { /* already gone */ });
       await deregisterPeer(process.pid, bound.sockPath);
     },
   };
+  activeConn = conn;
+  return conn;
+}
+
+export async function shutdown(): Promise<void> {
+  for (const fn of [...shutdownHooks]) {
+    try { fn(); } catch { /* one verb's cleanup */ }
+  }
+  shutdownHooks.clear();
+  const conn = activeConn;
+  activeConn = undefined;
+  try { await conn?.close(); } catch { /* already closed */ }
+  const sock = `relay-${process.pid}.sock`;
+  for (const dir of [ccSocksDir(), privateSocksDir()]) {
+    await unlink(path.join(dir, sock)).catch(() => { /* not there */ });
+  }
 }
 
 function sessionRow(peer: ClaudePeer) {
@@ -118,6 +173,8 @@ function errorText(name: string, outcome: Outcome): string {
 
 async function sendVerb(args: RelayArgs): Promise<RelayReply> {
   if (!args.message) return { ok: false, error: "no message" };
+  const fromError = validateFrom(args.from);
+  if (fromError) return { ok: false, error: fromError };
   const { target, error } = await resolveOrError(args.to);
   if (!target) return { ok: false, error };
   const conn = await openRelaySocket();
@@ -131,10 +188,10 @@ async function sendVerb(args: RelayArgs): Promise<RelayReply> {
     if (staged) outbox.track(msgId);
     await sendToClaude({
       sock: target.sock, body: args.message, from: conn.addr, fromName: originName(args), msgId,
-      ...(staged && { ack: ACK_CONVERSATION }),
+      hops: args.hops, via: viaAddress(), ...(staged && { ack: ACK_CONVERSATION }),
     });
     if (!staged) return { ok: true, to: target.name, state: "none" };
-    const outcome = await outbox.wait(msgId, args.ackWaitMs ?? CONVERSATION_WAIT_MS);
+    const outcome = await outbox.wait(msgId, clampWait(args.ackWaitMs, CONVERSATION_WAIT_MS));
     return { ok: true, to: target.name, state: outcome.state, ...(outcome.reason && { reason: outcome.reason }) };
   } finally {
     await conn.close();
@@ -143,18 +200,23 @@ async function sendVerb(args: RelayArgs): Promise<RelayReply> {
 
 async function askVerb(args: RelayArgs): Promise<RelayReply> {
   if (!args.message) return { ok: false, error: "no message" };
+  const fromError = validateFrom(args.from);
+  if (fromError) return { ok: false, error: fromError };
   const { target, error } = await resolveOrError(args.to);
   if (!target) return { ok: false, error };
   const conn = await openRelaySocket();
-  const timeoutMs = args.timeoutMs ?? ASK_TIMEOUT_MS;
+  const timeoutMs = clampWait(args.timeoutMs, ASK_TIMEOUT_MS);
   let timer: NodeJS.Timeout | undefined;
+  const onShutdown = () => answered(undefined);
+  let answered!: (body: string | undefined) => void;
   try {
     const outbox = new Outbox();
-    let answered!: (body: string | undefined) => void;
     const reply = new Promise<string | undefined>((resolve) => { answered = resolve; });
+    shutdownHooks.add(onShutdown);
+    const targetAddr = `uds:${target.sock}`;
     conn.onFrame((frame) => {
       if (frame?.type === "control" && frame.action === "peer_message_status") outbox.onReceipt(frame);
-      else if (frame?.type === "user") answered(stripEnvelope(frame.message?.content).body);
+      else if (frame?.type === "user" && frame.from === targetAddr) answered(stripEnvelope(frame.message?.content).body);
     });
     timer = setTimeout(() => answered(undefined), timeoutMs);
     const staged = target.entrypoint === "pi";
@@ -162,10 +224,10 @@ async function askVerb(args: RelayArgs): Promise<RelayReply> {
     if (staged) outbox.track(msgId);
     await sendToClaude({
       sock: target.sock, body: args.message, from: conn.addr, fromName: originName(args), msgId,
-      fromMode: ASK_MODE, ...(staged && { ack: ACK_CONVERSATION }),
+      hops: args.hops, via: viaAddress(), fromMode: ASK_MODE, ...(staged && { ack: ACK_CONVERSATION }),
     });
     if (staged) {
-      const first = await outbox.wait(msgId, Math.min(args.ackWaitMs ?? CONVERSATION_WAIT_MS, timeoutMs), "received");
+      const first = await outbox.wait(msgId, Math.min(clampWait(args.ackWaitMs, CONVERSATION_WAIT_MS), timeoutMs), "received");
       if (first.state === "refused" || first.state === "dropped") {
         return { ok: false, error: errorText(target.name, first) };
       }
@@ -175,6 +237,7 @@ async function askVerb(args: RelayArgs): Promise<RelayReply> {
       ? { ok: true, to: target.name, reply: null, timedOut: true }
       : { ok: true, to: target.name, reply: body };
   } finally {
+    shutdownHooks.delete(onShutdown);
     if (timer) clearTimeout(timer);
     await conn.close();
   }
@@ -234,7 +297,7 @@ export async function runRelay(verb: string, args: RelayArgs = {}): Promise<Rela
   if (verb === "ping") {
     return {
       ok: true, verb: "ping", version: relayVersion(), protocol: 1,
-      host: hostname(), self: defaultSelfName(), pid: process.pid,
+      host: hostname(), self: configuredSelf(), pid: process.pid,
     };
   }
   if (verb === "list") return { ok: true, sessions: (await listClaudeSessions()).map(sessionRow) };
@@ -248,26 +311,96 @@ export interface RelayIo {
   stdin: NodeJS.ReadableStream;
   stdout: { write(chunk: string): unknown };
   stderr: { write(chunk: string): unknown };
+  exit?: (code: number) => void;
+}
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+interface ReadArgs {
+  args: RelayArgs;
+  error?: string;
+  closed?: Promise<void>;
 }
 
 /** Read the JSON argument: stdin when it is a pipe, else the second argv entry. */
-async function readArgs(argv: string[], stdin: NodeJS.ReadableStream): Promise<{ args: RelayArgs; error?: string }> {
+function readArgs(argv: string[], stdin: NodeJS.ReadableStream): Promise<ReadArgs> {
   const inline = argv.find((a) => a !== "--version");
   if (inline !== undefined) {
-    try { return { args: JSON.parse(inline) as RelayArgs }; } catch { return { args: {}, error: "the JSON argument is not valid JSON" }; }
+    let parsed: unknown;
+    try { parsed = JSON.parse(inline); } catch { return Promise.resolve({ args: {}, error: "the JSON argument is not valid JSON" }); }
+    if (!isPlainObject(parsed)) return Promise.resolve({ args: {}, error: "the JSON argument is not an object" });
+    return Promise.resolve({ args: parsed as RelayArgs });
   }
-  if ((stdin as { isTTY?: boolean }).isTTY) return { args: {} };
-  let text = "";
-  for await (const chunk of stdin) text += String(chunk);
-  if (!text.trim()) return { args: {} };
-  try { return { args: JSON.parse(text) as RelayArgs }; } catch { return { args: {}, error: "stdin is not a JSON object" }; }
+  if ((stdin as { isTTY?: boolean }).isTTY) return Promise.resolve({ args: {} });
+  return new Promise<ReadArgs>((resolve) => {
+    let text = "";
+    let ended = false;
+    let settled = false;
+    let markClosed: (() => void) | undefined;
+    const closed = new Promise<void>((r) => { markClosed = r; });
+    const stop = () => {
+      stdin.removeListener("data", onData);
+      stdin.removeListener("end", onEnd);
+      stdin.removeListener("close", onEnd);
+      stdin.removeListener("error", onEnd);
+    };
+    const finish = (o: { args?: RelayArgs; error?: string }) => {
+      if (settled) return;
+      settled = true;
+      setImmediate(() => {
+        resolve({ args: o.args ?? {}, ...(o.error && { error: o.error }), ...(!ended && { closed }) });
+        if (ended) stop();
+      });
+    };
+    const onData = (chunk: unknown) => {
+      if (settled) return;
+      text += String(chunk);
+      if (text.length > MAX_STDIN) return finish({ error: `the JSON argument is larger than ${MAX_STDIN / 1024} KiB` });
+      if (!text.trim()) return;
+      try {
+        const parsed: unknown = JSON.parse(text);
+        if (!isPlainObject(parsed)) return finish({ error: "the JSON argument must be an object" });
+        finish({ args: parsed as RelayArgs });
+      } catch { /* not complete yet */ }
+    };
+    const onEnd = () => {
+      ended = true;
+      markClosed?.();
+      if (!settled) {
+        if (!text.trim()) return finish({ args: {} });
+        finish({ error: "stdin is not a JSON object" });
+      }
+    };
+    stdin.on("data", onData);
+    stdin.on("end", onEnd);
+    stdin.on("close", onEnd);
+    stdin.on("error", onEnd);
+  });
 }
 
 /** The CLI: one JSON answer on stdout. Exit 1 when the verb failed. */
 export async function main(argv: string[], io: RelayIo): Promise<number> {
   const verb = argv[0] ?? "ping";
-  const { args, error } = await readArgs(argv.slice(1), io.stdin);
-  const answer: RelayReply = error ? { ok: false, error } : await runRelay(verb, args).catch((e: Error) => ({ ok: false, error: e.message }));
+  const read = await readArgs(argv.slice(1), io.stdin);
+  const exit = io.exit ?? ((code: number) => process.exit(code));
+  if (read.error) {
+    io.stdout.write(`${JSON.stringify({ ok: false, error: read.error })}\n`);
+    return 1;
+  }
+  const work = runRelay(verb, read.args).catch((e: Error) => ({ ok: false, error: e.message }));
+  if (read.closed) {
+    (io.stdin as { unref?: () => void }).unref?.();
+    const answer = await Promise.race([work, read.closed.then(() => undefined)]);
+    if (answer === undefined) {
+      await shutdown();
+      exit(0);
+      return 0;
+    }
+    io.stdout.write(`${JSON.stringify(answer)}\n`);
+    return answer.ok ? 0 : 1;
+  }
+  const answer: RelayReply = await work;
   io.stdout.write(`${JSON.stringify(answer)}\n`);
   return answer.ok ? 0 : 1;
 }
