@@ -679,29 +679,39 @@ Gmail account has no such folder: its is `[Gmail]/All Mail` (Trash is
 and take the first of `Archive` / `[Gmail]/All Mail` / `[Google Mail]/All Mail`
 (`Trash` / `[Gmail]/Trash` / `[Google Mail]/Trash`) it actually has; with no
 folder list they keep the plain name. The answer is cached per account for ten
-minutes, and the folder a move landed in is what Undo comes back from. Two
-environment variables name the folder outright, as JSON maps of account to
-folder (`{"acme":"[Gmail]/All Mail"}`): `CANVAS_MAIL_ARCHIVE_FOLDER` and
-`CANVAS_MAIL_TRASH_FOLDER`.
+minutes, and the folder a move landed in is what Undo comes back from: an
+ordinary folder is moved back to INBOX, while a Gmail All Mail folder is
+*copied* back to INBOX instead (a move out of All Mail can trash the message),
+which adds the inbox label and leaves All Mail alone. Two environment
+variables name the folder outright, as JSON maps of account to folder
+(`{"acme":"[Gmail]/All Mail"}`): `PI_CANVAS_MAIL_ARCHIVE_FOLDER` and
+`PI_CANVAS_MAIL_TRASH_FOLDER`.
 
 **Reading a message.** `mail.body {account,id,folder?}` is the one read-only op:
 it runs `himalaya message read --preview --no-headers -a <acct> [-f <folder>] <id>`
-(`--preview` so the message stays unread; `folder` defaults to INBOX and is
-checked like every other argument) and answers `{ok, body, html?, truncated?}`
-with the text capped at 64 KB and HTML at 256 KB. It records no done item,
-queues no note and mints no Undo: reading a message is not handling it. An
-email card, and a triage-deck item from a mail source, that names its `account`
-and envelope `id` asks for it on first expand, shows "Loading the message..."
-until it answers, then draws the message under the summary clipped to a few
-lines with a fade and a **Show full message** button; a failure is one quiet
-"Couldn't load the message". The answer is cached for the life of the page. A
-spec that already carries `body` or `bodyHtml` is drawn as it is, with no fetch
-and no upload of the message through the daemon. HTML goes through the same
-sanitizer as any email body, so remote images stay blocked. himalaya 1.2 has
-no HTML reading, so its answer is text; a JSON answer that carries an `html`
-part is passed through and sanitized in the page. `teems` has no read-message
-command to call (its `mail` subcommands here are archive, mark-read and
-delete), so there is no `outlook.body`.
+(`--preview` so the message stays unread; `--no-headers` because the card
+already shows them) and answers `{ok, body, truncated?}` with the text capped at
+64 KB. `folder` defaults to INBOX, and the only other name it accepts is the
+folder `mail.archive` would resolve to on that account: a card cannot use it to
+page through Sent or Drafts, and a name with a `..` in it is refused. The answer
+is plain text as himalaya printed it, never parsed for parts, so a message that
+happens to be JSON is drawn as a message. It records no done item, queues no
+note and mints no Undo: reading a message is not handling it. An email card,
+and a triage-deck item from a mail source, that names its `account` and envelope
+`id` asks for it on first expand, shows "Loading the message..." until it
+answers, then draws the message under the summary clipped to a few lines with a
+fade and a **Show full message** button; a failure is one quiet "Couldn't load
+the message". An email card that is drawn unfolded asks at mount, two at a time
+with the rest queued, and a deck item asks only when it is opened; the answer is
+cached per account, folder and id for the life of the page, so a redraw costs
+nothing. A spec that already carries `body` or `bodyHtml` is drawn as it is,
+with no fetch and no upload of the message through the daemon. The fetched text
+is drawn as text, so it carries no images at all; a spec's own `bodyHtml` goes
+through the same sanitizer as any email body, so its remote images stay blocked
+(an `external` sender or a non-allowlisted one never gets them loaded). himalaya
+1.2 has no HTML reading, so there is no HTML answer. `teems` has no
+read-message command to call (its `mail` subcommands here are archive,
+mark-read and delete), so there is no `outlook.body`.
 
 **Cleanup.** [`prune.mjs`](prune.mjs) keeps a long-running session's folder from
 piling up thousands of files. The daemon runs it once 10 minutes after it

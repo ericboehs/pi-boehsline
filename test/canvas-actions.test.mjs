@@ -15,7 +15,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { argvFor, himalayaBin, noteFor, resetFolderCache, resetHimalayaBin, resetSlkBin, resetTeemsBin, resetUndoStore, run, slkBin, teemsBin, BODY_MAX_HTML, BODY_MAX_TEXT, FOLDER_TTL_MS, UNDO_TTL_MS } from "../extensions/canvas/actions.mjs";
+import { argvFor, himalayaBin, noteFor, resetFolderCache, resetHimalayaBin, resetSlkBin, resetTeemsBin, resetUndoStore, run, slkBin, teemsBin, BODY_MAX_TEXT, FOLDER_TTL_MS, UNDO_TTL_MS } from "../extensions/canvas/actions.mjs";
 import { recordDone } from "../extensions/canvas/daemon.mjs";
 import { postDirectAction, postUndone } from "../extensions/canvas/nav.mjs";
 
@@ -272,7 +272,7 @@ test("archive and trash take the folder the account really has, and Undo comes b
     calls.some((argv) => argv.join(" ") === "envelope list -a gmail -f [Gmail]/All Mail --page-size 200 --output json"),
     "Undo looks in the folder the move landed in",
   );
-  assert.deepEqual(calls.at(-1), ["message", "move", "-a", "gmail", "-f", "[Gmail]/All Mail", "INBOX", "9"], "and moves it back to INBOX from there");
+  assert.deepEqual(calls.at(-1), ["message", "copy", "-a", "gmail", "-f", "[Gmail]/All Mail", "INBOX", "9"], "All Mail is copied back to INBOX, never moved out of: a move can trash the message");
 });
 
 test("a folder list that fails, or has no Archive, keeps the plain folder of the op", async () => {
@@ -298,26 +298,26 @@ test("a folder list that fails, or has no Archive, keeps the plain folder of the
 
 test("an environment override names the folder, and the list is asked again after ten minutes", async (t) => {
   resetFolderCache();
-  const oldArchive = process.env.CANVAS_MAIL_ARCHIVE_FOLDER;
-  const oldTrash = process.env.CANVAS_MAIL_TRASH_FOLDER;
+  const oldArchive = process.env.PI_CANVAS_MAIL_ARCHIVE_FOLDER;
+  const oldTrash = process.env.PI_CANVAS_MAIL_TRASH_FOLDER;
   try {
     const over = fakeHimalaya({ folders: ["INBOX", "Archive"] });
-    process.env.CANVAS_MAIL_ARCHIVE_FOLDER = JSON.stringify({ acme: "Projects" });
+    process.env.PI_CANVAS_MAIL_ARCHIVE_FOLDER = JSON.stringify({ acme: "Projects" });
     const opts = { execFile: over.exec, bin: "/bin/himalaya" };
     assert.deepEqual(await run("mail.archive", { account: "acme", id: "4" }, opts), { ok: true });
     assert.deepEqual(over.calls.at(-1), ["message", "move", "-a", "acme", "Projects", "4"], "the override wins over the account's own folders");
     assert.equal(over.calls.filter((argv) => argv[0] === "folder").length, 0, "and needs no folder list");
 
     for (const bad of ["{not json", "[]", '{"acme":"-rf /"}', '{"acme":"Archive\\n"}', '{"other":"Projects"}']) {
-      process.env.CANVAS_MAIL_ARCHIVE_FOLDER = bad;
+      process.env.PI_CANVAS_MAIL_ARCHIVE_FOLDER = bad;
       resetFolderCache();
       const again = fakeHimalaya({ folders: ["INBOX", "Archive"] });
       await run("mail.archive", { account: "acme", id: "4" }, { execFile: again.exec, bin: "/bin/himalaya" });
       assert.deepEqual(again.calls.at(-1), ["message", "move", "-a", "acme", "Archive", "4"], `${bad} is ignored`);
     }
 
-    delete process.env.CANVAS_MAIL_ARCHIVE_FOLDER;
-    process.env.CANVAS_MAIL_TRASH_FOLDER = JSON.stringify({ ttl: "Deleted" });
+    delete process.env.PI_CANVAS_MAIL_ARCHIVE_FOLDER;
+    process.env.PI_CANVAS_MAIL_TRASH_FOLDER = JSON.stringify({ ttl: "Deleted" });
     resetFolderCache();
     const holds = fakeHimalaya({ folders: ["INBOX", "Archive"] });
     const ttl = { execFile: holds.exec, bin: "/bin/himalaya" };
@@ -336,15 +336,15 @@ test("an environment override names the folder, and the list is asked again afte
     await run("mail.archive", { account: "ttl", id: "3" }, ttl);
     assert.equal(listed(), 2, "after ten minutes the folders are asked again");
   } finally {
-    if (oldArchive === undefined) delete process.env.CANVAS_MAIL_ARCHIVE_FOLDER;
-    else process.env.CANVAS_MAIL_ARCHIVE_FOLDER = oldArchive;
-    if (oldTrash === undefined) delete process.env.CANVAS_MAIL_TRASH_FOLDER;
-    else process.env.CANVAS_MAIL_TRASH_FOLDER = oldTrash;
+    if (oldArchive === undefined) delete process.env.PI_CANVAS_MAIL_ARCHIVE_FOLDER;
+    else process.env.PI_CANVAS_MAIL_ARCHIVE_FOLDER = oldArchive;
+    if (oldTrash === undefined) delete process.env.PI_CANVAS_MAIL_TRASH_FOLDER;
+    else process.env.PI_CANVAS_MAIL_TRASH_FOLDER = oldTrash;
     resetFolderCache();
   }
 });
 
-test("mail.body reads with --preview, reads INBOX by default, and refuses a folder that is not one", async () => {
+test("mail.body reads with --preview, reads INBOX by default, and refuses a folder it may not read", async () => {
   const calls = [];
   const exec = (_path, argv, _opts, cb) => {
     calls.push(argv);
@@ -353,8 +353,10 @@ test("mail.body reads with --preview, reads INBOX by default, and refuses a fold
   const opts = { execFile: exec, bin: "/bin/himalaya", session: "s-1" };
   assert.deepEqual(await run("mail.body", { account: "acme", id: "42" }, opts), { ok: true, body: "Line one.\nLine two." }, "the trailing newline is not part of the text");
   assert.deepEqual(calls[0], ["message", "read", "--preview", "--no-headers", "-a", "acme", "-f", "INBOX", "42"], "the folder defaults to INBOX");
-  assert.deepEqual(await run("mail.body", { account: "acme", id: "42", folder: "[Gmail]/All Mail" }, opts), { ok: true, body: "Line one.\nLine two." });
+  assert.deepEqual(await run("mail.body", { account: "acme", id: "42", folder: "[Gmail]/All Mail" }, opts), { ok: true, body: "Line one.\nLine two." }, "a card may read its account's archive folder");
   assert.deepEqual(calls[1], ["message", "read", "--preview", "--no-headers", "-a", "acme", "-f", "[Gmail]/All Mail", "42"], "a bracketed folder is one argv entry, never a glob or a shell word");
+  assert.deepEqual(await run("mail.body", { account: "acme", id: "42", folder: "inbox" }, opts), { ok: true, body: "Line one.\nLine two." }, "INBOX is matched without case");
+  assert.equal(calls[2].at(-2), "INBOX", "and is sent as himalaya spells it");
   assert.ok(calls.every((argv) => argv.includes("--preview")), "never without --preview: reading must not mark it seen");
   assert.deepEqual(await run("mail.body", { account: "acme", id: 7 }, opts), { ok: true, body: "Line one.\nLine two." }, "a numeric id becomes argv text");
   assert.equal(calls.at(-1).at(-1), "7");
@@ -362,6 +364,11 @@ test("mail.body reads with --preview, reads INBOX by default, and refuses a fold
 
   const before = calls.length;
   for (const bad of [
+    { account: "acme", id: "42", folder: "Sent" },
+    { account: "acme", id: "42", folder: "Drafts" },
+    { account: "acme", id: "42", folder: "[Gmail]/Trash" },
+    { account: "acme", id: "42", folder: "Archive/.." },
+    { account: "acme", id: "42", folder: "INBOX/../Sent" },
     { account: "acme", id: "42", folder: "-f" },
     { account: "acme", id: "42", folder: "INBOX\nBcc: someone@example.com" },
     { account: "acme", id: "42", folder: "$(id)" },
@@ -378,6 +385,7 @@ test("mail.body reads with --preview, reads INBOX by default, and refuses a fold
     assert.equal(typeof r.error, "string");
   }
   assert.equal(calls.length, before, "a refused read never reaches himalaya");
+  assert.equal(argvFor("mail.body", { account: "acme", id: "42", folder: "Sent" }).error, "folder must be INBOX or the account's archive folder", "the 400 names the real rule");
 
   const broken = Object.assign(new Error("exit 1"), { code: 1 });
   assert.deepEqual(
@@ -387,21 +395,51 @@ test("mail.body reads with --preview, reads INBOX by default, and refuses a fold
   );
 });
 
-test("mail.body caps the text at 64 KB and HTML at 256 KB, and flags a cut", async () => {
-  const read = (out) => run("mail.body", { account: "acme", id: "4" }, { execFile: (_p, _a, _o, cb) => cb(null, out, ""), bin: "/bin/himalaya" });
+test("mail.body reads a folder only when the account's archive folder is that name", async () => {
+  resetFolderCache();
+  const old = process.env.PI_CANVAS_MAIL_ARCHIVE_FOLDER;
+  try {
+    const { calls, exec: fake } = fakeHimalaya({ folders: ["INBOX", "Projects"] });
+    const reads = [];
+    const exec = (path, argv, opts, cb) => {
+      if (argv[0] === "message") {
+        reads.push(argv);
+        return cb(null, "Body here.\n", "");
+      }
+      return fake(path, argv, opts, cb);
+    };
+    const opts = { execFile: exec, bin: "/bin/himalaya" };
+    assert.equal((await run("mail.body", { account: "acme", id: "4", folder: "Projects" }, opts)).status, 400, "an archive folder the account does not have is not a name to read");
+
+    process.env.PI_CANVAS_MAIL_ARCHIVE_FOLDER = JSON.stringify({ acme: "Projects" });
+    assert.deepEqual(await run("mail.body", { account: "acme", id: "4", folder: "Projects" }, opts), { ok: true, body: "Body here." }, "an override makes its folder the archive one, and readable");
+    assert.deepEqual(reads.at(-1), ["message", "read", "--preview", "--no-headers", "-a", "acme", "-f", "Projects", "4"]);
+    assert.equal((await run("mail.body", { account: "acme", id: "4", folder: "Other" }, opts)).status, 400, "any other name is still refused");
+    assert.equal(calls.filter((argv) => argv[0] === "folder").length, 0, "a read needs no folder list: the archive names are known");
+  } finally {
+    if (old === undefined) delete process.env.PI_CANVAS_MAIL_ARCHIVE_FOLDER;
+    else process.env.PI_CANVAS_MAIL_ARCHIVE_FOLDER = old;
+    resetFolderCache();
+  }
+});
+
+test("mail.body caps the text at 64 KB, flags the cut and never splits a surrogate pair", async () => {
+  const seen = [];
+  const read = (out) =>
+    run("mail.body", { account: "acme", id: "4" }, { execFile: (_p, _a, o, cb) => (seen.push(o), cb(null, out, "")), bin: "/bin/himalaya" });
 
   const long = await read("x".repeat(BODY_MAX_TEXT + 10));
   assert.equal(long.ok, true);
   assert.equal(long.body.length, BODY_MAX_TEXT, "the text stops at 64 KB");
   assert.equal(long.truncated, true, "and says it was cut");
-  assert.equal(long.html, undefined, "a text answer carries no HTML");
+  assert.equal(long.html, undefined, "a read answers text only");
+  assert.equal(seen.at(-1).maxBuffer, 1024 * 1024, "a whole long message fits the buffer, so it is cut by the slice instead of failing");
 
-  const both = await read(JSON.stringify({ body: "Hi", html: `<p>${"y".repeat(BODY_MAX_HTML)}</p>` }));
-  assert.equal(both.body, "Hi", "a JSON answer is read for its body and html parts");
-  assert.equal(both.html.length, BODY_MAX_HTML, "HTML stops at its own, larger cap");
-  assert.equal(both.truncated, true);
+  const pair = await read(`${"x".repeat(BODY_MAX_TEXT - 1)}\uD83D\uDE00`);
+  assert.equal(pair.body.length, BODY_MAX_TEXT - 1, "the lone high half of an emoji is dropped, not left dangling");
+  assert.equal(/\uD83D$/.test(pair.body), false);
 
-  assert.deepEqual(await read(JSON.stringify({ body: "Hi", html: "<p>Hi</p>" })), { ok: true, body: "Hi", html: "<p>Hi</p>" }, "no flag when nothing was cut");
+  assert.deepEqual(await read("{\"body\":\"not json\",\"html\":\"<p>no</p>\"}"), { ok: true, body: '{"body":"not json","html":"<p>no</p>"}' }, "a message that is JSON stays a message: nothing reads parts out of it");
   assert.deepEqual(await read(""), { ok: true, body: "" }, "an empty message is an empty body, not a failure");
 });
 
@@ -550,14 +588,13 @@ test("postDirectAction POSTs to /s/<session>/action with the page's header and r
   assert.deepEqual(await postDirectAction({ api: "", session: "s-1" }, { op: "mail.undo", account: "acme", token: TOKEN }, {}, async () => ({ ok: true, status: 200, json: async () => ({ ok: true, undo: "<b>not a token</b>" }) })), { ok: true }, "anything but the token shape is dropped");
 
   const bodyAnswer = async () => ({ ok: true, status: 200, json: async () => ({ ok: true, body: "Hi Sam", html: "<p>Hi Sam</p>", truncated: true }) });
-  assert.deepEqual(await postDirectAction({ api: "", session: "s-1" }, { op: "mail.body", account: "acme", id: "4" }, { itemId: "42" }, bodyAnswer), { ok: true, body: "Hi Sam", html: "<p>Hi Sam</p>", truncated: true }, "a body answer comes back to the page");
-  const tooBig = async () => ({ ok: true, status: 200, json: async () => ({ ok: true, body: "x".repeat(70_000), html: "y".repeat(300_000) }) });
+  assert.deepEqual(await postDirectAction({ api: "", session: "s-1" }, { op: "mail.body", account: "acme", id: "4" }, { itemId: "42" }, bodyAnswer), { ok: true, body: "Hi Sam", truncated: true }, "a body answer comes back to the page, and an answer's html is dropped: a read is text only");
+  const tooBig = async () => ({ ok: true, status: 200, json: async () => ({ ok: true, body: "x".repeat(70_000) }) });
   const cut = await postDirectAction({ api: "", session: "s-1" }, { op: "mail.body", account: "acme", id: "4" }, {}, tooBig);
   assert.equal(cut.body.length, 64 * 1024, "the page caps the text too");
-  assert.equal(cut.html.length, 256 * 1024, "and the HTML");
   assert.equal(cut.truncated, true, "a cut is flagged even when the answer did not say so");
   assert.deepEqual(await postDirectAction({ api: "", session: "s-1" }, { op: "mail.body", account: "acme", id: "4" }, {}, async () => ({ ok: true, status: 200, json: async () => ({ ok: true, body: 5, html: { a: 1 } }) })), { ok: true, body: "" }, "only strings are a body");
-  assert.deepEqual(await postDirectAction({ api: "", session: "s-1" }, { op: "mail.read", account: "acme", id: "4" }, {}, bodyAnswer), { ok: true, body: "Hi Sam", html: "<p>Hi Sam</p>", truncated: true }, "nothing is assumed from the op name");
+  assert.deepEqual(await postDirectAction({ api: "", session: "s-1" }, { op: "mail.read", account: "acme", id: "4" }, {}, bodyAnswer), { ok: true, body: "Hi Sam", truncated: true }, "nothing is assumed from the op name");
   assert.equal(seen[0][0], "/s/s-1/action");
   assert.equal(seen[0][1].method, "POST");
   assert.deepEqual(seen[0][1].headers, { "x-canvas": "1", "content-type": "application/json" });

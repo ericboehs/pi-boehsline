@@ -1169,7 +1169,7 @@ async function directAction(req, res, id) {
     if (r.status !== 400 && !readOnly) queueNote(ROOT, id, noteFor(op, args, r, body));
   } catch {}
   if (!r.ok) return send(res, r.status || 502, r.error);
-  if (readOnly) return json(res, { ok: true, body: r.body, ...(r.html ? { html: r.html } : {}), ...(r.truncated ? { truncated: true } : {}) });
+  if (readOnly) return json(res, { ok: true, body: r.body, ...(r.truncated ? { truncated: true } : {}) });
   if (op === "slack.reply" || op === "mail.reply") return json(res, { ok: true });
   return settled(op === "mail.undo" ? null : op, r.undo);
 }

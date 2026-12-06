@@ -866,9 +866,8 @@ export function canvasUrls(cfg) {
 
 const SECTION_REF = /^[A-Za-z0-9_-]{1,64}$/;
 const DONE_REF = /^[\x20-\x7E]{1,40}$/;
-// A message body the daemon answers with (mail.body). Same caps as actions.mjs.
+// A message body the daemon answers with (mail.body). Same cap as actions.mjs.
 const BODY_TEXT_MAX = 64 * 1024;
-const BODY_HTML_MAX = 256 * 1024;
 
 const doneId = (id) => {
   const s = typeof id === "string" || typeof id === "number" ? String(id) : "";
@@ -905,13 +904,12 @@ async function postActionBody(cfg, body, doFetch) {
     if (res.ok) {
       const said = await res.json().catch(() => null);
       const body = typeof said?.body === "string" ? said.body.slice(0, BODY_TEXT_MAX) : "";
-      const html = typeof said?.html === "string" ? said.html.slice(0, BODY_HTML_MAX) : "";
-      const cut = (typeof said?.body === "string" && said.body.length > BODY_TEXT_MAX) || (typeof said?.html === "string" && said.html.length > BODY_HTML_MAX);
+      const cut = typeof said?.body === "string" && said.body.length > BODY_TEXT_MAX;
       return {
         ok: true,
         ...(typeof said?.message === "string" ? { message: said.message.slice(0, 200) } : {}),
         ...(typeof said?.undo === "string" && /^[A-Za-z0-9_-]{16,64}$/.test(said.undo) ? { undo: said.undo } : {}),
-        ...(said?.body !== undefined || said?.html !== undefined ? { body, ...(html ? { html } : {}) } : {}),
+        ...(said?.body !== undefined ? { body } : {}),
         ...(said?.truncated === true || cut ? { truncated: true } : {}),
       };
     }

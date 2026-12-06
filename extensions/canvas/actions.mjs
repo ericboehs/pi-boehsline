@@ -58,7 +58,7 @@ const OPS = {
 };
 
 // Account to folder overrides, as JSON maps in the daemon's environment.
-const FOLDER_ENV = { "mail.archive": "CANVAS_MAIL_ARCHIVE_FOLDER", "mail.trash": "CANVAS_MAIL_TRASH_FOLDER" };
+const FOLDER_ENV = { "mail.archive": "PI_CANVAS_MAIL_ARCHIVE_FOLDER", "mail.trash": "PI_CANVAS_MAIL_TRASH_FOLDER" };
 // The folder each move wants, best first. A Gmail account has no Archive or
 // Trash, so the resolution falls through to its All Mail and Trash folders.
 const MOVED_TO = {
@@ -66,6 +66,10 @@ const MOVED_TO = {
   "mail.trash": ["Trash", "[Gmail]/Trash", "[Google Mail]/Trash"],
 };
 const SOURCE_FOLDER = "INBOX";
+// The only folders `mail.body` reads: the inbox, or the folder `mail.archive`
+// would resolve to on this account. Nothing else, so the op cannot page through
+// Sent, Drafts or a stranger's folder.
+const BODY_FOLDERS = new Set(MOVED_TO["mail.archive"]);
 const NEEDED = new Set(["account", "id", "token", "workspace", "channel", "text"]);
 
 const MOVE_ARGV = (a, to) => ["message", "move", "-a", a.account, to, a.id];
@@ -114,7 +118,9 @@ const checkArg = (key, value) => {
     return typeof value === "string" && TOKEN_RE.test(value) ? { ok: value } : { error: "token must be 16-64 letters, digits, _ or -" };
   }
   if (key === "folder") {
-    return typeof value === "string" && FOLDER_RE.test(value) ? { ok: value } : { error: "folder must be a mail folder name" };
+    // No `..`: "INBOX/../Sent" is not a folder a move or a read may name.
+    const ok = typeof value === "string" && FOLDER_RE.test(value) && !/(^|\/)\.\.(\/|$)/.test(value);
+    return ok ? { ok: value } : { error: "folder must be a mail folder name" };
   }
   if (key === "messageId") {
     const messageId = typeof value === "string" ? bareId(value) : "";
@@ -150,8 +156,17 @@ export function argvFor(op, args) {
     vals[k] = got.ok;
   }
   if (op === "mail.undo") return { undo: { account: vals.account, token: vals.token }, account: vals.account };
-  // No -f is INBOX to himalaya too, but naming it keeps the argv one shape.
-  if (op === "mail.body" && !vals.folder) vals.folder = SOURCE_FOLDER;
+  if (op === "mail.body") {
+    // A card may read its own folder, but only INBOX or the account's archive
+    // folder: those are the only two names `mail.archive` could resolve to.
+    const folder = vals.folder ?? SOURCE_FOLDER;
+    const inbox = folder.toUpperCase() === SOURCE_FOLDER;
+    if (!inbox && !BODY_FOLDERS.has(folder) && folder !== overriddenFolder("mail.archive", vals.account)) {
+      return { status: 400, error: "folder must be INBOX or the account's archive folder" };
+    }
+    // No -f is INBOX to himalaya too, but naming it keeps the argv one shape.
+    vals.folder = inbox ? SOURCE_FOLDER : folder;
+  }
   return { argv: ARGV[op](vals), ...vals };
 }
 
@@ -339,40 +354,29 @@ const mailRun = (ctx, argv, maxBuffer = ACTION_MAX_OUTPUT) => once(ctx.exec, ctx
 // A message's own text. `mail.body` hands the card the message itself: read-only,
 // no done entry, no note, no undo. himalaya 1.2 prints it as text (`--preview`
 // keeps it unread, `--no-headers` drops the header block the card already
-// shows); a backend that answers in JSON with body/html parts is read the same way.
+// shows), and that text is the answer as it came: a body that happens to be
+// JSON is a body, never a pair of parts to interpret.
 export const BODY_MAX_TEXT = 64 * 1024;
-export const BODY_MAX_HTML = 256 * 1024;
-const BODY_MAX_OUTPUT = BODY_MAX_HTML + 64 * 1024;
+// One megabyte is far more than a 64 KB answer, so a long message is cut by the
+// slice below instead of overflowing the buffer and failing the read.
+const BODY_MAX_OUTPUT = 1024 * 1024;
 
-/** { body, html }, from a JSON answer if that is what came back, else the text itself. */
-function bodyParts(out) {
-  const text = String(out ?? "");
-  const trimmed = text.trim();
-  if (trimmed.startsWith("{")) {
-    try {
-      const said = JSON.parse(trimmed);
-      if (said && typeof said === "object" && !Array.isArray(said)) {
-        const body = typeof said.body === "string" ? said.body : typeof said.text === "string" ? said.text : "";
-        const html = typeof said.html === "string" ? said.html : "";
-        if (body || html) return { body, html };
-      }
-    } catch {}
-  }
-  return { body: text, html: "" };
+/** The text cut to `max`, without splitting a surrogate pair at the edge. */
+function clipText(text, max) {
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max);
+  return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
 }
 
 async function readMessageBody(exec, path, argv) {
   const r = await once(exec, path, argv, { tool: "mail", maxBuffer: BODY_MAX_OUTPUT });
   if (!r.ok) return r;
-  const parts = bodyParts(r.out);
-  const body = parts.body.replace(/\s+$/, "");
-  const cutText = body.length > BODY_MAX_TEXT;
-  const cutHtml = parts.html.length > BODY_MAX_HTML;
+  const body = String(r.out ?? "").replace(/\s+$/, "");
+  const cut = body.length > BODY_MAX_TEXT;
   return {
     ok: true,
-    body: cutText ? body.slice(0, BODY_MAX_TEXT) : body,
-    ...(parts.html ? { html: cutHtml ? parts.html.slice(0, BODY_MAX_HTML) : parts.html } : {}),
-    ...(cutText || cutHtml ? { truncated: true } : {}),
+    body: cut ? clipText(body, BODY_MAX_TEXT) : body,
+    ...(cut ? { truncated: true } : {}),
   };
 }
 
@@ -508,10 +512,19 @@ async function undoMove({ account, token }, ctx) {
     UNDO.set(token, record);
     return { status: 404, error: `the message is not in ${record.to} any more` };
   }
-  const moved = await mailRun(ctx, ["message", "move", "-a", record.account, "-f", record.to, record.from, envelope.id]);
+  // Moving out of a Gmail All Mail folder can trash the message (Gmail expunges
+  // what leaves the store), so an archive undo copies it back to INBOX instead:
+  // that adds the inbox label and leaves All Mail alone.
+  const argv = isAllMail(record.to)
+    ? ["message", "copy", "-a", record.account, "-f", record.to, record.from, envelope.id]
+    : ["message", "move", "-a", record.account, "-f", record.to, record.from, envelope.id];
+  const moved = await mailRun(ctx, argv);
   if (!moved.ok) {
     UNDO.set(token, record);
     return moved;
   }
   return { ok: true };
 }
+
+/** A Gmail "All Mail" folder, the one an archive leaves the message in. */
+const isAllMail = (folder) => /\/All Mail$/i.test(String(folder ?? ""));
