@@ -630,6 +630,8 @@ button.cw-pill.cw-armed, button.cw-tap.cw-armed { outline: 2px solid var(--cw-ac
 .cw-mail-foot { display: flex; align-items: center; gap: 8px; padding: 6px 10px 8px 14px; border-top: 1px solid var(--cw-line); }
 .cw-mail-foot[hidden] { display: none; }
 .cw-mail-more { display: inline-flex; align-items: center; gap: 4px; padding: 4px 0; border: 0; background: none; color: var(--cw-accent); font-family: inherit; font-size: 13.5px; font-weight: 600; cursor: pointer; }
+.cw-mail-more[hidden] { display: none; }
+.cw-mail-fits .cw-mail-frame { -webkit-mask-image: none; mask-image: none; }
 .cw-mail-exp .cw-mail-more svg { transform: rotate(180deg); }
 .cw-mail-tools { display: flex; align-items: center; gap: 2px; margin-left: auto; }
 .cw-mail .cw-tool { padding: 6px; border: 0; border-radius: 8px; background: none; color: var(--cw-accent); }

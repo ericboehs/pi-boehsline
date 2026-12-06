@@ -3697,6 +3697,17 @@ const cwSrcText = (value) => {
 const CW_MAIL_DONE = { archive: "Archived", trash: "Moved to Trash", read: "Marked read" };
 const CW_MAIL_MEMO = new Map();
 const CW_UNDO_TTL_MS = 10 * 60_000;
+const CW_FIT_WATCH = new Set();
+let cwFitResizeWired = false;
+
+function cwFitOnResize(sync) {
+  CW_FIT_WATCH.add(sync);
+  if (cwFitResizeWired || typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+  cwFitResizeWired = true;
+  window.addEventListener("resize", () => {
+    for (const fn of CW_FIT_WATCH) if (fn()?.isConnected === false) CW_FIT_WATCH.delete(fn);
+  });
+}
 
 const cwSectionOf = (opts) => cwLine(opts?.sectionId, 64);
 const CW_SENT_MEMO = new Map();
@@ -3760,6 +3771,7 @@ function cwMailParts(spec, opts, cfg = {}) {
     role: cwLine(memo.role, 16) || held || (heldOp !== undefined ? "done" : ""),
     undo: undoLive ? cwLine(memo.undo, 64) : "",
     undoAccount: undoLive ? cwLine(memo.undoAccount, 32) : "",
+    op: cwLine(heldOp, 24),
   };
   const ui = {};
   const root = h("div", { class: cfg.cls || "cw cw-mail" });
@@ -3906,6 +3918,35 @@ function cwMailParts(spec, opts, cfg = {}) {
     return btn;
   };
 
+  const clippedBody = () => ui.frame?.shadowRoot?.querySelector?.(".cw-clip, .cw-self-clip") ?? ui.frame?.querySelector?.(".cw-clip, .cw-self-clip") ?? null;
+  const bodyFits = (box) => {
+    const scroll = box?.scrollHeight;
+    const client = box?.clientHeight;
+    if (!Number.isFinite(scroll) || !Number.isFinite(client)) return false;
+    if (!scroll && !client) return false;
+    return scroll <= client + 1;
+  };
+  function syncMore() {
+    const box = clippedBody();
+    const short = box ? bodyFits(box) : !hasHtml;
+    moreBtn.hidden = short && !st.expanded;
+    root.classList.toggle("cw-mail-fits", short);
+    return box;
+  }
+  function watchFit() {
+    const box = clippedBody();
+    if (!box) return;
+    for (const img of box.querySelectorAll?.("img") ?? []) img.addEventListener("load", syncMore, { once: true });
+    if (typeof ResizeObserver === "function") {
+      ui.fit?.disconnect?.();
+      ui.fit = new ResizeObserver(() => syncMore());
+      ui.fit.observe(box);
+    }
+    cwFitOnResize(syncMore);
+    const fonts = typeof document !== "undefined" ? document.fonts : null;
+    fonts?.ready?.then?.(syncMore, () => {});
+    syncMore();
+  }
   const moreBtn = h("button", { class: "cw-mail-more", type: "button", "aria-expanded": "false" }, h("span", {}, "Show more"), cwMailIcon("down", 14));
   moreBtn.addEventListener("click", (e) => {
     e.preventDefault();
@@ -3915,6 +3956,7 @@ function cwMailParts(spec, opts, cfg = {}) {
     ui.frame?.classList.toggle("exp", st.expanded);
     moreBtn.firstChild.textContent = st.expanded ? "Show less" : "Show more";
     moreBtn.setAttribute("aria-expanded", st.expanded ? "true" : "false");
+    syncMore();
   });
 
   const replyBtn = h("button", { class: "cw-tool cw-mail-reply", type: "button", title: "Reply", "aria-label": "Reply" }, cwMailIcon("reply"));
@@ -4003,7 +4045,7 @@ function cwMailParts(spec, opts, cfg = {}) {
     root.classList.toggle("folded", st.folded);
     foldDone.textContent = doneLine();
     foldDone.hidden = !doneLine();
-    undoBtn.hidden = !(doneLine() && st.undo && Date.now() < memo.undoUntil && typeof opts?.onDirectAction === "function");
+    undoBtn.hidden = !(doneLine() && st.undo && !String(st.op).startsWith("outlook.") && Date.now() < memo.undoUntil && typeof opts?.onDirectAction === "function");
     if (ui.directHint) ui.directHint.textContent = `Replies to ${st.to || cwLine(from.addr, 200) || sender}`;
     for (const row of [src, headRow]) {
       row.setAttribute("role", "button");
@@ -4062,6 +4104,7 @@ function cwMailParts(spec, opts, cfg = {}) {
     st.done = CW_MAIL_DONE[key] || cwLine(title, 40) || "Done";
     st.undo = typeof result?.undo === "string" ? result.undo : "";
     st.undoAccount = cwLine(direct?.account, 32);
+    st.op = cwLine(direct?.op, 24);
     memo.role = key;
     memo.done = st.done;
     memo.undo = st.undo;
@@ -4078,6 +4121,7 @@ function cwMailParts(spec, opts, cfg = {}) {
     st.done = "";
     st.undo = "";
     st.undoAccount = "";
+    st.op = "";
     memo.role = "";
     memo.done = "";
     memo.undo = "";
@@ -4141,6 +4185,7 @@ function cwMailParts(spec, opts, cfg = {}) {
   draw();
   paint();
   applyDone();
+  watchFit();
   if (memo.sent) showSent(memo.sent);
   return { root, source: src, foldRow, headRow };
 }

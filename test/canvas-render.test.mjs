@@ -3639,3 +3639,101 @@ test("a reply that may have gone out says so and clears the box, so a tap cannot
   assert.equal(sta.value, "", "the slack composer clears too");
   assert.match(text(el.querySelector(".cw-compose .cw-direct-err")), /may have been sent/);
 });
+
+test("a mail card hides Show more when the whole body fits, and a body that grows gets it back", () => {
+  const px = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const html = `<p>Hi Sam</p><img src="${px}"><img src="${px}">`;
+  stubHost({ html });
+  const el = render.renderWidget({ ...MAIL_DIRECT("w2d-fit"), body: "", bodyHtml: html }, {});
+  const more = el.querySelector(".cw-mail-more");
+  assert.equal(more.hidden, false, "a body no layout has measured yet keeps its button");
+  const frame = el.querySelector(".cw-mail-frame");
+  const box = frame.shadowRoot.querySelector(".cw-clip");
+  const tall = { value: 120 };
+  Object.defineProperty(box, "clientHeight", { get: () => 200, configurable: true });
+  Object.defineProperty(box, "scrollHeight", { get: () => tall.value, configurable: true });
+  const load = (i) => box.querySelectorAll("img")[i].dispatchEvent(new dom.window.Event("load"));
+  assert.equal(box.querySelectorAll("img").length, 2, "the body has two images to load");
+
+  load(0);
+  assert.equal(more.hidden, true, "a body that fits inside the clamp has no Show more");
+  assert.equal(el.classList.contains("cw-mail-fits"), true, "and no fade over its last lines");
+
+  tall.value = 620;
+  load(1);
+  assert.equal(more.hidden, false, "a body that grew past the clamp, as a loaded image does, gets it back");
+  assert.equal(el.classList.contains("cw-mail-fits"), false, "and the fade with it");
+
+  click(more);
+  assert.ok(el.classList.contains("cw-mail-exp"));
+  assert.equal(more.hidden, false, "Show less stays reachable");
+  assert.equal(text(more), "Show less");
+
+  tall.value = 90;
+  load(0);
+  assert.equal(more.hidden, false, "a short body that is already open still needs Show less");
+  click(more);
+  assert.equal(more.hidden, true, "and collapsing it to a body that fits puts the button away");
+});
+
+test("a short plain-text body under the clamp shows no Show more, and a resize re-checks it", () => {
+  const el = render.renderWidget(MAIL_DIRECT("w2d-plain"), {});
+  document.body.append(el);
+  const more = el.querySelector(".cw-mail-more");
+  const box = el.querySelector(".cw-mail-frame").shadowRoot.querySelector(".cw-clip");
+  assert.ok(box, "a plain body is clamped by the same clip");
+  const tall = { value: 100 };
+  Object.defineProperty(box, "clientHeight", { get: () => 200, configurable: true });
+  Object.defineProperty(box, "scrollHeight", { get: () => tall.value, configurable: true });
+  dom.window.dispatchEvent(new dom.window.Event("resize"));
+  assert.equal(more.hidden, true);
+  assert.equal(el.classList.contains("cw-mail-fits"), true);
+  tall.value = 400;
+  dom.window.dispatchEvent(new dom.window.Event("resize"));
+  assert.equal(more.hidden, false, "a narrower window that makes the body taller gets the button back");
+  assert.equal(el.classList.contains("cw-mail-fits"), false);
+  el.remove();
+  dom.window.dispatchEvent(new dom.window.Event("resize"));
+});
+
+test("an Outlook card folds on its direct ops and never offers the Undo a himalaya move does", async () => {
+  const id = "AAMkADU2YjRlLTExampleId";
+  const outlook = (messy) =>
+    render.renderWidget(
+      {
+        ...MAIL_DIRECT("w2d-outlook"),
+        actions: [
+          { label: "Mark read", role: "read", direct: { op: "outlook.read", id } },
+          { label: "Trash", role: "trash", direct: { op: "outlook.trash", id } },
+          { label: "Archive", role: "archive", direct: { op: "outlook.archive", id } },
+        ],
+      },
+      { onDirectAction: async () => (messy ? { ok: true, undo: UNDO_TOKEN } : { ok: true }) },
+    );
+
+  const seen = [];
+  const el = render.renderWidget(
+    { ...MAIL_DIRECT("w2d-outlook-seen"), actions: [{ label: "Archive", role: "archive", direct: { op: "outlook.archive", id } }] },
+    { sectionId: "s-w2d", onDirectAction: async (d, m) => (seen.push([d, m]), { ok: true, undo: UNDO_TOKEN }) },
+  );
+  click(mailToolOf(el, "Archive"));
+  await tick();
+  assert.deepEqual(seen, [[{ op: "outlook.archive", id }, { itemId: "w2d-outlook-seen", label: "Archive", section: "s-w2d" }]], "the page sends the teems id and nothing else");
+  assert.equal(el.classList.contains("folded"), true, "a successful Outlook archive folds the card");
+  assert.equal(text(el.querySelector(".cw-mail-fold-done")), "Archived");
+  assert.equal(el.querySelector(".cw-mail-fold-undo").hidden, true, "an Outlook move changes the message id, so it offers no Undo, even if a token came back");
+
+  const read = outlook(false);
+  click(mailToolOf(read, "Mark read"));
+  await tick();
+  assert.equal(read.classList.contains("folded"), false, "Mark read leaves the card open");
+  assert.equal(read.classList.contains("cw-mail-unread"), false);
+  assert.equal(mailToolOf(read, "Read").disabled, true);
+
+  const trashed = outlook(true);
+  click(mailToolOf(trashed, "Trash"));
+  await tick();
+  assert.equal(text(trashed.querySelector(".cw-mail-fold-done")), "Moved to Trash");
+  assert.equal(trashed.querySelector(".cw-mail-fold-undo").hidden, true);
+  assert.equal(mailToolOf(trashed, "Archive").disabled, true, "the other move is done too");
+});

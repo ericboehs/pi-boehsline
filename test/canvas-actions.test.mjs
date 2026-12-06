@@ -15,7 +15,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { argvFor, himalayaBin, noteFor, resetHimalayaBin, resetSlkBin, resetUndoStore, run, slkBin, UNDO_TTL_MS } from "../extensions/canvas/actions.mjs";
+import { argvFor, himalayaBin, noteFor, resetHimalayaBin, resetSlkBin, resetTeemsBin, resetUndoStore, run, slkBin, teemsBin, UNDO_TTL_MS } from "../extensions/canvas/actions.mjs";
 import { recordDone } from "../extensions/canvas/daemon.mjs";
 import { postDirectAction, postUndone } from "../extensions/canvas/nav.mjs";
 
@@ -415,12 +415,16 @@ test("POST /s/<id>/action needs the page's header, a real session, and an allowl
     `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsLog}'\nif [ "$1" = message ] && [ "$2" = read ]; then\n  printf 'Message-ID: <abc.123@example.com>\\nSubject: Release 4.16\\nFrom: Dana Park <dana@example.com>\\n\\nBody here.\\n'\n  exit 0\nfi\nif [ "$1" = envelope ]; then\n  printf '[{"id":"9","subject":"Release 4.16","from":{"name":"Dana Park","addr":"dana@example.com"}}]\\n'\n  exit 0\nfi\nif [ "$1" = template ] && [ "$2" = reply ]; then\n  printf 'From: eric@example.com\\nTo: dana@example.com\\nIn-Reply-To: <abc.123@example.com>\\n\\nOn it\\n'\n  exit 0\nfi\ncase "$*" in *" 13") echo "cannot open /home/example/.config/himalaya/config.toml" >&2; exit 3;; esac\n`,
   );
   chmodSync(bin, 0o755);
+  const teemsArgs = join(root, "teems-args.txt");
+  const teems = join(root, "teems");
+  writeFileSync(teems, `#!/bin/sh\nprintf '%s\\n' "$@" > '${teemsArgs}'\ncase "$*" in *" 3bad0000"*) printf 'teems: sign-in needed (run: teems auth login)\\n' >&2; exit 3;; esac\nexit 0\n`);
+  chmodSync(teems, 0o755);
   const daemonLog = join(root, "daemon.log");
   const logFd = openSync(daemonLog, "a");
   const port = await freePort();
   const child = spawn(process.execPath, [DAEMON, "--port", String(port), "--root", root, "--omarchy", join(root, "none"), "--peers", join(root, "peers"), "--version", "ta"], {
     stdio: ["ignore", "ignore", logFd],
-    env: { ...process.env, CANVAS_HIMALAYA_BIN: bin },
+    env: { ...process.env, CANVAS_HIMALAYA_BIN: bin, CANVAS_TEEMS_BIN: teems },
   });
   try {
     let up = false;
@@ -494,6 +498,27 @@ test("POST /s/<id>/action needs the page's header, a real session, and an allowl
     assert.deepEqual(JSON.parse(readFileSync(join(session, "sections.json"), "utf8"))[0].done, [], "a reply records no done entry: the card is still Eric's to handle");
     assert.equal(notes().at(-1).text, "Canvas: Eric replied to acme message 42: On it (ev-9 Send reply)");
 
+    const outlook = await postJson(port, "/s/s-act/action", { direct: { op: "outlook.archive", id: "0a1b2c3d" }, itemId: "ev-2", label: "Archive", section: "inbox" });
+    assert.equal(outlook.status, 200);
+    assert.deepEqual(JSON.parse(outlook.body), { ok: true }, "an Outlook move hands the page no undo token");
+    assert.deepEqual(readFileSync(teemsArgs, "utf8").trim().split("\n"), ["mail", "archive", "0a1b2c3d", "--no-interactive"], "teems runs with the short id and never asks a question");
+    assert.deepEqual(JSON.parse(readFileSync(join(session, "sections.json"), "utf8"))[0].done, [{ id: "ev-2", op: "outlook.archive" }], "the Outlook card is recorded done like a himalaya move");
+    assert.equal(notes().at(-1).text, "Canvas: Eric archived Outlook message 0a1b2c3d (ev-2 Archive)");
+
+    const trashed = await postJson(port, "/s/s-act/action", { direct: { op: "outlook.trash", id: "AAMkADU2YjRlLTExampleId=" } });
+    assert.equal(trashed.status, 200);
+    assert.deepEqual(readFileSync(teemsArgs, "utf8").trim().split("\n"), ["mail", "delete", "AAMkADU2YjRlLTExampleId=", "--no-interactive"]);
+    const markedRead = await postJson(port, "/s/s-act/action", { direct: { op: "outlook.read", id: "0a1b2c3d" } });
+    assert.equal(markedRead.status, 200);
+    assert.deepEqual(readFileSync(teemsArgs, "utf8").trim().split("\n"), ["mail", "mark-read", "0a1b2c3d", "--no-interactive"]);
+
+    assert.equal((await postJson(port, "/s/s-act/action", { direct: { op: "outlook.archive", id: "-AAMkADU2YjRl" } })).status, 400);
+    assert.equal((await postJson(port, "/s/s-act/action", { direct: { op: "outlook.archive", id: "0a1b2c3d", account: "acme" } })).status, 400);
+    const signIn = await postJson(port, "/s/s-act/action", { direct: { op: "outlook.read", id: "3bad0000" } });
+    assert.equal(signIn.status, 502);
+    assert.equal(signIn.body, "Outlook needs you to sign in again", "teems' own words never reach the page");
+    assert.match(notes().at(-1).text, /^Canvas: Eric's outlook\.read on Outlook message 3bad0000 failed: Outlook needs you to sign in again$/);
+
     const said = readFileSync(daemonLog, "utf8");
     assert.match(said, /canvas action: mail\.archive acme 42 ok/);
     assert.match(said, /canvas action: mail\.undo acme - ok/);
@@ -502,6 +527,9 @@ test("POST /s/<id>/action needs the page's header, a real session, and an allowl
     assert.match(said, /canvas action: mail\.delete acme 4 error 400/);
     assert.match(said, /canvas action: mail\.archive acme 13 error 502 \(/);
     assert.match(said, /canvas action: mail\.reply acme 42 ok/);
+    assert.match(said, /canvas action: outlook\.archive - 0a1b2c3d ok/);
+    assert.match(said, /canvas action: outlook\.trash - AAMkADU2YjRlLTExampleId. ok/);
+    assert.match(said, /canvas action: outlook\.read - 3bad0000 error 502/);
     assert.doesNotMatch(said, /rm -rf/, "a refused value never reaches the log as typed");
   } finally {
     child.kill();
@@ -888,4 +916,144 @@ test("the note a session hears names the op, the account or workspace, the card 
   assert.ok(long.length <= 500, "a note never grows past its cap");
   const noisy = noteFor("mail.archive", { account: "acme", id: "42" }, { ok: true }, { itemId: "a\nb\u0000c", label: "\u{1F600} done" });
   assert.equal(noisy, "Canvas: Eric archived acme message 42 (a b c done)", "control bytes and emoji never reach the session");
+});
+
+const TEEMS_SHORT = "0a1b2c3d";
+const TEEMS_GRAPH = "AAMkADU2YjRlLTExampleId=";
+
+function fakeTeems(state = {}) {
+  const calls = [];
+  const exec = (path, argv, opts, cb) => {
+    calls.push({ path, argv, opts });
+    if (state.exit !== undefined) return cb(Object.assign(new Error("Command failed: teems"), { code: state.exit }), "", state.err ?? "");
+    return cb(null, "", "");
+  };
+  return { calls, exec };
+}
+
+test("an Outlook op builds the exact teems argv from a Graph id or a short id, and refuses anything else", async () => {
+  const { calls, exec } = fakeTeems();
+  const opts = { execFile: exec, bin: "/bin/teems" };
+  assert.deepEqual(await run("outlook.archive", { id: TEEMS_SHORT }, opts), { ok: true });
+  assert.deepEqual(await run("outlook.trash", { id: TEEMS_GRAPH }, opts), { ok: true });
+  assert.deepEqual(await run("outlook.read", { id: "AAMk/ADU2+YjRl_-x" }, opts), { ok: true });
+  assert.deepEqual(calls[0].argv, ["mail", "archive", TEEMS_SHORT, "--no-interactive"], "teems mail archive <id>, never a shell");
+  assert.deepEqual(calls[1].argv, ["mail", "delete", TEEMS_GRAPH, "--no-interactive"], "trash is Deleted Items, and never purges");
+  assert.deepEqual(calls[2].argv, ["mail", "mark-read", "AAMk/ADU2+YjRl_-x", "--no-interactive"], "the Graph id rides as one argument");
+  assert.equal(calls[0].path, "/bin/teems");
+  assert.equal(calls[0].opts.timeout, 15_000);
+  assert.equal(calls[0].opts.maxBuffer, 8 * 1024);
+  assert.deepEqual(argvFor("outlook.archive", { id: 12345678 }).argv, ["mail", "archive", "12345678", "--no-interactive"], "a numeric short id becomes argv text");
+  assert.deepEqual(argvFor("outlook.read", { id: "ABCDEFGH" }).argv, ["mail", "mark-read", "ABCDEFGH", "--no-interactive"]);
+
+  const before = calls.length;
+  const refused = [
+    ["outlook.archive", { id: "-AAMkADU2" }],
+    ["outlook.archive", { id: "--no-interactive" }],
+    ["outlook.archive", { id: "-y" }],
+    ["outlook.trash", { id: "short" }],
+    ["outlook.trash", { id: "AAMk 4YjRl" }],
+    ["outlook.trash", { id: "$(id)AAMk" }],
+    ["outlook.trash", { id: "x".repeat(513) }],
+    ["outlook.read", { id: "" }],
+    ["outlook.read", {}],
+    ["outlook.read", { id: 42 }],
+    ["outlook.read", { id: { id: TEEMS_SHORT } }],
+    ["outlook.read", { id: TEEMS_SHORT, account: "acme" }],
+    ["outlook.archive", { id: TEEMS_SHORT, folder: "Archive" }],
+    ["outlook.archive", { id: TEEMS_SHORT, text: "On it" }],
+    ["outlook.archive", "AAMkADU2"],
+    ["outlook.delete", { id: TEEMS_SHORT }],
+  ];
+  for (const [op, args] of refused) {
+    const r = await run(op, args, opts);
+    assert.equal(r.status, 400, `${op} ${JSON.stringify(args)}`);
+  }
+  assert.equal(calls.length, before, "a refused id never reached teems");
+  assert.equal(argvFor("outlook.archive", { id: "-AAMkADU2" }).error, "id must be a Graph message id or its 8-character short id");
+  assert.equal(argvFor("outlook.archive", { id: TEEMS_SHORT }).id, TEEMS_SHORT, "the id is carried for the caller");
+});
+
+test("an Outlook op maps teems' exit 3 to one fixed sign-in line and never repeats its output", async () => {
+  const signIn = await run("outlook.archive", { id: TEEMS_SHORT }, { execFile: fakeTeems({ exit: 3, err: "teems: sign-in needed (run: teems auth login)\n" }).exec, bin: "/bin/teems" });
+  assert.equal(signIn.status, 502);
+  assert.equal(signIn.error, "Outlook needs you to sign in again");
+  assert.equal(signIn.kind, "signin");
+  assert.doesNotMatch(signIn.error, /teems|auth login/);
+
+  assert.deepEqual(await run("outlook.read", { id: TEEMS_SHORT }, { execFile: fakeTeems({ exit: 1, err: "cannot reach graph\n" }).exec, bin: "/bin/teems" }), {
+    status: 502,
+    error: "the mail command failed (exit 1)",
+    kind: "exit",
+    detail: "cannot reach graph",
+  });
+  const killed = Object.assign(new Error("killed by SIGTERM"), { killed: true });
+  assert.equal((await run("outlook.trash", { id: TEEMS_SHORT }, { execFile: (_p, _a, _o, cb) => cb(killed, "", ""), bin: "/bin/teems" })).error, "the mail command timed out");
+
+  const himalayaExit3 = Object.assign(new Error("Command failed: himalaya"), { code: 3 });
+  assert.equal(
+    (await run("mail.read", { account: "acme", id: "1" }, { execFile: (_p, _a, _o, cb) => cb(himalayaExit3, "", ""), bin: "/bin/himalaya" })).error,
+    "the mail command failed (exit 3)",
+    "himalaya's own exit 3 keeps its line: only Outlook has a sign-in code",
+  );
+});
+
+test("teems is found like himalaya: a CANVAS_TEEMS_BIN pin or an absolute PATH entry, never a shell", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "canvas-teems-bin-"));
+  const oldPath = process.env.PATH;
+  const oldPin = process.env.CANVAS_TEEMS_BIN;
+  try {
+    delete process.env.CANVAS_TEEMS_BIN;
+    process.env.PATH = dir;
+    resetTeemsBin();
+    assert.equal(teemsBin(), "");
+    assert.deepEqual(await run("outlook.archive", { id: TEEMS_SHORT }), { status: 503, error: "teems not found", kind: "notfound" });
+
+    const path = join(dir, "teems");
+    writeFileSync(path, "#!/bin/sh\nexit 0\n");
+    chmodSync(path, 0o644);
+    resetTeemsBin();
+    assert.equal(teemsBin(), "", "a file without the execute bit is not teems");
+    chmodSync(path, 0o755);
+    assert.equal(teemsBin(), path, "a later install is found without a restart");
+    process.env.CANVAS_TEEMS_BIN = path;
+    resetTeemsBin();
+    assert.equal(teemsBin(), path, "the pin wins when it is runnable");
+    process.env.CANVAS_TEEMS_BIN = join(dir, "nope");
+    resetTeemsBin();
+    assert.equal(teemsBin(), "", "a pin that is not a file falls back to nothing");
+  } finally {
+    if (oldPath === undefined) delete process.env.PATH;
+    else process.env.PATH = oldPath;
+    if (oldPin === undefined) delete process.env.CANVAS_TEEMS_BIN;
+    else process.env.CANVAS_TEEMS_BIN = oldPin;
+    resetTeemsBin();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a stub teems binary is handed the exact argv, and its exit 3 becomes the sign-in line", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "canvas-teems-stub-"));
+  const log = join(dir, "args.txt");
+  const path = join(dir, "teems");
+  writeFileSync(path, `#!/bin/sh\nprintf '%s\\n' "$@" > '${log}'\ncase "$*" in *" 3bad0000"*) exit 3;; esac\nexit 0\n`);
+  chmodSync(path, 0o755);
+  try {
+    assert.deepEqual(await run("outlook.archive", { id: TEEMS_SHORT }, { bin: path }), { ok: true });
+    assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), ["mail", "archive", TEEMS_SHORT, "--no-interactive"]);
+    const signIn = await run("outlook.read", { id: "3bad0000" }, { bin: path });
+    assert.equal(signIn.status, 502);
+    assert.equal(signIn.error, "Outlook needs you to sign in again");
+    assert.equal(signIn.kind, "signin");
+    assert.equal(typeof signIn.detail, "string", "the log detail stays out of the page's line");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the note a session hears for an Outlook op names the teems id and the fixed failure line", () => {
+  assert.equal(noteFor("outlook.archive", { id: TEEMS_SHORT }, { ok: true }, { itemId: "ev-2", label: "Archive" }), "Canvas: Eric archived Outlook message 0a1b2c3d (ev-2 Archive)");
+  assert.equal(noteFor("outlook.read", { id: TEEMS_SHORT }, { ok: true }), "Canvas: Eric marked Outlook message 0a1b2c3d read");
+  assert.equal(noteFor("outlook.trash", { id: TEEMS_SHORT }, { ok: true }), "Canvas: Eric moved Outlook message 0a1b2c3d to Deleted Items");
+  assert.equal(noteFor("outlook.archive", { id: TEEMS_SHORT }, { status: 502, error: "Outlook needs you to sign in again" }), "Canvas: Eric's outlook.archive on Outlook message 0a1b2c3d failed: Outlook needs you to sign in again");
 });

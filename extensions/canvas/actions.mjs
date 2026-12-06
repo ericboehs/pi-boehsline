@@ -32,6 +32,7 @@ const SENDER_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$/;
 // letter or a digit and only the rest may carry _ or -.
 const ACCOUNT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
 const ID_RE = /^[0-9]{1,10}$/;
+const GRAPH_ID_RE = /^(?:[0-9a-f]{8}|[A-Za-z0-9_=+/-]{8,512})$/;
 const TOKEN_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const CHANNEL_RE = /^(#?[a-z0-9][a-z0-9._-]{0,79}|[CDG][A-Z0-9]{8,12})$/;
 const THREAD_RE = /^\d{10}\.\d{6}$/;
@@ -43,6 +44,9 @@ const OPS = {
   "mail.trash": ["account", "id"],
   "mail.undo": ["account", "token"],
   "mail.reply": ["account", "id", "text", "messageId"],
+  "outlook.archive": ["id"],
+  "outlook.read": ["id"],
+  "outlook.trash": ["id"],
   "slack.read": ["workspace", "channel"],
   "slack.reply": ["workspace", "channel", "thread", "text"],
 };
@@ -56,17 +60,28 @@ const ARGV = {
   "mail.read": (a) => ["flag", "add", "-a", a.account, a.id, "seen"],
   "mail.trash": (a) => ["message", "move", "-a", a.account, "Trash", a.id],
   "mail.reply": (a) => ["template", "reply", "-a", a.account, a.id, a.text],
+  "outlook.archive": (a) => ["mail", "archive", a.id, "--no-interactive"],
+  "outlook.read": (a) => ["mail", "mark-read", a.id, "--no-interactive"],
+  "outlook.trash": (a) => ["mail", "delete", a.id, "--no-interactive"],
   "slack.read": (a) => ["unread", "clear", a.channel, "-w", a.workspace],
   "slack.reply": (a) => ["send", a.channel, a.text, "-w", a.workspace, ...(a.thread ? ["--thread", a.thread] : []), "-y"],
 };
 
 const MAIL_SEND_ARGV = (v) => ["template", "send", "-a", v.account];
 
+const checkId = (value) => {
+  const id = typeof value === "number" && Number.isInteger(value) ? String(value) : value;
+  return typeof id === "string" && ID_RE.test(id) ? { ok: id } : { error: "id must be 1-10 digits" };
+};
+
+const checkGraphId = (value) => {
+  const id = typeof value === "number" && Number.isInteger(value) ? String(value) : value;
+  if (typeof id !== "string" || id.startsWith("-") || !GRAPH_ID_RE.test(id)) return { error: "id must be a Graph message id or its 8-character short id" };
+  return { ok: id };
+};
+
 const checkArg = (key, value) => {
-  if (key === "id") {
-    const id = typeof value === "number" && Number.isInteger(value) ? String(value) : value;
-    return typeof id === "string" && ID_RE.test(id) ? { ok: id } : { error: "id must be 1-10 digits" };
-  }
+  if (key === "id") return checkId(value);
   if (key === "account") {
     return typeof value === "string" && ACCOUNT_RE.test(value) ? { ok: value } : { error: "account must be 1-32 letters, digits, _ or -, starting with a letter or digit" };
   }
@@ -99,6 +114,9 @@ const FAILED = {
   output: (tool) => ({ status: 502, error: `the ${tool} command printed too much output` }),
 };
 
+const SIGN_IN_EXIT = 3;
+const SIGN_IN_LINE = "Outlook needs you to sign in again";
+
 /** The op's fixed argv, or { status, error } for anything the allowlist refuses. */
 export function argvFor(op, args) {
   if (typeof op !== "string" || !Object.hasOwn(OPS, op)) return { status: 400, error: "unknown action" };
@@ -108,7 +126,7 @@ export function argvFor(op, args) {
   const vals = {};
   for (const k of keys) {
     if (!NEEDED.has(k) && (args[k] === undefined || args[k] === null || args[k] === "")) continue;
-    const got = checkArg(k, args[k]);
+    const got = k === "id" && op.startsWith("outlook.") ? checkGraphId(args[k]) : checkArg(k, args[k]);
     if (got.error) return { status: 400, error: got.error };
     vals[k] = got.ok;
   }
@@ -174,9 +192,11 @@ function finder(name, pinEnv) {
 
 export const himalayaBin = finder("himalaya", "CANVAS_HIMALAYA_BIN");
 export const slkBin = finder("slk", "CANVAS_SLK_BIN");
+export const teemsBin = finder("teems", "CANVAS_TEEMS_BIN");
 
 export const resetHimalayaBin = () => himalayaBin.reset();
 export const resetSlkBin = () => slkBin.reset();
+export const resetTeemsBin = () => teemsBin.reset();
 
 /** One printable log line: no control bytes, no newlines, capped. Log only. */
 const detailOf = (text) =>
@@ -194,6 +214,7 @@ const noteLine = (v, max = 40) =>
     .slice(0, max);
 
 const mailRef = (a) => `${noteLine(a.account, 40)} message ${noteLine(a.id, 20)}`;
+const outlookRef = (a) => `Outlook message ${noteLine(a.id, 60)}`;
 const slackRef = (a) => `${noteLine(a.workspace, 40)} ${noteLine(a.channel, 80)}`;
 
 const NOTE_DONE = {
@@ -202,6 +223,9 @@ const NOTE_DONE = {
   "mail.trash": (a) => `moved ${mailRef(a)} to Trash`,
   "mail.undo": (a) => `undid the last mail move on ${noteLine(a.account, 40)}`,
   "mail.reply": (a) => `replied to ${mailRef(a)}: ${noteLine(a.text, 200)}`,
+  "outlook.archive": (a) => `archived ${outlookRef(a)}`,
+  "outlook.read": (a) => `marked ${outlookRef(a)} read`,
+  "outlook.trash": (a) => `moved ${outlookRef(a)} to Deleted Items`,
   "slack.read": (a) => `marked ${slackRef(a)} read`,
   "slack.reply": (a) => `replied in ${slackRef(a)}: ${noteLine(a.text, 200)}`,
 };
@@ -212,6 +236,9 @@ const NOTE_REF = {
   "mail.trash": mailRef,
   "mail.undo": (a) => noteLine(a.account, 40),
   "mail.reply": mailRef,
+  "outlook.archive": outlookRef,
+  "outlook.read": outlookRef,
+  "outlook.trash": outlookRef,
   "slack.read": slackRef,
   "slack.reply": slackRef,
 };
@@ -229,7 +256,7 @@ export function noteFor(op, args, res, meta = {}) {
   return noteLine(`Canvas: Eric's ${named} on ${what} failed${tail}: ${noteLine(res?.error || "it did not run", 200)}`, NOTE_MAX);
 }
 
-function once(exec, path, argv, { tool, stdin = null, maxBuffer = ACTION_MAX_OUTPUT }) {
+function once(exec, path, argv, { tool, stdin = null, maxBuffer = ACTION_MAX_OUTPUT, signIn = "" }) {
   return new Promise((ok) => {
     let child;
     try {
@@ -240,6 +267,7 @@ function once(exec, path, argv, { tool, stdin = null, maxBuffer = ACTION_MAX_OUT
         if (e.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return ok({ ...FAILED.output(tool), kind: "output", detail });
         if (e.killed) return ok({ ...FAILED.timeout(tool), kind: "timeout", detail });
         const code = Number.isInteger(e.code) ? e.code : null;
+        if (signIn && code === SIGN_IN_EXIT) return ok({ status: 502, error: signIn, kind: "signin", detail });
         return ok({ status: 502, error: code === null ? `the ${tool} command failed` : `the ${tool} command failed (exit ${code})`, kind: "exit", detail });
       });
     } catch (e) {
@@ -260,15 +288,17 @@ export function run(op, args, { execFile: exec = nodeExecFile, bin, session = ""
   if (v.error) return Promise.resolve(v);
   if (v.undo && !session) return Promise.resolve({ status: 404, error: "that undo has expired" });
   const slack = op.startsWith("slack.");
+  const outlook = op.startsWith("outlook.");
   const tool = slack ? "slack" : "mail";
-  const path = bin ?? (slack ? slkBin() : himalayaBin());
-  if (!path) return Promise.resolve({ status: 503, error: `${slack ? "slk" : "himalaya"} not found`, kind: "notfound" });
+  const binFor = slack ? slkBin : outlook ? teemsBin : himalayaBin;
+  const path = bin ?? binFor();
+  if (!path) return Promise.resolve({ status: 503, error: `${slack ? "slk" : outlook ? "teems" : "himalaya"} not found`, kind: "notfound" });
   const ctx = { exec, path, session };
   if (v.undo) return undoMove(v.undo, ctx);
   if (MOVED_TO[op]) return moveWithUndo(op, v, ctx);
   if (op !== "mail.reply") {
     const sent = op === "slack.reply" ? mayHaveSent : (r) => r;
-    return once(exec, path, v.argv, { tool }).then((r) => (r.ok ? { ok: true } : sent(r)));
+    return once(exec, path, v.argv, { tool, ...(outlook ? { signIn: SIGN_IN_LINE } : {}) }).then((r) => (r.ok ? { ok: true } : sent(r)));
   }
   return once(exec, path, v.argv, { tool, maxBuffer: TEMPLATE_MAX_OUTPUT }).then((t) => {
     if (!t.ok) return t;
