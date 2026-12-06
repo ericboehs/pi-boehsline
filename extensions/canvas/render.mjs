@@ -120,6 +120,7 @@ const EMAIL_CLEAN = {
   USE_PROFILES: { html: true },
   FORBID_TAGS: [...MD_CLEAN.FORBID_TAGS, "svg", "math"],
   FORBID_ATTR: MD_CLEAN.FORBID_ATTR.filter((a) => a !== "style"),
+  ADD_ATTR: ["border", "cellpadding", "cellspacing", "align", "valign", "bgcolor", "width", "height"],
   ALLOWED_URI_REGEXP: new RegExp(`^(?:https?:|mailto:|tel:|${EMAIL_IMG_SRC}$|data:image\\/(?:png|jpe?g|webp|gif);base64,)`, "i"),
 };
 const EMAIL_IMG = new RegExp(`^(?:data:image\\/(?:png|jpe?g|webp|gif);base64,|${EMAIL_IMG_SRC}$)`, "i");
@@ -3684,8 +3685,16 @@ const cwRowWhen = (value) => {
   return /^\d{10,13}$/.test(raw) || /^\d{4}-\d{2}-\d{2}$/.test(raw) || CW_ISO_DATE.test(raw) ? cwMailWhen(raw) : cwLine(value, 60);
 };
 
-const CW_HTML_SHADOW_CSS =
-  ":host{display:block;font-size:13px;line-height:1.5;word-break:break-word}img{max-width:100%;height:auto;border-radius:4px}pre,code{white-space:pre-wrap;word-break:break-word}a{color:var(--cw-accent,#2f6fd6)}p{margin:0 0 9px}h1,h2,h3{margin:10px 0 4px;font-size:15px}table{width:100%;border-collapse:collapse;margin:8px 0;font-size:12.5px}th,td{padding:5px 8px;border:1px solid var(--cw-line,#e5e5ea);text-align:left}blockquote{margin:6px 0;padding-left:10px;border-left:2px solid var(--cw-line,#e5e5ea);color:var(--cw-dim,#8e8e93)}ul,ol{margin:4px 0 8px;padding-left:20px}";
+const CW_SHADOW_BASE =
+  ":host{display:block;font-size:13px;line-height:1.5;word-break:break-word}img{max-width:100%;height:auto;border-radius:4px}pre,code{white-space:pre-wrap;word-break:break-word}a{color:var(--cw-accent,#2f6fd6)}p{margin:0 0 9px}h1,h2,h3{margin:10px 0 4px;font-size:15px}";
+
+const CW_SHADOW_TABLES = "table{width:100%;border-collapse:collapse;margin:8px 0;font-size:12.5px}th,td{padding:5px 8px;border:1px solid var(--cw-line,#e5e5ea);text-align:left}";
+
+const CW_SHADOW_TAIL = "blockquote{margin:6px 0;padding-left:10px;border-left:2px solid var(--cw-line,#e5e5ea);color:var(--cw-dim,#8e8e93)}ul,ol{margin:4px 0 8px;padding-left:20px}";
+
+export const CW_HTML_SHADOW_CSS = CW_SHADOW_BASE + CW_SHADOW_TABLES + CW_SHADOW_TAIL;
+
+export const CW_EMAIL_SHADOW_CSS = CW_SHADOW_BASE + CW_SHADOW_TAIL;
 
 const CW_CLIP_CSS =
   ".cw-clip{max-height:200px;overflow:hidden;-webkit-mask-image:linear-gradient(#000 65%,transparent);mask-image:linear-gradient(#000 65%,transparent)}:host(.exp) .cw-clip{max-height:none;overflow:hidden;contain:paint;-webkit-mask-image:none;mask-image:none}";
@@ -3756,13 +3765,13 @@ function cwFitFrame(host, body, wrap) {
 }
 
 /** Untrusted HTML in a shadow root, so its markup can't restyle the page. */
-function cwShadow(content, cls, clip = false) {
+function cwShadow(content, cls, clip = false, base = CW_HTML_SHADOW_CSS) {
   const host = h("div", { class: cls });
   const wrap = h("div", { class: "cw-fit" }, content);
   const body = clip ? h("div", { class: clip === "self" ? "cw-self-clip" : "cw-clip" }, wrap) : wrap;
   if (typeof host.attachShadow === "function") {
     const root = host.attachShadow({ mode: "open" });
-    const css = clip === "self" ? CW_HTML_SHADOW_CSS + CW_SELF_CLIP_CSS : clip ? CW_HTML_SHADOW_CSS + CW_CLIP_CSS : CW_HTML_SHADOW_CSS;
+    const css = clip === "self" ? base + CW_SELF_CLIP_CSS : clip ? base + CW_CLIP_CSS : base;
     root.append(h("style", {}, css), body);
   } else host.append(body);
   host.cwFitStop = cwFitFrame(host, body, wrap);
@@ -4295,7 +4304,7 @@ function cwMailParts(spec, opts, cfg = {}) {
     ui.frame?.cwFitStop?.();
     box.replaceChildren();
     if (hasBody()) {
-      ui.frame = cwShadow(messageContent(st.plain ? null : drawable), "cw-mail-frame", true);
+      ui.frame = cwShadow(messageContent(st.plain ? null : drawable), "cw-mail-frame", true, CW_EMAIL_SHADOW_CSS);
       box.append(ui.frame);
       const note = seenNote();
       if (note) box.append(note);

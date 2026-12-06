@@ -1661,6 +1661,48 @@ test("the shadow body wraps its long lines and images instead of overflowing", (
   assert.match(style, /img\{max-width:100%;height:auto;/, "an image never outgrows its container");
 });
 
+test("an email's own tables draw as the email styles them, not as a markdown table", () => {
+  const html =
+    '<table border="0" cellpadding="0" cellspacing="0" width="600"><tr><td align="center" valign="top" bgcolor="#f4f4f4" width="300" height="40" style="background-color:#f4f4f4;padding:12px"><img src="data:image/png;base64,AAA" width="120" height="20" align="left"></td></tr></table>';
+  const { calls } = stubHost({ html });
+  const root = render.renderWidget({ ...EMAIL_SPEC, body: "", bodyHtml: html }, {}).querySelector(".cw-mail-frame").shadowRoot;
+  const css = root.querySelector("style").textContent;
+  assert.doesNotMatch(css, /td\{[^}]*border/, "no grey box round every layout cell");
+  assert.doesNotMatch(css, /table\{[^}]*font-size/, "and no font-size forced on the email's tables");
+  assert.doesNotMatch(css, /table\{[^}]*width:100%/, "nor a width the sender never asked for");
+  assert.match(css, /img\{max-width:100%/, "the wrapping rules the card needs still apply");
+
+  const table = root.querySelector("table");
+  for (const [attr, value] of [
+    ["border", "0"],
+    ["cellpadding", "0"],
+    ["cellspacing", "0"],
+    ["width", "600"],
+  ])
+    assert.equal(table.getAttribute(attr), value, `the table's own ${attr} survives`);
+  const cell = root.querySelector("td");
+  for (const [attr, value] of [
+    ["align", "center"],
+    ["valign", "top"],
+    ["bgcolor", "#f4f4f4"],
+    ["width", "300"],
+    ["height", "40"],
+  ])
+    assert.equal(cell.getAttribute(attr), value, `the cell's own ${attr} survives`);
+  assert.match(cell.getAttribute("style"), /background-color:#f4f4f4/, "and its inline background colour");
+  assert.match(cell.getAttribute("style"), /padding:12px/, "with its own padding");
+  const img = root.querySelector("img");
+  assert.equal(img.getAttribute("width"), "120", "the image keeps its width");
+  assert.equal(img.getAttribute("height"), "20");
+  assert.equal(img.getAttribute("align"), "left");
+  assert.ok(calls[0].config.ADD_ATTR.includes("cellpadding"), "the email sanitizer names the layout attributes, whatever a DOMPurify default leaves out");
+  assert.ok(calls[0].config.ADD_ATTR.includes("bgcolor"));
+  assert.equal(calls[0].config.ADD_ATTR.includes("background"), false, "never the tracking-image attribute");
+
+  assert.match(render.CW_HTML_SHADOW_CSS, /table\{width:100%;border-collapse:collapse/, "a markdown table still gets its borders and width");
+  assert.match(render.CW_HTML_SHADOW_CSS, /th,td\{padding:5px 8px;border:1px solid/, "and its cells their padding and border");
+});
+
 test("email HTML cannot draw over the page: SVG and MathML never survive", () => {
   const signed = "/s/s1/img/0123456789abcdef0123456789abcdef/aHR0cHM6Ly9leGFtcGxlLmNvbS9hLnBuZw";
   const html = `<svg width="1" height="1" overflow="visible"><a href="https://evil.test"><rect width="300" height="300"/><text>Archive</text></a></svg><math><mtext>x</mtext></math><p>keep <a href="https://example.com">this</a></p><img src="${signed}">`;
