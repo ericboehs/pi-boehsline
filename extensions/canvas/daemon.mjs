@@ -1254,7 +1254,7 @@ async function focus(req, res, id) {
   );
 }
 
-// ── signed images ─────────────────────────────────────────────────────────────
+// -- signed images ------------------------------------------------------------
 
 let imageSecret = "";
 const imageSecretValue = () => (imageSecret || (imageSecret = readImageSecret(ROOT)));
