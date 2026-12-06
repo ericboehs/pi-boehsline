@@ -744,8 +744,8 @@ button.cw-pill.cw-armed, button.cw-tap.cw-armed { outline: 2px solid var(--cw-ac
 .cw-deck-stack .cw-deck-item { border-bottom: 0; }
 .cw-deck-stack-card { border: 1px solid var(--cw-line); border-radius: 14px; background: var(--cw-bg); }
 .cw-deck-stack-2, .cw-deck-stack-3 { position: absolute; left: 24px; right: 24px; height: 46px; padding: 7px 10px 0; overflow: hidden; pointer-events: none; }
-.cw-deck-stack-2 { top: 9px; background: color-mix(in srgb, var(--cw-soft) 72%, var(--cw-bg)); }
-.cw-deck-stack-3 { top: 0; left: 36px; right: 36px; background: color-mix(in srgb, var(--cw-soft) 40%, var(--cw-bg)); }
+.cw-deck-stack-2 { top: 9px; background: var(--cw-soft); background: color-mix(in srgb, var(--cw-soft) 72%, var(--cw-bg)); }
+.cw-deck-stack-3 { top: 0; left: 36px; right: 36px; background: var(--cw-soft); background: color-mix(in srgb, var(--cw-soft) 40%, var(--cw-bg)); }
 .cw-deck-stack-wrap { position: relative; z-index: 3; margin-top: 18px; padding: 12px; border: 1px solid var(--cw-line); border-radius: 14px; background: var(--cw-bg); touch-action: pan-y; transition: transform .18s ease-out; }
 .cw-deck-stack-wrap.cw-deck-dragging { transition: none; user-select: none; box-shadow: 0 14px 30px rgb(0 0 0 / .22); }
 .cw-deck-stack-top { padding: 0; border: 0; border-radius: 0; touch-action: pan-y; }

@@ -3749,6 +3749,7 @@ function cwFitFrame(host, body, wrap, btn, mount) {
   let naturalW = 0;
   let naturalH = 0;
   const points = new Map();
+  const presses = new Map();
   let pinch = null;
   let pinched = false;
   let gestureFrom = 0;
@@ -3792,6 +3793,7 @@ function cwFitFrame(host, body, wrap, btn, mount) {
     const pan = zoomed();
     body.classList.toggle("cw-pan", pan);
     host.classList.toggle("cw-zoomed", pan);
+    host.toggleAttribute?.("data-cw-zoomed", pan);
     showFit(pan);
     host.toggleAttribute?.("data-cw-scroll-x", spilled() && !pan);
     body.style.overflowX = !pan && spilled() ? "auto" : "";
@@ -3842,6 +3844,7 @@ function cwFitFrame(host, body, wrap, btn, mount) {
   const onDown = (e) => {
     if (e.button > 0) return;
     points.set(e.pointerId ?? 0, at(e));
+    presses.set(e.pointerId ?? 0, { ...at(e), type: e.pointerType || "" });
     if (points.size === 1) pinched = false;
     if (points.size === 2) {
       const [a, b] = [...points.values()];
@@ -3867,11 +3870,19 @@ function cwFitFrame(host, body, wrap, btn, mount) {
 
   const onUp = (e) => {
     const id = e.pointerId ?? 0;
+    const start = presses.get(id);
+    presses.delete(id);
     const had = points.delete(id);
     if (points.size < 2) pinch = null;
     if (!had) return;
     if (loose()) e.stopPropagation?.();
     if (pinched || points.size || e.type === "pointercancel") return;
+    const to = at(e);
+    const slid = start ? Math.abs(to.x - start.x) > CW_TAP_SLOP || Math.abs(to.y - start.y) > CW_TAP_SLOP : false;
+    if (slid || (start?.type || e.pointerType) === "mouse") {
+      lastTap = null;
+      return;
+    }
     tap(e);
   };
 
@@ -3905,10 +3916,12 @@ function cwFitFrame(host, body, wrap, btn, mount) {
     if (timer) return;
     timer = setTimeout(() => {
       timer = 0;
+      if (zoomed()) return;
       fit(true);
     }, CW_FIT_DEBOUNCE);
   };
-  for (const img of wrap.querySelectorAll("img")) img.addEventListener("load", again);
+  const imgs = [...wrap.querySelectorAll("img")];
+  for (const img of imgs) img.addEventListener("load", again);
   host.addEventListener("pointerdown", onDown);
   host.addEventListener("pointermove", onMove);
   host.addEventListener("pointerup", onUp);
@@ -3935,7 +3948,9 @@ function cwFitFrame(host, body, wrap, btn, mount) {
     host.removeEventListener("gesturestart", onGestureStart);
     host.removeEventListener("gesturechange", onGestureChange);
     btn?.removeEventListener("click", onFit);
+    for (const img of imgs) img.removeEventListener("load", again);
     points.clear();
+    presses.clear();
     pinch = null;
   };
 }

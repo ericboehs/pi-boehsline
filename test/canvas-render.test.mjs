@@ -1648,6 +1648,9 @@ test("a rendered mail body is wrapped for fitting and watched for resizes and la
     const seen = observers.find((o) => o.observed === host);
     click(buttonWith(el, "Show text"));
     assert.equal(seen.disconnected, true, "a redrawn frame is no longer watched");
+    const after = timers.length;
+    img.dispatchEvent(new dom.window.Event("load"));
+    assert.equal(timers.length, after, "and it stopped listening to the images it was watching");
   } finally {
     globalThis.ResizeObserver = RealObserver;
     globalThis.setTimeout = realSetTimeout;
@@ -4779,10 +4782,11 @@ const press = (el, type, x, y, pointerId) => {
   return ev;
 };
 
-const finger = (el, type, x, y, pointerId) => {
+const finger = (el, type, x, y, pointerId, pointerType = "touch") => {
   const ev = new dom.window.MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y });
   ev.pointerId = pointerId;
   ev.isPrimary = pointerId === 1;
+  ev.pointerType = pointerType;
   el.dispatchEvent(ev);
   return ev;
 };
@@ -4876,6 +4880,7 @@ test("a swiped stack card is opaque, and so is the pile under it", () => {
   ]) {
     const back = rule(sel);
     assert.match(back, new RegExp(`background: color-mix\\(in srgb, var\\(--cw-soft\\) ${share}, var\\(--cw-bg\\)\\)`), `${sel} fades by colour, not by alpha`);
+    assert.match(back, /background: var\(--cw-soft\); background: color-mix/, `${sel} stays opaque where color-mix is unknown`);
     assert.doesNotMatch(back, /opacity/, "a see-through pile card is what made the swipe unreadable");
   }
   assert.match(rule(".cw-deck-stack-wrap.cw-deck-dragging"), /box-shadow: 0 14px 30px/, "the card lifts off the pile while it moves");
@@ -4990,6 +4995,56 @@ test("a double tap toggles between the fit zoom and twice the size", (t) => {
   t.mock.timers.tick(10);
   tap(52, 51);
   assert.equal(host.classList.contains("cw-zoomed"), false, "and two more go back to the fit");
+});
+
+test("a mouse double-click never zooms an email, and a touch double tap still does", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  stubHost({ html: "<p>Fine print</p>" });
+  const host = render.renderWidget({ ...EMAIL_SPEC, body: "", bodyHtml: "<p>Fine print</p>" }, {}).querySelector(".cw-mail-frame");
+  const zoomed = () => host.classList.contains("cw-zoomed");
+  const tap = (type, from, to = from) => {
+    finger(host, "pointerdown", from[0], from[1], 1, type);
+    finger(host, "pointerup", to[0], to[1], 1, type);
+    t.mock.timers.tick(10);
+  };
+  tap("mouse", [50, 50]);
+  tap("mouse", [52, 51]);
+  assert.equal(zoomed(), false, "two clicks to select a word leave the email at its fit");
+  assert.equal(host.hasAttribute("data-cw-zoomed"), false, "and the frame never tells the card it is zoomed");
+  tap("touch", [50, 50]);
+  tap("touch", [52, 51]);
+  assert.equal(zoomed(), true, "a finger double tap still zooms");
+  assert.equal(host.hasAttribute("data-cw-zoomed"), true, "and the frame says so as an attribute, for the swipe guard");
+  tap("touch", [52, 51]);
+  tap("touch", [52, 51]);
+  assert.equal(zoomed(), false, "two more taps go back to the fit");
+  tap("touch", [30, 30], [90, 90]);
+  tap("touch", [30, 30], [90, 90]);
+  assert.equal(zoomed(), false, "a finger that slid 60px across the email was scrolling, not tapping");
+});
+
+test("a late image does not throw away a zoom the reader is in the middle of", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const signed = "/s/s1/img/0123456789abcdef0123456789abcdef/aHR0cHM6Ly9leGFtcGxlLmNvbS9hLnBuZw";
+  const html = `<div style="width:600px"><img src="${signed}"></div><p>newsletter</p>`;
+  stubHost({ html });
+  const host = render.renderWidget({ ...EMAIL_SPEC, body: "", bodyHtml: html }, {}).querySelector(".cw-mail-frame");
+  Object.defineProperty(host, "clientWidth", { value: 340 });
+  const wrap = host.shadowRoot.querySelector(".cw-fit");
+  const img = host.shadowRoot.querySelector("img");
+  img.dispatchEvent(new dom.window.Event("load"));
+  t.mock.timers.tick(200);
+  assert.equal(host.classList.contains("cw-zoomed"), false, "the first late image refits the body as usual");
+  finger(host, "pointerdown", 50, 50, 1);
+  finger(host, "pointerup", 50, 50, 1);
+  t.mock.timers.tick(10);
+  finger(host, "pointerdown", 52, 51, 1);
+  finger(host, "pointerup", 52, 51, 1);
+  assert.equal(host.classList.contains("cw-zoomed"), true, "the reader zooms in");
+  img.dispatchEvent(new dom.window.Event("load"));
+  t.mock.timers.tick(200);
+  assert.equal(host.classList.contains("cw-zoomed"), true, "and a second image finishing does not take the zoom away");
+  assert.equal(wrap.style.transform, "scale(2)", "the body stays at twice the size");
 });
 
 test("a ctrl+wheel over an email zooms it, and a plain wheel is left to the page", () => {
