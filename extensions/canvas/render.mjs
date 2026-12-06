@@ -3566,6 +3566,7 @@ const CW_MAIL_ICONS = {
   up: "M6 15l6-6 6 6",
   x: "M6 6l12 12M18 6L6 18",
   down: "M6 9l6 6 6-6",
+  readopen: "M3 9.5 12 4l9 5.5V20a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM3 9.5l9 5.5 9-5.5",
 };
 
 function cwMailIcon(name, size = 20) {
@@ -3650,6 +3651,13 @@ const CW_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep"
 const cwClock = (d) => `${d.getHours() % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")} ${d.getHours() < 12 ? "AM" : "PM"}`;
 const cwSameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
 
+const cwIsoish = (raw) => {
+  const m = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(?::(\d{2}))?(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?$/.exec(raw);
+  if (!m) return raw;
+  const zone = m[4] ? m[4].replace(/^([+-]\d{2})(\d{2})$/, "$1:$2") : "";
+  return `${m[1]}T${m[2]}:${m[3] ?? "00"}${zone}`;
+};
+
 /** "Today 6:11 PM", "Yesterday 10:35 PM", else "Mon Dec 1"; a date it can't read stays as written. */
 function cwMailWhen(value, now = new Date()) {
   const raw = cwLine(value, 80);
@@ -3657,7 +3665,7 @@ function cwMailWhen(value, now = new Date()) {
   const at =
     /^\d{10,13}$/.test(raw) ? new Date(raw.length === 13 ? Number(raw) : Number(raw) * 1000)
     : /^\d{4}-\d{2}-\d{2}$/.test(raw) ? new Date(Number(raw.slice(0, 4)), Number(raw.slice(5, 7)) - 1, Number(raw.slice(8, 10)))
-    : new Date(raw);
+    : new Date(cwIsoish(raw));
   if (Number.isNaN(at.getTime())) return raw;
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
   if (cwSameDay(at, now)) return `Today ${cwClock(at)}`;
@@ -3991,6 +3999,7 @@ function cwMailParts(spec, opts, cfg = {}) {
   }
 
   const replyDirect = cwReplyDirect(spec);
+  const readAct = cfg.readAct ?? cwMailRole(spec, "read");
   const canDirect = Boolean(replyDirect) && typeof opts?.onDirectAction === "function";
   const composer = (() => {
     const seg = h(
@@ -4081,9 +4090,9 @@ function cwMailParts(spec, opts, cfg = {}) {
   })();
 
   const mailTool = (role, title) => {
-    const act = cwMailRole(spec, role);
+    const act = role === "read" ? readAct : cwMailRole(spec, role);
     const prompt = act?.prompt ? () => widgetPrompt("email", spec, { kind: "custom", prompt: act.prompt }) : () => widgetPrompt("email", spec, { kind: role });
-    const icon = cwMailIcon(role === "read" ? "check" : role);
+    const icon = cwMailIcon(role === "read" ? cfg.readIcon ?? "check" : role);
     const direct = cwMailFolderLocked(spec) ? null : cwMailDirectFor(spec, act?.direct);
     const live = Boolean(direct) && typeof opts?.onDirectAction === "function";
     const btn = direct && typeof cfg.onDirect === "function" && typeof opts?.onDirectAction === "function"
@@ -4148,7 +4157,7 @@ function cwMailParts(spec, opts, cfg = {}) {
 
   const tools = [];
   if (cfg.showFlag !== false) tools.push(mailTool("flag", "Flag"));
-  if (cfg.showRead !== false && cwMailRole(spec, "read")) tools.push(mailTool("read", "Mark read"));
+  if (cfg.showRead !== false && readAct) tools.push(mailTool("read", "Mark read"));
   tools.push(mailTool("trash", "Trash"), mailTool("archive", "Archive"), replyBtn);
   const foot = h("div", { class: "cw-mail-foot" }, moreBtn, h("div", { class: "cw-mail-tools" }, ...tools));
 
@@ -4588,8 +4597,8 @@ function cwTriageDeck(spec, opts) {
     h(
       "div",
       { class: "cw-head cw-deck-head" },
-      h("div", { class: "cw-deck-head-l" }, h("h3", { class: "cw-deck-title" }, cwLine(spec.title, 160) || "Triage"), count),
-      h("div", { class: "cw-deck-head-r" }, spec.subtitle ? h("span", { class: "cw-dim cw-deck-subtitle" }, cwLine(spec.subtitle, 160)) : null, layoutBtn),
+      h("div", { class: "cw-deck-head-row" }, h("div", { class: "cw-deck-head-l" }, h("h3", { class: "cw-deck-title" }, cwLine(spec.title, 160) || "Triage"), count), layoutBtn),
+      spec.subtitle ? h("div", { class: "cw-dim cw-deck-subtitle" }, cwLine(spec.subtitle, 160)) : null,
     ),
     filters,
     list,
@@ -4885,11 +4894,14 @@ function cwTriageDeck(spec, opts) {
 
   function mailCard(it) {
     const mailSpec = mailSpecOf(it);
+    const read = inlineFor(it, true).find((slot) => slot.label === "Mark read") ?? null;
     const parts = cwMailParts(mailSpec, opts, {
       cls: "cw-mail cw-deck-mail",
       source: it.host || it.source.label,
       showFlag: Boolean(cwMailRole(mailSpec, "flag")),
-      showRead: false,
+      showRead: Boolean(read),
+      readAct: read?.act,
+      readIcon: "readopen",
       onDirect: (icon, title, act) => {
         const b = h("button", { class: "cw-tool cw-deck-ia-btn", type: "button" }, icon);
         b.addEventListener("click", (e) => {
@@ -4954,7 +4966,8 @@ function cwTriageDeck(spec, opts) {
     const inline = inlineFor(it);
     if (open && isMail(it)) {
       const el = h("div", { class: "cw-deck-item open" }, mailCard(it));
-      const skip = Array.isArray(it.actions) ? it.actions.filter((a) => a && a.role) : [];
+      const drawn = new Set(inlineFor(it, true).map((slot) => slot.act));
+      const skip = Array.isArray(it.actions) ? it.actions.filter((a) => a && (a.role || drawn.has(a))) : [];
       const deeper = actsFor(it, skip);
       if (deeper) el.append(h("div", { class: "cw-deck-detail cw-deck-more" }, deeper));
       return el;
@@ -4970,7 +4983,7 @@ function cwTriageDeck(spec, opts) {
           "div",
           { class: "cw-deck-top" },
           h("div", { class: "cw-deck-who-row" }, h("b", { class: "cw-deck-who" }, cwLine(it.from, 80) || it.source.label), it.badge ? h("span", { class: "cw-deck-badge" }, cwLine(it.badge, 160)) : null),
-          it.at ? h("span", { class: "cw-deck-at" }, cwLine(it.at, 60)) : null,
+          it.at ? h("span", { class: "cw-deck-at" }, cwMailWhen(it.at)) : null,
         ),
         h("div", { class: "cw-deck-subj" }, cwLine(it.title, 300)),
         h("div", { class: "cw-deck-sum" }, cwSourceIcon(it.source.key, 14), h("span", { class: "cw-deck-sum-text" }, cwLine(it.summary, 400))),
@@ -5041,7 +5054,7 @@ function cwTriageDeck(spec, opts) {
       { class: "cw-deck-stack-hd" },
       cwAvatar(it.from || it.source.label, it.source.color, "cw-deck-av", it.avatarData),
       h("div", { class: "cw-deck-stack-who-row" }, h("b", { class: "cw-deck-stack-who" }, cwLine(it.from, 80) || it.source.label), it.badge ? h("span", { class: "cw-deck-badge" }, cwLine(it.badge, 160)) : null),
-      it.at ? h("span", { class: "cw-deck-stack-at" }, cwLine(it.at, 60)) : null,
+      it.at ? h("span", { class: "cw-deck-stack-at" }, cwMailWhen(it.at)) : null,
     );
   }
 

@@ -2405,6 +2405,94 @@ test("a mail row opens in place into the email card, one at a time, and taps aga
   assert.equal(el.querySelectorAll(".cw-deck-item.open").length, 0, "the card's close control collapses it too");
 });
 
+test("a deck's header keeps the title on one line with its count, and the subtitle on its own line", () => {
+  const el = render.renderWidget(
+    { type: "triage-deck", title: "Unread mail", subtitle: "4 unread. Swipe right to archive, left to trash.", items: [{ id: "h1", source: "email", title: "T" }] },
+    {},
+  );
+  const head = el.querySelector(".cw-deck-head");
+  const row = head.querySelector(".cw-deck-head-row");
+  assert.ok(row, "the title row is its own row");
+  assert.equal(row.querySelector(".cw-deck-title").parentElement.className, "cw-deck-head-l", "the title and count share the left side");
+  assert.equal(text(row.querySelector(".cw-deck-count")), "1 left", "the count stays beside the title");
+  assert.equal(row.lastElementChild.className, "cw-pill cw-deck-layout", "the List/Stack button stays top right");
+  const sub = head.querySelector(".cw-deck-subtitle");
+  assert.ok(sub, "the subtitle is still drawn");
+  assert.equal(sub.parentElement, head, "it is a full-width line under the head row, not in it");
+  assert.equal(row.contains(sub), false, "never squeezed between the count and the button");
+  assert.equal(text(sub), "4 unread. Swipe right to archive, left to trash.");
+
+  const css = readFileSync(new URL("../extensions/canvas/render.css", import.meta.url), "utf8");
+  const rule = (sel) => {
+    const at = css.indexOf(`${sel} {`);
+    assert.ok(at !== -1, `${sel} has a rule`);
+    return css.slice(at, css.indexOf("}", at));
+  };
+  assert.match(rule(".cw-deck-title"), /white-space: nowrap/, "the title never wraps onto two lines");
+  assert.match(rule(".cw-deck-title"), /text-overflow: ellipsis/, "a long title ellipsizes instead");
+  assert.match(rule(".cw-deck-head-l"), /min-width: 0/, "the title block may shrink at 320px");
+  assert.match(rule(".cw-deck-head-l"), /flex: 1 1 auto/);
+  assert.match(rule(".cw-deck-count"), /border-left/, "a visible separator before the count");
+  assert.match(rule(".cw-deck-count:empty"), /border-left: 0/, "and no stray tick when the deck is empty");
+  assert.match(rule(".cw-deck-subtitle"), /overflow-wrap: anywhere/, "the subtitle wraps on its own line");
+  assert.equal(css.includes(".cw-deck-head-r {"), false, "the crowded right column is gone");
+});
+
+test("a deck's timestamp is the detail's, never the raw ISO string", () => {
+  const rowAt = (value) => {
+    const el = render.renderWidget({ type: "triage-deck", layout: "list", items: [{ id: "t1", source: "email", from: "Dana Park", at: value, title: "T", summary: "s" }] }, {});
+    return text(el.querySelector(".cw-deck-at"));
+  };
+  assert.equal(rowAt("11:42 AM"), "11:42 AM", "a stamp that is already words stays as written");
+  assert.equal(rowAt("Yesterday"), "Yesterday");
+  assert.equal(rowAt("not a date"), "not a date", "a stamp it cannot read stays as written");
+  const iso = rowAt("2026-12-06T14:12:00+00:00");
+  assert.equal(iso.includes("T14:12"), false, "no raw ISO on the row");
+  assert.match(iso, /^(Today|Yesterday|(Sun|Mon|Tue|Wed|Thu|Fri|Sat) [A-Z][a-z]{2} \d{1,2})( \d{1,2}:\d{2} (AM|PM))?$/);
+  assert.equal(rowAt("2026-12-06 14:12+00:00"), iso, "himalaya's space form with no seconds is the same instant");
+
+  const el = render.renderWidget(
+    { type: "triage-deck", layout: "stack", items: [{ id: "t2", source: "email", from: "Dana Park", at: "2026-12-06T14:12:00+00:00", title: "T", summary: "s", body: "b" }] },
+    { onSend: () => {}, fetchBody: false },
+  );
+  assert.equal(text(el.querySelector(".cw-deck-stack-at")), iso, "the stack card's stamp is the same line");
+  click(el.querySelector(".cw-deck-stack-top"));
+  assert.equal(text(el.querySelector(".cw-mail-when")), iso, "and so is the opened card's");
+});
+
+test("an opened mail card keeps Mark read in its own icon row, never a pill under the card", () => {
+  const item = (actions) => ({ id: "d1", source: "email", host: "Work \u00b7 Inbox", from: "Dana Park", at: "2026-12-06T14:12:00+00:00", title: "Sign-off", summary: "Two items for Thursday", body: "Body.", actions });
+  const read = { label: "Mark read", direct: { op: "mail.read", account: "acme", id: "7" } };
+  const archive = { role: "archive", label: "Archive", direct: { op: "mail.archive", account: "acme", id: "7" } };
+  const open = (actions) => {
+    const el = render.renderWidget({ type: "triage-deck", layout: "stack", items: [item(actions)] }, { onSend: () => {}, onDirectAction: async () => ({ ok: true }) });
+    click(el.querySelector(".cw-deck-stack-top"));
+    return el;
+  };
+  const labels = (el) => [...el.querySelectorAll(".cw-mail-tools button")].map((b) => b.getAttribute("aria-label"));
+
+  const el = open([read, archive]);
+  const card = el.querySelector(".cw-deck-item.open .cw-deck-mail");
+  assert.deepEqual(labels(el), ["Mark read", "Trash", "Archive", "Reply"], "Mark read sits in the icon row with the rest");
+  const btn = el.querySelector(`.cw-mail-tools button[aria-label="Mark read"]`);
+  assert.equal(btn.title, "Mark read", "a title");
+  assert.ok(btn.querySelector("svg.cw-ico-readopen"), "an envelope-open icon");
+  assert.equal(btn.querySelector("svg").getAttribute("aria-hidden"), "true");
+  assert.equal(el.querySelector(".cw-deck-more"), null, "nothing falls into a container under the card");
+  assert.equal(el.querySelectorAll(".cw-deck-act").length, 0, "and no faded pill floats there");
+  for (const b of el.querySelectorAll(".cw-deck-item.open button")) assert.ok(card.contains(b), `every action stays inside the card: ${b.getAttribute("aria-label")}`);
+
+  assert.deepEqual(labels(open([read])), ["Mark read", "Trash", "Archive", "Reply"], "a card carrying only Mark read still shows it");
+  assert.deepEqual(labels(open([archive])), ["Trash", "Archive", "Reply"], "and one with no read action gets no Mark read");
+
+  const css = readFileSync(new URL("../extensions/canvas/render.css", import.meta.url), "utf8");
+  for (const sel of [".cw-deck-mail", ".cw-deck-detail", ".cw-deck-more", ".cw-deck-acts", ".cw-mail-hd", ".cw-mail-foot", ".cw-mail-tools", ".cw-mail-cmp"]) {
+    const at = css.indexOf(`${sel} {`);
+    assert.ok(at !== -1, `${sel} has a rule`);
+    assert.doesNotMatch(css.slice(at, css.indexOf("}", at)), /position:\s*absolute/, `${sel} stays in the card's own height`);
+  }
+});
+
 test("a deck row's inline slots match a role or a whole label, never a word inside another action", () => {
   const sent = [];
   const el = render.renderWidget(
@@ -3411,12 +3499,15 @@ test("a mail card's fold leaves focus on the row that is still there", () => {
   el.remove();
 });
 
-test("a deck's open mail card leaves Mark read to the row and keeps Close on the folded row", () => {
+test("a deck's open mail card keeps Mark read in its own row and Close on the folded row", () => {
   const spec = { type: "triage-deck", layout: "list", items: [{ id: "w1e-deck-read", source: "email", from: "Dana Park", title: "Sign-off", summary: "Two items", actions: [{ role: "read", label: "Mark read", direct: { op: "mail.read", account: "acme", id: "7" } }, { role: "archive", label: "Archive", direct: { op: "mail.archive", account: "acme", id: "7" } }] }] };
   const el = render.renderWidget(spec, { onDirectAction: async () => ({ ok: true }) });
   click(el.querySelector(".cw-deck-row"));
   const card = el.querySelector(".cw-deck-item.open .cw-mail");
-  assert.equal(card.querySelector('.cw-mail-tools button[aria-label="Mark read"]'), null, "the card has no Mark read that would close the row");
+  const read = card.querySelector('.cw-mail-tools button[aria-label="Mark read"]');
+  assert.ok(read, "the card carries Mark read in its icon row");
+  assert.ok(read.querySelector("svg.cw-ico-readopen"), "with an envelope-open icon");
+  assert.equal(read.title, "Mark read");
   assert.ok(card.querySelector('.cw-mail-tools button[aria-label="Archive"]'), "Archive is still there");
   const close = card.querySelector(".cw-src .cw-deck-collapse");
   close.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
@@ -4580,7 +4671,7 @@ test("a tap on the top card opens the list's expanded card, full message and all
   assert.ok(card.querySelector(".cw-mail-frame").shadowRoot, "and the message in its frame");
   click(card.querySelector(".cw-mail-reply"));
   assert.equal(card.querySelector(".cw-mail-cmp").hidden, false, "the reply composer");
-  assert.deepEqual([...card.querySelectorAll(".cw-mail-tools button")].map((b) => b.getAttribute("aria-label")), ["Flag", "Trash", "Archive", "Reply"], "and its actions");
+  assert.deepEqual([...card.querySelectorAll(".cw-mail-tools button")].map((b) => b.getAttribute("aria-label")), ["Flag", "Mark read", "Trash", "Archive", "Reply"], "and its actions");
   click(el.querySelector(".cw-deck-collapse"));
   assert.equal(el.querySelectorAll(".cw-deck-item.open").length, 0, "Close goes back to the stack");
   assert.ok(topCard(el));
