@@ -2278,7 +2278,7 @@ const MIXED_DECK = {
       source: "slack",
       from: "Sam Rivera",
       at: "11:48 AM",
-      title: "#eert: can you look at the runner PR before standup?",
+      title: "#general: can you look at the runner PR before standup?",
       summary: "Slack, 2 replies",
       actions: [
         { role: "read", label: "Mark read", prompt: "Mark the Slack thread read" },
