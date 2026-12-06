@@ -155,7 +155,7 @@ export async function callHost(host: HostConfig, verb: string, args: object | un
 
 export interface HostOffline { host: string; reason: string; }
 
-export interface RemoteListing { sessions: RemoteSession[]; offline: HostOffline[]; }
+export interface RemoteListing { sessions: RemoteSession[]; offline: HostOffline[]; empty: string[]; }
 
 const remoteText = (value: unknown, max: number): string => String(value ?? "").replace(CONTROL, "").slice(0, max);
 
@@ -169,9 +169,11 @@ export async function listHosts(config: HostsConfig, opts: { timeoutMs?: number;
   })));
   const sessions: RemoteSession[] = [];
   const offline: HostOffline[] = [];
+  const empty: string[] = [];
   for (const { host, res } of answers) {
     if (!res.ok) { offline.push({ host, reason: res.error || "unreachable" }); continue; }
     const rows = Array.isArray(res.data.sessions) ? res.data.sessions : [];
+    const before = sessions.length;
     for (const row of rows) {
       if (!row || typeof row !== "object") continue;
       const name = remoteText(row.name, MAX_REMOTE_NAME);
@@ -184,11 +186,20 @@ export async function listHosts(config: HostsConfig, opts: { timeoutMs?: number;
         ...(row.printMode === true && { printMode: true }),
       });
     }
+    if (sessions.length === before) empty.push(host);
   }
-  return { sessions, offline };
+  return { sessions, offline, empty };
 }
 
 export const offlineLine = (o: HostOffline): string => `${o.host}: offline (${o.reason})`;
+
+export const emptyLine = (host: string): string => `${host}: 0 sessions`;
+
+export function hostLines(offline: HostOffline[], empty: string[]): string[] {
+  return [...offline.map((o) => ({ host: o.host, line: offlineLine(o) })), ...empty.map((h) => ({ host: h, line: emptyLine(h) }))]
+    .sort((a, b) => (a.host < b.host ? -1 : a.host > b.host ? 1 : 0))
+    .map((n) => n.line);
+}
 
 /** What the sender's own host calls it: the origin a remote receiver sees. */
 export const originTag = (name: string, selfHost: string): string => `${name}@${selfHost}`;

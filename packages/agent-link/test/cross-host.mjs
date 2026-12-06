@@ -12,19 +12,22 @@ import { makeFakeSsh } from "./fake-ssh.mjs";
 const base = mkdtempSync(path.join(tmpdir(), "al-cross-"));
 const home = path.join(base, "local");
 const remoteHome = path.join(base, "remote");
+const emptyHome = path.join(base, "empty");
 const localRuntime = path.join(home, "run");
 const remoteRuntime = path.join(remoteHome, "run");
+const emptyRuntime = path.join(emptyHome, "run");
 const LOCAL_REG = path.join(home, ".claude", "sessions");
 const REMOTE_REG = path.join(remoteHome, ".claude", "sessions");
 const REMOTE_SOCKS = path.join(remoteRuntime, "sessions");
-for (const dir of [localRuntime, LOCAL_REG, REMOTE_REG, REMOTE_SOCKS, path.join(remoteHome, ".config", "pi-agent-link")]) mkdirSync(dir, { recursive: true });
+for (const dir of [localRuntime, LOCAL_REG, REMOTE_REG, REMOTE_SOCKS, emptyRuntime, path.join(emptyHome, ".claude", "sessions"), path.join(remoteHome, ".config", "pi-agent-link"), path.join(emptyHome, ".config", "pi-agent-link")]) mkdirSync(dir, { recursive: true });
 writeFileSync(path.join(remoteHome, ".config", "pi-agent-link", "hosts.json"), JSON.stringify({ self: "devbox", hosts: {} }));
+writeFileSync(path.join(emptyHome, ".config", "pi-agent-link", "hosts.json"), JSON.stringify({ self: "emptybox", hosts: {} }));
 
 const ssh = makeFakeSsh(base);
 const relay = path.join(import.meta.dirname, "..", "bin", "pi-agent-link-relay");
 const hostsFile = path.join(base, "hosts.json");
 const writeHosts = (body) => writeFileSync(hostsFile, JSON.stringify(body));
-writeHosts({ self: "alpha", hosts: { devbox: { ssh: "user@devbox.example.com" }, downbox: { ssh: "downbox" } } });
+writeHosts({ self: "alpha", hosts: { devbox: { ssh: "user@devbox.example.com" }, emptybox: { ssh: "emptybox" }, downbox: { ssh: "downbox" } } });
 
 Object.assign(process.env, {
   HOME: home,
@@ -38,6 +41,8 @@ Object.assign(process.env, {
   FAKE_RELAY: relay,
   FAKE_REMOTE_HOME: remoteHome,
   FAKE_REMOTE_RUNTIME: remoteRuntime,
+  FAKE_EMPTY_HOME: emptyHome,
+  FAKE_EMPTY_RUNTIME: emptyRuntime,
 });
 writeFileSync(process.env.FAKE_SSH_LOG, "");
 delete process.env.PI_SUBAGENT_CHILD;
@@ -167,6 +172,17 @@ extTest("list merges the hosts, names remote sessions name@host, and keeps a dow
   assert.deepEqual([row.host, row.cwd, row.status], ["devbox", "/srv/app", "idle"]);
 });
 
+extTest("list keeps the three host states apart: sessions, 0 sessions, offline", async () => {
+  const notes = (text) => text.split("\n").filter((line) => !line.startsWith("- ") && !line.startsWith("Live sessions"));
+  const first = textOf(await run({ action: "list" }));
+  assert.match(first, /- worker@devbox /, "the host with sessions lists them");
+  assert.match(first, /^emptybox: 0 sessions$/m, "a host that answered with nothing says so");
+  assert.match(first, /^downbox: offline \(ssh: connect to host downbox port 22: Connection refused\)$/m, "and a down host is offline, not empty");
+  assert.deepEqual(notes(first), ["downbox: offline (ssh: connect to host downbox port 22: Connection refused)", "emptybox: 0 sessions"], "host lines are sorted by host and stable");
+  const second = textOf(await run({ action: "list" }));
+  assert.deepEqual(notes(second), notes(first), "a second list prints the same host lines");
+});
+
 extTest("send to name@host goes over ssh, and the receiver sees the origin", async () => {
   const r = await run({ action: "send", to: "worker@devbox", message: "build is green" });
   assert.match(textOf(r), /^Delivered into "worker@devbox"'s conversation\./);
@@ -246,7 +262,7 @@ extTest("a bad hosts.json is reported, and local sessions still work", async () 
   const local = await run({ action: "send", to: "worker@devbox", message: "hi" });
   assert.equal(local.isError, true);
   assert.match(textOf(local), /Error: .*is not a valid host name/);
-  writeHosts({ self: "alpha", hosts: { devbox: { ssh: "user@devbox.example.com" }, downbox: { ssh: "downbox" } } });
+  writeHosts({ self: "alpha", hosts: { devbox: { ssh: "user@devbox.example.com" }, emptybox: { ssh: "emptybox" }, downbox: { ssh: "downbox" } } });
 });
 
 test.after(async () => {

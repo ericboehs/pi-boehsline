@@ -268,13 +268,18 @@ uses; set `hosts.<name>.pi` to its absolute path. If it fails with `env: node:
 No such file or directory`, the shebang found no node for the same reason; use
 `pi` with an absolute node path and the relay's path as its argument. If it
 prints nothing at all, `pi` names something that is not the relay (the relay
-prints exactly one JSON line).
+prints exactly one JSON line). Keep stdin open when you try it by hand: the relay
+exits silently if stdin closes before it answers, so use
+`(echo '{}'; sleep 10) | ssh buildbox '<relay> list'`.
 
 What a cross-host action does:
 
 - `list` asks every configured host in parallel, about 3 s each, and merges the
   answers with the local list. An unreachable host is one line, not a failure:
   `buildbox: offline (ssh: connect to host buildbox port 22: Connection refused)`.
+  A host that answers with no sessions is one line too, `buildbox: 0 sessions`,
+  so reachable-but-idle is never confused with not configured or down. A host
+  with sessions adds no line of its own: its sessions are the line.
 - Remote sessions are listed and addressed as `name@host`; `@` autocomplete
   offers them `name@host` too, from the last `list` (never one ssh per keystroke).
 - `send` waits for the remote receiver's receipt the same way a local one does.

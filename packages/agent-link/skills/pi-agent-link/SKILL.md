@@ -18,7 +18,10 @@ another host is `@foo@devbox`.
 
 - `agent-link({ action: "list" })` — show live sessions and their status, on this
   host and on the configured ones. A host that is down is one line
-  (`devbox: offline (<reason>)`) and does not fail the list.
+  (`devbox: offline (<reason>)`) and does not fail the list. A host that answers
+  with no sessions is one line too (`devbox: 0 sessions`), so reachable-but-empty
+  is distinct from unconfigured and from offline; a host with sessions has no
+  extra line.
 - `agent-link({ action: "send", to: "<name>", message: "…" })` — deliver a message
   and move on; nothing comes back automatically. To a pi session it reports
   "Delivered into its conversation", or "Received but not yet in its conversation"

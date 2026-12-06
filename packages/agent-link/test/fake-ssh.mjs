@@ -3,8 +3,8 @@
 // second HOME, so a cross-host call needs no network or remote machine.
 //
 // The environment it reads (set by the test): FAKE_SSH_LOG, FAKE_NODE,
-// FAKE_RELAY, FAKE_REMOTE_HOME, FAKE_REMOTE_RUNTIME. "downbox" always refuses
-// and "slowbox" never answers, so an unreachable host can be tested too.
+// FAKE_RELAY, FAKE_REMOTE_HOME, FAKE_REMOTE_RUNTIME, FAKE_EMPTY_HOME.
+// "downbox" always refuses, "slowbox" never answers, "emptybox" has no sessions.
 import { chmodSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
@@ -20,13 +20,15 @@ while [ $# -gt 0 ]; do
   esac
 done
 target=$1; shift
+home=$FAKE_REMOTE_HOME; runtime=$FAKE_REMOTE_RUNTIME
 case "$target" in
   downbox) echo "ssh: connect to host downbox port 22: Connection refused" >&2; exit 255 ;;
   slowbox) while :; do :; done ;;
+  emptybox) home=$FAKE_EMPTY_HOME; runtime=$FAKE_EMPTY_RUNTIME ;;
 esac
 relay=$1; shift
 if [ "$relay" = "pi-agent-link-relay" ]; then relay="$FAKE_NODE $FAKE_RELAY"; fi
-exec env HOME="$FAKE_REMOTE_HOME" XDG_RUNTIME_DIR="$FAKE_REMOTE_RUNTIME" PI_AGENT_LINK_HOSTS= sh -c "$relay $*"
+exec env HOME="$home" XDG_RUNTIME_DIR="$runtime" PI_AGENT_LINK_HOSTS= sh -c "$relay $*"
 `;
 
 /** Write the fake ssh; returns its path (use it as PI_AGENT_LINK_SSH). */

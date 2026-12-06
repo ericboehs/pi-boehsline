@@ -40,7 +40,7 @@ import {
 import { defaultSelfName, hostsFile, loadHosts, remoteLabel, splitRemote, type HostsConfig, type RemoteTarget } from "./hosts.ts";
 import {
   ASK_CALL_TIMEOUT_MS, RELOAD_CALL_TIMEOUT_MS, SEND_TIMEOUT_MS, callHost, describeRemoteReload,
-  describeRemoteSend, listHosts, offlineLine, originTag, type HostOffline, type RemoteSession,
+  describeRemoteSend, hostLines, listHosts, originTag, type HostOffline, type RemoteSession,
 } from "./remote.ts";
 
 // Debug logging: enabled by env PI_AGENT_LINK_DEBUG or the sentinel /tmp/pi-agent-link-debug.on
@@ -693,20 +693,20 @@ export default function piMeshExtension(pi: ExtensionAPI) {
     return { error: `no host "${name}" in ${hostsFile()}${known ? ` (known: ${known})` : ""}` };
   }
 
-  async function listAll(excludeSock: string, signal?: AbortSignal): Promise<{ rows: ClaudePeer[]; offline: HostOffline[]; configError?: string }> {
+  async function listAll(excludeSock: string, signal?: AbortSignal): Promise<{ rows: ClaudePeer[]; offline: HostOffline[]; empty: string[]; configError?: string }> {
     const rows = await listClaudeSessions({ excludeSock });
     const loaded = loadHostsOrError();
     if ("error" in loaded) {
       remotePeers = [];
-      return { rows, offline: [], configError: loaded.error };
+      return { rows, offline: [], empty: [], configError: loaded.error };
     }
     if (!Object.keys(loaded.config.hosts).length) {
       remotePeers = [];
-      return { rows, offline: [] };
+      return { rows, offline: [], empty: [] };
     }
     const listing = await listHosts(loaded.config, { signal });
     remotePeers = listing.sessions;
-    return { rows, offline: listing.offline };
+    return { rows, offline: listing.offline, empty: listing.empty };
   }
 
   /** A message from another host carries where it came from: `name@host`. */
@@ -774,13 +774,13 @@ export default function piMeshExtension(pi: ExtensionAPI) {
     async execute(_id, params, signal) {
       const excludeSock = sockPath;
       if (params.action === "list") {
-        const { rows, offline, configError } = await listAll(excludeSock, signal);
+        const { rows, offline, empty, configError } = await listAll(excludeSock, signal);
         const all = [...rows, ...remoteRows()];
         const lines = all.map((r) => `- ${listLabel(r, all)}  ·  ${r.cwd}  ·  ${r.status}`);
-        const unreachable = offline.map(offlineLine);
+        const notes = hostLines(offline, empty);
         const config = configError ? `hosts.json: ${configError}` : "";
         if (!all.length) {
-          return text(["No live agent sessions found.", ...unreachable, config].filter(Boolean).join("\n"));
+          return text(["No live agent sessions found.", ...notes, config].filter(Boolean).join("\n"));
         }
         const sessions = all.map((r) => ({
           name: r.name, pid: r.pid, cwd: r.cwd, status: r.status, entrypoint: r.entrypoint,
@@ -789,7 +789,7 @@ export default function piMeshExtension(pi: ExtensionAPI) {
           ...(r.printMode && { printMode: true }),
         }));
         const head = `Live sessions (${all.length}):\n${lines.join("\n")}`;
-        return { ...text([head, ...unreachable, config].filter(Boolean).join("\n")), details: { sessions } };
+        return { ...text([head, ...notes, config].filter(Boolean).join("\n")), details: { sessions } };
       }
       if (params.action === "pending") {
         if (!pendingReplies.size) return text("No pending inbound asks.");
@@ -986,7 +986,7 @@ export default function piMeshExtension(pi: ExtensionAPI) {
       ctx.ui.notify(result.text, result.isError ? "warning" : "info");
       return;
     }
-    const { rows, offline } = await listAll(sockPath).catch(() => ({ rows: [] as ClaudePeer[], offline: [] as HostOffline[] }));
+    const { rows, offline, empty } = await listAll(sockPath).catch(() => ({ rows: [] as ClaudePeer[], offline: [] as HostOffline[], empty: [] as string[] }));
     if (args.trim() === "dedupe") {
       // Include ourselves: our name is one of the ones that can collide.
       const all = [...rows, { pid, name: selfName, cwd: sessionCwd, status: peerStatus, sock: sockPath, startedAt, entrypoint: "pi", nameSource }];
@@ -1011,8 +1011,8 @@ export default function piMeshExtension(pi: ExtensionAPI) {
       return;
     }
     const all = [...rows, ...remoteRows()];
-    const unreachable = offline.map(offlineLine);
+    const notes = hostLines(offline, empty);
     const reachable = all.length ? `Reachable: ${all.map((r) => `${listLabel(r, all)} [${r.status}]`).join(", ")}` : "No live Claude sessions found.";
-    ctx.ui.notify([reachable, ...unreachable].join("\n"), "info");
+    ctx.ui.notify([reachable, ...notes].join("\n"), "info");
   }
 }
