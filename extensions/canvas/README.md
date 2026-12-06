@@ -708,7 +708,8 @@ nothing. A spec that already carries `body` or `bodyHtml` is drawn as it is,
 with no fetch and no upload of the message through the daemon. The fetched text
 is drawn as text, so it carries no images at all; a spec's own `bodyHtml` goes
 through the same sanitizer as any email body, so its remote images stay blocked
-(an `external` sender or a non-allowlisted one never gets them loaded). himalaya
+and there is no "Load pictures" link to open them (an `external` sender or a
+non-allowlisted one never gets them loaded). himalaya
 1.2 has no HTML reading, so there is no HTML answer. `teems` has no
 read-message command to call (its `mail` subcommands here are archive,
 mark-read and delete), so there is no `outlook.body`.
