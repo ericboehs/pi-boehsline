@@ -90,6 +90,8 @@ export const BOOKKEEPING = new Set([
 ]);
 
 export const LOG_NAME = ".daemon.log";
+const MAILBODY_RE = /^mailbody-/;
+export const MAILBODY_STALE_MS = 10 * 60_000;
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 // What a section's file is called (`<id>.<ext>`, index.ts's SECTION/SPEC_EXT and
 // daemon.mjs's FILE_NAME). The extension list is the daemon's, minus `txt`:
@@ -666,6 +668,39 @@ export function logLine(root, text, now = Date.now()) {
   } catch {}
 }
 
+export function pruneMailBodies(root, now = Date.now(), dryRun = false) {
+  const tmp = join(resolve(root), "tmp");
+  let names = [];
+  try {
+    names = readdirSync(tmp);
+  } catch {
+    return [];
+  }
+  const stale = [];
+  for (const name of names.sort()) {
+    if (!MAILBODY_RE.test(name)) continue;
+    const dir = join(tmp, name);
+    const st = (() => {
+      try {
+        return statSync(dir);
+      } catch {
+        return undefined;
+      }
+    })();
+    if (!st?.isDirectory() || st.isSymbolicLink?.()) continue;
+    if (now - fileTime(dir) < MAILBODY_STALE_MS) continue;
+    if (!dryRun) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        continue;
+      }
+    }
+    stale.push(name);
+  }
+  return stale;
+}
+
 /**
  * Prune every session folder under `root`. Async: it yields between sessions,
  * so the daemon keeps answering pages while a folder's bodies are read.
@@ -676,7 +711,7 @@ export async function pruneCanvas(opts = {}) {
   const now = opts.now ?? Date.now();
   const dryRun = Boolean(opts.dryRun);
   const days = opts.days ?? retentionDays();
-  const out = { root, now, dryRun, days, sessions: [] };
+  const out = { root, now, dryRun, days, mailBodies: pruneMailBodies(root, now, dryRun), sessions: [] };
   let names = [];
   try {
     names = readdirSync(root);

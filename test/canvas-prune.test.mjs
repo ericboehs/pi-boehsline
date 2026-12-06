@@ -142,6 +142,36 @@ test("a fresh .tmp is left alone (a write may be in flight)", () => {
   assert.equal(existsSync(join(dir, "part.png.99.tmp")), true);
 });
 
+test("a mail body's export folder left under tmp goes once it is ten minutes old", async () => {
+  const older = makeRoot();
+  const younger = makeRoot();
+  const exportDir = (root) => {
+    const tmp = join(root, "tmp");
+    mkdirSync(tmp, { recursive: true });
+    const dir = join(tmp, "mailbody-abc123");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "index.html"), "<p>a message</p>");
+    return dir;
+  };
+  const old = exportDir(older);
+  const young = exportDir(younger);
+  writeFileSync(join(younger, "tmp", "keep.txt"), "not one of ours");
+
+  const res = await pruneCanvas({ root: older, now: Date.now() + 11 * 60_000, sessionFiles: new Map() });
+  assert.deepEqual(res.mailBodies, ["mailbody-abc123"], "a leftover export folder is named");
+  assert.equal(existsSync(old), false, "and removed");
+  assert.equal(existsSync(join(older, "tmp")), true, "the tmp folder itself stays");
+
+  const dry = await pruneCanvas({ root: younger, now: Date.now() + 11 * 60_000, dryRun: true, sessionFiles: new Map() });
+  assert.deepEqual(dry.mailBodies, ["mailbody-abc123"], "a dry run says what would go");
+  assert.equal(existsSync(young), true, "and changes nothing");
+
+  const fresh = await pruneCanvas({ root: younger, now: Date.now() + 5 * 60_000, sessionFiles: new Map() });
+  assert.deepEqual(fresh.mailBodies, [], "a folder younger than ten minutes may be an export in flight");
+  assert.equal(existsSync(young), true);
+  assert.equal(existsSync(join(younger, "tmp", "keep.txt")), true, "a file that is not one of ours stays");
+});
+
 test("stale Files changed entries go with their base, cur and diff files", () => {
   const root = makeRoot();
   const dir = session(root, "s3", [

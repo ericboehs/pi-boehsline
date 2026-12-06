@@ -724,7 +724,8 @@ answers, then draws the message under the summary clipped to a few lines with a
 fade and a **Show full message** button; a failure is one quiet "Couldn't load
 the message", and a tap on it or an unfold asks the daemon again instead of
 keeping the failure for the life of the page. An email card that is drawn unfolded asks at mount, two at a time
-with the rest queued, and a deck item asks only when it is opened; the answer is
+with the rest queued, and a deck item's peek asks for the text only (`html:
+false`), with the html asked for once the card is opened; the answer is
 cached per account, folder and id for the life of the page, so a redraw costs
 nothing. A spec that already carries `body` or `bodyHtml` is drawn as it is,
 with no fetch and no upload of the message through the daemon.
@@ -735,28 +736,43 @@ marker, the read also asks for the message's html, and answers
 that touches the seen flag, so it is done carefully: the read first asks
 himalaya for the message's own state (`envelope list --page-size 200 -o json not
 flag seen`); a message it cannot place on a full page, or a list that fails, is
-**unknown**, and an unknown state means no export and the text alone. Otherwise
-the message goes to `message export -d <root>/tmp/mailbody-…` (mode 0700), and
+**unknown**, and an unknown state means no export and the text alone. A message
+whose row says `has_attachment` is not exported either: `message export` writes
+every attachment into the folder under the sender's own file name. Otherwise
+the message goes to `message export -d <root>/tmp/mailbody-*` (mode 0700), and
 `index.html` is read as a plain file only (`O_NOFOLLOW`, a symlink is refused)
 and whole: over 512 KB the html is dropped and `htmlTruncated` says so, never
-cut mid-tag. In a `finally` — after a failed or timed-out export too — an
-unread message is put back with `flag remove … seen`, retried once, and the temp
-folder is removed. A restore that still fails is a 502 with `kind: "seen"` and
-"the message may now show as read"; the tool's own words stay in the log, which
-never carries a body, a url, a subject or an address. `mail.body`,
+cut mid-tag. In a `finally` (after a failed or timed-out export too) an
+unread message is put back with `flag remove ... seen`, retried once, and the temp
+folder is removed. A failed export is not a failed read: the text that was
+already read is the answer, and the error stays in the log. A restore that
+still fails is a 502 with `kind: "seen"` and "the message may now show as
+read", which the card shows beside the message; the tool's own words stay in
+the log, which never carries a body, a url, a subject or an address. Every call
+the read makes shares one 14-second budget, so the page's own wait is never
+reached: when it runs out, the export is skipped and the text is the answer,
+but a restore for an export that did run still runs. `mail.body`,
 `mail.read`, `mail.archive` and `mail.trash` take turns per account and uid,
 so a Read tapped mid-export cannot be undone by the restore. `mail.body` also
 accepts an optional `messageId`, checked before the export the same way a move
-checks it.
+checks it, and `html: false`, which asks for the text and no export at all.
+
+A daemon that dies between the export and the restore leaves that one message
+read, with nothing to retry it on the next start; the folder it wrote is still
+under `<root>/tmp` and the nightly prune removes it after ten minutes.
 
 The daemon signs `bodyHtml` with the asking page's own session id
 (`signBodyHtml`) before it answers, so a remote `<img>` becomes a proxied
-`/s/<id>/img/<sig>/<b64>` url and 1×1 tracking pixels are dropped. The card
+`/s/<id>/img/<sig>/<b64>` url and 1x1 tracking pixels are dropped. A proxied
+image that is not a pixel still tells the sender the message was opened: the
+proxy hides the reader's address, not the fetch. The card
 keeps the html beside the text in its page cache and draws it through the same
 sanitizer and shadow root as a spec's own `bodyHtml` (one html path, no second
 policy): scripts, forms, frames and remote images never survive, and a
-**Show text** / **Show HTML** toggle falls back to the cleaned text when there
-is no html, when nothing survives it, or when Eric asks for the words. `teems`
+**Show text** / **Show HTML** toggle is offered only when the html draws
+something and there is text to switch to, falls back to the cleaned text when
+there is no html or nothing survives it, and remembers which view was chosen
+across a redraw. `teems`
 has no read-message command to call (its `mail` subcommands here are archive,
 mark-read and delete), so there is no `outlook.body`.
 
