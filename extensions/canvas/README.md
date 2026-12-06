@@ -684,6 +684,25 @@ environment variables name the folder outright, as JSON maps of account to
 folder (`{"acme":"[Gmail]/All Mail"}`): `CANVAS_MAIL_ARCHIVE_FOLDER` and
 `CANVAS_MAIL_TRASH_FOLDER`.
 
+**Reading a message.** `mail.body {account,id,folder?}` is the one read-only op:
+it runs `himalaya message read --preview --no-headers -a <acct> [-f <folder>] <id>`
+(`--preview` so the message stays unread; `folder` defaults to INBOX and is
+checked like every other argument) and answers `{ok, body, html?, truncated?}`
+with the text capped at 64 KB and HTML at 256 KB. It records no done item,
+queues no note and mints no Undo: reading a message is not handling it. An
+email card, and a triage-deck item from a mail source, that names its `account`
+and envelope `id` asks for it on first expand, shows "Loading the message..."
+until it answers, then draws the message under the summary clipped to a few
+lines with a fade and a **Show full message** button; a failure is one quiet
+"Couldn't load the message". The answer is cached for the life of the page. A
+spec that already carries `body` or `bodyHtml` is drawn as it is, with no fetch
+and no upload of the message through the daemon. HTML goes through the same
+sanitizer as any email body, so remote images stay blocked. himalaya 1.2 has
+no HTML reading, so its answer is text; a JSON answer that carries an `html`
+part is passed through and sanitized in the page. `teems` has no read-message
+command to call (its `mail` subcommands here are archive, mark-read and
+delete), so there is no `outlook.body`.
+
 **Cleanup.** [`prune.mjs`](prune.mjs) keeps a long-running session's folder from
 piling up thousands of files. The daemon runs it once 10 minutes after it
 starts, then daily at 04:00 local (unref'd `setTimeout`s, no launchd job). It

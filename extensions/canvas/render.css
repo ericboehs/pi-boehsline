@@ -627,6 +627,7 @@ button.cw-pill.cw-armed, button.cw-tap.cw-armed { outline: 2px solid var(--cw-ac
 .cw-mail-exp .cw-mail-frame { max-height: none; overflow: hidden; contain: paint; -webkit-mask-image: none; mask-image: none; }
 .cw-mail-plain { color: var(--cw-ink); font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
 .cw-mail-plain p { margin: 0 0 9px; }
+.cw-mail-msg-load, .cw-mail-msg-fail { padding: 2px 0 8px; color: var(--cw-dim); font-size: 13px; }
 .cw-mail-foot { display: flex; align-items: center; gap: 8px; padding: 6px 10px 8px 14px; border-top: 1px solid var(--cw-line); }
 .cw-mail-foot[hidden] { display: none; }
 .cw-mail-more { display: inline-flex; align-items: center; gap: 4px; padding: 4px 0; border: 0; background: none; color: var(--cw-accent); font-family: inherit; font-size: 13.5px; font-weight: 600; cursor: pointer; }

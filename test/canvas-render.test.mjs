@@ -1563,10 +1563,10 @@ test("renderWidget's email draws the H2 card: mailbox, sender, time, summary the
   assert.equal(bd.firstElementChild, summary, "the summary box comes first in the body");
   assert.ok(bd.children.length, "and the message follows it");
   assert.equal(el2.classList.contains("cw-mail-exp"), false, "the body starts clipped");
-  const more = buttonWith(el2, "Show more");
-  assert.ok(more, "a Show more control");
+  const more = buttonWith(el2, "Show full message");
+  assert.ok(more, "a Show full message control");
   click(more);
-  assert.ok(el2.classList.contains("cw-mail-exp"), "Show more expands the body");
+  assert.ok(el2.classList.contains("cw-mail-exp"), "Show full message expands the body");
   assert.equal(text(more), "Show less", "and relabels itself");
   click(more);
   assert.equal(el2.classList.contains("cw-mail-exp"), false, "Show less folds it back");
@@ -1850,9 +1850,9 @@ test("the mail frame carries its own clip, so an old stylesheet cannot show an e
   assert.match(style, /\.cw-clip\{max-height:200px;overflow:hidden/, "the shadow root clips its own body");
   assert.match(style, /:host\(\.exp\) \.cw-clip\{max-height:none/, "and expands from a class the renderer sets");
   assert.ok(root.querySelector(".cw-clip")?.contains(root.querySelector("p")), "the body sits inside the clip wrapper");
-  const more = buttonWith(el, "Show more");
+  const more = buttonWith(el, "Show full message");
   click(more);
-  assert.ok(host.classList.contains("exp"), "Show more marks the frame itself, which the shadow CSS can see");
+  assert.ok(host.classList.contains("exp"), "Show full message marks the frame itself, which the shadow CSS can see");
   click(more);
   assert.equal(host.classList.contains("exp"), false, "Show less folds it back");
   const plain = render.renderWidget({ ...EMAIL_SPEC, body: "text only" }, {}).querySelector(".cw-mail-frame");
@@ -3730,6 +3730,112 @@ test("a page without shadow DOM measures the mail frame itself, so a body that f
     dom.window.HTMLElement.prototype.attachShadow = attach;
     globalThis.ResizeObserver = ro;
   }
+});
+
+test("an email card with an account and id fetches the message on first expand and opens it in full", async () => {
+  const asked = [];
+  const opts = {
+    sectionId: "w2e-body",
+    onDirectAction: (direct, meta) => {
+      asked.push([direct, meta]);
+      return new Promise((ok) => setTimeout(() => ok({ ok: true, body: "Paragraph ".repeat(60) }), 0));
+    },
+  };
+  const spec = { ...EMAIL_SPEC, body: "", summary: "Depth 4.16 is close.", account: "acme", id: "42" };
+  const el = render.renderWidget(spec, opts);
+  assert.deepEqual(asked[0][0], { op: "mail.body", account: "acme", id: "42" }, "one mail.body for the card's own message");
+  assert.equal(asked[0][1].itemId, "42", "the card names itself, so the log says which message");
+  assert.equal(text(el.querySelector(".cw-mail-msg-load")), "Loading the message...", "one quiet line while it is out");
+
+  await tick();
+  assert.equal(el.querySelector(".cw-mail-msg-load"), null, "the loading line goes when the body lands");
+  const bd = el.querySelector(".cw-mail-bd");
+  assert.equal(bd.firstElementChild, el.querySelector(".cw-mail-sum"), "the summary still comes first");
+  const frame = el.querySelector(".cw-mail-msg .cw-mail-frame");
+  assert.ok(frame, "and the message under it");
+  assert.ok(frame.shadowRoot.querySelector(".cw-clip"), "clipped, so it fades rather than runs on");
+  assert.ok(text(frame.shadowRoot).includes("Paragraph Paragraph"), "drawn as the card draws any body");
+  const more = buttonWith(el, "Show full message");
+  assert.ok(more, "with a Show full message control");
+  assert.equal(el.classList.contains("cw-mail-exp"), false, "the message starts clipped");
+  click(more);
+  assert.ok(frame.classList.contains("exp") && el.classList.contains("cw-mail-exp"), "which opens it in place");
+  assert.equal(text(more), "Show less");
+
+  render.renderWidget(spec, opts);
+  await tick();
+  assert.equal(asked.length, 1, "the answer is cached for the page, so a redraw asks nothing");
+});
+
+test("a message that cannot be read is one quiet line and nothing to open", async () => {
+  const failing = { sectionId: "w2e-fail", onDirectAction: async () => ({ ok: false, message: "the mail command failed (exit 1)" }) };
+  const el = render.renderWidget({ ...EMAIL_SPEC, body: "", account: "acme", id: "7" }, failing);
+  await tick();
+  assert.equal(text(el.querySelector(".cw-mail-msg-fail")), "Couldn't load the message", "himalaya's own words never reach the page");
+  assert.equal(el.querySelector(".cw-mail-frame"), null, "no frame to open");
+  assert.equal(el.querySelector(".cw-mail-more").hidden, true, "and no Show full message");
+
+  const thrown = { sectionId: "w2e-throw", onDirectAction: () => Promise.reject(new Error("socket closed")) };
+  const other = render.renderWidget({ ...EMAIL_SPEC, body: "", account: "acme", id: "8" }, thrown);
+  await tick();
+  assert.equal(text(other.querySelector(".cw-mail-msg-fail")), "Couldn't load the message", "a failed request reads the same");
+});
+
+test("a spec that carries its body shows it without asking the daemon", async () => {
+  const asked = [];
+  const opts = { sectionId: "w2e-spec", onDirectAction: (d) => (asked.push(d), Promise.resolve({ ok: true, body: "from the daemon" })) };
+  const el = render.renderWidget({ ...EMAIL_SPEC, summary: "Depth 4.16 is close.", account: "acme", id: "42" }, opts);
+  await tick();
+  assert.deepEqual(asked, [], "the message is already here: no fetch");
+  const frame = el.querySelector(".cw-mail-msg .cw-mail-frame");
+  assert.ok(frame, "drawn in the same frame");
+  assert.ok(frame.shadowRoot.querySelector(".cw-clip"), "clipped, so it fades");
+  assert.ok(text(frame.shadowRoot).includes("Can you confirm two quick items?"), "the spec's own body");
+  const more = buttonWith(el, "Show full message");
+  assert.equal(more.hidden, false, "with the same Show full message");
+  click(more);
+  assert.ok(el.classList.contains("cw-mail-exp"));
+
+  const noHost = render.renderWidget({ ...EMAIL_SPEC, body: "", account: "acme", id: "43" }, { sectionId: "w2e-nohost" });
+  await tick();
+  assert.equal(noHost.querySelector(".cw-mail-msg-load"), null, "a page with no host shows no loading line");
+  assert.equal(noHost.querySelector(".cw-mail-msg-fail"), null, "nor a failure");
+});
+
+test("a fetched HTML body goes through the email sanitizer, so remote images stay blocked", async () => {
+  const signed = "/s/s1/img/0123456789abcdef0123456789abcdef/aHR0cHM6Ly9leGFtcGxlLmNvbS9hLnBuZw";
+  stubHost({ html: "<p>hi</p>" });
+  const html = `<h2>Update</h2><script>alert(9)</script><img src="https://evil.test/t.gif"><img src="${signed}">`;
+  const el = render.renderWidget(
+    { ...EMAIL_SPEC, body: "", bodyHtml: "", external: true, account: "acme", id: "42" },
+    { sectionId: "w2e-html", onDirectAction: async () => ({ ok: true, body: "hi", html }) },
+  );
+  await tick();
+  const root = el.querySelector(".cw-mail-frame").shadowRoot;
+  assert.ok(root.querySelector("h2"), "the HTML is drawn, not escaped");
+  assert.equal(root.querySelector("script"), null, "its script is not");
+  assert.deepEqual([...root.querySelectorAll("img")].map((i) => i.getAttribute("src")), [signed], "an external sender's remote image is stripped; the signed one stays");
+  assert.ok(el.querySelector(".cw-mail-ext"), "and the card still marks it External");
+});
+
+test("a triage-deck row from a mail source fetches its message when it opens", async () => {
+  const asked = [];
+  const spec = {
+    type: "triage-deck",
+    title: "Inbox",
+    items: [{ id: "42", source: "email", from: "Dana Park", title: "Release 4.16", summary: "Depth 4.16 is close.", at: "9:12 AM", account: "acme" }],
+  };
+  const el = render.renderWidget(spec, {
+    sectionId: "w2e-deck",
+    onDirectAction: async (direct) => (asked.push(direct), { ok: true, body: "The whole message." }),
+  });
+  assert.deepEqual(asked, [], "a row that is not open fetches nothing");
+  click(el.querySelector(".cw-deck-row"));
+  assert.deepEqual(asked[0], { op: "mail.body", account: "acme", id: "42" }, "opening it asks for the message");
+  await tick();
+  const frame = el.querySelector(".cw-deck-mail .cw-mail-frame");
+  assert.ok(frame, "and the card draws it");
+  assert.ok(text(frame.shadowRoot).includes("The whole message."));
 });
 
 test("an Outlook card folds on its direct ops and never offers the Undo a himalaya move does", async () => {

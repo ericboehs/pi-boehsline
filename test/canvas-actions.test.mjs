@@ -15,7 +15,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { argvFor, himalayaBin, noteFor, resetFolderCache, resetHimalayaBin, resetSlkBin, resetTeemsBin, resetUndoStore, run, slkBin, teemsBin, FOLDER_TTL_MS, UNDO_TTL_MS } from "../extensions/canvas/actions.mjs";
+import { argvFor, himalayaBin, noteFor, resetFolderCache, resetHimalayaBin, resetSlkBin, resetTeemsBin, resetUndoStore, run, slkBin, teemsBin, BODY_MAX_HTML, BODY_MAX_TEXT, FOLDER_TTL_MS, UNDO_TTL_MS } from "../extensions/canvas/actions.mjs";
 import { recordDone } from "../extensions/canvas/daemon.mjs";
 import { postDirectAction, postUndone } from "../extensions/canvas/nav.mjs";
 
@@ -344,6 +344,67 @@ test("an environment override names the folder, and the list is asked again afte
   }
 });
 
+test("mail.body reads with --preview, reads INBOX by default, and refuses a folder that is not one", async () => {
+  const calls = [];
+  const exec = (_path, argv, _opts, cb) => {
+    calls.push(argv);
+    cb(null, "Line one.\nLine two.\n", "");
+  };
+  const opts = { execFile: exec, bin: "/bin/himalaya", session: "s-1" };
+  assert.deepEqual(await run("mail.body", { account: "acme", id: "42" }, opts), { ok: true, body: "Line one.\nLine two." }, "the trailing newline is not part of the text");
+  assert.deepEqual(calls[0], ["message", "read", "--preview", "--no-headers", "-a", "acme", "-f", "INBOX", "42"], "the folder defaults to INBOX");
+  assert.deepEqual(await run("mail.body", { account: "acme", id: "42", folder: "[Gmail]/All Mail" }, opts), { ok: true, body: "Line one.\nLine two." });
+  assert.deepEqual(calls[1], ["message", "read", "--preview", "--no-headers", "-a", "acme", "-f", "[Gmail]/All Mail", "42"], "a bracketed folder is one argv entry, never a glob or a shell word");
+  assert.ok(calls.every((argv) => argv.includes("--preview")), "never without --preview: reading must not mark it seen");
+  assert.deepEqual(await run("mail.body", { account: "acme", id: 7 }, opts), { ok: true, body: "Line one.\nLine two." }, "a numeric id becomes argv text");
+  assert.equal(calls.at(-1).at(-1), "7");
+  assert.equal(argvFor("mail.body", { account: "acme", id: "42" }).argv.join(" "), "message read --preview --no-headers -a acme -f INBOX 42");
+
+  const before = calls.length;
+  for (const bad of [
+    { account: "acme", id: "42", folder: "-f" },
+    { account: "acme", id: "42", folder: "INBOX\nBcc: someone@example.com" },
+    { account: "acme", id: "42", folder: "$(id)" },
+    { account: "acme", id: "42", folder: "x".repeat(121) },
+    { account: "acme", id: "42", folder: "a'b" },
+    { account: "acme", id: "42", folder: 7 },
+    { account: "acme", id: "42", "x-flag": "y" },
+    { account: "--help", id: "42" },
+    { account: "acme", id: "4; rm -rf /" },
+    { account: "acme" },
+  ]) {
+    const r = await run("mail.body", bad, opts);
+    assert.equal(r.status, 400, JSON.stringify(bad));
+    assert.equal(typeof r.error, "string");
+  }
+  assert.equal(calls.length, before, "a refused read never reaches himalaya");
+
+  const broken = Object.assign(new Error("exit 1"), { code: 1 });
+  assert.deepEqual(
+    await run("mail.body", { account: "acme", id: "4" }, { execFile: (_p, _a, _o, cb) => cb(broken, "", "cannot parse email"), bin: "/bin/himalaya" }),
+    { status: 502, error: "the mail command failed (exit 1)", kind: "exit", detail: "cannot parse email" },
+    "a failed read is the same fixed line as any other mail failure",
+  );
+});
+
+test("mail.body caps the text at 64 KB and HTML at 256 KB, and flags a cut", async () => {
+  const read = (out) => run("mail.body", { account: "acme", id: "4" }, { execFile: (_p, _a, _o, cb) => cb(null, out, ""), bin: "/bin/himalaya" });
+
+  const long = await read("x".repeat(BODY_MAX_TEXT + 10));
+  assert.equal(long.ok, true);
+  assert.equal(long.body.length, BODY_MAX_TEXT, "the text stops at 64 KB");
+  assert.equal(long.truncated, true, "and says it was cut");
+  assert.equal(long.html, undefined, "a text answer carries no HTML");
+
+  const both = await read(JSON.stringify({ body: "Hi", html: `<p>${"y".repeat(BODY_MAX_HTML)}</p>` }));
+  assert.equal(both.body, "Hi", "a JSON answer is read for its body and html parts");
+  assert.equal(both.html.length, BODY_MAX_HTML, "HTML stops at its own, larger cap");
+  assert.equal(both.truncated, true);
+
+  assert.deepEqual(await read(JSON.stringify({ body: "Hi", html: "<p>Hi</p>" })), { ok: true, body: "Hi", html: "<p>Hi</p>" }, "no flag when nothing was cut");
+  assert.deepEqual(await read(""), { ok: true, body: "" }, "an empty message is an empty body, not a failure");
+});
+
 test("an undo needs the session that ran the action, and the store keeps at most 500 tokens", async () => {
   resetUndoStore();
   const { calls, exec } = fakeHimalaya();
@@ -487,6 +548,16 @@ test("postDirectAction POSTs to /s/<session>/action with the page's header and r
   assert.deepEqual(await postDirectAction({ api: "", session: "s-1" }, { op: "mail.read", account: "acme", id: "4" }, { itemId: "ev-1", label: "Mark read" }, okFetch), { ok: true });
   assert.deepEqual(await postDirectAction({ api: "", session: "s-1" }, { op: "mail.undo", account: "acme", token: TOKEN }, {}, async () => ({ ok: true, status: 200, json: async () => ({ ok: true, undo: TOKEN }) })), { ok: true, undo: TOKEN }, "the undo token comes back to the page");
   assert.deepEqual(await postDirectAction({ api: "", session: "s-1" }, { op: "mail.undo", account: "acme", token: TOKEN }, {}, async () => ({ ok: true, status: 200, json: async () => ({ ok: true, undo: "<b>not a token</b>" }) })), { ok: true }, "anything but the token shape is dropped");
+
+  const bodyAnswer = async () => ({ ok: true, status: 200, json: async () => ({ ok: true, body: "Hi Sam", html: "<p>Hi Sam</p>", truncated: true }) });
+  assert.deepEqual(await postDirectAction({ api: "", session: "s-1" }, { op: "mail.body", account: "acme", id: "4" }, { itemId: "42" }, bodyAnswer), { ok: true, body: "Hi Sam", html: "<p>Hi Sam</p>", truncated: true }, "a body answer comes back to the page");
+  const tooBig = async () => ({ ok: true, status: 200, json: async () => ({ ok: true, body: "x".repeat(70_000), html: "y".repeat(300_000) }) });
+  const cut = await postDirectAction({ api: "", session: "s-1" }, { op: "mail.body", account: "acme", id: "4" }, {}, tooBig);
+  assert.equal(cut.body.length, 64 * 1024, "the page caps the text too");
+  assert.equal(cut.html.length, 256 * 1024, "and the HTML");
+  assert.equal(cut.truncated, true, "a cut is flagged even when the answer did not say so");
+  assert.deepEqual(await postDirectAction({ api: "", session: "s-1" }, { op: "mail.body", account: "acme", id: "4" }, {}, async () => ({ ok: true, status: 200, json: async () => ({ ok: true, body: 5, html: { a: 1 } }) })), { ok: true, body: "" }, "only strings are a body");
+  assert.deepEqual(await postDirectAction({ api: "", session: "s-1" }, { op: "mail.read", account: "acme", id: "4" }, {}, bodyAnswer), { ok: true, body: "Hi Sam", html: "<p>Hi Sam</p>", truncated: true }, "nothing is assumed from the op name");
   assert.equal(seen[0][0], "/s/s-1/action");
   assert.equal(seen[0][1].method, "POST");
   assert.deepEqual(seen[0][1].headers, { "x-canvas": "1", "content-type": "application/json" });
@@ -619,6 +690,20 @@ test("POST /s/<id>/action needs the page's header, a real session, and an allowl
     assert.equal(signIn.body, "Outlook needs you to sign in again", "teems' own words never reach the page");
     assert.match(notes().at(-1).text, /^Canvas: Eric's outlook\.read on Outlook message 3bad0000 failed: Outlook needs you to sign in again$/);
 
+    // A body read answers the page and handles nothing: no done entry, no note, no undo.
+    const heldDone = JSON.parse(readFileSync(join(session, "sections.json"), "utf8"))[0].done.slice();
+    const heldNotes = notes().length;
+    const readBack = await postJson(port, "/s/s-act/action", { direct: { op: "mail.body", account: "acme", id: "42" }, itemId: "ev-5", label: "Show message", section: "inbox" });
+    assert.equal(readBack.status, 200);
+    const answered = JSON.parse(readBack.body);
+    assert.equal(answered.ok, true);
+    assert.match(answered.body, /Body here\./, "the message text comes back to the page");
+    assert.equal(answered.undo, undefined, "a read mints no undo");
+    assert.deepEqual(readFileSync(argsLog, "utf8").trim().split("\n"), ["message", "read", "--preview", "--no-headers", "-a", "acme", "-f", "INBOX", "42"], "read-only, and never without --preview");
+    assert.deepEqual(JSON.parse(readFileSync(join(session, "sections.json"), "utf8"))[0].done, heldDone, "a read records no done item, so the card is not handled");
+    assert.equal(notes().length, heldNotes, "and queues no note");
+    assert.equal((await postJson(port, "/s/s-act/action", { direct: { op: "mail.body", account: "acme", id: "42", folder: "-rf /" } })).status, 400);
+
     const said = readFileSync(daemonLog, "utf8");
     assert.match(said, /canvas action: mail\.archive acme 42 ok/);
     assert.match(said, /canvas action: mail\.undo acme - ok/);
@@ -627,6 +712,7 @@ test("POST /s/<id>/action needs the page's header, a real session, and an allowl
     assert.match(said, /canvas action: mail\.delete acme 4 error 400/);
     assert.match(said, /canvas action: mail\.archive acme 13 error 502 \(/);
     assert.match(said, /canvas action: mail\.reply acme 42 ok/);
+    assert.match(said, /canvas action: mail\.body acme 42 ok/);
     assert.match(said, /canvas action: outlook\.archive - 0a1b2c3d ok/);
     assert.match(said, /canvas action: outlook\.trash - AAMkADU2YjRlLTExampleId. ok/);
     assert.match(said, /canvas action: outlook\.read - 3bad0000 error 502/);

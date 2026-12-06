@@ -45,6 +45,7 @@ const FOLDER_RE = /^[A-Za-z0-9[][A-Za-z0-9 ._+&()/[\]-]{0,119}$/;
 
 const OPS = {
   "mail.archive": ["account", "id"],
+  "mail.body": ["account", "id", "folder"],
   "mail.read": ["account", "id"],
   "mail.trash": ["account", "id"],
   "mail.undo": ["account", "token"],
@@ -71,6 +72,7 @@ const MOVE_ARGV = (a, to) => ["message", "move", "-a", a.account, to, a.id];
 
 const ARGV = {
   "mail.archive": (a) => MOVE_ARGV(a, MOVED_TO["mail.archive"][0]),
+  "mail.body": (a) => ["message", "read", "--preview", "--no-headers", "-a", a.account, "-f", a.folder, a.id],
   "mail.read": (a) => ["flag", "add", "-a", a.account, a.id, "seen"],
   "mail.trash": (a) => MOVE_ARGV(a, MOVED_TO["mail.trash"][0]),
   "mail.reply": (a) => ["template", "reply", "-a", a.account, a.id, a.text],
@@ -148,6 +150,8 @@ export function argvFor(op, args) {
     vals[k] = got.ok;
   }
   if (op === "mail.undo") return { undo: { account: vals.account, token: vals.token }, account: vals.account };
+  // No -f is INBOX to himalaya too, but naming it keeps the argv one shape.
+  if (op === "mail.body" && !vals.folder) vals.folder = SOURCE_FOLDER;
   return { argv: ARGV[op](vals), ...vals };
 }
 
@@ -313,6 +317,7 @@ export function run(op, args, { execFile: exec = nodeExecFile, bin, session = ""
   const ctx = { exec, path, session };
   if (v.undo) return undoMove(v.undo, ctx);
   if (MOVED_TO[op]) return moveWithUndo(op, v, ctx);
+  if (op === "mail.body") return readMessageBody(exec, path, v.argv);
   if (op !== "mail.reply") {
     const sent = op === "slack.reply" ? mayHaveSent : (r) => r;
     return once(exec, path, v.argv, { tool, ...(outlook ? { signIn: SIGN_IN_LINE } : {}) }).then((r) => (r.ok ? { ok: true } : sent(r)));
@@ -330,6 +335,46 @@ export function run(op, args, { execFile: exec = nodeExecFile, bin, session = ""
 const mayHaveSent = (r) => (r.kind === "timeout" ? { ...r, error: "the reply may have been sent; check before sending again" } : r);
 
 const mailRun = (ctx, argv, maxBuffer = ACTION_MAX_OUTPUT) => once(ctx.exec, ctx.path, argv, { tool: "mail", maxBuffer });
+
+// A message's own text. `mail.body` hands the card the message itself: read-only,
+// no done entry, no note, no undo. himalaya 1.2 prints it as text (`--preview`
+// keeps it unread, `--no-headers` drops the header block the card already
+// shows); a backend that answers in JSON with body/html parts is read the same way.
+export const BODY_MAX_TEXT = 64 * 1024;
+export const BODY_MAX_HTML = 256 * 1024;
+const BODY_MAX_OUTPUT = BODY_MAX_HTML + 64 * 1024;
+
+/** { body, html }, from a JSON answer if that is what came back, else the text itself. */
+function bodyParts(out) {
+  const text = String(out ?? "");
+  const trimmed = text.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const said = JSON.parse(trimmed);
+      if (said && typeof said === "object" && !Array.isArray(said)) {
+        const body = typeof said.body === "string" ? said.body : typeof said.text === "string" ? said.text : "";
+        const html = typeof said.html === "string" ? said.html : "";
+        if (body || html) return { body, html };
+      }
+    } catch {}
+  }
+  return { body: text, html: "" };
+}
+
+async function readMessageBody(exec, path, argv) {
+  const r = await once(exec, path, argv, { tool: "mail", maxBuffer: BODY_MAX_OUTPUT });
+  if (!r.ok) return r;
+  const parts = bodyParts(r.out);
+  const body = parts.body.replace(/\s+$/, "");
+  const cutText = body.length > BODY_MAX_TEXT;
+  const cutHtml = parts.html.length > BODY_MAX_HTML;
+  return {
+    ok: true,
+    body: cutText ? body.slice(0, BODY_MAX_TEXT) : body,
+    ...(parts.html ? { html: cutHtml ? parts.html.slice(0, BODY_MAX_HTML) : parts.html } : {}),
+    ...(cutText || cutHtml ? { truncated: true } : {}),
+  };
+}
 
 // Which folder a move goes to. himalaya's folder names differ per account: a
 // Gmail one has no Archive or Trash, it has "[Gmail]/All Mail" and

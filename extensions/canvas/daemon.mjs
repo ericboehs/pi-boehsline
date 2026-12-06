@@ -1120,6 +1120,9 @@ export function recordDone(root, id, { section, item, op } = {}) {
   return true;
 }
 
+/** The read-only ops: they answer the page with text, and leave no done entry, no note and no undo. */
+const READ_ONLY_OPS = new Set(["mail.body"]);
+
 /** POST /s/<id>/action { direct, itemId?, label?, section?, undone? }: one allowlisted action, never a shell and never free text. */
 async function directAction(req, res, id) {
   const body = await readBody(req, 24 * 1024);
@@ -1161,10 +1164,12 @@ async function directAction(req, res, id) {
   }
   const r = await runDirectAction(op, args, { session: id });
   logAction(op, args, r.ok ? "ok" : `error ${r.status || 502}`, r.detail);
+  const readOnly = READ_ONLY_OPS.has(op);
   try {
-    if (r.status !== 400) queueNote(ROOT, id, noteFor(op, args, r, body));
+    if (r.status !== 400 && !readOnly) queueNote(ROOT, id, noteFor(op, args, r, body));
   } catch {}
   if (!r.ok) return send(res, r.status || 502, r.error);
+  if (readOnly) return json(res, { ok: true, body: r.body, ...(r.html ? { html: r.html } : {}), ...(r.truncated ? { truncated: true } : {}) });
   if (op === "slack.reply" || op === "mail.reply") return json(res, { ok: true });
   return settled(op === "mail.undo" ? null : op, r.undo);
 }
