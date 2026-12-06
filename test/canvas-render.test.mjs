@@ -5326,6 +5326,44 @@ test("a mail card's removed body is fetched for the top of the stack, never for 
   assert.equal(topCard(quiet).querySelector(".cw-deck-stack-peek"), null);
 });
 
+const PREHEADER_FILLER = (n, last = " ") =>
+  Array.from({ length: n }, (_, i) => ["\u034F", "\u2007", "\u00AD", "\u00A0", last][i % 5]).join("");
+
+const PREHEADER_SPEC = (id) => ({
+  type: "triage-deck",
+  layout: "stack",
+  title: "Inbox",
+  items: [{ id, source: "email", account: "acme", from: "Bond Desk", title: "Bond sale", summary: "A notice" }],
+});
+
+test("a preview starts at the first visible word of a newsletter's invisible preheader filler", async () => {
+  const body = `${PREHEADER_FILLER(300, "\n")}\n\n$2,169,425,000* Second Senior Revenue and Refunding Bonds Series 2026A, priced Monday.\nMore text after that.`;
+  const el = render.renderWidget(PREHEADER_SPEC("1050"), { sectionId: "w2e-peek-filler", onDirectAction: async () => ({ ok: true, body }) });
+  await tick();
+  const peek = text(topCard(el).querySelector(".cw-deck-stack-peek"));
+  assert.ok(peek.startsWith("$2,169,425,000* Second Senior Revenue"), `the words are there from the start: ${JSON.stringify(peek.slice(0, 40))}`);
+  assert.ok(peek.includes("More text after that."), "the next line follows it");
+  assert.doesNotMatch(peek, /[\u00AD\u034F\u2007\u00A0]/, "and no invisible filler is left in it");
+  const css = readFileSync(new URL("../extensions/canvas/render.css", import.meta.url), "utf8");
+  assert.match(css, /\.cw-deck-stack-peek \{[^}]*-webkit-line-clamp: 3;[^}]*\}/, "the preview is held to three lines");
+});
+
+test("a body of nothing but filler shows no preview area at all", async () => {
+  const el = render.renderWidget(PREHEADER_SPEC("1051"), { sectionId: "w2e-peek-all-filler", onDirectAction: async () => ({ ok: true, body: PREHEADER_FILLER(300, "\n") }) });
+  await tick();
+  const card = topCard(el);
+  assert.ok(card.querySelector(".cw-deck-stack-subj"), "the card itself is still drawn");
+  assert.equal(card.querySelector(".cw-deck-stack-peek"), null, "so no blank preview box and no gap above the buttons");
+});
+
+test("the opened card's text view drops the same invisible preheader filler", async () => {
+  const body = `${PREHEADER_FILLER(300, "\n")}\n\nHello world, the bond sale is Monday.`;
+  const root = await fetchedBody("1052", body, "w2e-plain-filler");
+  const shown = text(root.querySelector(".cw-mail-plain"));
+  assert.ok(shown.startsWith("Hello world"), `the text starts at its first visible word: ${JSON.stringify(shown.slice(0, 40))}`);
+  assert.doesNotMatch(shown, /[\u00AD\u034F\u2007\u00A0]/, "and no invisible filler reaches the card");
+});
+
 test("the stack's empty state says all caught up with what this session handled", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const spec = {

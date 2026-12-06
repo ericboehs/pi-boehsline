@@ -3966,9 +3966,14 @@ function cwMailUnwrap(text) {
   return keep.length ? keep.map(textOf).join("\n\n") : loose.join("\n");
 }
 
+const CW_MAIL_INVISIBLE = /[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\u3164\ufeff\uffa0]/g;
+const CW_MAIL_BLANK = /[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g;
+
+const cwMailVisible = (text) => String(text ?? "").replace(CW_MAIL_INVISIBLE, "").replace(CW_MAIL_BLANK, " ");
+
 /** Lines as one spaced line each, with runs of blank lines collapsed to one. */
 const cwMailSpace = (text) =>
-  String(text ?? "")
+  cwMailVisible(text)
     .replace(/\r\n?/g, "\n")
     .split("\n")
     .map((line) => line.replace(/[ \t\f\v]+/g, " ").trim())
