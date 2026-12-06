@@ -667,10 +667,20 @@ never a shell, on the machine the daemon lives on: `himalaya` for `mail.*`,
 `slk` for `slack.*`, `teems` for `outlook.*`, each found on the daemon's PATH
 or named by `CANVAS_HIMALAYA_BIN`, `CANVAS_SLK_BIN`, `CANVAS_TEEMS_BIN`. The
 Outlook ops (`outlook.archive`, `outlook.read`, `outlook.trash`, each `{id}`)
-need a teems at commit d1aeafe or later: that is where `--no-interactive` and
-exit 3 for "sign in needed" came in, so an older teems refuses the flag and
-every Outlook op fails with the generic line. teems' exit 3 shows as
-"Outlook needs you to sign in again", and its own words never reach the page.
+need a teems that takes `--no-interactive` and exits 3 for "sign in needed":
+an older one refuses the flag and every Outlook op fails with the generic line.
+teems' exit 3 shows as "Outlook needs you to sign in again", and its own words
+never reach the page.
+
+**A move or a read names the message it means.** `mail.archive`, `mail.trash`
+and `mail.read` take an optional `messageId`: the card's own Message-ID, which
+the daemon compares with the one the INBOX uid answers with today. A mismatch
+is a 409 ("the message changed"), and so is a hint it cannot read ("the message
+could not be read"); neither runs the move or the flag. `mail.reply` requires
+it and refuses a template whose In-Reply-To is another message. A card whose
+`folder` is set and is not INBOX keeps its prompt button instead: those ops act
+on INBOX by uid, so the direct control is dropped rather than acting on a
+stranger with the same uid.
 
 **Which folder a move goes to.** Archive is `Archive` on most accounts, but a
 Gmail account has no such folder: its is `[Gmail]/All Mail` (Trash is
@@ -701,7 +711,8 @@ and a triage-deck item from a mail source, that names its `account` and envelope
 `id` asks for it on first expand, shows "Loading the message..." until it
 answers, then draws the message under the summary clipped to a few lines with a
 fade and a **Show full message** button; a failure is one quiet "Couldn't load
-the message". An email card that is drawn unfolded asks at mount, two at a time
+the message", and a tap on it or an unfold asks the daemon again instead of
+keeping the failure for the life of the page. An email card that is drawn unfolded asks at mount, two at a time
 with the rest queued, and a deck item asks only when it is opened; the answer is
 cached per account, folder and id for the life of the page, so a redraw costs
 nothing. A spec that already carries `body` or `bodyHtml` is drawn as it is,

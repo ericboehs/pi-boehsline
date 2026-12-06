@@ -643,6 +643,8 @@ test("POST /s/<id>/action needs the page's header, a real session, and an allowl
     assert.ok(up, "the daemon is up");
 
     assert.equal((await postJson(port, "/s/s-act/action", { direct: { op: "mail.read", account: "acme", id: "4" } }, {})).status, 403);
+    assert.equal((await postJson(port, "/s/s-act/action", { direct: { op: "mail.read", account: "acme", id: "4" } }, { "x-canvas": "1", origin: "https://evil.example" })).status, 403, "a page on another origin cannot use its own Host");
+    assert.equal((await postJson(port, "/s/s-act/action", { direct: { op: "mail.read", account: "acme", id: "4" } }, { "x-canvas": "1", host: "evil.example:80" })).status, 421, "and a wrong Host never reaches a route");
     assert.equal((await postJson(port, "/s/nope/action", { direct: { op: "mail.read", account: "acme", id: "4" } })).status, 404);
     assert.equal((await postJson(port, "/s/s-act/action", { direct: { op: "mail.delete", account: "acme", id: "4" } })).status, 400);
     assert.equal((await postJson(port, "/s/s-act/action", { direct: { op: "mail.archive", account: "acme", id: "4; rm -rf /" } })).status, 400);
@@ -668,7 +670,7 @@ test("POST /s/<id>/action needs the page's header, a real session, and an allowl
     assert.deepEqual(readFileSync(argsLog, "utf8").trim().split("\n"), ["message", "move", "-a", "acme", "Archive", "42"]);
     const notes = () => readdirSync(join(session, "inbox")).sort().map((n) => JSON.parse(readFileSync(join(session, "inbox", n), "utf8")));
     assert.deepEqual(notes().map((n) => n.kind), ["note"], "a success leaves one note in the inbox");
-    assert.equal(notes()[0].text, "Canvas: Eric archived acme message 42 (ev-1 Archive)", "the note names the op, the account, the card and that it worked");
+    assert.equal(notes()[0].text, "Canvas: the user archived acme message 42 (ev-1 Archive)", "the note names the op, the account, the card and that it worked");
     assert.equal(notes()[0].mode, undefined, "a note is never a steer or a follow-up");
 
     const read = await postJson(port, "/s/s-act/action", { direct: { op: "mail.read", account: "acme", id: "7" } });
@@ -693,25 +695,26 @@ test("POST /s/<id>/action needs the page's header, a real session, and an allowl
     assert.equal(failed.body, "the mail command failed (exit 3)");
     assert.doesNotMatch(failed.body, /config\.toml|\/home\/example/);
     const failureNote = notes().at(-1);
-    assert.match(failureNote.text, /^Canvas: Eric's mail\.archive on acme message 13 failed: the mail command failed \(exit 3\)$/, "a failure leaves its own note, with the fixed line only");
+    assert.match(failureNote.text, /^Canvas: the user's mail\.archive on acme message 13 failed: the mail command failed \(exit 3\)$/, "a failure leaves its own note, with the fixed line only");
     assert.doesNotMatch(failureNote.text, /config\.toml|\/home\/example/, "never the tool's own words");
 
     writeFileSync(join(session, "sections.json"), JSON.stringify([{ id: "inbox", done: [] }]));
-    const bareText = await postJson(port, "/s/s-act/action", { direct: { op: "mail.reply", account: "acme", id: "42", text: "On it" }, itemId: "ev-9", section: "inbox" });
+    const bareText = await postJson(port, "/s/s-act/action", { direct: { op: "mail.reply", account: "acme", id: "42", text: "On it", messageId: "abc.123@example.com" }, itemId: "ev-9", section: "inbox" });
     assert.equal(bareText.status, 400, "a direct that carries text needs the composer flag");
     assert.equal(bareText.body, "text needs composer: true");
-    const replied = await postJson(port, "/s/s-act/action", { direct: { op: "mail.reply", account: "acme", id: "42", text: "On it" }, composer: true, itemId: "ev-9", label: "Send reply", section: "inbox" });
+    assert.equal((await postJson(port, "/s/s-act/action", { direct: { op: "mail.reply", account: "acme", id: "42", text: "On it" }, composer: true })).status, 400, "a reply without the card's Message-ID runs nothing");
+    const replied = await postJson(port, "/s/s-act/action", { direct: { op: "mail.reply", account: "acme", id: "42", text: "On it", messageId: "abc.123@example.com" }, composer: true, itemId: "ev-9", label: "Send reply", section: "inbox" });
     assert.equal(replied.status, 200);
     assert.deepEqual(JSON.parse(replied.body), { ok: true }, "a reply answers ok and hands back no undo");
     assert.deepEqual(JSON.parse(readFileSync(join(session, "sections.json"), "utf8"))[0].done, [], "a reply records no done entry: the card is still Eric's to handle");
-    assert.equal(notes().at(-1).text, "Canvas: Eric replied to acme message 42: On it (ev-9 Send reply)");
+    assert.equal(notes().at(-1).text, "Canvas: the user replied to acme message 42: On it (ev-9 Send reply)");
 
     const outlook = await postJson(port, "/s/s-act/action", { direct: { op: "outlook.archive", id: "0a1b2c3d" }, itemId: "ev-2", label: "Archive", section: "inbox" });
     assert.equal(outlook.status, 200);
     assert.deepEqual(JSON.parse(outlook.body), { ok: true }, "an Outlook move hands the page no undo token");
     assert.deepEqual(readFileSync(teemsArgs, "utf8").trim().split("\n"), ["mail", "archive", "0a1b2c3d", "--no-interactive"], "teems runs with the short id and never asks a question");
     assert.deepEqual(JSON.parse(readFileSync(join(session, "sections.json"), "utf8"))[0].done, [{ id: "ev-2", op: "outlook.archive" }], "the Outlook card is recorded done like a himalaya move");
-    assert.equal(notes().at(-1).text, "Canvas: Eric archived Outlook message 0a1b2c3d (ev-2 Archive)");
+    assert.equal(notes().at(-1).text, "Canvas: the user archived Outlook message 0a1b2c3d (ev-2 Archive)");
 
     const trashed = await postJson(port, "/s/s-act/action", { direct: { op: "outlook.trash", id: "AAMkADU2YjRlLTExampleId=" } });
     assert.equal(trashed.status, 200);
@@ -725,7 +728,7 @@ test("POST /s/<id>/action needs the page's header, a real session, and an allowl
     const signIn = await postJson(port, "/s/s-act/action", { direct: { op: "outlook.read", id: "3bad0000" } });
     assert.equal(signIn.status, 502);
     assert.equal(signIn.body, "Outlook needs you to sign in again", "teems' own words never reach the page");
-    assert.match(notes().at(-1).text, /^Canvas: Eric's outlook\.read on Outlook message 3bad0000 failed: Outlook needs you to sign in again$/);
+    assert.match(notes().at(-1).text, /^Canvas: the user's outlook\.read on Outlook message 3bad0000 failed: Outlook needs you to sign in again$/);
 
     // A body read answers the page and handles nothing: no done entry, no note, no undo.
     const heldDone = JSON.parse(readFileSync(join(session, "sections.json"), "utf8"))[0].done.slice();
@@ -961,7 +964,10 @@ test("slack.read, slack.reply and mail.reply build their exact argv, and refuse 
   assert.deepEqual(await run("slack.reply", { workspace: "acme", channel: "#general", text: "Two words" }, { execFile: exec, bin }), { ok: true });
   assert.deepEqual(calls[3].argv, ["send", "#general", "Two words", "-w", "acme", "-y"], "a channel post has no --thread");
 
-  assert.equal(argvFor("mail.reply", { account: "acme", id: 42, text: "On it" }).argv.join("\u0000"), ["template", "reply", "-a", "acme", "42", "On it"].join("\u0000"), "a numeric id becomes argv text");
+  assert.equal(argvFor("mail.reply", { account: "acme", id: 42, text: "On it", messageId: "abc123@example.com" }).argv.join("\u0000"), ["template", "reply", "-a", "acme", "42", "On it"].join("\u0000"), "a numeric id becomes argv text");
+  assert.equal(argvFor("mail.archive", { account: "acme", id: "42", messageId: "abc123@example.com" }).argv.join("\u0000"), ["message", "move", "-a", "acme", "Archive", "42"].join("\u0000"), "a move's Message-ID is a check, never argv");
+  assert.equal(argvFor("mail.trash", { account: "acme", id: "42", messageId: "abc123@example.com" }).argv.join("\u0000"), ["message", "move", "-a", "acme", "Trash", "42"].join("\u0000"));
+  assert.equal(argvFor("mail.read", { account: "acme", id: "42", messageId: "abc123@example.com" }).argv.join("\u0000"), ["flag", "add", "-a", "acme", "42", "seen"].join("\u0000"));
 
   const before = calls.length;
   const refused = [
@@ -984,6 +990,7 @@ test("slack.read, slack.reply and mail.reply build their exact argv, and refuse 
     ["slack.reply", { workspace: "acme", channel: "#general", text: "hi", broadcast: true }],
     ["mail.reply", { account: "acme", id: "42" }],
     ["mail.reply", { account: "acme", text: "hi" }],
+    ["mail.reply", { account: "acme", id: "42", text: "hi" }],
     ["mail.reply", { account: "a acme", id: "42", text: "hi" }],
     ["mail.reply", { account: "acme", id: "4 2", text: "hi" }],
     ["mail.reply", { account: "acme", id: "42", text: "" }],
@@ -1000,6 +1007,7 @@ test("slack.read, slack.reply and mail.reply build their exact argv, and refuse 
   assert.equal(argvFor("slack.reply", { workspace: "acme", channel: "#general", text: "-x" }).error, "text must not start with -");
   assert.equal(argvFor("slack.reply", { workspace: "acme", channel: "#general", text: "hi <#part filename=/etc/passwd>" }).error, "text must not contain <#");
   assert.equal(argvFor("mail.reply", { account: "acme", id: "42", text: "hi <#/part>" }).error, "text must not contain <#");
+  assert.equal(argvFor("mail.reply", { account: "acme", id: "42", text: "hi" }).error, "messageId is required");
   assert.equal(argvFor("slack.read", { workspace: "acme", channel: "#chan", thread: "1764878120.441900" }).error, "unexpected thread");
   assert.equal(argvFor("mail.reply", { account: "acme", id: "42", text: "x".repeat(4001) }).error, "text is over 4000 characters");
 });
@@ -1009,18 +1017,18 @@ test("mail.reply builds a template, then sends that same text through stdin, nev
   const exec = (path, argv, opts, cb) => {
     const call = { path, argv, opts, stdin: "" };
     calls.push(call);
-    cb(null, argv[1] === "reply" ? "From: eric@example.com\nTo: dana.park@example.com\n\nOn it\n\n> quoted\n" : "", "");
+    cb(null, argv[1] === "reply" ? "From: eric@example.com\nTo: dana.park@example.com\nIn-Reply-To: <abc123@example.com>\n\nOn it\n\n> quoted\n" : "", "");
     return { stdin: { end: (s) => (call.stdin += s) } };
   };
-  assert.deepEqual(await run("mail.reply", { account: "acme", id: "42", text: "On it" }, { execFile: exec, bin: "/bin/himalaya" }), { ok: true });
+  assert.deepEqual(await run("mail.reply", { account: "acme", id: "42", text: "On it", messageId: "abc123@example.com" }, { execFile: exec, bin: "/bin/himalaya" }), { ok: true });
   assert.equal(calls.length, 2);
   assert.deepEqual(calls[0].argv, ["template", "reply", "-a", "acme", "42", "On it"], "no -A: the sender only");
   assert.deepEqual(calls[1].argv, ["template", "send", "-a", "acme"], "the template goes in on stdin");
-  assert.equal(calls[1].stdin, "From: eric@example.com\nTo: dana.park@example.com\n\nOn it\n\n> quoted\n");
+  assert.equal(calls[1].stdin, "From: eric@example.com\nTo: dana.park@example.com\nIn-Reply-To: <abc123@example.com>\n\nOn it\n\n> quoted\n");
   assert.equal(calls[1].opts.timeout, 15_000);
 
   const failFirst = (p, argv, o, cb) => cb(Object.assign(new Error("no"), { code: 1 }), "", "cannot open config\n");
-  assert.deepEqual(await run("mail.reply", { account: "acme", id: "42", text: "On it" }, { execFile: failFirst, bin: "/bin/himalaya" }), { status: 502, error: "the mail command failed (exit 1)", kind: "exit", detail: "cannot open config" });
+  assert.deepEqual(await run("mail.reply", { account: "acme", id: "42", text: "On it", messageId: "abc123@example.com" }, { execFile: failFirst, bin: "/bin/himalaya" }), { status: 502, error: "the mail command failed (exit 1)", kind: "exit", detail: "cannot open config" });
 
   let sent = 0;
   const emptyTemplate = (p, argv, o, cb) => {
@@ -1028,8 +1036,50 @@ test("mail.reply builds a template, then sends that same text through stdin, nev
     cb(null, "", "");
     return undefined;
   };
-  assert.deepEqual(await run("mail.reply", { account: "acme", id: "42", text: "On it" }, { execFile: emptyTemplate, bin: "/bin/himalaya" }), { status: 502, error: "himalaya printed no reply to send", kind: "template", detail: "empty template" });
+  assert.deepEqual(await run("mail.reply", { account: "acme", id: "42", text: "On it", messageId: "abc123@example.com" }, { execFile: emptyTemplate, bin: "/bin/himalaya" }), { status: 502, error: "himalaya printed no reply to send", kind: "template", detail: "empty template" });
   assert.equal(sent, 0, "an empty template is never sent");
+});
+
+test("a move or a read that names the card's Message-ID refuses a changed or unreadable one", async () => {
+  const calls = [];
+  const exec = (path, argv, opts, cb) => {
+    calls.push(argv);
+    if (argv[0] === "folder") return cb(null, "", "");
+    if (argv[0] === "message" && argv[1] === "read") return cb(null, "Message-ID: <abc123@example.com>\nSubject: S\nFrom: Dana Park <dana@example.com>\n\nBody\n", "");
+    return cb(null, "", "");
+  };
+  const opts = { execFile: exec, bin: "/bin/himalaya" };
+  resetFolderCache();
+
+  assert.deepEqual(await run("mail.archive", { account: "acme", id: "42", messageId: "abc123@example.com" }, opts), { ok: true });
+  assert.deepEqual(calls.at(-1), ["message", "move", "-a", "acme", "Archive", "42"], "the ids agree, so the move runs on that uid");
+
+  let before = calls.length;
+  assert.deepEqual(await run("mail.archive", { account: "acme", id: "42", messageId: "other@example.com" }, opts), { status: 409, error: "the message changed; check it before acting", kind: "changed" });
+  assert.equal(calls.length, before + 1, "a changed id stops after the one header read, before any move");
+  assert.equal(calls.at(-1)[1], "read");
+
+  before = calls.length;
+  assert.deepEqual(await run("mail.trash", { account: "acme", id: "42", messageId: "other@example.com" }, opts), { status: 409, error: "the message changed; check it before acting", kind: "changed" }, "a trash is a move too");
+
+  const noHint = (_p, argv, _o, cb) => {
+    calls.push(argv);
+    cb(Object.assign(new Error("no"), { code: 3 }), "", "cannot open config\n");
+  };
+  before = calls.length;
+  assert.deepEqual(await run("mail.archive", { account: "acme", id: "42", messageId: "abc123@example.com" }, { execFile: noHint, bin: "/bin/himalaya" }), { status: 409, error: "the message could not be read; check it before acting", kind: "unreadable" });
+  assert.equal(calls.length, before + 1, "an unreadable hint runs no move");
+
+  before = calls.length;
+  assert.deepEqual(await run("mail.read", { account: "acme", id: "42", messageId: "abc123@example.com" }, opts), { ok: true });
+  assert.deepEqual(calls.at(-1), ["flag", "add", "-a", "acme", "42", "seen"]);
+
+  before = calls.length;
+  assert.deepEqual(await run("mail.read", { account: "acme", id: "42", messageId: "other@example.com" }, opts), { status: 409, error: "the message changed; check it before acting", kind: "changed" });
+  assert.equal(calls.length, before + 1, "a changed id never marks the INBOX uid read");
+  assert.equal(calls.at(-1)[1], "read");
+
+  assert.deepEqual(await run("mail.read", { account: "acme", id: "42" }, opts), { ok: true }, "a read without a messageId is the one process it always was");
 });
 
 test("mail.reply refuses to send when the template replies to another message than the card's", async () => {
@@ -1058,7 +1108,7 @@ test("a template pipe that closes early is not a crashed daemon, and a send time
   let listened = 0;
   let ended = 0;
   const exec = (path, argv, opts, cb) => {
-    cb(null, argv[1] === "reply" ? "From: eric@example.com\n\nOn it\n" : "", "");
+    cb(null, argv[1] === "reply" ? "From: eric@example.com\nIn-Reply-To: <abc123@example.com>\n\nOn it\n" : "", "");
     return {
       stdin: {
         on: (ev, fn) => {
@@ -1072,7 +1122,7 @@ test("a template pipe that closes early is not a crashed daemon, and a send time
       },
     };
   };
-  assert.deepEqual(await run("mail.reply", { account: "acme", id: "42", text: "On it" }, { execFile: exec, bin: "/bin/himalaya" }), { ok: true });
+  assert.deepEqual(await run("mail.reply", { account: "acme", id: "42", text: "On it", messageId: "abc123@example.com" }, { execFile: exec, bin: "/bin/himalaya" }), { ok: true });
   assert.deepEqual([listened, ended], [2, 1], "himalaya's stdin has an error listener, so EPIPE never reaches the process");
 
   const killed = Object.assign(new Error("Command failed: slk"), { killed: true });
@@ -1084,11 +1134,11 @@ test("a template pipe that closes early is not a crashed daemon, and a send time
   });
 
   const mailTimeout = (p, argv, o, cb) => {
-    if (argv[1] === "reply") return cb(null, "From: eric@example.com\n\nOn it\n", "");
+    if (argv[1] === "reply") return cb(null, "From: eric@example.com\nIn-Reply-To: <abc123@example.com>\n\nOn it\n", "");
     cb(killed, "", "");
     return { stdin: { end: () => {} } };
   };
-  assert.deepEqual(await run("mail.reply", { account: "acme", id: "42", text: "On it" }, { execFile: mailTimeout, bin: "/bin/himalaya" }), {
+  assert.deepEqual(await run("mail.reply", { account: "acme", id: "42", text: "On it", messageId: "abc123@example.com" }, { execFile: mailTimeout, bin: "/bin/himalaya" }), {
     status: 504,
     error: "the reply may have been sent; check before sending again",
     kind: "timeout",
@@ -1122,23 +1172,23 @@ test("a failing slk is a fixed slack line, and a missing slk is not found", asyn
 });
 
 test("the note a session hears names the op, the account or workspace, the card and the outcome", () => {
-  assert.equal(noteFor("mail.archive", { account: "personal", id: "783" }, { ok: true }, { itemId: "ev-1", label: "Holiday Appointments" }), "Canvas: Eric archived personal message 783 (ev-1 Holiday Appointments)");
-  assert.equal(noteFor("slack.read", { workspace: "acme", channel: "#notifications" }, { ok: true }), "Canvas: Eric marked acme #notifications read");
-  assert.equal(noteFor("slack.reply", { workspace: "acme", channel: "#general", text: "On it, rolling back now" }, { ok: true }), "Canvas: Eric replied in acme #general: On it, rolling back now");
-  assert.equal(noteFor("mail.reply", { account: "acme", id: "42", text: "Thanks" }, { ok: true }), "Canvas: Eric replied to acme message 42: Thanks");
+  assert.equal(noteFor("mail.archive", { account: "personal", id: "783" }, { ok: true }, { itemId: "ev-1", label: "Holiday Appointments" }), "Canvas: the user archived personal message 783 (ev-1 Holiday Appointments)");
+  assert.equal(noteFor("slack.read", { workspace: "acme", channel: "#notifications" }, { ok: true }), "Canvas: the user marked acme #notifications read");
+  assert.equal(noteFor("slack.reply", { workspace: "acme", channel: "#general", text: "On it, rolling back now" }, { ok: true }), "Canvas: the user replied in acme #general: On it, rolling back now");
+  assert.equal(noteFor("mail.reply", { account: "acme", id: "42", text: "Thanks" }, { ok: true }), "Canvas: the user replied to acme message 42: Thanks");
   assert.equal(
     noteFor("mail.archive", { account: "acme", id: "42" }, { status: 502, error: "the mail command failed (exit 3)" }, { itemId: "ev-1", label: "Archive" }),
-    "Canvas: Eric's mail.archive on acme message 42 failed (ev-1 Archive): the mail command failed (exit 3)",
+    "Canvas: the user's mail.archive on acme message 42 failed (ev-1 Archive): the mail command failed (exit 3)",
   );
-  assert.equal(noteFor("no.op", {}, { status: 400, error: "unknown action" }), "Canvas: Eric's no.op on no.op failed: unknown action");
+  assert.equal(noteFor("no.op", {}, { status: 400, error: "unknown action" }), "Canvas: the user's no.op on no.op failed: unknown action");
   const token = "abcdefghijklmnopqrst";
-  assert.equal(noteFor("mail.undo", { account: "acme", token }, { ok: true }), "Canvas: Eric undid the last mail move on acme");
-  assert.equal(noteFor("mail.undo", { account: "acme", token }, { status: 404, error: "that undo has expired" }), "Canvas: Eric's mail.undo on acme failed: that undo has expired");
+  assert.equal(noteFor("mail.undo", { account: "acme", token }, { ok: true }), "Canvas: the user undid the last mail move on acme");
+  assert.equal(noteFor("mail.undo", { account: "acme", token }, { status: 404, error: "that undo has expired" }), "Canvas: the user's mail.undo on acme failed: that undo has expired");
   assert.ok(!noteFor("mail.undo", { account: "acme", token }, { ok: true }).includes(token), "the undo token never reaches the session");
   const long = noteFor("slack.reply", { workspace: "acme", channel: "#general", text: "x".repeat(900) }, { ok: true });
   assert.ok(long.length <= 500, "a note never grows past its cap");
   const noisy = noteFor("mail.archive", { account: "acme", id: "42" }, { ok: true }, { itemId: "a\nb\u0000c", label: "\u{1F600} done" });
-  assert.equal(noisy, "Canvas: Eric archived acme message 42 (a b c done)", "control bytes and emoji never reach the session");
+  assert.equal(noisy, "Canvas: the user archived acme message 42 (a b c done)", "control bytes and emoji never reach the session");
 });
 
 const TEEMS_SHORT = "0a1b2c3d";
@@ -1275,8 +1325,8 @@ test("a stub teems binary is handed the exact argv, and its exit 3 becomes the s
 });
 
 test("the note a session hears for an Outlook op names the teems id and the fixed failure line", () => {
-  assert.equal(noteFor("outlook.archive", { id: TEEMS_SHORT }, { ok: true }, { itemId: "ev-2", label: "Archive" }), "Canvas: Eric archived Outlook message 0a1b2c3d (ev-2 Archive)");
-  assert.equal(noteFor("outlook.read", { id: TEEMS_SHORT }, { ok: true }), "Canvas: Eric marked Outlook message 0a1b2c3d read");
-  assert.equal(noteFor("outlook.trash", { id: TEEMS_SHORT }, { ok: true }), "Canvas: Eric moved Outlook message 0a1b2c3d to Deleted Items");
-  assert.equal(noteFor("outlook.archive", { id: TEEMS_SHORT }, { status: 502, error: "Outlook needs you to sign in again" }), "Canvas: Eric's outlook.archive on Outlook message 0a1b2c3d failed: Outlook needs you to sign in again");
+  assert.equal(noteFor("outlook.archive", { id: TEEMS_SHORT }, { ok: true }, { itemId: "ev-2", label: "Archive" }), "Canvas: the user archived Outlook message 0a1b2c3d (ev-2 Archive)");
+  assert.equal(noteFor("outlook.read", { id: TEEMS_SHORT }, { ok: true }), "Canvas: the user marked Outlook message 0a1b2c3d read");
+  assert.equal(noteFor("outlook.trash", { id: TEEMS_SHORT }, { ok: true }), "Canvas: the user moved Outlook message 0a1b2c3d to Deleted Items");
+  assert.equal(noteFor("outlook.archive", { id: TEEMS_SHORT }, { status: 502, error: "Outlook needs you to sign in again" }), "Canvas: the user's outlook.archive on Outlook message 0a1b2c3d failed: Outlook needs you to sign in again");
 });

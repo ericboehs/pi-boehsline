@@ -134,11 +134,11 @@ test("a direct action's note waits in the same inbox, and pi hears it on the nex
     assert.deepEqual(queueNote(root, "live", "  "), { status: 400, error: "text is empty" });
     assert.equal(queueNote(root, "live", "x".repeat(501)).status, 413);
     assert.equal(queueNote(root, "gone", "hi").status, 409, "an ended session takes no note");
-    const n = queueNote(root, "live", " Canvas: Eric marked acme #notifications read ");
+    const n = queueNote(root, "live", " Canvas: the user marked acme #notifications read ");
     assert.match(n.id, /^\d+-[a-f0-9]{8}$/);
     assert.equal(statSync(join(root, "live", "inbox", `${n.id}.json`)).mode & 0o777, 0o600);
     const got = claimInbox(join(root, "live"));
-    assert.deepEqual(got, [{ id: n.id, text: "Canvas: Eric marked acme #notifications read", mode: "steer", note: true }], "a note arrives trimmed, marked, and no longer a message");
+    assert.deepEqual(got, [{ id: n.id, text: "Canvas: the user marked acme #notifications read", mode: "steer", note: true }], "a note arrives trimmed, marked, and no longer a message");
 
     const sent = [];
     const pi = {
@@ -147,14 +147,14 @@ test("a direct action's note waits in the same inbox, and pi hears it on the nex
     };
     const acks = deliverInbox([...got, { id: "m1", text: "also this", mode: "followUp" }, { id: "m2", text: "and this", mode: "steer" }], pi, true);
     assert.deepEqual(acks, [{ id: n.id, how: "note" }, { id: "m1", how: "prompt" }, { id: "m2", how: "followUp" }], "a note is acked as a note, and never takes the prompt slot");
-    assert.deepEqual(sent[0], ["note", { customType: "canvas-action", content: "Canvas: Eric marked acme #notifications read", display: true }, { deliverAs: "nextTurn" }]);
+    assert.deepEqual(sent[0], ["note", { customType: "canvas-action", content: "Canvas: the user marked acme #notifications read", display: true }, { deliverAs: "nextTurn" }]);
     assert.deepEqual(sent.slice(1), [["user", "also this", undefined], ["user", "and this", { deliverAs: "followUp" }]]);
     assert.ok(sent.filter((x) => x[0] === "note").every((x) => x[2].deliverAs === "nextTurn" && !("triggerTurn" in x[2])));
 
     const busy = [];
     const busyPi = { sendMessage: (m, o) => busy.push([m.content, o.deliverAs]), sendUserMessage: (t) => busy.push(["user", t]) };
-    assert.deepEqual(deliverInbox([{ id: "a", text: "Canvas: Eric archived personal message 783", mode: "steer", note: true }], busyPi, false), [{ id: "a", how: "note" }]);
-    assert.deepEqual(busy, [["Canvas: Eric archived personal message 783", "nextTurn"]], "a busy agent still gets the note, and no turn");
+    assert.deepEqual(deliverInbox([{ id: "a", text: "Canvas: the user archived personal message 783", mode: "steer", note: true }], busyPi, false), [{ id: "a", how: "note" }]);
+    assert.deepEqual(busy, [["Canvas: the user archived personal message 783", "nextTurn"]], "a busy agent still gets the note, and no turn");
 
     const broken = { sendMessage: () => { throw new Error("no"); }, sendUserMessage: () => {} };
     assert.deepEqual(deliverInbox([{ id: "z", text: "n", mode: "steer", note: true }], broken, true), [{ id: "z", how: "failed" }]);
@@ -2157,8 +2157,10 @@ test("normalizeWidget signs an email's remote images for its session and keeps a
 test("normalizeWidget carries a reply's direct op for the composer's Send", () => {
   const slack = JSON.parse(normalizeWidget({ type: "slack-thread", workspace: "acme", channel: "platform-dev", reply: { direct: { op: "slack.reply", workspace: "acme", channel: "#platform-dev", thread: "1764878120.441900" } }, messages: [{ name: "Alex Rivera", text: "did the CR get drafted?" }] }));
   assert.deepEqual(slack.reply, { direct: { op: "slack.reply", workspace: "acme", channel: "#platform-dev", thread: "1764878120.441900" } });
-  const mail = JSON.parse(normalizeWidget({ type: "email", subject: "Release 4.16", from: { name: "Dana Park", addr: "dana.park@example.com" }, body: "Two items.", reply: { direct: { op: "mail.reply", account: "acme", id: "42" } } }));
-  assert.deepEqual(mail.reply, { direct: { op: "mail.reply", account: "acme", id: "42" } });
+  const mail = JSON.parse(normalizeWidget({ type: "email", subject: "Release 4.16", from: { name: "Dana Park", addr: "dana.park@example.com" }, body: "Two items.", messageId: "abc123@example.com", reply: { direct: { op: "mail.reply", account: "acme", id: "42" } } }));
+  assert.deepEqual(mail.reply, { direct: { op: "mail.reply", account: "acme", id: "42", messageId: "abc123@example.com" } }, "a mail reply carries the card's messageId, required");
+  assert.throws(() => normalizeWidget({ type: "email", subject: "S", reply: { direct: { op: "mail.reply", account: "acme", id: "42" } } }), /needs a messageId/, "a card with no Message-ID cannot build a mail reply");
+  assert.throws(() => normalizeWidget({ type: "email", subject: "S", messageId: "abc123@example.com", reply: { direct: { op: "mail.reply", account: "acme", id: "42", messageId: "not a message id" } } }), /messageId must be a Message-ID/, "and one it cannot read is refused too");
   const deck = JSON.parse(normalizeWidget({ type: "triage-deck", items: [{ id: "ev-1", source: "slack", title: "T", reply: { sendPrompt: "Reply: {text}", direct: { op: "slack.reply", workspace: "acme", channel: "#general" } } }] }));
   assert.deepEqual(deck.items[0].reply, { sendPrompt: "Reply: {text}", direct: { op: "slack.reply", workspace: "acme", channel: "#general" } }, "a deck item's reply keeps its fallback prompt and its direct op");
   const deckMail = JSON.parse(normalizeWidget({ type: "triage-deck", items: [{ id: "ev-2", source: "email", title: "T", messageId: "abc123@example.com", reply: { direct: { op: "mail.reply", account: "acme", id: "42" } } }] }));
@@ -2236,13 +2238,13 @@ test("normalizeWidget takes the triage deck, reminders and calendar, and carries
     normalizeWidget({
       type: "reminders",
       title: "Reminders",
-      list: "Home",
+      list: "Work",
       canAdd: true,
-      items: [{ id: "r1", title: "Order the breaker", list: "Home", due: "Today · 5:00 PM", overdue: false, priority: "high", done: false, notes: "Square D", direct: { op: "reminder.toggle", ref: { id: "r1" } }, prompt: "Add a reminder" }],
+      items: [{ id: "r1", title: "Send the weekly report", list: "Work", due: "Today - 5:00 PM", overdue: false, priority: "high", done: false, notes: "Q4 figures", direct: { op: "reminder.toggle", ref: { id: "r1" } }, prompt: "Add a reminder" }],
     }),
   );
   assert.equal(rem.canAdd, true);
-  assert.equal(rem.list, "Home");
+  assert.equal(rem.list, "Work");
   assert.deepEqual(rem.items[0].direct, { op: "reminder.toggle", ref: { id: "r1" } });
   assert.equal(rem.items[0].priority, "high");
   assert.equal(rem.items[0].overdue, undefined, "false is left out");

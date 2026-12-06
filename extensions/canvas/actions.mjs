@@ -44,10 +44,10 @@ const MESSAGE_ID_RE = /^[^\s<>]{3,254}$/;
 const FOLDER_RE = /^[A-Za-z0-9[][A-Za-z0-9 ._+&()/[\]-]{0,119}$/;
 
 const OPS = {
-  "mail.archive": ["account", "id"],
+  "mail.archive": ["account", "id", "messageId"],
   "mail.body": ["account", "id", "folder"],
-  "mail.read": ["account", "id"],
-  "mail.trash": ["account", "id"],
+  "mail.read": ["account", "id", "messageId"],
+  "mail.trash": ["account", "id", "messageId"],
   "mail.undo": ["account", "token"],
   "mail.reply": ["account", "id", "text", "messageId"],
   "outlook.archive": ["id"],
@@ -155,6 +155,7 @@ export function argvFor(op, args) {
     if (got.error) return { status: 400, error: got.error };
     vals[k] = got.ok;
   }
+  if (op === "mail.reply" && !vals.messageId) return { status: 400, error: "messageId is required" };
   if (op === "mail.undo") return { undo: { account: vals.account, token: vals.token }, account: vals.account };
   if (op === "mail.body") {
     // A card may read its own folder, but only INBOX or the account's archive
@@ -286,10 +287,10 @@ export function noteFor(op, args, res, meta = {}) {
   const named = noteLine(op, 40) || "an action";
   if (res?.ok) {
     const did = NOTE_DONE[op] ? NOTE_DONE[op](a) : named;
-    return noteLine(`Canvas: Eric ${did}${tail}`, NOTE_MAX);
+    return noteLine(`Canvas: the user ${did}${tail}`, NOTE_MAX);
   }
   const what = NOTE_REF[op] ? NOTE_REF[op](a) : named;
-  return noteLine(`Canvas: Eric's ${named} on ${what} failed${tail}: ${noteLine(res?.error || "it did not run", 200)}`, NOTE_MAX);
+  return noteLine(`Canvas: the user's ${named} on ${what} failed${tail}: ${noteLine(res?.error || "it did not run", 200)}`, NOTE_MAX);
 }
 
 function once(exec, path, argv, { tool, stdin = null, maxBuffer = ACTION_MAX_OUTPUT, signIn = "" }) {
@@ -333,9 +334,15 @@ export function run(op, args, { execFile: exec = nodeExecFile, bin, session = ""
   if (v.undo) return undoMove(v.undo, ctx);
   if (MOVED_TO[op]) return moveWithUndo(op, v, ctx);
   if (op === "mail.body") return readMessageBody(exec, path, v.argv);
-  if (op !== "mail.reply") {
+  const plain = () => {
     const sent = op === "slack.reply" ? mayHaveSent : (r) => r;
     return once(exec, path, v.argv, { tool, ...(outlook ? { signIn: SIGN_IN_LINE } : {}) }).then((r) => (r.ok ? { ok: true } : sent(r)));
+  };
+  if (op !== "mail.reply") {
+    if (op === "mail.read" && v.messageId) {
+      return movedHint(ctx, v.account, v.id).then((hint) => changedMessage(hint, v.messageId) ?? plain());
+    }
+    return plain();
   }
   return once(exec, path, v.argv, { tool, maxBuffer: TEMPLATE_MAX_OUTPUT }).then((t) => {
     if (!t.ok) return t;
@@ -458,8 +465,21 @@ async function movedHint(ctx, account, id) {
   return { messageId, subject: headerValue(r.out, "Subject").slice(0, SUBJECT_MAX), sender: addrOf(headerValue(r.out, "From")) };
 }
 
+// A card may name the Message-ID it was drawn from. A move or a read acts on the
+// uid alone, and a uid means a different message in another folder, so a card
+// that names its own is answered 409 rather than acting on whatever is there
+// now. A hint that cannot be read is refused too: there is nothing to compare.
+const changedMessage = (hint, messageId) => {
+  if (!messageId) return null;
+  if (!hint) return { status: 409, error: "the message could not be read; check it before acting", kind: "unreadable" };
+  if (hint.messageId !== messageId) return { status: 409, error: "the message changed; check it before acting", kind: "changed" };
+  return null;
+};
+
 async function moveWithUndo(op, v, ctx) {
   const hint = await movedHint(ctx, v.account, v.id);
+  const wrong = changedMessage(hint, v.messageId);
+  if (wrong) return wrong;
   const to = await targetFolder(op, v.account, ctx);
   const moved = await mailRun(ctx, MOVE_ARGV(v, to));
   if (!moved.ok) return moved;
