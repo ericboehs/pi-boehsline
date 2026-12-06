@@ -19,7 +19,9 @@ export const ACTION_TIMEOUT_MS = 15_000;
 export const ACTION_MAX_OUTPUT = 8 * 1024;
 export const UNDO_TTL_MS = 10 * 60_000;
 export const ACTION_MAX_TEXT = 4000;
+export const FOLDER_TTL_MS = 10 * 60_000;
 const HEADERS_MAX_OUTPUT = 256 * 1024;
+const FOLDER_MAX_OUTPUT = 256 * 1024;
 const TEMPLATE_MAX_OUTPUT = 256 * 1024;
 const NOTE_MAX = 500;
 const SCAN_PAGE = 200;
@@ -37,6 +39,9 @@ const TOKEN_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const CHANNEL_RE = /^(#?[a-z0-9][a-z0-9._-]{0,79}|[CDG][A-Z0-9]{8,12})$/;
 const THREAD_RE = /^\d{10}\.\d{6}$/;
 const MESSAGE_ID_RE = /^[^\s<>]{3,254}$/;
+// A mail folder name: "INBOX", "Archive", "[Gmail]/All Mail". No control bytes
+// and no leading - (which himalaya would read as another option).
+const FOLDER_RE = /^[A-Za-z0-9[][A-Za-z0-9 ._+&()/[\]-]{0,119}$/;
 
 const OPS = {
   "mail.archive": ["account", "id"],
@@ -51,14 +56,23 @@ const OPS = {
   "slack.reply": ["workspace", "channel", "thread", "text"],
 };
 
-const MOVED_TO = { "mail.archive": "Archive", "mail.trash": "Trash" };
+// Account to folder overrides, as JSON maps in the daemon's environment.
+const FOLDER_ENV = { "mail.archive": "CANVAS_MAIL_ARCHIVE_FOLDER", "mail.trash": "CANVAS_MAIL_TRASH_FOLDER" };
+// The folder each move wants, best first. A Gmail account has no Archive or
+// Trash, so the resolution falls through to its All Mail and Trash folders.
+const MOVED_TO = {
+  "mail.archive": ["Archive", "[Gmail]/All Mail", "[Google Mail]/All Mail"],
+  "mail.trash": ["Trash", "[Gmail]/Trash", "[Google Mail]/Trash"],
+};
 const SOURCE_FOLDER = "INBOX";
 const NEEDED = new Set(["account", "id", "token", "workspace", "channel", "text"]);
 
+const MOVE_ARGV = (a, to) => ["message", "move", "-a", a.account, to, a.id];
+
 const ARGV = {
-  "mail.archive": (a) => ["message", "move", "-a", a.account, "Archive", a.id],
+  "mail.archive": (a) => MOVE_ARGV(a, MOVED_TO["mail.archive"][0]),
   "mail.read": (a) => ["flag", "add", "-a", a.account, a.id, "seen"],
-  "mail.trash": (a) => ["message", "move", "-a", a.account, "Trash", a.id],
+  "mail.trash": (a) => MOVE_ARGV(a, MOVED_TO["mail.trash"][0]),
   "mail.reply": (a) => ["template", "reply", "-a", a.account, a.id, a.text],
   "outlook.archive": (a) => ["mail", "archive", a.id, "--no-interactive"],
   "outlook.read": (a) => ["mail", "mark-read", a.id, "--no-interactive"],
@@ -96,6 +110,9 @@ const checkArg = (key, value) => {
   }
   if (key === "token") {
     return typeof value === "string" && TOKEN_RE.test(value) ? { ok: value } : { error: "token must be 16-64 letters, digits, _ or -" };
+  }
+  if (key === "folder") {
+    return typeof value === "string" && FOLDER_RE.test(value) ? { ok: value } : { error: "folder must be a mail folder name" };
   }
   if (key === "messageId") {
     const messageId = typeof value === "string" ? bareId(value) : "";
@@ -314,6 +331,66 @@ const mayHaveSent = (r) => (r.kind === "timeout" ? { ...r, error: "the reply may
 
 const mailRun = (ctx, argv, maxBuffer = ACTION_MAX_OUTPUT) => once(ctx.exec, ctx.path, argv, { tool: "mail", maxBuffer });
 
+// Which folder a move goes to. himalaya's folder names differ per account: a
+// Gmail one has no Archive or Trash, it has "[Gmail]/All Mail" and
+// "[Gmail]/Trash". The daemon asks each account once (`folder list -o json`)
+// and keeps the answer for ten minutes, so a move costs one extra process per
+// account per ten minutes, not one per tap.
+const FOLDERS = new Map();
+
+export const resetFolderCache = () => FOLDERS.clear();
+
+/** The folder an override names for this account, or "" when it names none. */
+function overriddenFolder(op, account) {
+  const raw = process.env[FOLDER_ENV[op]];
+  if (!raw) return "";
+  let map;
+  try {
+    map = JSON.parse(raw);
+  } catch {
+    return "";
+  }
+  if (!map || typeof map !== "object" || Array.isArray(map)) return "";
+  const folder = map[account];
+  return typeof folder === "string" && FOLDER_RE.test(folder) ? folder : "";
+}
+
+/** The account's folder names, cached, or null when himalaya could not list them. */
+async function folderNames(ctx, account, now = Date.now()) {
+  const held = FOLDERS.get(account);
+  if (held && now - held.at < FOLDER_TTL_MS) return held.names;
+  const r = await mailRun(ctx, ["folder", "list", "-a", account, "-o", "json"], FOLDER_MAX_OUTPUT);
+  if (!r.ok) return null;
+  // No output is no answer: an account whose list could not be read is asked
+  // again next time rather than cached as having no folders.
+  const raw = r.out.trim();
+  if (!raw) return null;
+  let list;
+  try {
+    list = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(list)) return null;
+  const names = new Set();
+  for (const entry of list) {
+    const name = typeof entry === "string" ? entry : typeof entry?.name === "string" ? entry.name : "";
+    if (name) names.add(name);
+  }
+  FOLDERS.set(account, { names, at: now });
+  return names;
+}
+
+/** The folder this move really goes to: the override, else the first of the candidates the account has. */
+async function targetFolder(op, account, ctx) {
+  const pinned = overriddenFolder(op, account);
+  if (pinned) return pinned;
+  const candidates = MOVED_TO[op];
+  const names = await folderNames(ctx, account);
+  if (names) for (const name of candidates) if (names.has(name)) return name;
+  return candidates[0];
+}
+
 const headersArgv = (argv) => ["message", "read", "--preview", "-H", "Message-ID", "-H", "Subject", "-H", "From", ...argv];
 
 function headerValue(text, name) {
@@ -334,10 +411,11 @@ async function movedHint(ctx, account, id) {
 
 async function moveWithUndo(op, v, ctx) {
   const hint = await movedHint(ctx, v.account, v.id);
-  const moved = await mailRun(ctx, v.argv);
+  const to = await targetFolder(op, v.account, ctx);
+  const moved = await mailRun(ctx, MOVE_ARGV(v, to));
   if (!moved.ok) return moved;
   if (!hint || !ctx.session) return { ok: true };
-  const token = rememberUndo({ session: ctx.session, account: v.account, ...hint, from: SOURCE_FOLDER, to: MOVED_TO[op] });
+  const token = rememberUndo({ session: ctx.session, account: v.account, ...hint, from: SOURCE_FOLDER, to });
   return { ok: true, undo: token };
 }
 

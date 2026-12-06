@@ -672,6 +672,18 @@ exit 3 for "sign in needed" came in, so an older teems refuses the flag and
 every Outlook op fails with the generic line. teems' exit 3 shows as
 "Outlook needs you to sign in again", and its own words never reach the page.
 
+**Which folder a move goes to.** Archive is `Archive` on most accounts, but a
+Gmail account has no such folder: its is `[Gmail]/All Mail` (Trash is
+`[Gmail]/Trash`; `[Google Mail]/...` on older ones). So `mail.archive` and
+`mail.trash` ask the account once, `himalaya folder list -a <acct> -o json`,
+and take the first of `Archive` / `[Gmail]/All Mail` / `[Google Mail]/All Mail`
+(`Trash` / `[Gmail]/Trash` / `[Google Mail]/Trash`) it actually has; with no
+folder list they keep the plain name. The answer is cached per account for ten
+minutes, and the folder a move landed in is what Undo comes back from. Two
+environment variables name the folder outright, as JSON maps of account to
+folder (`{"acme":"[Gmail]/All Mail"}`): `CANVAS_MAIL_ARCHIVE_FOLDER` and
+`CANVAS_MAIL_TRASH_FOLDER`.
+
 **Cleanup.** [`prune.mjs`](prune.mjs) keeps a long-running session's folder from
 piling up thousands of files. The daemon runs it once 10 minutes after it
 starts, then daily at 04:00 local (unref'd `setTimeout`s, no launchd job). It

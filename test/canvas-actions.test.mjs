@@ -15,7 +15,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { argvFor, himalayaBin, noteFor, resetHimalayaBin, resetSlkBin, resetTeemsBin, resetUndoStore, run, slkBin, teemsBin, UNDO_TTL_MS } from "../extensions/canvas/actions.mjs";
+import { argvFor, himalayaBin, noteFor, resetFolderCache, resetHimalayaBin, resetSlkBin, resetTeemsBin, resetUndoStore, run, slkBin, teemsBin, FOLDER_TTL_MS, UNDO_TTL_MS } from "../extensions/canvas/actions.mjs";
 import { recordDone } from "../extensions/canvas/daemon.mjs";
 import { postDirectAction, postUndone } from "../extensions/canvas/nav.mjs";
 
@@ -68,6 +68,11 @@ function fakeHimalaya(state = {}) {
       if (state.secondPage) return cb(null, JSON.stringify([{ id: "8", subject: "Something else", from: { addr: "other@example.com" } }]), "");
       return cb(null, JSON.stringify([{ id: "8", subject: "Release 4.16", from: { addr: "dana@example.com" } }, { id: "9", subject: "Release 4.16", from: { addr: "dana@example.com" } }]), "");
     }
+    if (first === "folder") {
+      if (state.foldersFails) return cb(Object.assign(new Error("exit 1"), { code: 1 }), "", "cannot list folders");
+      if (!state.folders) return cb(null, "", "");
+      return cb(null, JSON.stringify(state.folders.map((name) => ({ name, desc: `/mail/${name}` }))), "");
+    }
     if (state.undoMoveFails && argv.includes("-f")) return cb(Object.assign(new Error("exit 5"), { code: 5 }), "", "cannot move");
     if (state.moveFails) return cb(Object.assign(new Error("exit 5"), { code: 5 }), "", "cannot move");
     return cb(null, "", "");
@@ -83,16 +88,17 @@ test("the allowlist builds an exact argv and refuses anything else before execFi
   };
   assert.deepEqual(await run("mail.archive", { account: "acme", id: "42" }, { execFile: exec, bin: "/bin/himalaya" }), { ok: true });
   assert.deepEqual(calls[0].argv, ["message", "read", "--preview", "-H", "Message-ID", "-H", "Subject", "-H", "From", "-a", "acme", "42"], "the Message-ID is read before the move, so it can be undone");
-  assert.deepEqual(calls[1].argv, ["message", "move", "-a", "acme", "Archive", "42"]);
+  assert.deepEqual(calls[1].argv, ["folder", "list", "-a", "acme", "-o", "json"], "the account's folders are listed so the target exists there");
+  assert.deepEqual(calls[2].argv, ["message", "move", "-a", "acme", "Archive", "42"]);
   assert.equal(calls[0].path, "/bin/himalaya");
   assert.equal(calls[0].opts.timeout, 15_000);
-  assert.equal(calls[1].opts.maxBuffer, 8 * 1024);
+  assert.equal(calls[2].opts.maxBuffer, 8 * 1024);
 
   assert.deepEqual(await run("mail.read", { account: "acme", id: 7 }, { execFile: exec, bin: "/bin/himalaya" }), { ok: true });
-  assert.deepEqual(calls[2].argv, ["flag", "add", "-a", "acme", "7", "seen"], "a numeric id becomes argv text");
+  assert.deepEqual(calls[3].argv, ["flag", "add", "-a", "acme", "7", "seen"], "a numeric id becomes argv text");
 
   assert.deepEqual(await run("mail.trash", { account: "acme", id: "42" }, { execFile: exec, bin: "/bin/himalaya" }), { ok: true });
-  assert.deepEqual(calls[4].argv, ["message", "move", "-a", "acme", "Trash", "42"], "mail.trash moves to Trash");
+  assert.deepEqual(calls.at(-1).argv, ["message", "move", "-a", "acme", "Trash", "42"], "mail.trash moves to Trash");
 
   const before = calls.length;
   const refused = [
@@ -222,7 +228,7 @@ test("a failed undo move is a fixed line and leaves the token usable, and a move
   const blind = fakeHimalaya({ readFails: true });
   const alone = { execFile: blind.exec, bin: "/bin/himalaya", session: "s-1" };
   assert.deepEqual(await run("mail.archive", { account: "acme", id: "42" }, alone), { ok: true }, "no readable Message-ID still archives, just without an Undo");
-  assert.equal(blind.calls.length, 2, "the failed read, then the move");
+  assert.equal(blind.calls.length, 3, "the failed read, the folder list, then the move");
 });
 
 test("an undo whose message fell off the newest page lists the folder again, filtered by its sender", async () => {
@@ -242,6 +248,100 @@ test("an undo whose message fell off the newest page lists the folder again, fil
   const another = await run("mail.archive", { account: "acme", id: "42" }, loose);
   assert.deepEqual(await run("mail.undo", { account: "acme", token: another.undo }, loose), { status: 404, error: "the message is not in Archive any more" }, "a sender that is not an address is never a query");
   assert.equal(odd.calls.filter((argv) => argv[0] === "envelope").length, 1, "so the folder is listed once");
+});
+
+test("archive and trash take the folder the account really has, and Undo comes back from it", async () => {
+  resetUndoStore();
+  resetFolderCache();
+  const { calls, exec } = fakeHimalaya({ folders: ["INBOX", "[Gmail]/All Mail", "[Gmail]/Trash"] });
+  const opts = { execFile: exec, bin: "/bin/himalaya", session: "s-1" };
+  const moves = () => calls.filter((argv) => argv[0] === "message" && argv[1] === "move");
+  const lists = () => calls.filter((argv) => argv[0] === "folder");
+
+  const archived = await run("mail.archive", { account: "gmail", id: "42" }, opts);
+  assert.equal(archived.ok, true);
+  assert.deepEqual(lists()[0], ["folder", "list", "-a", "gmail", "-o", "json"], "the account's folders are listed in JSON");
+  assert.deepEqual(moves().at(-1), ["message", "move", "-a", "gmail", "[Gmail]/All Mail", "42"], "a Gmail account has no Archive: All Mail is it");
+
+  assert.equal((await run("mail.trash", { account: "gmail", id: "42" }, opts)).ok, true);
+  assert.deepEqual(moves().at(-1), ["message", "move", "-a", "gmail", "[Gmail]/Trash", "42"], "and its Trash is [Gmail]/Trash");
+  assert.equal(lists().length, 1, "one folder list per account, not one per move");
+
+  assert.deepEqual(await run("mail.undo", { account: "gmail", token: archived.undo }, opts), { ok: true });
+  assert.ok(
+    calls.some((argv) => argv.join(" ") === "envelope list -a gmail -f [Gmail]/All Mail --page-size 200 --output json"),
+    "Undo looks in the folder the move landed in",
+  );
+  assert.deepEqual(calls.at(-1), ["message", "move", "-a", "gmail", "-f", "[Gmail]/All Mail", "INBOX", "9"], "and moves it back to INBOX from there");
+});
+
+test("a folder list that fails, or has no Archive, keeps the plain folder of the op", async () => {
+  resetFolderCache();
+  const broken = fakeHimalaya({ foldersFails: true });
+  const opts = { execFile: broken.exec, bin: "/bin/himalaya" };
+  assert.deepEqual(await run("mail.archive", { account: "corp", id: "7" }, opts), { ok: true });
+  assert.deepEqual(broken.calls.at(-1), ["message", "move", "-a", "corp", "Archive", "7"], "no list, so the plain name, as before");
+  assert.equal(broken.calls.filter((argv) => argv[0] === "folder").length, 1, "a failed list is not cached as an empty one");
+  await run("mail.trash", { account: "corp", id: "7" }, opts);
+  assert.equal(broken.calls.filter((argv) => argv[0] === "folder").length, 2, "so the next move asks again");
+
+  resetFolderCache();
+  const older = fakeHimalaya({ folders: ["INBOX", "[Google Mail]/Trash"] });
+  assert.deepEqual(await run("mail.trash", { account: "legacy", id: "7" }, { execFile: older.exec, bin: "/bin/himalaya" }), { ok: true });
+  assert.deepEqual(older.calls.at(-1), ["message", "move", "-a", "legacy", "[Google Mail]/Trash", "7"], "an older Gmail layout is the last resort");
+
+  resetFolderCache();
+  const plain = fakeHimalaya({ folders: ["INBOX", "Archive"] });
+  assert.deepEqual(await run("mail.trash", { account: "plain", id: "7" }, { execFile: plain.exec, bin: "/bin/himalaya" }), { ok: true });
+  assert.deepEqual(plain.calls.at(-1), ["message", "move", "-a", "plain", "Trash", "7"], "an account without any Trash still tries Trash");
+});
+
+test("an environment override names the folder, and the list is asked again after ten minutes", async (t) => {
+  resetFolderCache();
+  const oldArchive = process.env.CANVAS_MAIL_ARCHIVE_FOLDER;
+  const oldTrash = process.env.CANVAS_MAIL_TRASH_FOLDER;
+  try {
+    const over = fakeHimalaya({ folders: ["INBOX", "Archive"] });
+    process.env.CANVAS_MAIL_ARCHIVE_FOLDER = JSON.stringify({ acme: "Projects" });
+    const opts = { execFile: over.exec, bin: "/bin/himalaya" };
+    assert.deepEqual(await run("mail.archive", { account: "acme", id: "4" }, opts), { ok: true });
+    assert.deepEqual(over.calls.at(-1), ["message", "move", "-a", "acme", "Projects", "4"], "the override wins over the account's own folders");
+    assert.equal(over.calls.filter((argv) => argv[0] === "folder").length, 0, "and needs no folder list");
+
+    for (const bad of ["{not json", "[]", '{"acme":"-rf /"}', '{"acme":"Archive\\n"}', '{"other":"Projects"}']) {
+      process.env.CANVAS_MAIL_ARCHIVE_FOLDER = bad;
+      resetFolderCache();
+      const again = fakeHimalaya({ folders: ["INBOX", "Archive"] });
+      await run("mail.archive", { account: "acme", id: "4" }, { execFile: again.exec, bin: "/bin/himalaya" });
+      assert.deepEqual(again.calls.at(-1), ["message", "move", "-a", "acme", "Archive", "4"], `${bad} is ignored`);
+    }
+
+    delete process.env.CANVAS_MAIL_ARCHIVE_FOLDER;
+    process.env.CANVAS_MAIL_TRASH_FOLDER = JSON.stringify({ ttl: "Deleted" });
+    resetFolderCache();
+    const holds = fakeHimalaya({ folders: ["INBOX", "Archive"] });
+    const ttl = { execFile: holds.exec, bin: "/bin/himalaya" };
+    const listed = () => holds.calls.filter((argv) => argv[0] === "folder").length;
+
+    const now = Date.now();
+    t.mock.timers.enable({ apis: ["Date"] });
+    t.mock.timers.setTime(now);
+    await run("mail.trash", { account: "ttl", id: "9" }, ttl);
+    assert.deepEqual(holds.calls.at(-1), ["message", "move", "-a", "ttl", "Deleted", "9"], "the trash override too");
+    await run("mail.archive", { account: "ttl", id: "1" }, ttl);
+    assert.equal(listed(), 1);
+    await run("mail.archive", { account: "ttl", id: "2" }, ttl);
+    assert.equal(listed(), 1, "a second move inside ten minutes reuses the list");
+    t.mock.timers.tick(FOLDER_TTL_MS);
+    await run("mail.archive", { account: "ttl", id: "3" }, ttl);
+    assert.equal(listed(), 2, "after ten minutes the folders are asked again");
+  } finally {
+    if (oldArchive === undefined) delete process.env.CANVAS_MAIL_ARCHIVE_FOLDER;
+    else process.env.CANVAS_MAIL_ARCHIVE_FOLDER = oldArchive;
+    if (oldTrash === undefined) delete process.env.CANVAS_MAIL_TRASH_FOLDER;
+    else process.env.CANVAS_MAIL_TRASH_FOLDER = oldTrash;
+    resetFolderCache();
+  }
 });
 
 test("an undo needs the session that ran the action, and the store keeps at most 500 tokens", async () => {
