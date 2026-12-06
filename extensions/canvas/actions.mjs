@@ -21,6 +21,9 @@ export const UNDO_TTL_MS = 10 * 60_000;
 const HEADERS_MAX_OUTPUT = 256 * 1024;
 const SCAN_PAGE = 200;
 const SCAN_CONFIRMS = 5;
+const UNDO_MAX = 500;
+const SUBJECT_MAX = 998;
+const SENDER_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$/;
 
 // A leading - could be read as another option after -a, so the first byte is a
 // letter or a digit and only the rest may carry _ or -.
@@ -81,6 +84,7 @@ const liveUndo = (now) => {
 
 function rememberUndo(record, now = Date.now()) {
   liveUndo(now);
+  while (UNDO.size >= UNDO_MAX) UNDO.delete(UNDO.keys().next().value);
   const token = randomBytes(18).toString("base64url");
   UNDO.set(token, { ...record, expires: now + UNDO_TTL_MS });
   return token;
@@ -144,6 +148,7 @@ const detailOf = (text) =>
 export function run(op, args, { execFile: exec = nodeExecFile, bin, session = "" } = {}) {
   const v = argvFor(op, args);
   if (v.error) return Promise.resolve(v);
+  if (v.undo && !session) return Promise.resolve({ status: 404, error: "that undo has expired" });
   const path = bin ?? himalayaBin();
   if (!path) return Promise.resolve({ status: 503, error: "himalaya not found", kind: "notfound" });
   const ctx = { exec, path, session };
@@ -182,20 +187,22 @@ async function movedHint(ctx, account, id) {
   if (r.e) return null;
   const messageId = bareId(headerValue(r.out, "Message-ID"));
   if (!/^[^\s<>]{3,254}$/.test(messageId)) return null;
-  return { messageId, subject: headerValue(r.out, "Subject"), sender: addrOf(headerValue(r.out, "From")) };
+  return { messageId, subject: headerValue(r.out, "Subject").slice(0, SUBJECT_MAX), sender: addrOf(headerValue(r.out, "From")) };
 }
 
 async function moveWithUndo(op, v, ctx) {
   const hint = await movedHint(ctx, v.account, v.id);
   const moved = await call(ctx, v.argv, ACTION_MAX_OUTPUT);
   if (moved.e) return failed(moved);
-  if (!hint) return { ok: true };
+  if (!hint || !ctx.session) return { ok: true };
   const token = rememberUndo({ session: ctx.session, account: v.account, ...hint, from: SOURCE_FOLDER, to: MOVED_TO[op] });
   return { ok: true, undo: token };
 }
 
-async function envelopesIn(ctx, account, folder) {
-  const r = await call(ctx, ["envelope", "list", "-a", account, "-f", folder, "--page-size", String(SCAN_PAGE), "--output", "json"], HEADERS_MAX_OUTPUT);
+async function envelopesIn(ctx, account, folder, from = "") {
+  const argv = ["envelope", "list", "-a", account, "-f", folder, "--page-size", String(SCAN_PAGE), "--output", "json"];
+  if (from) argv.push("from", from);
+  const r = await call(ctx, argv, HEADERS_MAX_OUTPUT);
   if (r.e) return null;
   try {
     const list = JSON.parse(r.out.trim() || "[]");
@@ -210,12 +217,19 @@ async function messageIdIn(ctx, account, folder, id) {
   return r.e ? "" : bareId(headerValue(r.out, "Message-ID"));
 }
 
-async function findMoved(ctx, record) {
-  const list = await envelopesIn(ctx, record.account, record.to);
-  if (!list) return null;
+async function confirmMoved(ctx, record, list) {
   const candidates = list.filter((e) => String(e.subject ?? "") === record.subject && addrOf(String(e.from?.addr ?? "")) === record.sender).slice(0, SCAN_CONFIRMS);
   for (const e of candidates) if ((await messageIdIn(ctx, record.account, record.to, e.id)) === record.messageId) return e;
   return null;
+}
+
+async function findMoved(ctx, record) {
+  const list = await envelopesIn(ctx, record.account, record.to);
+  if (!list) return null;
+  const hit = await confirmMoved(ctx, record, list);
+  if (hit || !SENDER_RE.test(record.sender)) return hit;
+  const older = await envelopesIn(ctx, record.account, record.to, record.sender);
+  return older ? confirmMoved(ctx, record, older) : null;
 }
 
 async function undoMove({ account, token }, ctx) {
@@ -223,10 +237,16 @@ async function undoMove({ account, token }, ctx) {
   if (found.error) return found;
   const record = found.record;
   if (record.account !== account) return { status: 404, error: "that undo has expired" };
-  const envelope = await findMoved(ctx, record);
-  if (!envelope) return { status: 404, error: `the message is not in ${record.to} any more` };
-  const moved = await call(ctx, ["message", "move", "-a", record.account, "-f", record.to, record.from, envelope.id], ACTION_MAX_OUTPUT);
-  if (moved.e) return failed(moved);
   UNDO.delete(token);
+  const envelope = await findMoved(ctx, record);
+  if (!envelope) {
+    UNDO.set(token, record);
+    return { status: 404, error: `the message is not in ${record.to} any more` };
+  }
+  const moved = await call(ctx, ["message", "move", "-a", record.account, "-f", record.to, record.from, envelope.id], ACTION_MAX_OUTPUT);
+  if (moved.e) {
+    UNDO.set(token, record);
+    return failed(moved);
+  }
   return { ok: true };
 }

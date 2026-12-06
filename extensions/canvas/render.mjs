@@ -3657,14 +3657,15 @@ const cwSrcText = (value) => {
 
 const CW_MAIL_DONE = { archive: "Archived", trash: "Moved to Trash", read: "Marked read" };
 const CW_MAIL_MEMO = new Map();
+const CW_UNDO_TTL_MS = 10 * 60_000;
 
 function cwMailMemo(spec, opts) {
   const id = cwLine(spec?.id, 80);
-  if (!id) return { folded: false, done: "", role: "" };
+  if (!id) return { folded: false, done: "", role: "", undo: "", undoAccount: "", undoUntil: 0 };
   const key = `${cwLine(opts?.sectionId, 80)}:${id}`;
   let memo = CW_MAIL_MEMO.get(key);
   if (!memo) {
-    memo = { folded: false, done: "", role: "" };
+    memo = { folded: false, done: "", role: "", undo: "", undoAccount: "", undoUntil: 0 };
     CW_MAIL_MEMO.set(key, memo);
   }
   return memo;
@@ -3680,7 +3681,8 @@ function cwMailParts(spec, opts, cfg = {}) {
   const hasHtml = Boolean(String(spec.bodyHtml ?? "").trim() && window.DOMPurify);
   const hasBody = hasHtml || Boolean(cwText(spec.body).trim());
   const memo = cwMailMemo(spec, opts);
-  const st = { mode: "reply-all", to: "", cc: "", subject: "", body: cwText(draft.body), expanded: false, composer: false, folded: memo.folded === true, done: cwLine(memo.done, 24), role: cwLine(memo.role, 16), undo: "", undoAccount: "" };
+  const undoLive = memo.undoUntil > Date.now();
+  const st = { mode: "reply-all", to: "", cc: "", subject: "", body: cwText(draft.body), expanded: false, composer: false, folded: memo.folded === true, done: cwLine(memo.done, 24), role: cwLine(memo.role, 16), undo: undoLive ? cwLine(memo.undo, 64) : "", undoAccount: undoLive ? cwLine(memo.undoAccount, 32) : "" };
   const ui = {};
   const root = h("div", { class: cfg.cls || "cw cw-mail" });
 
@@ -3889,7 +3891,7 @@ function cwMailParts(spec, opts, cfg = {}) {
     root.classList.toggle("folded", st.folded);
     foldDone.textContent = doneLine();
     foldDone.hidden = !doneLine();
-    undoBtn.hidden = !(doneLine() && st.undo && typeof opts?.onDirectAction === "function");
+    undoBtn.hidden = !(doneLine() && st.undo && Date.now() < memo.undoUntil && typeof opts?.onDirectAction === "function");
     for (const row of [src, headRow]) {
       row.setAttribute("role", "button");
       row.setAttribute("tabindex", "0");
@@ -3949,6 +3951,10 @@ function cwMailParts(spec, opts, cfg = {}) {
     st.undoAccount = cwLine(direct?.account, 32);
     memo.role = key;
     memo.done = st.done;
+    memo.undo = st.undo;
+    memo.undoAccount = st.undoAccount;
+    memo.undoUntil = st.undo ? Date.now() + CW_UNDO_TTL_MS : 0;
+    if (st.undo) setTimeout(paint, CW_UNDO_TTL_MS)?.unref?.();
     setFold(key !== "read");
     paint();
     applyDone();
@@ -3958,10 +3964,16 @@ function cwMailParts(spec, opts, cfg = {}) {
     st.role = "";
     st.done = "";
     st.undo = "";
+    st.undoAccount = "";
     memo.role = "";
     memo.done = "";
+    memo.undo = "";
+    memo.undoAccount = "";
+    memo.undoUntil = 0;
     memo.folded = false;
-    for (const [role, btn] of ui.tools ?? []) {
+    for (const role of ["archive", "trash"]) {
+      const btn = ui.tools?.get(role);
+      if (!btn) continue;
       btn.classList.remove("cw-done");
       btn.disabled = false;
       const name = ui.names?.get(role);

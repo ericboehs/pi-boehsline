@@ -58,11 +58,13 @@ function fakeHimalaya(state = {}) {
       const folder = argv.includes("-f") ? argv[argv.indexOf("-f") + 1] : "";
       const id = argv.at(-1);
       if (state.readFails) return cb(Object.assign(new Error("exit 1"), { code: 1 }), "", "cannot read");
-      if (!folder) return cb(null, HEADERS_OUT, "");
-      return cb(null, id === "9" ? HEADERS_OUT : "Message-ID: <other.999@example.com>\n\nBody here.\n", "");
+      if (!folder) return cb(null, state.headers ?? HEADERS_OUT, "");
+      return cb(null, id === "9" || (state.secondPage && id === "7") ? HEADERS_OUT : "Message-ID: <other.999@example.com>\n\nBody here.\n", "");
     }
     if (first === "envelope") {
       if (state.empty) return cb(null, "[]", "");
+      if (argv.includes("from")) return cb(null, JSON.stringify([{ id: "7", subject: "Release 4.16", from: { addr: "dana@example.com" } }]), "");
+      if (state.secondPage) return cb(null, JSON.stringify([{ id: "8", subject: "Something else", from: { addr: "other@example.com" } }]), "");
       return cb(null, JSON.stringify([{ id: "8", subject: "Release 4.16", from: { addr: "dana@example.com" } }, { id: "9", subject: "Release 4.16", from: { addr: "dana@example.com" } }]), "");
     }
     if (state.undoMoveFails && argv.includes("-f")) return cb(Object.assign(new Error("exit 5"), { code: 5 }), "", "cannot move");
@@ -220,6 +222,43 @@ test("a failed undo move is a fixed line and leaves the token usable, and a move
   const alone = { execFile: blind.exec, bin: "/bin/himalaya", session: "s-1" };
   assert.deepEqual(await run("mail.archive", { account: "acme", id: "42" }, alone), { ok: true }, "no readable Message-ID still archives, just without an Undo");
   assert.equal(blind.calls.length, 2, "the failed read, then the move");
+});
+
+test("an undo whose message fell off the newest page lists the folder again, filtered by its sender", async () => {
+  resetUndoStore();
+  const { calls, exec } = fakeHimalaya({ secondPage: true });
+  const opts = { execFile: exec, bin: "/bin/himalaya", session: "s-1" };
+  const archived = await run("mail.archive", { account: "acme", id: "42" }, opts);
+  assert.deepEqual(await run("mail.undo", { account: "acme", token: archived.undo }, opts), { ok: true });
+  const lists = calls.filter((argv) => argv[0] === "envelope");
+  assert.equal(lists.length, 2, "the plain page, then one narrowed to the sender");
+  assert.deepEqual(lists[1], ["envelope", "list", "-a", "acme", "-f", "Archive", "--page-size", "200", "--output", "json", "from", "dana@example.com"]);
+  assert.deepEqual(calls.at(-1), ["message", "move", "-a", "acme", "-f", "Archive", "INBOX", "7"], "and that page's Message-ID match comes back");
+
+  resetUndoStore();
+  const odd = fakeHimalaya({ secondPage: true, headers: "Message-ID: <abc.123@example.com>\nSubject: Release 4.16\nFrom: Dana Park\n\nBody here.\n" });
+  const loose = { execFile: odd.exec, bin: "/bin/himalaya", session: "s-1" };
+  const another = await run("mail.archive", { account: "acme", id: "42" }, loose);
+  assert.deepEqual(await run("mail.undo", { account: "acme", token: another.undo }, loose), { status: 404, error: "the message is not in Archive any more" }, "a sender that is not an address is never a query");
+  assert.equal(odd.calls.filter((argv) => argv[0] === "envelope").length, 1, "so the folder is listed once");
+});
+
+test("an undo needs the session that ran the action, and the store keeps at most 500 tokens", async () => {
+  resetUndoStore();
+  const { calls, exec } = fakeHimalaya();
+  const anon = { execFile: exec, bin: "/bin/himalaya" };
+  assert.deepEqual(await run("mail.archive", { account: "acme", id: "42" }, anon), { ok: true }, "a move outside a canvas session offers no Undo");
+  const before = calls.length;
+  assert.deepEqual(await run("mail.undo", { account: "acme", token: TOKEN }, anon), { status: 404, error: "that undo has expired" });
+  assert.equal(calls.length, before, "an empty session never reaches himalaya");
+
+  resetUndoStore();
+  const opts = { execFile: exec, bin: "/bin/himalaya", session: "s-1" };
+  const first = await run("mail.archive", { account: "acme", id: "42" }, opts);
+  for (let i = 0; i < 500; i++) assert.equal((await run("mail.archive", { account: "acme", id: "42" }, opts)).ok, true);
+  assert.deepEqual(await run("mail.undo", { account: "acme", token: first.undo }, opts), { status: 404, error: "that undo has expired" }, "the oldest token is dropped at 500");
+  const newest = await run("mail.archive", { account: "acme", id: "42" }, opts);
+  assert.deepEqual(await run("mail.undo", { account: "acme", token: newest.undo }, opts), { ok: true }, "and the newest one still works");
 });
 
 test("a failing or missing himalaya is a fixed line per kind, and the daemon's detail never reaches the page", async () => {

@@ -3163,6 +3163,58 @@ test("an archived mail card's done row offers Undo, and Undo opens the card back
   assert.equal(again.classList.contains("folded"), true);
 });
 
+test("an Undo survives a redraw of the same section while the token is valid", async () => {
+  const seen = [];
+  const opts = {
+    sectionId: "s-w2a-undo-redraw",
+    onDirectAction: async (d, m) => {
+      seen.push([d, m]);
+      return undoResult(d);
+    },
+  };
+  const first = render.renderWidget(MAIL_DIRECT("w2a-undo-redraw"), opts);
+  click(mailToolOf(first, "Archive"));
+  await tick();
+
+  const again = render.renderWidget(MAIL_DIRECT("w2a-undo-redraw"), opts);
+  assert.equal(again.classList.contains("folded"), true, "the redraw comes back folded");
+  const undo = again.querySelector(".cw-mail-fold-undo");
+  assert.equal(undo.hidden, false, "and keeps its Undo while the token is valid");
+  click(undo);
+  await tick();
+  assert.deepEqual(seen.at(-1)[0], { op: "mail.undo", account: "acme", token: UNDO_TOKEN }, "the redrawn card names the same token");
+  assert.equal(again.classList.contains("folded"), false, "and Undo opens it again");
+});
+
+test("Undo is hidden once the token's ten minutes are up", async (t) => {
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"] });
+  t.mock.timers.setTime(now);
+  const el = render.renderWidget(MAIL_DIRECT("w2a-undo-expiry"), { sectionId: "s-w2a-undo-expiry", onDirectAction: async (d) => undoResult(d) });
+  click(mailToolOf(el, "Archive"));
+  await tick();
+  const undo = el.querySelector(".cw-mail-fold-undo");
+  assert.equal(undo.hidden, false, "Undo shows while the token lives");
+  t.mock.timers.tick(10 * 60_000);
+  click(el.querySelector(".cw-mail-show"));
+  assert.equal(undo.hidden, true, "a spent token takes Undo off the row");
+});
+
+test("Undo re-enables only Archive and Trash", async () => {
+  const el = render.renderWidget(MAIL_DIRECT("w2a-undo-scope"), { sectionId: "s-w2a-undo-scope", onDirectAction: async (d) => undoResult(d) });
+  const read = mailToolOf(el, "Mark read");
+  click(read);
+  await tick();
+  assert.equal(read.disabled, true, "the message was marked read");
+  click(mailToolOf(el, "Archive"));
+  await tick();
+  click(el.querySelector(".cw-mail-fold-undo"));
+  await tick();
+  assert.equal(mailToolOf(el, "Archive").disabled, false, "Archive works again");
+  assert.equal(mailToolOf(el, "Trash").disabled, false, "and so does Trash");
+  assert.equal(read.disabled, true, "but the message is still read");
+});
+
 test("a failed Undo shows its fixed line and leaves the done row as it was", async () => {
   const el = render.renderWidget(MAIL_DIRECT("w2a-undo-fail"), {
     onDirectAction: async (d) => (d.op === "mail.undo" ? { ok: false, message: "that undo has expired" } : { ok: true, undo: UNDO_TOKEN }),
