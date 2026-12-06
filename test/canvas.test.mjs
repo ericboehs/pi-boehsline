@@ -2234,6 +2234,14 @@ test("normalizeWidget takes the triage deck, reminders and calendar, and carries
   assert.throws(() => normalizeWidget({ type: "triage-deck", items: [{ id: "i", source: "slack", title: "t", bodyHtml: "x".repeat(WIDGET_MAX_EMAIL_BODY + 1) }] }), /over 64 KB/);
   assert.throws(() => normalizeWidget({ type: "triage-deck", items: [{ source: "slack", title: "t" }] }), /items\[0\]\.id is required/);
 
+  const deckWith = (layout) => normalizeWidget({ type: "triage-deck", ...(layout === undefined ? {} : { layout }), items: [{ id: "i", source: "slack", title: "t" }] });
+  assert.equal(JSON.parse(deckWith(undefined)).layout, undefined, "unset, so the page's own choice stands");
+  assert.equal(JSON.parse(deckWith(null)).layout, undefined);
+  assert.equal(JSON.parse(deckWith("stack")).layout, "stack");
+  assert.equal(JSON.parse(deckWith("list")).layout, "list");
+  assert.equal(JSON.parse(deckWith(" LIST ")).layout, "list", "trimmed and lowercased");
+  for (const bad of ["grid", "", "lists", 5, true, {}]) assert.throws(() => deckWith(bad), /layout must be stack or list/, JSON.stringify(bad));
+
   const rem = JSON.parse(
     normalizeWidget({
       type: "reminders",
