@@ -228,6 +228,7 @@ test("page, read-only with a host bridge: Next steps post {text} to it, still no
 test("page: a section's new done list redraws its card, and the handled item leaves the deck", async () => {
   const spec = {
     type: "triage-deck",
+    layout: "list",
     title: "Triage",
     items: [
       { id: "ev-1", source: "email", from: "Dana Park", title: "Sign-off", actions: [{ role: "archive", label: "Archive", direct: { op: "mail.archive", account: "acme", id: "7" } }] },
@@ -251,12 +252,13 @@ test("page: a section's new done list redraws its card, and the handled item lea
   state.sections[0].done = [{ id: "ev-1", op: "mail.archive" }, { id: "ev-2", op: "mail.archive" }];
   intervals.find((i) => i.ms === 1500).fn();
   await tick(150);
-  assert.equal(card().querySelector(".cw-deck-done")?.textContent, "All done");
+  assert.equal(card().querySelector(".cw-deck-done")?.textContent, "All caught up");
 });
 
 test("page: a done-list change reaches a live deck in place, so a queued action keeps its Undo", async () => {
   const spec = {
     type: "triage-deck",
+    layout: "list",
     title: "Triage",
     items: [
       { id: "ev-1", source: "email", from: "Dana Park", title: "Sign-off", actions: [{ role: "archive", label: "Archive", direct: { op: "mail.archive", account: "acme", id: "7" } }] },
