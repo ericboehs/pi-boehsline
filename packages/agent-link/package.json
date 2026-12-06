@@ -43,10 +43,17 @@
     "mentions.ts",
     "reload.ts",
     "delivery.ts",
+    "hosts.ts",
+    "remote.ts",
+    "relay.ts",
+    "bin",
     "skills",
     "README.md",
     "LICENSE",
     "SECURITY.md",
     "CHANGELOG.md"
-  ]
+  ],
+  "bin": {
+    "pi-agent-link-relay": "bin/pi-agent-link-relay"
+  }
 }

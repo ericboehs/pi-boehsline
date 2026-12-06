@@ -38,6 +38,10 @@ export interface ClaudePeer {
   parent?: string;
   /** Runs in print mode (`pi -p`, `--mode json`): it takes messages only while its run lasts. */
   printMode?: boolean;
+  /** A relay holding one cross-host call: it speaks the protocol, it is not a session. */
+  relay?: boolean;
+  /** The host it runs on, when it isn't this one: listed and addressed as `name@host`. */
+  host?: string;
 }
 
 export interface UserFrame {
@@ -108,11 +112,13 @@ export async function listClaudeSessions(opts: { excludeSock?: string } = {}): P
       ...(s.subagent === true && { subagent: true }),
       ...(typeof s.parent === "string" && s.parent && { parent: s.parent }),
       ...(s.printMode === true && { printMode: true }),
+      ...(s.relay === true && { relay: true }),
       sock,
     });
   }
-  await Promise.all(rows.map(async (r) => { r.live = await socketLive(r.sock); }));
-  return rows.filter((r) => r.live).sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
+  const sessions = rows.filter((r) => !r.relay);
+  await Promise.all(sessions.map(async (r) => { r.live = await socketLive(r.sock); }));
+  return sessions.filter((r) => r.live).sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
 }
 
 export interface ResolveResult { target?: ClaudePeer; error?: string; candidates?: string[]; }
@@ -316,6 +322,9 @@ export async function sendToClaude(o: { sock: string; body: string; from?: strin
 /** from-mode marking a relayed turn answer, as opposed to a fresh message. */
 export const REPLY_MODE = "reply";
 
+/** How long an `ask` waits for its answer, locally and through a relay. */
+export const ASK_TIMEOUT_MS = 120_000;
+
 /** from-mode marking a message whose sender is blocked waiting on the answer.
  *  Only `ask` sets it, and only it earns an automatic relay of the receiver's
  *  next turn. */
@@ -357,9 +366,10 @@ export function shouldArmReply(fromAddr: string, fromMode?: string, hops?: numbe
  *  the answer. Telling a model "your reply is relayed back" when it isn't
  *  invites an answer into a channel that drops it — and telling it nothing is
  *  relayed when somebody is blocked on `ask` invites silence instead. */
-export function frameInbound(o: { who: string; body: string; fromMode?: string; ref?: string }): string {
+export function frameInbound(o: { who: string; body: string; fromMode?: string; ref?: string; host?: string }): string {
   // The ref (delivery.ts) lets the receiver spot this message entering its conversation.
-  const peer = `another agent session on this machine${o.ref ? ` (${o.ref})` : ""}`;
+  const where = o.host ? `another agent session on host ${o.host}` : "another agent session on this machine";
+  const peer = `${where}${o.ref ? ` (${o.ref})` : ""}`;
   const header =
     o.fromMode === REPLY_MODE
       ? `[reply from ${peer} — this ends the exchange, nothing you write goes back]\n` +
@@ -526,7 +536,7 @@ async function writeEntry(file: string, entry: unknown): Promise<void> {
 export async function registerPeer(o: {
   pid: number; sessionId?: string; name: string; cwd: string; sockPath: string; status?: string;
   startedAt?: number; nameSource?: string;
-  subagent?: boolean; parent?: string; printMode?: boolean;
+  subagent?: boolean; parent?: string; printMode?: boolean; relay?: boolean;
 }): Promise<void> {
   await mkdir(CLAUDE_REGISTRY, { recursive: true }).catch(() => {});
   const entry = {
@@ -548,6 +558,7 @@ export async function registerPeer(o: {
     ...(o.subagent && { subagent: true }),
     ...(o.subagent && o.parent && { parent: o.parent }),
     ...(o.printMode && { printMode: true }),
+    ...(o.relay && { relay: true }),
   };
   await writeEntry(path.join(CLAUDE_REGISTRY, `${o.pid}.json`), entry);
 }
