@@ -155,7 +155,7 @@ function sessionRow(peer: ClaudePeer) {
 }
 
 function originName(args: RelayArgs): string {
-  return (args.from ?? "").trim() || `${RELAY_NAME}@${defaultSelfName()}`;
+  return (args.from ?? "").trim() || "unknown@ssh";
 }
 
 /** The target, or the same "no match" error the local tool gives. */

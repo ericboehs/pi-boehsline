@@ -80,7 +80,7 @@ test("formatAgentItem keeps @name as the completion value", () => {
   assert.deepEqual(formatAgentItem(foo, "/Users/eric"), {
     value: "@foo",
     label: "foo",
-    description: "agent · idle · ~/Code/foo",
+    description: "agent - idle - ~/Code/foo",
   });
 });
 
@@ -125,7 +125,7 @@ test("formatAgentItem completes spaced names as their handle", () => {
   assert.deepEqual(formatAgentItem(tamer), {
     value: "@chicken-door-tamer",
     label: "Chicken Door Tamer",
-    description: "agent · idle · /tmp/coop",
+    description: "agent - idle - /tmp/coop",
   });
 });
 

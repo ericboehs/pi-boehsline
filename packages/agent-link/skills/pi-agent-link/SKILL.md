@@ -13,10 +13,10 @@ addressed as `name@host` (`triage@devbox`, `*idle@devbox`).
 
 The user can type **`@name`** in the prompt (same `@` as file mentions) to address
 a live session. `@foo check the tests` means talk to the agent-link session named
-`foo` — call this tool; do **not** treat `@foo` as a file path. A session on
+`foo` - call this tool; do **not** treat `@foo` as a file path. A session on
 another host is `@foo@devbox`.
 
-- `agent-link({ action: "list" })` — show live sessions and their status, on this
+- `agent-link({ action: "list" })` - show live sessions and their status, on this
   host and on the configured ones. A host that is down is one line
   (`devbox: offline (<reason>)`) and does not fail the list. A host that answers
   with no sessions is one line too (`devbox: 0 sessions`), so reachable-but-empty
@@ -37,7 +37,7 @@ another host is `@foo@devbox`.
 - `agent-link({ action: "pending" })` — list inbound asks still awaiting a reply.
   One that came from another host shows as `name@host`; `reply` with that name
   answers it over the still-open call.
-- `agent-link({ action: "reload", to: "<name or name@host>" })` — reload another pi
+- `agent-link({ action: "reload", to: "<name or name@host>" })` - reload another pi
   session (pi's `/reload`, e.g. after extension code changed). `to: "*idle"` (or
   `"*idle@devbox"`) reloads every idle session and lists each outcome; no `to`
   reloads this session after your response. Add `force: true` only if the user

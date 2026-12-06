@@ -154,7 +154,7 @@ test("a subagent's title is reachable as an @mention handle", () => {
   assert.equal(M.findAgentMentions("ask @pill-face-esc about it", peers)[0]?.peer.pid, 1);
   assert.equal(M.findAgentMentions("ask @pill-face too", peers)[0]?.peer.pid, 1);
   assert.equal(M.matchPeer("+", peers), undefined, "punctuation alone is no handle");
-  assert.match(M.formatAgentItem(peers[0]).description, /^subagent of boss · thinking/);
+  assert.match(M.formatAgentItem(peers[0]).description, /^subagent of boss - thinking/);
 });
 
 // ---------------------------------------------------------------- the extension
@@ -240,8 +240,8 @@ const textOf = (r) => r.content.map((c) => c.text).join("\n");
 
 extTest("list marks a subagent and says whose it is, in text and in details", async () => {
   const r = await run({ action: "list" });
-  assert.match(textOf(r), /- Pill face \+ Esc \(subagent of boss\)  ·  \/tmp\/work/);
-  assert.match(textOf(r), /- reader  ·/);
+  assert.match(textOf(r), /- Pill face \+ Esc \(subagent of boss\)  -  \/tmp\/work/);
+  assert.match(textOf(r), /- reader  -/);
   const row = r.details.sessions.find((s) => s.name === "Pill face + Esc");
   assert.deepEqual([row.subagent, row.parent, row.printMode], [true, "boss", true]);
   assert.equal(r.details.sessions.find((s) => s.name === "reader").subagent, undefined);

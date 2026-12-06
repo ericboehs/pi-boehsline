@@ -156,7 +156,7 @@ test("send reports the receipt, and the receiver sees where it came from", async
   assert.equal(env.fromName, "worker@alpha");
 });
 
-test("a forged origin is refused before it reaches a session", async () => {
+test("a send's from must be name@host, and this host is the one name it cannot claim", async () => {
   for (const from of ["triage", "triage@", "@devbox", "triage@Devbox", "tri\nage@devbox", "triage@dev_box"]) {
     const res = await R.runRelay("send", { to: "triage", message: "hi", from });
     assert.equal(res.ok, false, JSON.stringify(from));
@@ -176,6 +176,14 @@ test("a forged origin is refused before it reaches a session", async () => {
   } finally {
     delete process.env.PI_AGENT_LINK_HOSTS;
   }
+});
+
+test("a send with no from is framed as unknown@ssh, never as this host", async () => {
+  const res = await R.runRelay("send", { to: "triage", message: "no name given" });
+  assert.equal(res.ok, true);
+  const env = P.stripEnvelope(triage.frames.filter((f) => f.type === "user").at(-1).message.content);
+  assert.equal(env.fromName, "unknown@ssh", "the receiver is not told the message came from its own host");
+  assert.equal(env.body, "no name given");
 });
 
 test("the origin carries the hop count and the ssh peer address", async () => {

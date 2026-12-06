@@ -148,7 +148,7 @@ export function mentionHint(mentions: AgentMention[]): string {
   const lines = mentions.map((m) => {
     const who = m.peer.name;
     const where = m.peer.host ? ` on host ${m.peer.host}` : "";
-    return `- ${m.raw} addresses live agent-link session "${who}"${where} (${m.peer.status}, ${m.peer.cwd}). Use the agent-link tool to talk to "${who}" — action "ask" if you need a reply, "send" if fire-and-forget. Do not treat ${m.raw} as a file path.`;
+    return `- ${m.raw} addresses live agent-link session "${who}"${where} (${m.peer.status}, ${m.peer.cwd}). Use the agent-link tool to talk to "${who}" - action "ask" if you need a reply, "send" if fire-and-forget. Do not treat ${m.raw} as a file path.`;
   });
   return `The user addressed other agent sessions with @mentions:\n${lines.join("\n")}`;
 }
@@ -163,7 +163,7 @@ export function formatAgentItem(peer: MentionPeer, home?: string): AutocompleteI
   return {
     value: `@${token}`,
     label: peer.name,
-    description: `${peer.subagent ? `subagent${peer.parent ? ` of ${peer.parent}` : ""}` : "agent"}${peer.host ? ` on ${peer.host}` : ""} · ${peer.status} · ${cwd}`,
+    description: `${peer.subagent ? `subagent${peer.parent ? ` of ${peer.parent}` : ""}` : "agent"}${peer.host ? ` on ${peer.host}` : ""} - ${peer.status} - ${cwd}`,
   };
 }
 

@@ -37,7 +37,7 @@ export const RELAY_COMMAND = "pi-agent-link-relay";
 /** `PI_AGENT_LINK_SSH` swaps the binary (the tests run a fake one). */
 export const sshBinary = (): string => process.env.PI_AGENT_LINK_SSH || "ssh";
 /** `list` asks every host in parallel; one that is down costs this much. */
-export const LIST_TIMEOUT_MS = 3000;
+export const LIST_TIMEOUT_MS = 6000;
 export const SEND_TIMEOUT_MS = CONVERSATION_WAIT_MS + 10_000;
 export const ASK_CALL_TIMEOUT_MS = ASK_TIMEOUT_MS + 15_000;
 export const RELOAD_CALL_TIMEOUT_MS = 20_000;
@@ -175,9 +175,17 @@ export async function listHosts(config: HostsConfig, opts: { timeoutMs?: number;
     if (!Array.isArray(res.data.sessions)) { offline.push({ host, reason: "the relay sent no session list" }); continue; }
     const rows = res.data.sessions;
     const before = sessions.length;
+    let unreadable = 0;
     for (const row of rows) {
-      if (!row || typeof row !== "object") continue;
+      if (!row || typeof row !== "object") {
+        unreadable++;
+        continue;
+      }
       const name = remoteText(row.name, MAX_REMOTE_NAME);
+      if (!name.trim()) {
+        unreadable++;
+        continue;
+      }
       sessions.push({
         name, host, cwd: remoteText(row.cwd, MAX_REMOTE_CWD) || "?", status: remoteText(row.status, 32) || "unknown",
         ...(typeof row.pid === "number" && { pid: row.pid }),
@@ -188,7 +196,7 @@ export async function listHosts(config: HostsConfig, opts: { timeoutMs?: number;
       });
     }
     if (sessions.length === before) {
-      if (rows.length) offline.push({ host, reason: `the relay sent ${rows.length} unreadable session rows` });
+      if (unreadable) offline.push({ host, reason: `the relay sent ${unreadable} unreadable session rows` });
       else empty.push(host);
     }
   }

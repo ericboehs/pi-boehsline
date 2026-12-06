@@ -210,7 +210,7 @@ overrides the path):
     "laptop": { "ssh": "user@laptop.example.com" },
     "buildbox": {
       "ssh": "buildbox",
-      "pi": "/opt/homebrew/bin/node /home/me/src/pi-boehsline/packages/agent-link/bin/pi-agent-link-relay",
+      "pi": "/opt/homebrew/bin/node /Users/me/src/pi-boehsline/packages/agent-link/bin/pi-agent-link-relay",
       "sshOptions": ["Port=2222", "ProxyJump=bastion"]
     }
   }
@@ -234,7 +234,10 @@ overrides the path):
   call to that host. Only route and key settings are allowed (`Port`, `User`,
   `IdentityFile`, `IdentitiesOnly`, `ProxyJump`, `HostKeyAlias`,
   `ServerAliveInterval`, `ServerAliveCountMax`, and `StrictHostKeyChecking=yes`);
-  anything that runs a command or forwards a port is refused.
+  anything that runs a command or forwards a port is refused. This allowlist
+  is lint, not a security boundary: an ssh config alias can carry its own
+  `ProxyCommand`, and `pi` is a command line the relay is run with. Treat
+  `hosts.json` as your own trusted config and do not let anyone else write it.
 - No file means local only, and nothing changes. The file is re-read when it
   changes, so no restart is needed after an edit.
 
@@ -349,12 +352,12 @@ No build step — pi runs TypeScript directly.
   (now if idle, at `agent_settled` if busy). See `reload.ts`.
 - **`session_shutdown`** → unlink the socket, remove the registry entry and the
   name/status cache file.
-- **`agent-link` tool** → `list` reads Claude's registry (live-filtered) and the
+- **`agent-link` tool** -> `list` reads Claude's registry (live-filtered) and the
   configured hosts; `send`/`ask` connect to the target's socket and write a peer
   frame, or run one `ssh <relay> <verb>` when the target is `name@host`;
   `reply` answers a pending inbound ask explicitly, while `pending` lists
   unresolved asks.
-- **Across hosts** (`hosts.ts`, `remote.ts`, `relay.ts`) → the hosts file is
+- **Across hosts** (`hosts.ts`, `remote.ts`, `relay.ts`) -> the hosts file is
   validated and cached by mtime; each call is one `ssh` exec with its JSON on
   stdin; the relay (`bin/pi-agent-link-relay`) speaks the same protocol on the
   other side, binds its own socket so receipts and answers can come back, and

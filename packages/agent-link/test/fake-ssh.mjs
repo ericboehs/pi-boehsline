@@ -26,6 +26,7 @@ case "$target" in
   slowbox) while :; do :; done ;;
   emptybox) home=$FAKE_EMPTY_HOME; runtime=$FAKE_EMPTY_RUNTIME ;;
   garblebox) echo '{"ok":true,"sessions":[1,2]}'; exit 0 ;;
+  blankbox) echo '{"ok":true,"sessions":[{"name":"  ","cwd":"/x","status":"idle"},{"name":"triage","cwd":"/srv/app","status":"idle"}]}'; exit 0 ;;
   nolistbox) echo '{"ok":true}'; exit 0 ;;
 esac
 relay=$1; shift

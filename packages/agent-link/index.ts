@@ -776,7 +776,7 @@ export default function piMeshExtension(pi: ExtensionAPI) {
       if (params.action === "list") {
         const { rows, offline, empty, configError } = await listAll(excludeSock, signal);
         const all = [...rows, ...remoteRows()];
-        const lines = all.map((r) => `- ${listLabel(r, all)}  ·  ${r.cwd}  ·  ${r.status}`);
+        const lines = all.map((r) => `- ${listLabel(r, all)}  -  ${r.cwd}  -  ${r.status}`);
         const notes = hostLines(offline, empty);
         const hosts = hostStates(offline, empty);
         const config = configError ? `hosts.json: ${configError}` : "";

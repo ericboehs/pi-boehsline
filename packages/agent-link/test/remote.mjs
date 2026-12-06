@@ -34,7 +34,7 @@ writeFileSync(hostsFile, JSON.stringify({
 writeFileSync(path.join(base, "slow.json"), JSON.stringify({ self: "alpha", hosts: { slowbox: { ssh: "slowbox" } } }));
 writeFileSync(path.join(base, "empty.json"), JSON.stringify({
   self: "alpha",
-  hosts: { emptybox: { ssh: "emptybox" }, garblebox: { ssh: "garblebox" }, nolistbox: { ssh: "nolistbox" } },
+  hosts: { emptybox: { ssh: "emptybox" }, garblebox: { ssh: "garblebox" }, nolistbox: { ssh: "nolistbox" }, blankbox: { ssh: "blankbox" } },
 }));
 
 Object.assign(process.env, {
@@ -185,12 +185,18 @@ test("list merges every host, and a host that is down becomes one line", async (
 
 test("a broken answer is offline, and only a real empty answer is empty", async () => {
   const listing = await RM.listHosts(H.loadHosts(path.join(base, "empty.json")));
-  assert.deepEqual(listing.sessions, []);
+  assert.deepEqual(listing.sessions.map((s) => s.name), ["triage"], "only blankbox's readable row is left: a garbled row is no session");
   assert.deepEqual(listing.empty, ["emptybox"], "a host that answered with nothing is the only empty one");
   assert.deepEqual(listing.offline.map((o) => o.host), ["garblebox", "nolistbox"], "a reply with no readable rows is offline");
   const reason = (host) => RM.offlineLine(listing.offline.find((o) => o.host === host));
   assert.equal(reason("garblebox"), "garblebox: offline (the relay sent 2 unreadable session rows)");
   assert.equal(reason("nolistbox"), "nolistbox: offline (the relay sent no session list)");
+  assert.deepEqual(listing.sessions.filter((s) => s.host === "blankbox").map((s) => s.name), ["triage"], "a row whose name is only spaces is left out, not listed as @host");
+  assert.equal(listing.offline.some((o) => o.host === "blankbox"), false, "and the host keeps its readable row");
+});
+
+test("the list waits longer than a connect, so a cold host is not called offline", () => {
+  assert.equal(RM.LIST_TIMEOUT_MS, 6000, "three seconds to connect plus three for a cold relay");
 });
 
 test("a host that never answers costs the timeout, and the rest of the list", async () => {
