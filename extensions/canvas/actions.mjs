@@ -32,7 +32,7 @@ const SENDER_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$/;
 // letter or a digit and only the rest may carry _ or -.
 const ACCOUNT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
 const ID_RE = /^[0-9]{1,10}$/;
-const GRAPH_ID_RE = /^(?:[0-9a-f]{8}|[A-Za-z0-9_=+/-]{8,512})$/;
+const GRAPH_ID_RE = /^[A-Za-z0-9_=+/-]{8,512}$/;
 const TOKEN_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const CHANNEL_RE = /^(#?[a-z0-9][a-z0-9._-]{0,79}|[CDG][A-Z0-9]{8,12})$/;
 const THREAD_RE = /^\d{10}\.\d{6}$/;

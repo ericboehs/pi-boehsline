@@ -662,6 +662,16 @@ and starts empty. `{ undone: true, section, itemId }` takes one back out. An ite
 id outside 1-40 printable ASCII is left out of the request, so nothing is
 recorded for it.
 
+**Where an action runs.** The daemon runs an allowlisted op with `execFile`,
+never a shell, on the machine the daemon lives on: `himalaya` for `mail.*`,
+`slk` for `slack.*`, `teems` for `outlook.*`, each found on the daemon's PATH
+or named by `CANVAS_HIMALAYA_BIN`, `CANVAS_SLK_BIN`, `CANVAS_TEEMS_BIN`. The
+Outlook ops (`outlook.archive`, `outlook.read`, `outlook.trash`, each `{id}`)
+need a teems at commit d1aeafe or later: that is where `--no-interactive` and
+exit 3 for "sign in needed" came in, so an older teems refuses the flag and
+every Outlook op fails with the generic line. teems' exit 3 shows as
+"Outlook needs you to sign in again", and its own words never reach the page.
+
 **Cleanup.** [`prune.mjs`](prune.mjs) keeps a long-running session's folder from
 piling up thousands of files. The daemon runs it once 10 minutes after it
 starts, then daily at 04:00 local (unref'd `setTimeout`s, no launchd job). It

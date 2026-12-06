@@ -3918,7 +3918,7 @@ function cwMailParts(spec, opts, cfg = {}) {
     return btn;
   };
 
-  const clippedBody = () => ui.frame?.shadowRoot?.querySelector?.(".cw-clip, .cw-self-clip") ?? ui.frame?.querySelector?.(".cw-clip, .cw-self-clip") ?? null;
+  const clippedBody = () => (ui.frame?.shadowRoot ? ui.frame.shadowRoot.querySelector?.(".cw-clip, .cw-self-clip") ?? null : ui.frame ?? null);
   const bodyFits = (box) => {
     const scroll = box?.scrollHeight;
     const client = box?.clientHeight;
@@ -3942,7 +3942,7 @@ function cwMailParts(spec, opts, cfg = {}) {
       ui.fit = new ResizeObserver(() => syncMore());
       ui.fit.observe(box);
     }
-    cwFitOnResize(syncMore);
+    if (typeof ResizeObserver !== "function") cwFitOnResize(syncMore);
     const fonts = typeof document !== "undefined" ? document.fonts : null;
     fonts?.ready?.then?.(syncMore, () => {});
     syncMore();
@@ -4101,10 +4101,10 @@ function cwMailParts(spec, opts, cfg = {}) {
     const key = cwLine(role, 16).toLowerCase();
     if (!key) return;
     st.role = key;
-    st.done = CW_MAIL_DONE[key] || cwLine(title, 40) || "Done";
     st.undo = typeof result?.undo === "string" ? result.undo : "";
     st.undoAccount = cwLine(direct?.account, 32);
     st.op = cwLine(direct?.op, 24);
+    st.done = (st.op === "outlook.trash" ? "Moved to Deleted Items" : CW_MAIL_DONE[key]) || cwLine(title, 40) || "Done";
     memo.role = key;
     memo.done = st.done;
     memo.undo = st.undo;

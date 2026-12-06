@@ -3676,24 +3676,60 @@ test("a mail card hides Show more when the whole body fits, and a body that grow
   assert.equal(more.hidden, true, "and collapsing it to a body that fits puts the button away");
 });
 
-test("a short plain-text body under the clamp shows no Show more, and a resize re-checks it", () => {
+test("a short plain-text body under the clamp shows no Show more, and a resize re-checks it without a ResizeObserver", () => {
+  const ro = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = undefined;
   const el = render.renderWidget(MAIL_DIRECT("w2d-plain"), {});
-  document.body.append(el);
-  const more = el.querySelector(".cw-mail-more");
-  const box = el.querySelector(".cw-mail-frame").shadowRoot.querySelector(".cw-clip");
-  assert.ok(box, "a plain body is clamped by the same clip");
-  const tall = { value: 100 };
-  Object.defineProperty(box, "clientHeight", { get: () => 200, configurable: true });
-  Object.defineProperty(box, "scrollHeight", { get: () => tall.value, configurable: true });
-  dom.window.dispatchEvent(new dom.window.Event("resize"));
-  assert.equal(more.hidden, true);
-  assert.equal(el.classList.contains("cw-mail-fits"), true);
-  tall.value = 400;
-  dom.window.dispatchEvent(new dom.window.Event("resize"));
-  assert.equal(more.hidden, false, "a narrower window that makes the body taller gets the button back");
-  assert.equal(el.classList.contains("cw-mail-fits"), false);
-  el.remove();
-  dom.window.dispatchEvent(new dom.window.Event("resize"));
+  try {
+    document.body.append(el);
+    const more = el.querySelector(".cw-mail-more");
+    const box = el.querySelector(".cw-mail-frame").shadowRoot.querySelector(".cw-clip");
+    assert.ok(box, "a plain body is clamped by the same clip");
+    const tall = { value: 100 };
+    Object.defineProperty(box, "clientHeight", { get: () => 200, configurable: true });
+    Object.defineProperty(box, "scrollHeight", { get: () => tall.value, configurable: true });
+    dom.window.dispatchEvent(new dom.window.Event("resize"));
+    assert.equal(more.hidden, true);
+    assert.equal(el.classList.contains("cw-mail-fits"), true);
+    tall.value = 400;
+    dom.window.dispatchEvent(new dom.window.Event("resize"));
+    assert.equal(more.hidden, false, "a narrower window that makes the body taller gets the button back");
+    assert.equal(el.classList.contains("cw-mail-fits"), false);
+  } finally {
+    globalThis.ResizeObserver = ro;
+    el.remove();
+    dom.window.dispatchEvent(new dom.window.Event("resize"));
+  }
+});
+
+test("a page without shadow DOM measures the mail frame itself, so a body that fits there still loses Show more", () => {
+  const attach = dom.window.HTMLElement.prototype.attachShadow;
+  dom.window.HTMLElement.prototype.attachShadow = undefined;
+  const ro = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = undefined;
+  try {
+    const el = render.renderWidget({ ...MAIL_DIRECT("w2d-noshadow"), body: "Hi Sam" }, {});
+    document.body.append(el);
+    const frame = el.querySelector(".cw-mail-frame");
+    assert.equal(frame.shadowRoot, null, "this page has no shadow root to measure");
+    assert.ok(frame.querySelector(".cw-clip"), "the clipped body is a child of the frame instead");
+    const more = el.querySelector(".cw-mail-more");
+    assert.equal(more.hidden, false, "nothing has measured it yet");
+    const tall = { value: 80 };
+    Object.defineProperty(frame, "clientHeight", { get: () => 200, configurable: true });
+    Object.defineProperty(frame, "scrollHeight", { get: () => tall.value, configurable: true });
+    dom.window.dispatchEvent(new dom.window.Event("resize"));
+    assert.equal(more.hidden, true, "the frame's own box is what fits");
+    assert.equal(el.classList.contains("cw-mail-fits"), true);
+    tall.value = 300;
+    dom.window.dispatchEvent(new dom.window.Event("resize"));
+    assert.equal(more.hidden, false);
+    el.remove();
+    dom.window.dispatchEvent(new dom.window.Event("resize"));
+  } finally {
+    dom.window.HTMLElement.prototype.attachShadow = attach;
+    globalThis.ResizeObserver = ro;
+  }
 });
 
 test("an Outlook card folds on its direct ops and never offers the Undo a himalaya move does", async () => {
@@ -3721,7 +3757,7 @@ test("an Outlook card folds on its direct ops and never offers the Undo a himala
   assert.deepEqual(seen, [[{ op: "outlook.archive", id }, { itemId: "w2d-outlook-seen", label: "Archive", section: "s-w2d" }]], "the page sends the teems id and nothing else");
   assert.equal(el.classList.contains("folded"), true, "a successful Outlook archive folds the card");
   assert.equal(text(el.querySelector(".cw-mail-fold-done")), "Archived");
-  assert.equal(el.querySelector(".cw-mail-fold-undo").hidden, true, "an Outlook move changes the message id, so it offers no Undo, even if a token came back");
+  assert.equal(el.querySelector(".cw-mail-fold-undo").hidden, true, "Outlook has no undo op yet, so it offers none even if a token came back");
 
   const read = outlook(false);
   click(mailToolOf(read, "Mark read"));
@@ -3733,7 +3769,7 @@ test("an Outlook card folds on its direct ops and never offers the Undo a himala
   const trashed = outlook(true);
   click(mailToolOf(trashed, "Trash"));
   await tick();
-  assert.equal(text(trashed.querySelector(".cw-mail-fold-done")), "Moved to Trash");
+  assert.equal(text(trashed.querySelector(".cw-mail-fold-done")), "Moved to Deleted Items", "the fold names where teems put it");
   assert.equal(trashed.querySelector(".cw-mail-fold-undo").hidden, true);
   assert.equal(mailToolOf(trashed, "Archive").disabled, true, "the other move is done too");
 });
