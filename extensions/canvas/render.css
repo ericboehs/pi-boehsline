@@ -624,8 +624,9 @@ button.cw-pill.cw-armed, button.cw-tap.cw-armed { outline: 2px solid var(--cw-ac
 .cw-mail-sum p { margin: 0 0 8px; }
 .cw-mail-sum p:last-child { margin-bottom: 0; }
 .cw-mail-sum-k { margin-bottom: 3px; color: var(--cw-accent); font-size: 10.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
-.cw-mail-frame { max-height: 200px; overflow: hidden; -webkit-mask-image: linear-gradient(#000 65%, transparent); mask-image: linear-gradient(#000 65%, transparent); }
+.cw-mail-frame { max-height: 200px; overflow: hidden; touch-action: pan-x pan-y; -webkit-mask-image: linear-gradient(#000 65%, transparent); mask-image: linear-gradient(#000 65%, transparent); }
 .cw-mail-exp .cw-mail-frame { max-height: none; overflow: hidden; contain: paint; -webkit-mask-image: none; mask-image: none; }
+.cw-mail-frame.cw-zoomed { max-height: 70vh; touch-action: pan-x pan-y; -webkit-mask-image: none; mask-image: none; }
 .cw-mail-plain { color: var(--cw-ink); font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
 .cw-mail-plain p { margin: 0 0 9px; }
 .cw-mail-seen { margin-top: 8px; padding: 6px 10px; border-radius: 8px; background: color-mix(in srgb, var(--cw-warn, #b54708) 12%, transparent); color: var(--cw-warn, #b54708); font-size: 12px; font-weight: 600; }

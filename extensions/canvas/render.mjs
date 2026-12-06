@@ -3697,11 +3697,19 @@ export const CW_HTML_SHADOW_CSS = CW_SHADOW_BASE + CW_SHADOW_TABLES + CW_SHADOW_
 export const CW_EMAIL_SHADOW_CSS = CW_SHADOW_BASE + CW_SHADOW_TAIL;
 
 const CW_CLIP_CSS =
-  ".cw-clip{max-height:200px;overflow:hidden;-webkit-mask-image:linear-gradient(#000 65%,transparent);mask-image:linear-gradient(#000 65%,transparent)}:host(.exp) .cw-clip{max-height:none;overflow:hidden;contain:paint;-webkit-mask-image:none;mask-image:none}";
+  ".cw-clip{max-height:200px;overflow:hidden;-webkit-mask-image:linear-gradient(#000 65%,transparent);mask-image:linear-gradient(#000 65%,transparent)}:host(.exp) .cw-clip{max-height:none;overflow:hidden;contain:paint;-webkit-mask-image:none;mask-image:none}.cw-clip.cw-pan{max-height:70vh;overflow:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;-webkit-mask-image:none;mask-image:none}";
+
+const CW_ZOOM_CSS =
+  ":host{position:relative}.cw-fit-reset{position:absolute;z-index:3;top:6px;right:6px;padding:3px 10px;border:1px solid var(--cw-line,#e5e5ea);border-radius:999px;background:var(--cw-bg,#fff);color:var(--cw-accent,#2f6fd6);font:600 11.5px/1.3 -apple-system,BlinkMacSystemFont,sans-serif;cursor:pointer;box-shadow:0 1px 4px rgb(0 0 0 / .2)}.cw-fit-reset[hidden]{display:none}";
 
 const CW_SELF_CLIP_CSS = ".cw-self-clip{overflow:hidden;contain:paint}";
 
 export const CW_FIT_MIN = 0.35;
+export const CW_ZOOM_MAX = 3;
+const CW_ZOOM_DOUBLE = 2;
+const CW_TAP_MS = 320;
+const CW_TAP_SLOP = 24;
+const CW_ZOOM_EPS = 0.001;
 
 export function cwFitZoom(contentWidth, frameWidth) {
   const content = Number(contentWidth);
@@ -3710,13 +3718,43 @@ export function cwFitZoom(contentWidth, frameWidth) {
   return Math.max(CW_FIT_MIN, Math.round((frame / content) * 10000) / 10000);
 }
 
+export function cwPinchZoom(start, ratio, fit, max = CW_ZOOM_MAX) {
+  const from = Number(start);
+  const r = Number(ratio);
+  const floor = Number(fit);
+  const cap = Number(max);
+  const low = floor > 0 ? floor : 1;
+  if (!(from > 0) || !(r > 0)) return low;
+  const top = cap > low ? cap : low;
+  return Math.round(Math.min(top, Math.max(low, from * r)) * 10000) / 10000;
+}
+
+export function cwZoomAnchor(point, scroll, from, to) {
+  const p = Number(point) || 0;
+  const s = Number(scroll) || 0;
+  const a = Number(from) > 0 ? Number(from) : 1;
+  const b = Number(to) > 0 ? Number(to) : a;
+  return Math.max(0, Math.round(((s + p) / a) * b - p));
+}
+
 const cwZoomable = () => typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("zoom", "0.5");
 const CW_FIT_DEBOUNCE = 120;
 
-function cwFitFrame(host, body, wrap) {
+function cwFitFrame(host, body, wrap, btn, mount) {
   let frameWidth = -1;
   let timer = 0;
   let ro = null;
+  let fitted = 1;
+  let zoom = 1;
+  let naturalW = 0;
+  let naturalH = 0;
+  const points = new Map();
+  let pinch = null;
+  let pinched = false;
+  let gestureFrom = 0;
+  let lastTap = null;
+  const zoomed = () => zoom > fitted + CW_ZOOM_EPS;
+  const spilled = () => frameWidth > 0 && naturalW * zoom > frameWidth + 1;
   const reset = () => {
     wrap.style.zoom = "";
     wrap.style.transform = "";
@@ -3724,25 +3762,145 @@ function cwFitFrame(host, body, wrap) {
     wrap.style.width = "";
     wrap.style.height = "";
   };
+  const read = () => {
+    naturalW = wrap.scrollWidth;
+    naturalH = wrap.scrollHeight;
+  };
+  const loose = () => zoomed() || host.hasAttribute?.("data-cw-scroll-x") === true;
+  let mounted = false;
+  const showFit = (on) => {
+    if (!btn) return;
+    if (on && !mounted) {
+      mount?.(btn);
+      mounted = true;
+    }
+    btn.hidden = !on;
+  };
+
+  const paint = (z) => {
+    reset();
+    zoom = z;
+    if (z !== 1) {
+      if (cwZoomable()) wrap.style.zoom = String(z);
+      else {
+        wrap.style.transformOrigin = "top left";
+        if (naturalW > 0) wrap.style.width = `${naturalW}px`;
+        if (naturalH > 0) wrap.style.height = `${naturalH * z}px`;
+        wrap.style.transform = `scale(${z})`;
+      }
+    }
+    const pan = zoomed();
+    body.classList.toggle("cw-pan", pan);
+    host.classList.toggle("cw-zoomed", pan);
+    showFit(pan);
+    host.toggleAttribute?.("data-cw-scroll-x", spilled() && !pan);
+    body.style.overflowX = !pan && spilled() ? "auto" : "";
+  };
+
   const fit = (force) => {
     const width = host.clientWidth;
     if (!(width > 0) || (!force && width === frameWidth)) return;
     frameWidth = width;
     reset();
-    const content = wrap.scrollWidth;
-    const zoom = cwFitZoom(content, width);
-    if (zoom < 1) {
-      if (cwZoomable()) wrap.style.zoom = String(zoom);
-      else {
-        wrap.style.transformOrigin = "top left";
-        wrap.style.width = `${content}px`;
-        const tall = wrap.scrollHeight;
-        wrap.style.transform = `scale(${zoom})`;
-        wrap.style.height = `${tall * zoom}px`;
-      }
-    }
-    body.style.overflowX = content * zoom > width + 1 ? "auto" : "";
+    read();
+    fitted = cwFitZoom(naturalW, width);
+    paint(fitted);
   };
+
+  const focusOf = (x, y) => {
+    const box = body.getBoundingClientRect?.() ?? { left: 0, top: 0 };
+    return [x - (box.left || 0), y - (box.top || 0)];
+  };
+
+  const setZoom = (to, fx = 0, fy = 0) => {
+    const from = zoom;
+    const want = cwPinchZoom(to, 1, fitted, CW_ZOOM_MAX);
+    if (Math.abs(want - from) < 0.0005) return;
+    const back = Math.abs(want - fitted) < 0.0005;
+    const left = back ? 0 : cwZoomAnchor(fx, body.scrollLeft, from, want);
+    const top = back ? 0 : cwZoomAnchor(fy, body.scrollTop, from, want);
+    if (!naturalW && !naturalH) read();
+    paint(want);
+    body.scrollLeft = left;
+    body.scrollTop = top;
+  };
+
+  const at = (e) => ({ x: e.clientX || 0, y: e.clientY || 0 });
+  const gap = (a, b) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y) || 1;
+
+  const tap = (e) => {
+    const now = Date.now();
+    const x = e.clientX || 0;
+    const y = e.clientY || 0;
+    const near = lastTap && now - lastTap.t <= CW_TAP_MS && Math.abs(x - lastTap.x) <= CW_TAP_SLOP && Math.abs(y - lastTap.y) <= CW_TAP_SLOP;
+    lastTap = near ? null : { t: now, x, y };
+    if (!near) return;
+    const [fx, fy] = focusOf(x, y);
+    setZoom(zoomed() ? fitted : CW_ZOOM_DOUBLE, fx, fy);
+  };
+
+  const onDown = (e) => {
+    if (e.button > 0) return;
+    points.set(e.pointerId ?? 0, at(e));
+    if (points.size === 1) pinched = false;
+    if (points.size === 2) {
+      const [a, b] = [...points.values()];
+      pinch = { d: gap(a, b), z: zoom };
+      return;
+    }
+    if (points.size > 1) return;
+    if (loose()) e.stopPropagation?.();
+  };
+
+  const onMove = (e) => {
+    const id = e.pointerId ?? 0;
+    if (!points.has(id)) return;
+    points.set(id, at(e));
+    if (points.size < 2 || !pinch) return;
+    const [a, b] = [...points.values()];
+    const [fx, fy] = focusOf((a.x + b.x) / 2, (a.y + b.y) / 2);
+    setZoom(cwPinchZoom(pinch.z, gap(a, b) / pinch.d, fitted, CW_ZOOM_MAX), fx, fy);
+    pinched = true;
+    e.preventDefault?.();
+    e.stopPropagation?.();
+  };
+
+  const onUp = (e) => {
+    const id = e.pointerId ?? 0;
+    const had = points.delete(id);
+    if (points.size < 2) pinch = null;
+    if (!had) return;
+    if (loose()) e.stopPropagation?.();
+    if (pinched || points.size || e.type === "pointercancel") return;
+    tap(e);
+  };
+
+  const onWheel = (e) => {
+    if (!e.ctrlKey) return;
+    e.preventDefault?.();
+    const [fx, fy] = focusOf(e.clientX || 0, e.clientY || 0);
+    setZoom(cwPinchZoom(zoom, Math.exp(-(e.deltaY || 0) / 100), fitted, CW_ZOOM_MAX), fx, fy);
+  };
+
+  const onGestureStart = (e) => {
+    e.preventDefault?.();
+    gestureFrom = zoom;
+  };
+
+  const onGestureChange = (e) => {
+    if (points.size >= 2) return;
+    e.preventDefault?.();
+    const scale = Number(e.scale) > 0 ? Number(e.scale) : 1;
+    const [fx, fy] = focusOf(e.clientX || 0, e.clientY || 0);
+    setZoom(cwPinchZoom(gestureFrom || zoom, scale, fitted, CW_ZOOM_MAX), fx, fy);
+  };
+
+  const onFit = (e) => {
+    e.preventDefault?.();
+    e.stopPropagation?.();
+    setZoom(fitted);
+  };
+
   const again = () => {
     if (timer) return;
     timer = setTimeout(() => {
@@ -3751,6 +3909,14 @@ function cwFitFrame(host, body, wrap) {
     }, CW_FIT_DEBOUNCE);
   };
   for (const img of wrap.querySelectorAll("img")) img.addEventListener("load", again);
+  host.addEventListener("pointerdown", onDown);
+  host.addEventListener("pointermove", onMove);
+  host.addEventListener("pointerup", onUp);
+  host.addEventListener("pointercancel", onUp);
+  host.addEventListener("wheel", onWheel, { passive: false });
+  host.addEventListener("gesturestart", onGestureStart);
+  host.addEventListener("gesturechange", onGestureChange);
+  btn?.addEventListener("click", onFit);
   if (typeof ResizeObserver === "function") {
     ro = new ResizeObserver(() => fit(false));
     ro.observe(host);
@@ -3761,6 +3927,16 @@ function cwFitFrame(host, body, wrap) {
     timer = 0;
     ro?.disconnect?.();
     ro = null;
+    host.removeEventListener("pointerdown", onDown);
+    host.removeEventListener("pointermove", onMove);
+    host.removeEventListener("pointerup", onUp);
+    host.removeEventListener("pointercancel", onUp);
+    host.removeEventListener("wheel", onWheel);
+    host.removeEventListener("gesturestart", onGestureStart);
+    host.removeEventListener("gesturechange", onGestureChange);
+    btn?.removeEventListener("click", onFit);
+    points.clear();
+    pinch = null;
   };
 }
 
@@ -3769,12 +3945,13 @@ function cwShadow(content, cls, clip = false, base = CW_HTML_SHADOW_CSS) {
   const host = h("div", { class: cls });
   const wrap = h("div", { class: "cw-fit" }, content);
   const body = clip ? h("div", { class: clip === "self" ? "cw-self-clip" : "cw-clip" }, wrap) : wrap;
-  if (typeof host.attachShadow === "function") {
-    const root = host.attachShadow({ mode: "open" });
-    const css = clip === "self" ? base + CW_SELF_CLIP_CSS : clip ? base + CW_CLIP_CSS : base;
+  const btn = clip ? h("button", { class: "cw-fit-reset", type: "button", title: "Fit to the card", "aria-label": "Fit to the card", hidden: true }, "Fit") : null;
+  const root = typeof host.attachShadow === "function" ? host.attachShadow({ mode: "open" }) : null;
+  if (root) {
+    const css = clip === "self" ? base + CW_SELF_CLIP_CSS + CW_ZOOM_CSS : clip ? base + CW_CLIP_CSS + CW_ZOOM_CSS : base;
     root.append(h("style", {}, css), body);
   } else host.append(body);
-  host.cwFitStop = cwFitFrame(host, body, wrap);
+  host.cwFitStop = cwFitFrame(host, body, wrap, btn, (b) => (root ?? host).append(b));
   return host;
 }
 
@@ -5486,12 +5663,16 @@ function cwTriageDeck(spec, opts) {
     };
     el.addEventListener("pointerdown", (e) => {
       if (e.button > 0 || e.isPrimary === false || drag) return;
-      if (e.target !== el && e.target.closest?.("button, a, input, textarea, select")) return;
+      if (e.target !== el && e.target.closest?.("button, a, input, textarea, select, [data-cw-zoomed], [data-cw-scroll-x]")) return;
       dragged = false;
-      drag = { id: e.pointerId ?? null, x: e.clientX || 0, y: e.clientY || 0, dx: 0, t: Date.now(), axis: "" };
+      drag = { id: e.pointerId ?? null, x: e.clientX || 0, y: e.clientY || 0, dx: 0, t: Date.now(), axis: "", target: e.target };
     });
     el.addEventListener("pointermove", (e) => {
       if (!drag || !mine(e)) return;
+      if (drag.target?.closest?.("[data-cw-zoomed], [data-cw-scroll-x]")) {
+        drag = null;
+        return;
+      }
       const dx = (e.clientX || 0) - drag.x;
       const dy = (e.clientY || 0) - drag.y;
       if (!drag.axis) {

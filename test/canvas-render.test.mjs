@@ -44,6 +44,8 @@ test("render.mjs exports the shared renderers, with no DOM at import time", () =
     "tip",
     "renderMarkdown",
     "cwFitZoom",
+    "cwPinchZoom",
+    "cwZoomAnchor",
     "renderTable",
     "renderChart",
     "sparkSvg",
@@ -4777,6 +4779,14 @@ const press = (el, type, x, y, pointerId) => {
   return ev;
 };
 
+const finger = (el, type, x, y, pointerId) => {
+  const ev = new dom.window.MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y });
+  ev.pointerId = pointerId;
+  ev.isPrimary = pointerId === 1;
+  el.dispatchEvent(ev);
+  return ev;
+};
+
 const dragCard = (el, from, to, opts = {}) => {
   const card = topWrap(el);
   card.dispatchEvent(new dom.window.MouseEvent("pointerdown", { bubbles: true, clientX: from[0], clientY: from[1] }));
@@ -4903,6 +4913,126 @@ test("a deck card opens to the full message, while an email widget on its own st
   const own = render.renderWidget({ ...EMAIL_SPEC, body: "", bodyHtml: html }, {});
   assert.equal(own.classList.contains("cw-mail-exp"), false, "an email widget posted on its own still starts clipped");
   assert.ok(buttonWith(own, "Show full message"), "with the same one-tap reveal as before");
+});
+
+test("the zoom math never shrinks past the fit zoom or grows past 3x, and keeps the point between the fingers", () => {
+  assert.equal(render.CW_ZOOM_MAX, 3);
+  assert.equal(render.cwPinchZoom(1, 2, 0.5), 2, "a two-finger spread doubles it");
+  assert.equal(render.cwPinchZoom(0.5, 1, 0.5), 0.5, "never under the fit zoom the card chose");
+  assert.equal(render.cwPinchZoom(1, 0.2, 0.35), 0.35, "pinching in stops at the fit zoom, not at nothing");
+  assert.equal(render.cwPinchZoom(2, 3, 0.5), 3, "three times the natural size is the ceiling");
+  assert.equal(render.cwPinchZoom(2.5, 1.4, 0.5), 3);
+  assert.equal(render.cwPinchZoom(0, 2, 1), 1, "an unreadable start falls back to the fit");
+
+  assert.equal(render.cwZoomAnchor(40, 0, 1, 2), 40, "the content under the fingers keeps its place");
+  assert.equal(render.cwZoomAnchor(0, 100, 1, 2), 200, "which is two scroll offsets at twice the size");
+  assert.equal(render.cwZoomAnchor(40, 120, 2, 1), 40, "zooming out lands the same content under the finger");
+  assert.equal(render.cwZoomAnchor(200, 0, 2, 1), 0, "though never past the top or the left");
+  assert.equal(render.cwZoomAnchor(0, 0, 1, 1), 0, "no change of zoom, no shift");
+});
+
+test("a pinch on an opened email zooms it in place, and Fit takes it back", () => {
+  const html = "<p>Fine print</p>";
+  stubHost({ html });
+  const host = render.renderWidget({ ...EMAIL_SPEC, body: "", bodyHtml: html }, {}).querySelector(".cw-mail-frame");
+  const root = host.shadowRoot;
+  const clip = root.querySelector(".cw-clip");
+  const wrap = root.querySelector(".cw-fit");
+  assert.match(root.querySelector("style").textContent, /\.cw-clip\.cw-pan\{max-height:70vh;overflow:auto/, "zoomed, the frame is a scroll box on both axes");
+  assert.equal(root.querySelector(".cw-fit-reset"), null, "no Fit chrome until something zooms");
+
+  finger(host, "pointerdown", 150, 150, 1);
+  finger(host, "pointerdown", 250, 250, 2);
+  const move = finger(host, "pointermove", 100, 100, 1);
+  finger(host, "pointermove", 300, 300, 2);
+  assert.equal(move.defaultPrevented, true, "the page does not take a two-finger gesture on the frame");
+  assert.equal(host.classList.contains("cw-zoomed"), true, "the pinch zooms the message");
+  assert.equal(clip.classList.contains("cw-pan"), true, "and the clip starts to scroll both ways");
+  assert.equal(wrap.style.transform, "scale(2)", "twice the natural size, up from the fit");
+  finger(host, "pointerup", 100, 100, 1);
+  finger(host, "pointerup", 300, 300, 2);
+
+  const fit = root.querySelector(".cw-fit-reset");
+  assert.ok(fit, "a Fit button appears while zoomed");
+  assert.equal(fit.hidden, false);
+  click(fit);
+  assert.equal(host.classList.contains("cw-zoomed"), false, "Fit goes back to the card's width");
+  assert.equal(clip.classList.contains("cw-pan"), false);
+  assert.equal(fit.hidden, true, "and the button hides itself again");
+  assert.equal(wrap.style.transform, "", "the body is back at the fit zoom");
+
+  const gesture = new dom.window.Event("gesturechange", { bubbles: true, cancelable: true });
+  gesture.scale = 1.5;
+  host.dispatchEvent(gesture);
+  assert.equal(gesture.defaultPrevented, true, "Safari's gesture events are the fallback when it sends no two touches");
+  assert.equal(wrap.style.transform, "scale(1.5)", "and zoom the frame the same way");
+
+  const css = readFileSync(new URL("../extensions/canvas/render.css", import.meta.url), "utf8");
+  const at = css.search(/\n\.cw-mail-frame \{/);
+  assert.match(css.slice(at, css.indexOf("}", at)), /touch-action: pan-x pan-y/, "the browser is told to keep its own pinch off this frame");
+});
+
+test("a double tap toggles between the fit zoom and twice the size", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  stubHost({ html: "<p>Fine print</p>" });
+  const host = render.renderWidget({ ...EMAIL_SPEC, body: "", bodyHtml: "<p>Fine print</p>" }, {}).querySelector(".cw-mail-frame");
+  const tap = (x, y) => {
+    finger(host, "pointerdown", x, y, 1);
+    finger(host, "pointerup", x, y, 1);
+  };
+  tap(50, 50);
+  assert.equal(host.classList.contains("cw-zoomed"), false, "one tap changes nothing");
+  t.mock.timers.tick(10);
+  tap(52, 51);
+  assert.equal(host.classList.contains("cw-zoomed"), true, "a second tap on the same spot zooms to twice the size");
+  t.mock.timers.tick(10);
+  tap(52, 51);
+  t.mock.timers.tick(10);
+  tap(52, 51);
+  assert.equal(host.classList.contains("cw-zoomed"), false, "and two more go back to the fit");
+});
+
+test("a ctrl+wheel over an email zooms it, and a plain wheel is left to the page", () => {
+  stubHost({ html: "<p>Fine print</p>" });
+  const host = render.renderWidget({ ...EMAIL_SPEC, body: "", bodyHtml: "<p>Fine print</p>" }, {}).querySelector(".cw-mail-frame");
+  const wheel = (opts) => {
+    const ev = new dom.window.WheelEvent("wheel", { bubbles: true, cancelable: true, clientX: 10, clientY: 10, ...opts });
+    host.dispatchEvent(ev);
+    return ev;
+  };
+  const plain = wheel({ deltaY: 120 });
+  assert.equal(plain.defaultPrevented, false, "a plain wheel still scrolls the page");
+  assert.equal(host.classList.contains("cw-zoomed"), false, "and does not zoom the message");
+  const pinch = wheel({ ctrlKey: true, deltaY: -120 });
+  assert.equal(pinch.defaultPrevented, true, "the browser's own pinch-zoom never takes the page over");
+  assert.equal(host.classList.contains("cw-zoomed"), true, "the frame zooms instead");
+  wheel({ ctrlKey: true, deltaY: 400 });
+  assert.equal(host.classList.contains("cw-zoomed"), false, "and wheels back down to the fit");
+});
+
+test("a two-finger gesture on an email never starts the card's own swipe", () => {
+  stubHost({ html: "<p>Fine print</p>" });
+  const deck = render.renderWidget({ ...STACK_SPEC, layout: "stack" }, { onSend: () => {}, onDirectAction: async () => ({ ok: true }) });
+  const wrap = topWrap(deck);
+  const host = render.renderWidget({ ...EMAIL_SPEC, body: "", bodyHtml: "<p>Fine print</p>" }, {}).querySelector(".cw-mail-frame");
+  topCard(deck).append(host);
+
+  finger(host, "pointerdown", 150, 150, 1);
+  finger(host, "pointerdown", 250, 250, 2);
+  finger(host, "pointermove", 100, 100, 1);
+  finger(host, "pointermove", 300, 300, 2);
+  finger(host, "pointerup", 300, 300, 2);
+  finger(host, "pointerup", 100, 100, 1);
+  assert.equal(host.classList.contains("cw-zoomed"), true, "the pinch is the frame's");
+  assert.equal(wrap.style.transform, "", "and moves no card");
+  assert.equal(wrap.classList.contains("cw-deck-dragging"), false, "the card never starts a drag");
+  assert.equal(deck.querySelector(".cw-deck-toast").hidden, true, "and nothing is handled");
+
+  let pressed = 0;
+  wrap.addEventListener("pointerdown", () => pressed++);
+  finger(host, "pointerdown", 20, 20, 3);
+  finger(host, "pointerup", 20, 20, 3);
+  assert.equal(pressed, 0, "a press inside the zoomed frame stays inside it, so panning cannot swipe the card");
 });
 
 test("a swipe past the threshold archives, a short one springs back, and left trashes", async (t) => {
