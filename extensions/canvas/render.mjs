@@ -608,7 +608,7 @@ export function renderSanitizedHtml(rawHtml, opts = {}) {
   stripHiddenContent(tpl.content, { imgSrc: imgOk, facts });
   stripExternalBanner(tpl.content);
   safeStyleAttributes(tpl.content, { facts });
-  for (const bad of tpl.content.querySelectorAll("svg, math, picture, source, video, audio, track")) bad.remove();
+  for (const bad of tpl.content.querySelectorAll("svg, math, picture, source, video, audio, track, iframe, frame, object, embed")) bad.remove();
   for (const n of tpl.content.querySelectorAll("[srcset], [background], [poster]")) for (const attr of ["srcset", "background", "poster"]) n.removeAttribute(attr);
   for (const img of tpl.content.querySelectorAll("img")) if (!imgOk.test(img.getAttribute("src") || "")) img.remove();
   for (const a of tpl.content.querySelectorAll("a")) {
@@ -3874,7 +3874,8 @@ function cwMailBodyAsk(spec, opts, onUpdate) {
   entry.p = Promise.resolve(asked)
     .then((r) => {
       const text = r && r.ok !== false && typeof r.body === "string" ? r.body : "";
-      return text.trim() ? { state: "ok", body: text } : { state: "failed" };
+      const html = r && r.ok !== false && typeof r.bodyHtml === "string" ? r.bodyHtml : "";
+      return text.trim() || html.trim() ? { state: "ok", body: text, html, htmlTruncated: r?.htmlTruncated === true } : { state: "failed" };
     })
     .catch(() => ({ state: "failed" }))
     .then((next) => {
@@ -3904,6 +3905,8 @@ function cwMailMemo(spec, opts) {
 // and the link, never the wrapper or the redirect.
 const CW_MAIL_MML_OPEN = /^[ \t]*<#[ \t]?part\b([^>\n]{0,200})>[ \t]*$/i;
 const CW_MAIL_MML_CLOSE = /^[ \t]*<#[ \t]?\/[ \t]?part[ \t]?>[ \t]*$/i;
+const CW_MAIL_MML_OPEN_TAIL = /^(.*\S)[ \t]*<#[ \t]?part\b([^>\n]{0,200})>[ \t]*$/i;
+const CW_MAIL_MML_CLOSE_TAIL = /^(.*\S)[ \t]*<#[ \t]?\/[ \t]?part[ \t]?>[ \t]*$/i;
 const CW_MAIL_MML_WRAP = /^[ \t]*<#[ \t]?\/?[ \t]?multipart\b[^>\n]{0,200}>[ \t]*$/i;
 const CW_MAIL_MML_TYPE = /type\s*=\s*"?([\w.+-]+\/[\w.+-]+)"?/i;
 const CW_MAIL_MML_ATTACH = /filename\s*=|disposition\s*=\s*"?attachment/i;
@@ -3919,6 +3922,19 @@ function cwMailUnwrap(text) {
   const loose = [];
   let open = null;
   for (const line of String(text ?? "").replace(/\r\n?/g, "\n").split("\n")) {
+    const opened = CW_MAIL_MML_OPEN_TAIL.exec(line);
+    if (opened) {
+      (open ? open.lines : loose).push(opened[1]);
+      open = { attrs: opened[2], lines: [] };
+      parts.push(open);
+      continue;
+    }
+    const closed = CW_MAIL_MML_CLOSE_TAIL.exec(line);
+    if (closed) {
+      (open ? open.lines : loose).push(closed[1]);
+      open = null;
+      continue;
+    }
     const start = CW_MAIL_MML_OPEN.exec(line);
     if (start) {
       open = { attrs: start[1], lines: [] };
@@ -4118,6 +4134,7 @@ function cwMailParts(spec, opts, cfg = {}) {
     subject: "",
     body: cwText(draft.body),
     expanded: false,
+    plain: false,
     composer: false,
     folded: memo.folded === true || (heldOp !== undefined && held !== "read"),
     done: cwLine(memo.done, 24) || (heldOp !== undefined ? CW_MAIL_DONE[held] || "Handled" : ""),
@@ -4166,16 +4183,28 @@ function cwMailParts(spec, opts, cfg = {}) {
   const msgState = () => bodyHeld() ?? { state: "idle" };
   const plainOf = (text) => h("div", { class: "cw-mail-plain" }, ...cwParas(cleanPlainBody(text)));
   const fetchedOf = (text) => h("div", { class: "cw-mail-plain" }, ...cwMailBodyParas(text));
-  function messageContent() {
-    if (specHtml) return renderSanitizedHtml(spec.bodyHtml, opts) ?? plainOf(spec.body);
-    // A fetched body is text as himalaya printed it: nothing to sanitize, and
-    // no HTML to draw, so a sender cannot pick the richer of the two paths.
+  const heldHtml = () => {
     const held = bodyHeld();
+    const html = specHtml ? spec.bodyHtml : held?.state === "ok" ? held.html : "";
+    return typeof html === "string" ? html : "";
+  };
+  const richOf = (html) => {
+    if (!html || st.plain) return null;
+    const el = renderSanitizedHtml(html, opts);
+    return el && (el.textContent.trim() || el.querySelector("img")) ? el : null;
+  };
+  function messageContent() {
+    const held = bodyHeld();
+    const rich = richOf(heldHtml());
+    if (rich) return rich;
+    if (specHtml || specPlain) return plainOf(spec.body);
     return held?.state === "ok" ? fetchedOf(held.body) : plainOf(spec.body);
   }
   function drawMsg() {
     const box = ui.msg;
     if (!box) return;
+    viewBtn.hidden = !heldHtml();
+    viewBtn.textContent = st.plain ? "Show HTML" : "Show text";
     const m = msgState();
     box.replaceChildren();
     if (hasBody()) {
@@ -4357,6 +4386,13 @@ function cwMailParts(spec, opts, cfg = {}) {
     syncMore();
   }
   const moreBtn = h("button", { class: "cw-mail-more", type: "button", "aria-expanded": "false" }, h("span", {}, "Show full message"), cwMailIcon("down", 14));
+  const viewBtn = h("button", { class: "cw-mail-view", type: "button", hidden: true }, "Show text");
+  viewBtn.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    st.plain = !st.plain;
+    drawMsg();
+  });
   moreBtn.addEventListener("click", (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -4379,7 +4415,7 @@ function cwMailParts(spec, opts, cfg = {}) {
   if (cfg.showFlag !== false) tools.push(mailTool("flag", "Flag"));
   if (cfg.showRead !== false && readAct) tools.push(mailTool("read", "Mark read"));
   tools.push(mailTool("trash", "Trash"), mailTool("archive", "Archive"), replyBtn);
-  const foot = h("div", { class: "cw-mail-foot" }, moreBtn, h("div", { class: "cw-mail-tools" }, ...tools));
+  const foot = h("div", { class: "cw-mail-foot" }, viewBtn, moreBtn, h("div", { class: "cw-mail-tools" }, ...tools));
 
   const sourceRow = () => {
     const label = cfg.source ? cwSrcText(cfg.source) : h("span", { class: "cw-src-label" }, account ? h("b", {}, account) : null, account ? " \u00b7 " : "", folder);

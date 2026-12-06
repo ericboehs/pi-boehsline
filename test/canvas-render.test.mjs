@@ -4060,6 +4060,61 @@ test("a fetched message is drawn as text, so a sender cannot switch the card int
   assert.deepEqual([...own.querySelectorAll("img")].map((i) => i.getAttribute("src")), ["data:image/png;base64,AA"], "and its remote images are still stripped");
 });
 
+test("a fetched html body is sanitized in the same shadow frame, and Show text falls back to the words", async () => {
+  const hostile = [
+    "<p>Rich words.</p>",
+    "<script>alert(1)</script>",
+    '<form action="https://forms.example.com/post"><input name="q"></form>',
+    '<iframe src="https://frames.example.com/f"></iframe>',
+    '<img src="https://cdn.example.com/t.gif">',
+    '<a href="javascript:alert(1)">open</a>',
+  ].join("");
+  const el = render.renderWidget({ ...EMAIL_SPEC, body: "", account: "acme", id: "47" }, { sectionId: "w2e-html", onDirectAction: async () => ({ ok: true, body: "Plain words.", bodyHtml: hostile }) });
+  await tick();
+  const frame = el.querySelector(".cw-mail-msg .cw-mail-frame");
+  assert.ok(frame, "the html is drawn in the same frame as any body");
+  assert.ok(frame.shadowRoot, "inside a shadow root, so it cannot restyle the page");
+  const root = frame.shadowRoot;
+  assert.equal(root.querySelector("script"), null, "no script survives");
+  assert.equal(root.querySelector("form"), null, "no form either");
+  assert.equal(root.querySelector("iframe"), null, "nor an iframe");
+  assert.equal(root.querySelector("img"), null, "and a remote image is dropped, not fetched");
+  assert.equal(root.querySelector('a[href^="javascript:"]'), null, "a javascript: link is not a link");
+  assert.ok(text(root).includes("Rich words."), "the words are there");
+
+  const toText = buttonWith(el, "Show text");
+  assert.ok(toText, "with a Show text toggle");
+  assert.equal(toText.hidden, false);
+  click(toText);
+  const plain = el.querySelector(".cw-mail-frame").shadowRoot;
+  assert.ok(text(plain).includes("Plain words."), "which draws the message text instead");
+  assert.equal(text(plain).includes("Rich words."), false, "and not the html");
+  assert.ok(plain.querySelector(".cw-mail-plain"), "as the card's plain body");
+  const toHtml = buttonWith(el, "Show HTML");
+  assert.ok(toHtml, "and back again");
+  click(toHtml);
+  assert.ok(text(el.querySelector(".cw-mail-frame").shadowRoot).includes("Rich words."), "the html returns in place");
+});
+
+test("a fetched html body that renders empty falls back to the text, with the toggle still offered", async () => {
+  const el = render.renderWidget({ ...EMAIL_SPEC, body: "", account: "acme", id: "48" }, { sectionId: "w2e-empty-html", onDirectAction: async () => ({ ok: true, body: "Hi Sam,\n\nTwo items.", bodyHtml: '<script>alert(1)</script><iframe src="https://frames.example.com/f"></iframe>' }) });
+  await tick();
+  const root = el.querySelector(".cw-mail-frame").shadowRoot;
+  assert.ok(text(root).includes("Two items."), "the text is drawn when the html has nothing left");
+  assert.equal(root.querySelector("script"), null);
+  assert.equal(root.querySelector("iframe"), null);
+  const view = el.querySelector(".cw-mail-view");
+  assert.equal(view.hidden, false, "the toggle is still there to try the html");
+  assert.equal(text(view), "Show text");
+});
+
+test("a fetched body without html keeps no toggle", async () => {
+  const el = render.renderWidget({ ...EMAIL_SPEC, body: "", account: "acme", id: "49" }, { sectionId: "w2e-no-html", onDirectAction: async () => ({ ok: true, body: "Just words." }) });
+  await tick();
+  assert.ok(text(el.querySelector(".cw-mail-frame").shadowRoot).includes("Just words."));
+  assert.equal(el.querySelector(".cw-mail-view").hidden, true, "nothing to switch to");
+});
+
 test("a redraw after a fetch draws the message it already has, and a redraw while it is out waits for the same answer", async () => {
   const asked = [];
   let settle;
@@ -4270,6 +4325,20 @@ test("a bare URL shows its whole host, and only the path is shortened", async ()
   const shown = text(links[2]);
   assert.ok(shown.startsWith("example.com/a/very/long"), `only the path gives way: ${shown}`);
   assert.ok(shown.endsWith("...") && shown.length <= 40, `the path is shortened to fit: ${shown}`);
+});
+
+test("a part marker that shares a line with the text is stripped, and every word stays", async () => {
+  const closed = ["<#part type=text/plain>", "Two items for Thursday.<#/part>"].join("\n");
+  const root = await fetchedBody("1030", closed, "w2e-marker-tail-close");
+  const shown = text(root.querySelector(".cw-mail-plain"));
+  assert.equal(shown, "Two items for Thursday.", "a close marker after the words is not part of them");
+  assert.ok(!shown.includes("<#"), "and no marker is drawn");
+
+  const opened = ["<#part type=text/plain>", "Intro line<#part type=text/html>", "<p>rich part</p>", "<#/part>"].join("\n");
+  const next = await fetchedBody("1031", opened, "w2e-marker-tail-open");
+  const kept = text(next.querySelector(".cw-mail-plain"));
+  assert.equal(kept, "Intro line", "an opener after the words closes nothing and keeps them");
+  assert.ok(!kept.includes("<#"), "with the marker gone");
 });
 
 test("a body that mentions a part marker mid-sentence keeps all its text", async () => {
