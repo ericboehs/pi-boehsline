@@ -4807,6 +4807,37 @@ test("only the top card of the stack is interactive", () => {
   assert.match(css, /\.cw-deck-stack-top \{[^}]*touch-action: pan-y/, "a horizontal drag is the card's, a vertical one still scrolls the chat");
 });
 
+test("a swiped stack card is opaque, and so is the pile under it", () => {
+  const css = readFileSync(new URL("../extensions/canvas/render.css", import.meta.url), "utf8");
+  const rule = (sel) => {
+    const at = css.indexOf(`\n${sel} {`);
+    assert.ok(at !== -1, `${sel} has a rule`);
+    return css.slice(at, css.indexOf("}", at));
+  };
+  const card = rule(".cw-deck-stack-card");
+  assert.match(card, /background: var\(--cw-bg\)/, "the card carries its own card colour");
+  assert.doesNotMatch(card, /transparent/, "so nothing underneath shows through it");
+  assert.match(rule(".cw-deck-stack-wrap"), /background: var\(--cw-bg\)/, "and the wrapper that moves is opaque too");
+  for (const [sel, share] of [
+    [".cw-deck-stack-2", "72%"],
+    [".cw-deck-stack-3", "40%"],
+  ]) {
+    const back = rule(sel);
+    assert.match(back, new RegExp(`background: color-mix\\(in srgb, var\\(--cw-soft\\) ${share}, var\\(--cw-bg\\)\\)`), `${sel} fades by colour, not by alpha`);
+    assert.doesNotMatch(back, /opacity/, "a see-through pile card is what made the swipe unreadable");
+  }
+  assert.match(rule(".cw-deck-stack-wrap.cw-deck-dragging"), /box-shadow: 0 14px 30px/, "the card lifts off the pile while it moves");
+  assert.match(rule(".cw-deck-stack-stamp"), /z-index: 2/, "the stamp still draws over the card");
+
+  const el = render.renderWidget({ ...STACK_SPEC, layout: "stack" }, {});
+  const wrap = topWrap(el);
+  assert.equal(wrap.lastElementChild.className, "cw-deck-stack-stamp", "the stamp is the wrapper's last child, over the card");
+  dragCard(el, [10, 10], [70, 12], { hold: true });
+  assert.equal(wrap.classList.contains("cw-deck-dragging"), true, "a swipe marks the wrapper while it moves");
+  assert.equal(wrap.querySelector(".cw-deck-stack-stamp").hidden, true, "and the card it moves carries the stamp, held for the role");
+  assert.equal(wrap.querySelector(".cw-deck-stack-stamp").parentElement, wrap, "inside the wrapper that lifts");
+});
+
 test("a swipe past the threshold archives, a short one springs back, and left trashes", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const seen = [];
