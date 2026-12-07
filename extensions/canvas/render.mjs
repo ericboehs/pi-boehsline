@@ -3997,6 +3997,8 @@ function cwFitFrame(host, body, wrap, btn, mount) {
   return stop;
 }
 
+const CW_MAIL_CLIP_MAX = 200;
+
 /** Untrusted HTML in a shadow root, so its markup can't restyle the page. */
 function cwShadow(content, cls, clip = false, base = CW_HTML_SHADOW_CSS) {
   const host = h("div", { class: cls });
@@ -4704,10 +4706,15 @@ function cwMailParts(spec, opts, cfg = {}) {
     if (!scroll && !client) return false;
     return scroll <= client + 1;
   };
+  const bodyNeedsMore = (box) => {
+    if (!box) return !hasHtml;
+    if (!st.expanded) return bodyFits(box);
+    return Number.isFinite(box.scrollHeight) && box.scrollHeight <= CW_MAIL_CLIP_MAX + 1;
+  };
   function syncMore() {
     const box = clippedBody();
-    const short = box ? bodyFits(box) : !hasHtml;
-    moreBtn.hidden = !hasBody() || (short && !st.expanded);
+    const short = bodyNeedsMore(box);
+    moreBtn.hidden = !hasBody() || short;
     root.classList.toggle("cw-mail-fits", short);
     return box;
   }

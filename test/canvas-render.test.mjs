@@ -4160,6 +4160,39 @@ test("a mail card hides Show full message when the whole body fits, and a body t
   assert.equal(more.hidden, true, "and collapsing it to a body that fits puts the button away");
 });
 
+test("an opened card whose body fits under the clamp offers no Show less", () => {
+  const ro = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = undefined;
+  try {
+    stubHost({ html: "<p>Fine print</p>" });
+    const open = (sectionId, item) => {
+      const el = render.renderWidget({ ...STACK_SPEC, layout: "stack", items: [item, ...STACK_SPEC.items] }, { sectionId, onSend: () => {}, onDirectAction: async () => ({ ok: true }) });
+      click(topCard(el));
+      return el.querySelector(".cw-deck-item.open");
+    };
+    const short = open("w2d-exp-short", { ...MAIL_STACK_ITEM, id: "801", body: "Thanks!" });
+    const shortMore = short.querySelector(".cw-mail-more");
+    const shortBox = short.querySelector(".cw-mail-frame").shadowRoot.querySelector(".cw-clip");
+    assert.equal(text(shortMore.querySelector("span")), "Show less", "the opened card's button is the way back up");
+    Object.defineProperty(shortBox, "clientHeight", { get: () => 40, configurable: true });
+    Object.defineProperty(shortBox, "scrollHeight", { get: () => 40, configurable: true });
+    dom.window.dispatchEvent(new dom.window.Event("resize"));
+    assert.equal(shortMore.hidden, true, "a one-line email that fits under 200px never needed the button");
+    assert.equal(short.querySelector(".cw-mail").classList.contains("cw-mail-fits"), true);
+
+    const tall = open("w2d-exp-tall", { ...MAIL_STACK_ITEM, id: "802", body: "Line\n".repeat(40) });
+    const tallMore = tall.querySelector(".cw-mail-more");
+    const tallBox = tall.querySelector(".cw-mail-frame").shadowRoot.querySelector(".cw-clip");
+    Object.defineProperty(tallBox, "clientHeight", { get: () => 600, configurable: true });
+    Object.defineProperty(tallBox, "scrollHeight", { get: () => 600, configurable: true });
+    dom.window.dispatchEvent(new dom.window.Event("resize"));
+    assert.equal(tallMore.hidden, false, "a long email keeps Show less");
+    assert.equal(tall.querySelector(".cw-mail").classList.contains("cw-mail-fits"), false);
+  } finally {
+    globalThis.ResizeObserver = ro;
+  }
+});
+
 test("a short plain-text body under the clamp shows no Show full message, and a resize re-checks it without a ResizeObserver", () => {
   const ro = globalThis.ResizeObserver;
   globalThis.ResizeObserver = undefined;
