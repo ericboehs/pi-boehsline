@@ -4347,11 +4347,25 @@ const cwMailLabelStart = (words) => {
   return at === words.length && words.length ? words.length - 1 : at;
 };
 
+const cwMailLabelHosts = (label) =>
+  String(label)
+    .split(" ")
+    .map((w) => w.replace(/^[\[(<{"']+/, "").replace(/[\])>}"',.;:!?]+$/, ""))
+    .map((w) => {
+      if (/^https?:\/\//i.test(w)) return cwMailHost(w);
+      if (/^www\./i.test(w)) return cwMailHost(`https://${w}`);
+      return CW_MAIL_LABELISH.test(w) ? cwMailHost(`https://${w.split(/[/:?#]/)[0]}`) : "";
+    })
+    .filter(Boolean)
+    .map((h) => h.toLowerCase().replace(/^www\./, ""));
+
 const cwMailLabelText = (label, href) => {
   const host = cwMailHost(href);
   if (!label) return cwMailShortUrl(href);
   const named = cwLine(label, CW_MAIL_LABEL_MAX);
-  if (!host || !cwMailUrlish(named) || named.toLowerCase().includes(host.toLowerCase())) return named;
+  if (!host || !cwMailUrlish(named)) return named;
+  const own = host.toLowerCase().replace(/^www\./, "");
+  if (cwMailLabelHosts(named).includes(own)) return named;
   return `${named} (${host})`;
 };
 

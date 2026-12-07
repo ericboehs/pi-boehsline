@@ -4747,6 +4747,19 @@ test("a URL-looking label that points elsewhere shows where it really goes", asy
   assert.equal(second.getAttribute("href"), "https://evil.example/y");
 });
 
+test("a spoofed label that merely mentions the real host still shows where it goes", async () => {
+  const own = "example.com/evil.example/account (https://evil.example/x)";
+  const lookalike = "evil.example.example.com (https://evil.example/x)";
+  const same = "www.example.com/login (https://example.com/login)";
+  const root = await fetchedBody("1015", `One ${own} two ${lookalike} three ${same}`, "w2e-ownhost");
+  const links = [...root.querySelectorAll("a")];
+  assert.equal(links.length, 3, "three labelled links");
+  assert.ok(text(links[0]).endsWith("(evil.example)"), `a host hidden in the label's own path is called out: ${text(links[0])}`);
+  assert.ok(text(links[0]).includes("example.com/evil.example"), "while the label stays as it was written");
+  assert.ok(text(links[1]).endsWith("(evil.example)"), `a lookalike that contains the host is called out too: ${text(links[1])}`);
+  assert.ok(text(links[2]).endsWith("www.example.com/login") && !text(links[2]).includes("(example.com)"), `a label on the link's own site (www or not) adds nothing: ${text(links[2])}`);
+});
+
 test("a label whose own host is the link's keeps just the label, and the host is on every label link", async () => {
   const root = await fetchedBody("1005", "Read more (https://news.example/story)", "w2e-title");
   const [a] = root.querySelectorAll("a");
