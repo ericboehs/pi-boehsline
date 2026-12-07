@@ -2156,6 +2156,10 @@ test("normalizeWidget signs an email's remote images for its session and keeps a
   const [, , sessionId, , sig, b64] = path.split("/");
   assert.equal(checkImagePath(secret, sessionId, sig, b64), "https://example.com/b.png", "the src is a signed path the daemon can verify");
   assert.deepEqual(email.actions.map((a) => a.role), ["archive", undefined], "a toolbar role survives, and an action without one gains none");
+  const readRole = JSON.parse(normalizeWidget({ type: "email", subject: "s", messageId: "abc123@example.com", actions: [{ label: "Mark as read", role: "read", direct: { op: "mail.read", account: "acme", id: "7" } }, { label: "Flag", role: "flag", prompt: "Flag it" }] }));
+  assert.deepEqual(readRole.actions.map((a) => a.role), ["read", "flag"], "a read role survives normalization too, so the card keeps its check, its swipe and its unread dot");
+  const deckRead = JSON.parse(normalizeWidget({ type: "triage-deck", items: [{ id: "i2", source: "email", title: "T", actions: [{ label: "Mark as read", role: "read", direct: { op: "mail.read", account: "acme", id: "7" } }] }] }));
+  assert.deepEqual(deckRead.items[0].actions.map((a) => a.role), ["read"], "and a deck item's read role is kept the same way");
   assert.equal(JSON.parse(normalizeWidget({ type: "email", subject: "s", bodyHtml: html })).bodyHtml, html, "with no signer the body is left as it was");
   assert.equal(JSON.parse(normalizeWidget({ type: "email", subject: "s", bodyHtml: html }, () => signBodyHtml(html, "", secret))).bodyHtml, html, "no session, no signing");
 

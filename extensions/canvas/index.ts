@@ -2320,7 +2320,7 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string): st
       const act = a.direct == null ? undefined : direct(a.direct, `${where}[${i}].direct`);
       if (act && (act.op === "slack.reply" || act.op === "mail.reply" || "text" in act)) throw new Error(`${where}[${i}].direct: a typed reply comes from the composer, never a button`);
       if (!prompt.trim() && !act) throw new Error(`${where}[${i}] needs a prompt or a direct action`);
-      return { label: need(a.label, `${where}[${i}].label`, 40), prompt: prompt.slice(0, 3800), ...(act ? { direct: act } : {}), ...(a.role === "flag" || a.role === "trash" || a.role === "archive" ? { role: a.role } : {}), style: a.style === "primary" ? "primary" : "plain" };
+      return { label: need(a.label, `${where}[${i}].label`, 40), prompt: prompt.slice(0, 3800), ...(act ? { direct: act } : {}), ...(a.role === "flag" || a.role === "trash" || a.role === "archive" || a.role === "read" ? { role: a.role } : {}), style: a.style === "primary" ? "primary" : "plain" };
     });
   const replyDirect = (v: unknown, where: string, mailId = ""): Record<string, unknown> | undefined => {
     if (v == null) return undefined;
