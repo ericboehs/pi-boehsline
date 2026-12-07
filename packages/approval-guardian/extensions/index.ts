@@ -96,7 +96,6 @@ const TEMPORARY_BYPASS_PROCESS_SLOT = Symbol.for(
 
 /** A session entry recording each bypass change, so a resumed session knows it ended bypassed. */
 export const BYPASS_STATE_ENTRY_TYPE = "approval-guardian-bypass-state";
-export const BYPASS_AGAIN_COMMAND = "/approval-guardian bypass";
 
 /** Whether the branch's last bypass change turned it on: the session ended bypassed. */
 export function bypassedWhenLeft(entries: readonly unknown[]): boolean {
@@ -264,20 +263,6 @@ export default function approvalGuardian(
 		});
 	};
 
-	// A resumed session that ended bypassed gets the bypass command typed into its editor, never
-	// run: turning the bypass back on still takes the user's Enter. An editor already holding text
-	// is left alone.
-	const offerBypassAgain = (ctx: ExtensionContext): void => {
-		if (ctx.mode !== "tui") return;
-		if (!bypassedWhenLeft(ctx.sessionManager.getBranch?.() ?? [])) return;
-		if ((ctx.ui.getEditorText?.() ?? "").trim() !== "") return;
-		ctx.ui.setEditorText?.(BYPASS_AGAIN_COMMAND);
-		ctx.ui.notify(
-			"This session had Approval Guardian bypassed when it ended. The bypass is off now; press Enter to turn it back on.",
-			"warning",
-		);
-	};
-
 	pi.on("session_start", (event: SessionStartEvent, ctx) => {
 		runtimeContext = ctx;
 		const wasBypassed = temporaryBypassActive;
@@ -383,6 +368,18 @@ export default function approvalGuardian(
 		ctx.ui.notify(
 			"Approval Guardian is enabled again. Covered agent tool calls once again require Guardian review.",
 			"info",
+		);
+	};
+
+	// A session resumed or restarted into that ended bypassed gets the bypass turned back on, so a
+	// restart does not silently change how it runs; the persistent warning stays on screen.
+	const offerBypassAgain = (ctx: ExtensionContext): void => {
+		if (ctx.mode !== "tui") return;
+		if (!bypassedWhenLeft(ctx.sessionManager.getBranch?.() ?? [])) return;
+		setTemporaryBypass(true, ctx, { quiet: true });
+		ctx.ui.notify(
+			"Approval Guardian bypass restored: this session ended bypassed. Covered agent tool calls run without review until /approval-guardian enable.",
+			"warning",
 		);
 	};
 

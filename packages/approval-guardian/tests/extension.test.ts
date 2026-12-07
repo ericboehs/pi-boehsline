@@ -11,7 +11,6 @@ import { join } from "node:path";
 import test from "node:test";
 import type { ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import approvalGuardian, {
-	BYPASS_AGAIN_COMMAND,
 	BYPASS_STATE_ENTRY_TYPE,
 	bypassedWhenLeft,
 	actionFromToolCall,
@@ -2085,92 +2084,236 @@ test("fails closed on contradictory high and critical allow decisions", () => {
 	}
 });
 
-test("a resumed session that ended bypassed gets the bypass command in its editor, not the bypass", async () => {
+function bypassHarness() {
 	const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-	const root = mkdtempSync(join(tmpdir(), "guardian-bypass-again-"));
+	const root = mkdtempSync(join(tmpdir(), "guardian-bypass-restore-"));
 	process.env.PI_CODING_AGENT_DIR = join(root, "agent");
-	const entry = (active: boolean) => ({ type: "custom", customType: BYPASS_STATE_ENTRY_TYPE, data: { active } });
-	try {
-		assert.equal(bypassedWhenLeft([]), false);
-		assert.equal(bypassedWhenLeft([entry(true)]), true);
-		assert.equal(bypassedWhenLeft([entry(true), { type: "message" }]), true);
-		assert.equal(bypassedWhenLeft([entry(true), entry(false)]), false);
-		assert.equal(bypassedWhenLeft([{ type: "custom", customType: "other", data: { active: true } }]), false);
+	const handlers = new Map<
+		string,
+		(event: { reason?: string }, ctx: never) => unknown
+	>();
+	const commands = new Map<
+		string,
+		{ handler: (args: string, ctx: never) => unknown }
+	>();
+	const appended: Array<[string, unknown]> = [];
+	const emitted: Array<{ name: string; data: unknown }> = [];
+	approvalGuardian({
+		events: {
+			on: () => undefined,
+			emit: (name: string, data: unknown) => emitted.push({ name, data }),
+		},
+		on: (
+			name: string,
+			handler: (event: { reason?: string }, ctx: never) => unknown,
+		) => {
+			handlers.set(name, handler);
+		},
+		registerCommand: (
+			name: string,
+			options: { handler: (args: string, ctx: never) => unknown },
+		) => commands.set(name, options),
+		appendEntry: (type: string, data: unknown) => appended.push([type, data]),
+	} as never);
 
-		const handlers = new Map<string, (event: { reason?: string }, ctx: never) => unknown>();
-		const commands = new Map<string, { handler: (args: string, ctx: never) => unknown }>();
-		const appended: Array<[string, unknown]> = [];
-		approvalGuardian({
-			events: { on: () => undefined, emit: () => undefined },
-			on: (name: string, handler: (event: { reason?: string }, ctx: never) => unknown) => {
-				handlers.set(name, handler);
+	let branch: unknown[] = [];
+	const notices: Array<[string, string]> = [];
+	const widgets: Array<[string, string[] | undefined, unknown]> = [];
+	let editor = "";
+	let editorWrites = 0;
+	const ctx = (mode = "tui") =>
+		({
+			mode,
+			cwd: "/repo/project",
+			isProjectTrusted: () => false,
+			modelRegistry: { find: () => undefined, hasConfiguredAuth: () => false },
+			sessionManager: {
+				getBranch: () => branch,
+				getSessionFile: () => "/tmp/guardian-bypass-restore.jsonl",
 			},
-			registerCommand: (name: string, options: { handler: (args: string, ctx: never) => unknown }) =>
-				commands.set(name, options),
-			appendEntry: (type: string, data: unknown) => appended.push([type, data]),
-		} as never);
-
-		let branch: unknown[] = [entry(true)];
-		let editor = "";
-		const notices: string[] = [];
-		const widgets: Array<[string, string[] | undefined]> = [];
-		const ctx = (mode = "tui") =>
-			({
-				mode,
-				cwd: "/repo/project",
-				isProjectTrusted: () => false,
-				modelRegistry: { find: () => undefined, hasConfiguredAuth: () => false },
-				sessionManager: { getBranch: () => branch, getSessionFile: () => "/tmp/guardian-again.jsonl" },
-				ui: {
-					theme: { fg: (_color: string, text: string) => text },
-					setStatus: () => undefined,
-					setWidget: (key: string, lines: string[] | undefined) => widgets.push([key, lines]),
-					notify: (text: string) => notices.push(text),
-					getEditorText: () => editor,
-					setEditorText: (text: string) => {
-						editor = text;
-					},
+			ui: {
+				theme: { fg: (_color: string, text: string) => text },
+				setStatus: () => undefined,
+				setWidget: (
+					key: string,
+					lines: string[] | undefined,
+					widgetOptions: unknown,
+				) => widgets.push([key, lines, widgetOptions]),
+				notify: (text: string, level: string) => notices.push([text, level]),
+				getEditorText: () => editor,
+				setEditorText: (text: string) => {
+					editorWrites += 1;
+					editor = text;
 				},
-			}) as never;
-		const start = async (reason: string, mode = "tui") => {
-			editor = "";
-			notices.length = 0;
-			widgets.length = 0;
-			await handlers.get("session_start")?.({ reason }, ctx(mode));
-		};
-		const bypassedNow = () => widgets.some(([, lines]) => lines?.some((line) => /BYPASSED/.test(line)));
-
-		for (const reason of ["resume", "startup"]) {
-			await start(reason);
-			assert.equal(editor, BYPASS_AGAIN_COMMAND, `${reason}: the command is offered`);
-			assert.match(notices.join("\n"), /press Enter/);
-			assert.equal(bypassedNow(), false, `${reason}: the bypass itself stays off`);
-		}
-		for (const reason of ["new", "fork", "reload"]) {
-			await start(reason);
-			assert.equal(editor, "", `${reason}: nothing offered`);
-		}
-		await start("resume", "rpc");
-		assert.equal(editor, "", "not outside the TUI");
-
-		editor = "half a prompt";
-		await handlers.get("session_start")?.({ reason: "resume" }, ctx());
-		assert.equal(editor, "half a prompt", "an editor with text is left alone");
-
-		branch = [entry(true), entry(false)];
-		await start("resume");
-		assert.equal(editor, "", "the bypass was turned off before the session ended");
-
-		branch = [];
-		await commands.get("approval-guardian")?.handler("bypass", ctx());
-		await commands.get("approval-guardian")?.handler("enable", ctx());
-		assert.deepEqual(appended.filter(([type]) => type === BYPASS_STATE_ENTRY_TYPE), [
-			[BYPASS_STATE_ENTRY_TYPE, { active: true }],
-			[BYPASS_STATE_ENTRY_TYPE, { active: false }],
-		]);
-	} finally {
+			},
+		}) as never;
+	const start = async (reason: string, mode = "tui") => {
+		notices.length = 0;
+		widgets.length = 0;
+		emitted.length = 0;
+		await handlers.get("session_start")?.({ reason }, ctx(mode));
+	};
+	const bypassWidgetShown = () => {
+		const shown = widgets
+			.filter(([key]) => key === "approval-guardian-bypass")
+			.at(-1);
+		return shown?.[1]?.some((line) => /BYPASSED/.test(line)) === true;
+	};
+	const bypassStateEmitted = (active: boolean) =>
+		emitted.some(
+			({ name, data }) =>
+				name === APPROVAL_GUARDIAN_BYPASS_STATE_EVENT &&
+				(data as { active?: boolean }).active === active,
+		);
+	const cleanup = () => {
+		handlers.get("session_shutdown")?.({ reason: "quit" }, ctx());
 		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
 		rmSync(root, { recursive: true, force: true });
+	};
+	const restoreNotices = () =>
+		notices.filter(([text]) => text === RESTORED_NOTICE);
+	return {
+		commands,
+		appended,
+		notices,
+		widgets,
+		ctx,
+		start,
+		cleanup,
+		restoreNotices,
+		bypassWidgetShown,
+		bypassStateEmitted,
+		setBranch: (next: unknown[]) => {
+			branch = next;
+		},
+		editorText: () => editor,
+		editorWrites: () => editorWrites,
+	};
+}
+
+const bypassEntry = (active: boolean) => ({
+	type: "custom",
+	customType: BYPASS_STATE_ENTRY_TYPE,
+	data: { active },
+});
+
+const RESTORED_NOTICE =
+	"Approval Guardian bypass restored: this session ended bypassed. Covered agent tool calls run without review until /approval-guardian enable.";
+
+test("reads the last bypass entry on the branch", () => {
+	assert.equal(bypassedWhenLeft([]), false);
+	assert.equal(bypassedWhenLeft([bypassEntry(true)]), true);
+	assert.equal(bypassedWhenLeft([bypassEntry(true), { type: "message" }]), true);
+	assert.equal(bypassedWhenLeft([bypassEntry(true), bypassEntry(false)]), false);
+	assert.equal(bypassedWhenLeft([bypassEntry(false), bypassEntry(true)]), true);
+	assert.equal(
+		bypassedWhenLeft([
+			{ type: "custom", customType: "other", data: { active: true } },
+		]),
+		false,
+	);
+});
+
+test("a resumed session that ended bypassed turns the bypass back on", async () => {
+	const harness = bypassHarness();
+	try {
+		harness.setBranch([bypassEntry(true)]);
+		await harness.start("resume");
+
+		assert.equal(harness.bypassStateEmitted(true), true, "the state event says bypassed");
+		assert.equal(harness.bypassWidgetShown(), true, "the warning widget is shown");
+		assert.deepEqual(harness.widgets.at(-1)?.[2], { placement: "belowEditor" });
+		assert.deepEqual(harness.restoreNotices(), [[RESTORED_NOTICE, "warning"]]);
+		assert.equal(
+			harness.notices.some(([text]) => /temporarily BYPASSED/.test(text)),
+			false,
+			"the quiet restore leaves the multi-line notice to the caller",
+		);
+		assert.equal(harness.editorText(), "", "the editor is left alone");
+		assert.equal(harness.editorWrites(), 0, "nothing is typed into the editor");
+		assert.deepEqual(
+			harness.appended,
+			[[BYPASS_STATE_ENTRY_TYPE, { active: true }]],
+			"the branch records the restored bypass",
+		);
+
+		await harness.commands.get("approval-guardian")?.handler("enable", harness.ctx());
+		assert.equal(harness.bypassWidgetShown(), false, "the restored bypass is a real bypass");
+		assert.equal(harness.bypassStateEmitted(false), true);
+	} finally {
+		harness.cleanup();
 	}
 });
+
+test("a startup session that ended bypassed turns the bypass back on", async () => {
+	const harness = bypassHarness();
+	try {
+		harness.setBranch([bypassEntry(true), { type: "message" }]);
+		await harness.start("startup");
+
+		assert.equal(harness.bypassStateEmitted(true), true);
+		assert.equal(harness.bypassWidgetShown(), true);
+		assert.deepEqual(harness.restoreNotices(), [[RESTORED_NOTICE, "warning"]]);
+		assert.equal(harness.editorWrites(), 0);
+		assert.deepEqual(harness.appended, [
+			[BYPASS_STATE_ENTRY_TYPE, { active: true }],
+		]);
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test("a non-TUI resume never restores the bypass", async () => {
+	const harness = bypassHarness();
+	try {
+		harness.setBranch([bypassEntry(true)]);
+		for (const mode of ["rpc", "json", "print"]) {
+			await harness.start("resume", mode);
+			assert.equal(harness.bypassStateEmitted(true), false, `${mode}: no state event`);
+			assert.equal(harness.bypassWidgetShown(), false, `${mode}: no widget`);
+			assert.deepEqual(harness.restoreNotices(), [], `${mode}: no restore notice`);
+			assert.deepEqual(harness.appended, [], `${mode}: nothing recorded`);
+		}
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test("a session that ended enabled, or one with no bypass entry, is left alone", async () => {
+	const harness = bypassHarness();
+	try {
+		for (const branch of [
+			[],
+			[bypassEntry(true), bypassEntry(false)],
+			[{ type: "custom", customType: "other", data: { active: true } }],
+		]) {
+			harness.setBranch(branch);
+			await harness.start("resume");
+			assert.equal(harness.bypassStateEmitted(true), false);
+			assert.equal(harness.bypassWidgetShown(), false);
+			assert.deepEqual(harness.restoreNotices(), []);
+			assert.deepEqual(harness.appended, []);
+		}
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test("only resume and startup restore the bypass, never a new, forked or reloaded session", async () => {
+	const harness = bypassHarness();
+	try {
+		harness.setBranch([bypassEntry(true)]);
+		for (const reason of ["new", "fork", "reload"]) {
+			await harness.start(reason);
+			assert.equal(harness.bypassStateEmitted(true), false, `${reason}: no state event`);
+			assert.equal(harness.bypassWidgetShown(), false, `${reason}: no widget`);
+			assert.deepEqual(harness.restoreNotices(), [], `${reason}: no restore notice`);
+			assert.deepEqual(harness.appended, [], `${reason}: nothing recorded`);
+			assert.equal(harness.editorWrites(), 0);
+		}
+	} finally {
+		harness.cleanup();
+	}
+});
+
