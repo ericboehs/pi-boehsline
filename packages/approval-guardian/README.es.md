@@ -161,7 +161,7 @@ Mientras el bypass está activo, una advertencia de una línea permanece debajo 
 
 El comando cambia el estado de inmediato, incluso durante un agent run activo. Activar el bypass cancela cualquier reviewer en curso y permite que continúe su tool call protegida pendiente; no libera ni reintenta una llamada ya bloqueada, no inicia un nuevo agent turn y no concede autorización adicional al agent. El bypass solo vive en la memoria del proceso actual, asociado al archivo de la sesión. Sobrevive a `/reload` de esa sesión y la advertencia vuelve a mostrarse. Se restablece con `/new`, `/resume`, `/fork` o al reiniciar el proceso, y un `/reload` de otra sesión no lo hereda. Solo puede activarse en el modo TUI interactivo; RPC, JSON y print lo rechazan porque no pueden garantizar una advertencia persistente. Un `/reload` hacia uno de esos modos no restaura el bypass.
 
-A session that ended bypassed gets the bypass turned back on when it is resumed or restarted into, with a notice saying so and the same warning below the editor.
+A session that ended bypassed gets the bypass turned back on when it is resumed or restarted into, with a notice saying so and the same warning below the editor. (This replaces the /resume and restart reset described above.)
 
 Las notificaciones de bypass/enable son solo para la UI. Guardian no inyecta deliberadamente este estado de control en el contexto del agent: un mensaje persistente de “bypassed” podría quedar obsoleto después de reactivar la protección o interpretarse como permiso. Da al agent una instrucción separada y explícita sobre el trabajo que quieres realizar.
 

@@ -161,7 +161,7 @@ bypass 中は editor 下に 1 行の warning が継続表示されます。bypas
 
 Command は active agent run の途中でも state を即座に切り替えます。bypass を有効にすると in-flight reviewer が破棄され、その pending protected tool call は続行できます。ただし、すでに block された call を release/retryせず、新しい agent turn を開始せず、agent への追加 authorization にもなりません。bypass は現在の process の memory-only で、session file に紐づきます。同じ session の `/reload` 後も維持され警告が再表示されます。`/new`、`/resume`、`/fork`、process restart で自動的に解除され、別 session の `/reload` には引き継がれません。Interactive TUI mode でのみ有効化でき、persistent warning を保証できない RPC、JSON、print mode では拒否されます。それらの mode への `/reload` では bypass は復元されません。
 
-A session that ended bypassed gets the bypass turned back on when it is resumed or restarted into, with a notice saying so and the same warning below the editor.
+A session that ended bypassed gets the bypass turned back on when it is resumed or restarted into, with a notice saying so and the same warning below the editor. (This replaces the /resume and restart reset described above.)
 
 bypass/enable notice は UI-only です。Guardian はこの control state を agent context に意図的に注入しません。永続化された「bypassed」message は再有効化後に stale になったり、permission と誤解されたりする可能性があります。実行してほしい作業は agent に別途明示してください。
 

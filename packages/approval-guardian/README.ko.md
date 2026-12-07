@@ -161,7 +161,7 @@ bypass가 활성화된 동안 editor 아래에 한 줄 warning이 계속 표시�
 
 Command는 active agent run 도중에도 state를 즉시 전환합니다. bypass를 활성화하면 in-flight reviewer가 취소되고 대기 중인 protected tool call은 계속 진행됩니다. 단, 이미 block된 call을 release/retry하지 않고, 새 agent turn을 시작하지 않으며, agent에 추가 authorization을 부여하지도 않습니다. bypass는 현재 process의 memory-only 상태이며 session file에 묶입니다. 같은 session의 `/reload` 후에도 유지되고 경고가 다시 표시됩니다. `/new`, `/resume`, `/fork`, process restart 시 자동으로 해제되며, 다른 session의 `/reload`에는 상속되지 않습니다. Interactive TUI mode에서만 활성화할 수 있으며 persistent warning을 보장할 수 없는 RPC, JSON, print mode에서는 거부됩니다. 그 mode로의 `/reload`는 bypass를 복원하지 않습니다.
 
-A session that ended bypassed gets the bypass turned back on when it is resumed or restarted into, with a notice saying so and the same warning below the editor.
+A session that ended bypassed gets the bypass turned back on when it is resumed or restarted into, with a notice saying so and the same warning below the editor. (This replaces the /resume and restart reset described above.)
 
 bypass/enable 알림은 UI-only입니다. Guardian은 이 control state를 agent context에 의도적으로 주입하지 않습니다. 영구적인 “bypassed” message는 재활성화 후 stale해지거나 permission으로 오해될 수 있습니다. 수행할 작업은 agent에 별도로 명확히 지시해야 합니다.
 
