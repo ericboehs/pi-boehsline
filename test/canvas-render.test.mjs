@@ -1459,7 +1459,7 @@ test("renderWidget's slack-thread replies in thread, broadcasts, quick-replies a
   assert.equal(sent.length, 0, "a reaction arms first");
   click(el.querySelector(".cw-confirm"));
   assert.equal(sent.pop()[0], "Remove the 👀 reaction via slk on @Alex Rivera's message in #platform-dev (thread_ts 1764878120.441900).", "the reaction was already on, so the second tap removes it");
-  click([...el.querySelectorAll(".cw-rx")].find((b) => b.textContent.startsWith("+ ✅")));
+  click(el.querySelector(".cw-rx-add"));
   click(el.querySelector(".cw-confirm"));
   assert.equal(sent.pop()[0], "Add the ✅ reaction via slk on @Alex Rivera's message in #platform-dev (thread_ts 1764878120.441900).");
 
@@ -1482,6 +1482,142 @@ test("renderWidget's slack-thread replies in thread, broadcasts, quick-replies a
   click(buttonWith(el, "Mark read"));
   click(el.querySelector(".cw-confirm"));
   assert.equal(sent.pop()[0], "Mark #platform-dev (thread_ts 1764878120.441900) done on my watch list.");
+});
+
+test("a slack card reads in the viewer's clock: ISO, a Slack ts or free text", () => {
+  const now = new Date(2026, 11, 7, 20, 0, 0);
+  const at = new Date(2026, 11, 7, 8, 53, 2);
+  const ts = `${Math.floor(at.getTime() / 1000)}.924959`;
+  const when = (v, clock = now) => render.cwSlackWhen(v, clock);
+  assert.equal(when("2026-12-07T08:53:02").text, "8:53 AM", "ISO with no zone is local, and today is just the clock");
+  assert.equal(when(at.toISOString()).text, "8:53 AM", "a zoned ISO time reads in the viewer's clock");
+  assert.equal(when(ts).text, "8:53 AM", "a Slack ts");
+  assert.equal(when("2026-12-04T08:53:00").text, "Fri 8:53 AM", "within the last six days, the weekday");
+  assert.equal(when("2026-12-01T08:53:00").text, "Tue 8:53 AM", "six days back is still a weekday");
+  assert.equal(when("2026-11-30T08:53:00").text, "Nov 30, 8:53 AM", "older, the month and day");
+  assert.equal(when("2:14 PM"), null, "free text is not a date");
+  assert.equal(when(""), null);
+  assert.equal(when("2026-12-04T08:53:00").title, "Fri, Dec 4, 2026, 8:53:00 AM", "the title is the full local date and time");
+
+  const el = render.renderWidget(
+    {
+      type: "slack-thread",
+      id: "stamps",
+      channel: "eng-platform",
+      messages: [
+        { name: "Ada Lovelace", ts, text: "the deploy is done" },
+        { name: "Grace Hopper", at: "2026-12-04T09:15:00", text: "`main` is green" },
+        { name: "Alan Turing", at: "2:14 PM", text: "on it" },
+      ],
+    },
+    { now },
+  );
+  const stamps = [...el.querySelectorAll("time")];
+  assert.deepEqual(stamps.map((t) => t.textContent), ["8:53 AM", "Fri 9:15 AM"], "no seconds, and a weekday inside the week");
+  assert.equal(stamps[0].getAttribute("datetime"), new Date(2026, 11, 7, 8, 53, 2).toISOString(), "the datetime is the same instant");
+  assert.equal(stamps[0].getAttribute("title"), "Mon, Dec 7, 2026, 8:53:02 AM");
+  const raw = el.querySelectorAll(".cw-who .cw-time");
+  assert.equal(raw[raw.length - 1].textContent, "2:14 PM", "text it cannot parse shows as it was written");
+  assert.equal(tag(raw[raw.length - 1]), "span");
+});
+
+test("Slack mrkdwn builds nodes: bold, italic, strike, code, fences, quotes, links and mentions", () => {
+  const el = render.renderWidget({
+    type: "slack-thread",
+    channel: "C0ENG0001",
+    channelName: "eng-platform",
+    users: { U0ADA0001: "Ada Lovelace" },
+    messages: [
+      {
+        name: "Ada Lovelace",
+        text: [
+          "*bold* _italic_ ~strike~ `code` **md bold**",
+          "<https://example.com/a|the label> <https://example.com/b> <mailto:ada@example.com|mail>",
+          "<@U0ADA0001|Ada> <@U0ADA0001> <@U0ADA0002> <#C0ENG0001> <#C0OTHER01|elsewhere>",
+          "<!here> <!channel> <!everyone> <!subteam^S0ENG01|@eng>",
+          "&amp; &lt;b&gt; &amp;amp;",
+          "> quoted *bold*",
+          "```",
+          "let x = 1;",
+          "```",
+          "*_nested_* and <javascript:alert(1)|x>",
+        ].join("\n"),
+      },
+    ],
+  });
+  const body = el.querySelector(".cw-text");
+  assert.equal(body.querySelector("script, img, iframe"), null, "no markup from text");
+  assert.equal(body.querySelector("b").textContent, "bold");
+  assert.equal(body.querySelector("i").textContent, "italic");
+  assert.equal(body.querySelector("s").textContent, "strike");
+  assert.equal(body.querySelector("code").textContent, "code");
+  assert.equal(body.querySelector("pre.cw-slack-pre code").textContent, "let x = 1;", "a fence is a block of code");
+  assert.equal(body.querySelector("b i").textContent, "nested", "a nested mark renders inside the other");
+  assert.ok([...body.querySelectorAll("b")].some((b) => b.textContent === "md bold"), "markdown **bold** still works");
+  const links = [...body.querySelectorAll("a")].map((a) => [a.getAttribute("href"), a.textContent]);
+  assert.deepEqual(links, [
+    ["https://example.com/a", "the label"],
+    ["https://example.com/b", "https://example.com/b"],
+    ["mailto:ada@example.com", "mail"],
+  ]);
+  for (const a of body.querySelectorAll("a")) {
+    assert.equal(a.getAttribute("target"), "_blank");
+    assert.equal(a.getAttribute("rel"), "noopener noreferrer");
+  }
+  assert.ok(body.textContent.includes("<javascript:alert(1)|x>"), "a javascript: entity is text, never a link");
+  assert.deepEqual([...body.querySelectorAll(".cw-mention")].map((n) => n.textContent), ["@Ada", "@Ada Lovelace", "@U0ADA0002", "@here", "@channel", "@everyone", "@eng"]);
+  assert.deepEqual([...body.querySelectorAll(".cw-channel")].map((n) => n.textContent), ["#eng-platform", "#elsewhere"], "a channel id resolves to its name");
+  assert.ok(body.textContent.includes("& <b> &amp;"), "entities are decoded exactly once");
+  assert.equal(body.querySelector(".cw-slack-quote b").textContent, "bold", "a quote line keeps its own marks");
+});
+
+test("one Slack message is a single message: no divider, no count, and no broadcast box without a thread", () => {
+  const opts = {};
+  sends(opts);
+  const one = render.renderWidget({ type: "slack-thread", id: "single", workspace: "Acme", channel: "eng-platform", messages: [{ name: "Ada Lovelace", text: "the deploy is done" }] }, opts);
+  assert.equal(one.querySelector(".cw-divider"), null, "a lone message has no reply divider");
+  assert.equal(text(one.querySelector(".cw-top-meta")), "", "and no reply count, not even 'Thread'");
+  assert.equal(one.querySelector(".cw-msg").classList.contains("parent"), false);
+  assert.equal(one.querySelector(".cw-broadcast"), null, "a plain channel reply has nothing to broadcast to");
+  assert.equal(one.querySelector("textarea").getAttribute("placeholder"), "Reply in thread to #eng-platform\u2026");
+
+  const root = render.renderWidget({ type: "slack-thread", id: "root", workspace: "Acme", channel: "eng-platform", threadTs: "1796655182.924959", messages: [{ name: "Ada Lovelace", ts: "1796655182.924959", text: "a top-level message" }] }, opts);
+  assert.equal(root.querySelector(".cw-divider"), null, "a thread root on its own is still one message");
+  assert.equal(text(root.querySelector(".cw-top-meta")), "");
+  const box = root.querySelector(".cw-broadcast");
+  assert.ok(box, "a reply to its ts starts a thread, so the box is there");
+  assert.equal(box.textContent, " Also send to #eng-platform");
+  assert.ok(box.querySelector("input.cw-checkbox[type=checkbox]"), "a native checkbox");
+  assert.equal(box.classList.contains("cw-chk"), false, "never the reminder check button's circle");
+
+  const two = render.renderWidget({ ...SLACK_SPEC, id: "two", channel: "eng-platform" }, opts);
+  assert.equal(two.querySelector(".cw-divider").textContent, "1 reply", "two messages are a thread");
+  assert.equal(text(two.querySelector(".cw-top-meta")), "1 reply");
+  assert.ok(two.querySelector(".cw-msg").classList.contains("parent"));
+
+  const dm = render.renderWidget({ type: "slack-thread", id: "dm", channel: "D0DM00001", messages: [{ name: "Ada Lovelace", text: "hi" }] }, opts);
+  assert.equal(text(dm.querySelector(".cw-top-chan")), "Direct message", "a DM id is never shown as a channel id");
+  assert.equal(dm.querySelector("textarea").getAttribute("placeholder"), "Reply in thread to Direct message\u2026");
+});
+
+test("a Slack add-reaction button is a small smiley, not another count", () => {
+  const opts = {};
+  const sent = sends(opts);
+  const el = render.renderWidget({ ...SLACK_SPEC, id: "add-rx", messages: [{ name: "Ada Lovelace", text: "hi", reactions: [{ e: "\u{1F44D}", n: 2 }] }] }, opts);
+  const add = el.querySelector(".cw-rx-add");
+  assert.equal(tag(add), "button");
+  assert.equal(add.getAttribute("title"), "Add reaction");
+  assert.equal(add.getAttribute("aria-label"), "Add reaction");
+  assert.equal(add.querySelector("svg"), add.firstElementChild, "an inline smiley-plus");
+  assert.ok(add.querySelectorAll("svg path, svg circle").length >= 4);
+  assert.doesNotMatch(add.textContent, /\d/, "no count on it");
+  assert.equal(add.classList.contains("cw-rx"), false, "it is not styled as a reaction count");
+  assert.equal(add.classList.contains("cw-pill"), false);
+  assert.equal(el.querySelector(".cw-rx").textContent, "\u{1F44D} 2", "a real reaction keeps its count pill");
+  click(add);
+  assert.equal(sent.length, 0, "the first tap only arms it");
+  click(el.querySelector(".cw-confirm"));
+  assert.equal(sent.pop()[0], "Add the \u2705 reaction via slk on @Ada Lovelace's message in #platform-dev (thread_ts 1764878120.441900).");
 });
 
 test("renderWidget's teams-thread inserts a mention and sends the reply", () => {
@@ -2418,9 +2554,18 @@ test("the page draws widgets with render.mjs's renderWidget, styled by render.cs
   assert.match(page, /case "widget":\n\s*return renderWidget\(JSON\.parse\(await \(await fetch\(url\)\)\.text\(\)\), \{ sectionId: sec\.id, done: sec\.done, onSend: sendHook\(\(prompt, e\) => sendOrCopy\(prompt, e\)\), onDirectAction: directHook\(\), onUndone: undoneHook\(\), onCopy: copyText \}\);/);
   assert.match(page, /const directHook = \(\) => \(CFG\.readonly \? undefined : \(direct, meta\) => postDirectAction\(CFG, direct, meta\)\);/, "the page POSTs direct actions through nav.mjs");
   assert.match(page, /sec\.kind === "widget"/, "a widget's body is flush, so its own chrome reaches the card's edge");
-  for (const rule of [".cw", ".cw-head", ".cw-pill", ".cw-tabs", ".cw-diff", ".cw-plus", ".cw-rx", ".cw-confirm", ".cw-tap-picker", ".cw-im-send", ".cw-btn.cw-approve", ".cw-slack .cw-top", ".cw-teams .cw-top", ".cw-mail .cw-src", ".cw-mail-hd", ".cw-mail-sum", ".cw-mail-frame", ".cw-mail-tools", ".cw-mail-cmp", ".cw-deck", ".cw-deck-filter", ".cw-deck-toast", ".cw-chk", ".cw-due.over", ".cw-rem-add", ".cw-ev", ".cw-ev-bar", ".cw-now", ".cw-rsvp.sel", ".cw-direct-err", ".cw-busy", ".cw-rem-body .cw-direct-err"]) {
+  for (const rule of [".cw", ".cw-head", ".cw-pill", ".cw-tabs", ".cw-diff", ".cw-plus", ".cw-rx", ".cw-rx-add", ".cw-slack .cw-broadcast", ".cw-confirm", ".cw-tap-picker", ".cw-im-send", ".cw-btn.cw-approve", ".cw-slack .cw-top", ".cw-teams .cw-top", ".cw-mail .cw-src", ".cw-mail-hd", ".cw-mail-sum", ".cw-mail-frame", ".cw-mail-tools", ".cw-mail-cmp", ".cw-deck", ".cw-deck-filter", ".cw-deck-toast", ".cw-chk", ".cw-due.over", ".cw-rem-add", ".cw-ev", ".cw-ev-bar", ".cw-now", ".cw-rsvp.sel", ".cw-direct-err", ".cw-busy", ".cw-rem-body .cw-direct-err"]) {
     assert.ok(css.includes(`\n${rule} {`) || css.includes(`\n${rule}, `), `render.css styles ${rule}`);
   }
+  const ruleFor = (sel) => {
+    const at = css.indexOf(`\n${sel} {`);
+    return at < 0 ? "" : css.slice(at, css.indexOf("}", at) + 1);
+  };
+  assert.match(ruleFor(".cw-slack .cw-broadcast"), /color: var\(--cw-ink\)/, "the broadcast label takes the theme's ink, never a hard-coded white");
+  assert.doesNotMatch(ruleFor(".cw-slack .cw-broadcast"), /#fff|\bwhite\b|#ffffff/i);
+  assert.match(ruleFor(".cw-slack .cw-broadcast .cw-checkbox"), /width: 15px/, "a checkbox big enough to read as one");
+  assert.match(ruleFor(".cw-slack .cw-broadcast .cw-checkbox"), /accent-color: var\(--cw-accent\)|accent-color/, "the checkbox takes the theme accent");
+  assert.match(ruleFor(".cw-rx-add"), /border: 0/, "the add-reaction button is not a bordered count pill");
   assert.match(css, /@container \(max-width: 500px\) \(\s*min-width: 0\)|@container \(max-width: 500px\)/, "the widget has its own phone breakpoint");
   const widgetSrc = renderSrc.slice(renderSrc.indexOf("// ── widgets"));
   assert.ok(widgetSrc.length > 5000, "the widget renderer is its own section of render.mjs");

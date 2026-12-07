@@ -16,7 +16,7 @@ import { basename, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import canvasExtension, { ActivityTracker, daemonVersion, STATUS_PROMPT, checkChart, compareOptions, deliverInbox, normalizeSpec, parseDelimited, diffSkipReason, fileId, filesMarkdown, refreshFiles, snapshotBase, syncCopies, gitDiff, isSensitivePath, jobsSpec, jobsCard, durableViews, readDurableViews, scheduledSpec, sessionViews, MAX_SCHEDULED, logTail, looksLikeDiff, makePatch, isSectionId, parseExtras, shotsMarkdown, agentTraffic, agentsMarkdown, bashExit, runSpec, streamable, tailLines, readPeers, resolvePeerName, tallyFiles, lastReply, sessionInfo, uniichatInfo, lastTurn, mergeOps, normalizeCode, normalizeOptions, normalizeTracker, normalizeTree, normalizeWidget, hasExternalSenderBanner, withoutExternalBanner, slackCachedAvatar, teemsCachedAvatar, githubCachedAvatar, imessageCachedAvatar, WIDGET_TYPES, WIDGET_MAX_TEXT, WIDGET_MAX_EMAIL_BODY, WIDGET_MAX_BYTES, WIDGET_MAX_DECK_ITEMS, WIDGET_MAX_REMINDERS, WIDGET_MAX_EVENTS, parseLineRange, nextSteps, claimInbox, ackInbox, withoutNextSteps, leftHalfBounds, openTodos, parseStatus, tmuxMeta, todoBoard, turnDigest, upsertSection, worthStatus } from "../extensions/canvas/index.ts";
+import canvasExtension, { ActivityTracker, daemonVersion, STATUS_PROMPT, checkChart, compareOptions, deliverInbox, normalizeSpec, parseDelimited, diffSkipReason, fileId, filesMarkdown, refreshFiles, snapshotBase, syncCopies, gitDiff, isSensitivePath, jobsSpec, jobsCard, durableViews, readDurableViews, scheduledSpec, sessionViews, MAX_SCHEDULED, logTail, looksLikeDiff, makePatch, isSectionId, parseExtras, shotsMarkdown, agentTraffic, agentsMarkdown, bashExit, runSpec, streamable, tailLines, readPeers, resolvePeerName, tallyFiles, lastReply, sessionInfo, uniichatInfo, lastTurn, mergeOps, normalizeCode, normalizeOptions, normalizeTracker, normalizeTree, normalizeWidget, hasExternalSenderBanner, withoutExternalBanner, slackCachedAvatar, slackCachedChannelName, teemsCachedAvatar, githubCachedAvatar, imessageCachedAvatar, WIDGET_TYPES, WIDGET_MAX_TEXT, WIDGET_MAX_EMAIL_BODY, WIDGET_MAX_BYTES, WIDGET_MAX_DECK_ITEMS, WIDGET_MAX_REMINDERS, WIDGET_MAX_EVENTS, parseLineRange, nextSteps, claimInbox, ackInbox, withoutNextSteps, leftHalfBounds, openTodos, parseStatus, tmuxMeta, todoBoard, turnDigest, upsertSection, worthStatus } from "../extensions/canvas/index.ts";
 import { checkImagePath, signBodyHtml } from "../extensions/canvas/image-proxy.mjs";
 import { allowedHost, byteRange, clipTarget, hiddenChange, newestMtime, sectionsChanged, sessionOf, visibleSections, latestClient, listSessions, pageSections, prune, queueMessage, queueNote, readAcks, readReply, readWatch, replyPreview, sessionForPane, sessionState, tmuxOf, withKit, PLAN_JS, SANDBOXED_SECTION_CSP, scriptableType, parseGitStatus, usageRows, gitInfo, sessionInfoOf } from "../extensions/canvas/daemon.mjs";
 
@@ -2385,6 +2385,54 @@ test("normalizeWidget refuses bad types, oversized fields and too many of a thin
     assert.equal(imessageCachedAvatar("../etc/passwd", { cacheDir: avDir, addressBookRoot: join(avDir, "none") }), undefined);
   } finally {
     rmSync(avDir, { recursive: true, force: true });
+  }
+});
+
+test("a slack-thread names its channel, keeps each ts, and takes Slack's own reaction shape", () => {
+  const dir = mkdtempSync(join(tmpdir(), "canvas-slk-ch-"));
+  try {
+    writeFileSync(join(dir, "channels-acme.json"), JSON.stringify({ "eng-platform": "C0ENG0001", "design": "C0DES0001" }));
+    writeFileSync(join(dir, "channels-big.json"), Buffer.alloc(2 * 1024 * 1024 + 1, 0x7b));
+    writeFileSync(join(dir, "channels-dir.json"), "{not json");
+    symlinkSync(dir, join(dir, "linked"));
+    const spec = (s) => JSON.parse(normalizeWidget({ type: "slack-thread", messages: [{ name: "Ada Lovelace", text: "hi" }], ...s }, undefined, dir));
+
+    assert.equal(spec({ workspace: "acme", channel: "C0ENG0001" }).channelName, "eng-platform", "an id is looked up in slk's channel cache");
+    assert.equal(spec({ workspace: "acme", channel: "C0ENG0001" }).channel, "C0ENG0001", "the id itself is kept for reply.direct");
+    assert.equal(spec({ channel: "eng-platform" }).channelName, "eng-platform", "a channel name is shown as it is");
+    assert.equal(spec({ channel: "#eng-platform" }).channelName, "eng-platform", "a leading # is dropped");
+    assert.equal(spec({ workspace: "acme", channel: "C9NOCACHE" }).channelName, "C9NOCACHE", "an id with no cached name falls back to the id");
+    assert.equal(spec({ workspace: "acme", channel: "D0DM00001" }).channelName, "Direct message", "a DM id with no name says so");
+    assert.equal(spec({ workspace: "acme", channel: "D0DM00001", channelName: "Ada Lovelace" }).channelName, "Ada Lovelace", "a given name wins over the fallback");
+    assert.equal(spec({ workspace: "../../etc", channel: "C0ENG0001" }).channelName, "C0ENG0001", "a workspace that is not a plain name reads no cache");
+    assert.equal(spec({ workspace: "big", channel: "C0ENG0001" }).channelName, "C0ENG0001", "a cache file over 2 MB is ignored");
+    assert.equal(spec({ workspace: "dir", channel: "C0ENG0001" }).channelName, "C0ENG0001", "an unreadable cache file is ignored");
+    assert.equal(slackCachedChannelName("C0ENG0001", "acme", join(dir, "nope")), undefined, "a missing cache folder is ignored");
+    assert.equal(slackCachedChannelName("C0ENG0001", "acme", join(dir, "linked")), undefined, "a symlinked cache folder is refused");
+    assert.equal(slackCachedChannelName("C0ENG0001", "ACME", dir), undefined, "a workspace that is not a plain name reads nothing");
+    assert.equal(slackCachedChannelName("not-an-id", "acme", dir), undefined);
+
+    const users = spec({ channel: "eng-platform", users: { U0ADA0001: "Ada Lovelace", "not-a-user-id": "X", U0ADA0002: "a".repeat(100) } }).users;
+    assert.deepEqual(Object.keys(users), ["U0ADA0001", "U0ADA0002"], "an id that is not a Slack user id is left out");
+    assert.equal(users.U0ADA0002.length, 80, "a user's name is one line of at most 80");
+    assert.throws(() => spec({ channel: "c", users: { U0ADA0002: 5 } }), /users\.U0ADA0002 must be a string/);
+
+    const ts = spec({ channel: "c", messages: [{ name: "Ada Lovelace", ts: "1796655182.924959", at: "2026-12-07T08:53:02", text: "hi" }] }).messages[0];
+    assert.equal(ts.ts, "1796655182.924959", "a message keeps its own ts");
+    assert.equal(ts.at, "2026-12-07T08:53:02", "and the time it came with");
+
+    const rx = spec({
+      channel: "c",
+      messages: [{ name: "Ada Lovelace", text: "hi", reactions: [{ name: "+1", count: 2 }, { name: "+1::skin-tone-3", count: 1 }, { name: "+1", count: "3", on: true }, { name: "white_check_mark", count: 1 }, { name: "party_parrot", count: 1 }, { name: "eyes", count: 1 }] }],
+    }).messages[0].reactions;
+    assert.deepEqual(rx[0], { e: "\u{1F44D}", n: 6, on: true }, "a skin tone merges into its base name and the counts sum");
+    assert.deepEqual(rx[1], { e: "\u2705", n: 1, on: false }, "a Slack name becomes its emoji");
+    assert.deepEqual(rx[2], { e: ":party_parrot:", n: 1, on: false }, "a name with no emoji shows as :name:");
+    assert.deepEqual(rx[3], { e: "\u{1F440}", n: 1, on: false });
+    assert.equal(rx.length, 4, "the merged names are one reaction each");
+    assert.deepEqual(spec({ channel: "c", messages: [{ name: "A", text: "hi", reactions: [{ e: "\u{1F44D}", n: 2 }] }] }).messages[0].reactions[0], { e: "\u{1F44D}", n: 2, on: false }, "the emoji shape is unchanged");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
