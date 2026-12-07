@@ -743,10 +743,11 @@ plain part, with no marker for the html in it, so there is nothing in the
 text to tell on: the export runs whenever the card did not ask for text alone,
 and a missing or empty `index.html` leaves the text as the whole answer. The export is the one thing
 that touches the seen flag, so it is done carefully: the read first asks
-himalaya for the message's own state (`envelope list --page-size 200 -o json not
-flag seen`); a message it cannot place on a full page, or a list that fails, is
-**unknown**, and an unknown state means no export and the text alone. A message
-whose row says `has_attachment` is not exported either: `message export` writes
+himalaya for the message's own row (`envelope list --page-size 200 -o json`),
+which carries both its flags and its `has_attachment` whether it is read or not;
+a message it cannot place on a full page, or a list that fails, is **unknown**,
+and an unknown state means no export and the text alone. A message whose row says
+`has_attachment` is not exported either, read or unread: `message export` writes
 every attachment into the folder under the sender's own file name. Otherwise
 the message goes to `message export -d <root>/tmp/mailbody-*` (mode 0700), and
 `index.html` is read as a plain file only (`O_NOFOLLOW`, a symlink is refused)

@@ -440,12 +440,14 @@ function exportedHtml(dir) {
   }
 }
 
-async function unseenState(ctx, account, folder, id, timeout = ACTION_TIMEOUT_MS) {
-  const list = await envelopesIn(ctx, account, folder, ["not", "flag", "seen"], timeout);
-  if (!list) return null;
-  const row = list.find((e) => e.id === id);
-  if (row) return { unseen: true, attachment: row.has_attachment === true };
-  return list.length >= SCAN_PAGE ? null : { unseen: false, attachment: false };
+const seenFlag = (flags) => Array.isArray(flags) && flags.some((f) => String(f).toLowerCase() === "seen");
+
+async function mailState(ctx, account, folder, id, timeout = ACTION_TIMEOUT_MS) {
+  const page = await envelopesIn(ctx, account, folder, [], timeout);
+  if (!page) return null;
+  const row = page.find((e) => e.id === id);
+  if (!row) return page.length >= SCAN_PAGE ? null : { unseen: false, attachment: false };
+  return { unseen: !seenFlag(row.flags), attachment: row.has_attachment === true };
 }
 
 async function clearSeen(ctx, v) {
@@ -476,7 +478,7 @@ async function readMessageBody(v, ctx) {
   }
   if (!ctx.root) return answer;
   if (outOfTime()) return { ...answer, ...late };
-  const state = await unseenState(ctx, v.account, v.folder, v.id, left());
+  const state = await mailState(ctx, v.account, v.folder, v.id, left());
   if (!state) return answer;
   if (state.attachment) return { ...answer, detail: "the message has an attachment" };
   if (outOfTime()) return { ...answer, ...late };

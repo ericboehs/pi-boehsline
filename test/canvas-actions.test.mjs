@@ -446,7 +446,8 @@ test("mail.body caps the text at 64 KB, flags the cut and never splits a surroga
 
 const MML_HTML_OUT = ["<#multipart type=alternative>", "<#part type=text/plain>", "Hi Sam,", "", "Two items.", "<#/part>", "<#part type=text/html>", "<p>Hi Sam,</p>", "<#/part>", "<#/multipart>", ""].join("\n");
 const BODY_HTML = '<p>Hi Sam,</p><img src="https://cdn.example.com/logo.png">';
-const UNSEEN_42 = [{ id: "42", subject: "Release 4.16", from: { name: "Dana Park", addr: "dana@example.com" } }];
+const UNSEEN_42 = [{ id: "42", flags: [], subject: "Release 4.16", from: { name: "Dana Park", addr: "dana@example.com" } }];
+const READ_42 = [{ id: "42", flags: ["Seen"], subject: "Release 4.16", from: { name: "Dana Park", addr: "dana@example.com" } }];
 
 function bodyHimalaya(state = {}) {
   const calls = [];
@@ -500,7 +501,7 @@ test("a body with an html part is exported, its flag cleared, and its temp dir r
     assert.equal(r.htmlTruncated, undefined);
     assert.match(r.body, /Two items\./, "and the text still comes with it");
     assert.deepEqual(verbs(fake.calls), ["message read", "envelope list", "message export", "flag remove"], "the preview gates the export, and the flag is cleared after it");
-    assert.deepEqual(fake.calls[1], ["envelope", "list", "-a", "acme", "-f", "INBOX", "--page-size", "200", "--output", "json", "not", "flag", "seen"], "the prior state is asked for unseen only");
+    assert.deepEqual(fake.calls[1], ["envelope", "list", "-a", "acme", "-f", "INBOX", "--page-size", "200", "--output", "json"], "the message's own row is asked for, seen or not, so its attachment count is known too");
     assert.deepEqual(fake.calls[2], ["message", "export", "-a", "acme", "-f", "INBOX", "-d", held[0].dir, "42"], "the export names its own temp dir");
     assert.deepEqual(fake.calls[3], ["flag", "remove", "-a", "acme", "-f", "INBOX", "42", "seen"]);
     assert.equal(held[0].dir.startsWith(join(root, "tmp", "mailbody-")), true, "the dir is under the daemon's root");
@@ -554,6 +555,37 @@ test("a failed export still clears the flag, keeps the text it read, and removes
     assert.deepEqual(verbs(fake.calls), ["message read", "envelope list", "message export", "flag remove"], "the restore runs in a finally, even after a failure");
     assert.equal(existsSync(fake.dirs[0]), false);
     assert.deepEqual(readdirSync(join(root, "tmp")), [], "and nothing is left in the temp folder");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a read message with an attachment is never exported either", async () => {
+  resetBodyLocks();
+  const root = bodyRoot();
+  const fake = bodyHimalaya({ unseen: [{ id: "42", flags: ["Seen"], subject: "Release 4.16", from: { addr: "dana@example.com" }, has_attachment: true }] });
+  try {
+    const r = await run("mail.body", { account: "acme", id: "42" }, { execFile: fake.exec, bin: "/bin/himalaya", root });
+    assert.equal(r.ok, true);
+    assert.match(r.body, /Two items\./, "the text is the whole answer");
+    assert.equal(r.bodyHtml, undefined, "a read message with an attachment is not exported");
+    assert.equal(r.detail, "the message has an attachment");
+    assert.deepEqual(verbs(fake.calls), ["message read", "envelope list"], "no export, so no sender-chosen file name reaches the disk");
+    assert.equal(fake.calls.some((argv) => argv[0] === "flag"), false, "and a read message's flag is left alone");
+    assert.equal(existsSync(join(root, "tmp")), false, "no temp folder is made");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a read message without an attachment still exports its html", async () => {
+  resetBodyLocks();
+  const root = bodyRoot();
+  const fake = bodyHimalaya({ unseen: READ_42 });
+  try {
+    const r = await run("mail.body", { account: "acme", id: "42" }, { execFile: fake.exec, bin: "/bin/himalaya", root });
+    assert.equal(r.bodyHtml, BODY_HTML);
+    assert.deepEqual(verbs(fake.calls), ["message read", "envelope list", "message export"], "already read, so nothing to put back");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -959,10 +991,11 @@ test("POST /s/<id>/action needs the page's header, a real session, and an allowl
   writeFileSync(join(session, "meta.json"), JSON.stringify({ name: "act", pid: process.pid, started: new Date().toISOString() }));
   const argsLog = join(root, "himalaya-args.txt");
   const readLog = join(root, "himalaya-read-args.txt");
+  const exportLog = join(root, "himalaya-export-args.txt");
   const bin = join(root, "himalaya");
   writeFileSync(
     bin,
-    `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsLog}'\nif [ "$1" = message ] && [ "$2" = read ]; then\n  printf '%s\\n' "$@" > '${readLog}'\n  case "$*" in *" 77"|*" 78") printf '<#part type=text/html>\\n<p>Hi Sam.</p>\\n<#/part>\\n'; exit 0;; esac\n  printf 'Message-ID: <abc.123@example.com>\\nSubject: Release 4.16\\nFrom: Dana Park <dana@example.com>\\n\\nBody here.\\n'\n  exit 0\nfi\nif [ "$1" = message ] && [ "$2" = export ]; then\n  dir=""; prev=""\n  for a in "$@"; do if [ "$prev" = "-d" ]; then dir="$a"; fi; prev="$a"; done\n  printf '<p>Hi Sam.</p><img src="https://pixel.example.com/t.gif" width="1" height="1"><img src="https://cdn.example.com/a.png">' > "$dir/index.html"\n  exit 0\nfi\nif [ "$1" = flag ] && [ "$2" = remove ]; then\n  case "$*" in *" 78 "*) echo "cannot clear" >&2; exit 1;; esac\n  exit 0\nfi\nif [ "$1" = envelope ]; then\n  case "$*" in *"not flag seen"*) printf '[{"id":"77","subject":"Release 4.16","from":{"name":"Dana Park","addr":"dana@example.com"}},{"id":"78","subject":"Release 4.16","from":{"name":"Dana Park","addr":"dana@example.com"}}]\\n';; *) printf '[{"id":"9","subject":"Release 4.16","from":{"name":"Dana Park","addr":"dana@example.com"}}]\\n';; esac\n  exit 0\nfi\nif [ "$1" = template ] && [ "$2" = reply ]; then\n  printf 'From: eric@example.com\\nTo: dana@example.com\\nIn-Reply-To: <abc.123@example.com>\\n\\nOn it\\n'\n  exit 0\nfi\ncase "$*" in *" 13") echo "cannot open /home/example/.config/himalaya/config.toml" >&2; exit 3;; esac\n`,
+    `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsLog}'\nif [ "$1" = message ] && [ "$2" = read ]; then\n  printf '%s\\n' "$@" > '${readLog}'\n  case "$*" in *" 77"|*" 78") printf '<#part type=text/html>\\n<p>Hi Sam.</p>\\n<#/part>\\n'; exit 0;; esac\n  printf 'Message-ID: <abc.123@example.com>\\nSubject: Release 4.16\\nFrom: Dana Park <dana@example.com>\\n\\nBody here.\\n'\n  exit 0\nfi\nif [ "$1" = message ] && [ "$2" = export ]; then\n  printf '%s\\n' "$*" >> '${exportLog}'\n  dir=""; prev=""\n  for a in "$@"; do if [ "$prev" = "-d" ]; then dir="$a"; fi; prev="$a"; done\n  printf '<p>Hi Sam.</p><img src="https://pixel.example.com/t.gif" width="1" height="1"><img src="https://cdn.example.com/a.png">' > "$dir/index.html"\n  exit 0\nfi\nif [ "$1" = flag ] && [ "$2" = remove ]; then\n  case "$*" in *" 78 "*) echo "cannot clear" >&2; exit 1;; esac\n  exit 0\nfi\nif [ "$1" = envelope ]; then\n  case "$*" in *"from dana"*) printf '[{"id":"9","flags":["Seen"],"subject":"Release 4.16","from":{"name":"Dana Park","addr":"dana@example.com"}}]\\n';; *) printf '[{"id":"77","flags":[],"subject":"Statement","from":{"name":"Sam Okafor","addr":"sam@example.com"},"has_attachment":false},{"id":"78","flags":[],"subject":"Statement","from":{"name":"Sam Okafor","addr":"sam@example.com"},"has_attachment":false},{"id":"79","flags":["Seen"],"subject":"Statement","from":{"name":"Sam Okafor","addr":"sam@example.com"},"has_attachment":true}]\\n';; esac\n  exit 0\nfi\nif [ "$1" = template ] && [ "$2" = reply ]; then\n  printf 'From: eric@example.com\\nTo: dana@example.com\\nIn-Reply-To: <abc.123@example.com>\\n\\nOn it\\n'\n  exit 0\nfi\ncase "$*" in *" 13") echo "cannot open /home/example/.config/himalaya/config.toml" >&2; exit 3;; esac\n`,
   );
   chmodSync(bin, 0o755);
   const teemsArgs = join(root, "teems-args.txt");
@@ -1107,6 +1140,13 @@ test("POST /s/<id>/action needs the page's header, a real session, and an allowl
     assert.equal(seenReply.bodyHtml, undefined, "and none of the html the page may not keep");
     assert.equal(existsSync(join(root, "tmp")), true);
     assert.deepEqual(readdirSync(join(root, "tmp")), [], "the temp dir is still removed");
+
+    const attached = await postJson(port, "/s/s-act/action", { direct: { op: "mail.body", account: "acme", id: "79" } });
+    assert.equal(attached.status, 200);
+    const readAttachment = JSON.parse(attached.body);
+    assert.equal(readAttachment.bodyHtml, undefined, "a read message with an attachment answers its text alone");
+    assert.match(readFileSync(readLog, "utf8"), /\n79\n?$/, "the text is still read");
+    assert.doesNotMatch(readFileSync(exportLog, "utf8"), / 79$/, "and the export never runs for it, so no attachment is written under the sender's name");
 
     const said = readFileSync(daemonLog, "utf8");
     assert.match(said, /canvas action: mail\.archive acme 42 ok/);
