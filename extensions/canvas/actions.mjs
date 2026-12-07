@@ -398,6 +398,7 @@ export const BODY_MAX_TEXT = 64 * 1024;
 export const BODY_MAX_HTML = 512 * 1024;
 const MAY_SHOW_READ = "the message may now show as read";
 export const BODY_BUDGET_MS = 14_000;
+export const CLEAR_SEEN_TIMEOUT_MS = 5_000;
 const FLAG_REMOVE_SEEN = (v) => ["flag", "remove", "-a", v.account, "-f", v.folder, v.id, "seen"];
 // One megabyte is far more than a 64 KB answer, so a long message is cut by the
 // slice below instead of overflowing the buffer and failing the read.
@@ -452,7 +453,7 @@ async function mailState(ctx, account, folder, id, timeout = ACTION_TIMEOUT_MS) 
 }
 
 async function clearSeen(ctx, v) {
-  for (let attempt = 0; attempt < 2; attempt++) if ((await mailRun(ctx, FLAG_REMOVE_SEEN(v))).ok) return true;
+  for (let attempt = 0; attempt < 2; attempt++) if ((await mailRun(ctx, FLAG_REMOVE_SEEN(v), ACTION_MAX_OUTPUT, CLEAR_SEEN_TIMEOUT_MS)).ok) return true;
   return false;
 }
 
@@ -471,12 +472,12 @@ async function readMessageBody(v, ctx) {
     body: cut ? clipText(body, BODY_MAX_TEXT) : body,
     ...(cut ? { truncated: true } : {}),
   };
-  if (v.html === false) return { ...answer, detail: "the card asked for text only" };
-  if (outOfTime()) return { ...answer, ...late };
-  if (v.messageId) {
+  if (v.messageId && !outOfTime()) {
     const wrong = changedMessage(await movedHint(ctx, v.account, v.id, v.folder, left()), v.messageId);
     if (wrong) return wrong;
   }
+  if (v.html === false) return { ...answer, detail: "the card asked for text only" };
+  if (outOfTime()) return { ...answer, ...late };
   if (!ctx.root) return answer;
   if (outOfTime()) return { ...answer, ...late };
   const state = await mailState(ctx, v.account, v.folder, v.id, left());
@@ -499,8 +500,10 @@ async function readMessageBody(v, ctx) {
       else if (got.html?.trim()) res = { ...answer, bodyHtml: got.html };
     }
   } finally {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {}
     const restored = state.unseen ? await clearSeen(ctx, v) : true;
-    rmSync(dir, { recursive: true, force: true });
     if (!restored) res = { status: 502, error: MAY_SHOW_READ, kind: "seen", detail: "could not clear the seen flag", body: answer.body, ...(answer.truncated ? { truncated: true } : {}) };
   }
   return res;

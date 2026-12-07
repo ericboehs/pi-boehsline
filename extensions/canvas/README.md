@@ -752,9 +752,11 @@ every attachment into the folder under the sender's own file name. Otherwise
 the message goes to `message export -d <root>/tmp/mailbody-*` (mode 0700), and
 `index.html` is read as a plain file only (`O_NOFOLLOW`, a symlink is refused)
 and whole: over 512 KB the html is dropped and `htmlTruncated` says so, never
-cut mid-tag. In a `finally` (after a failed or timed-out export too) an
-unread message is put back with `flag remove ... seen`, retried once, and the temp
-folder is removed. A failed export is not a failed read: the text that was
+cut mid-tag. In a `finally` (after a failed or timed-out export too) the temp
+folder is removed first, in a `try` of its own, and only then is an unread
+message put back with `flag remove ... seen`: two attempts, 5 seconds each, so
+a stuck restore cannot hold the page past its own timeout. A failed export is
+not a failed read: the text that was
 already read is the answer, and the error stays in the log. A restore that
 still fails is a 502 with `kind: "seen"` and "the message may now show as
 read", which the card shows beside the message; the tool's own words stay in
@@ -765,7 +767,8 @@ but a restore for an export that did run still runs. `mail.body`,
 `mail.read`, `mail.archive` and `mail.trash` take turns per account and uid,
 so a Read tapped mid-export cannot be undone by the restore. `mail.body` also
 accepts an optional `messageId`, checked before the export the same way a move
-checks it, and `html: false`, which asks for the text and no export at all.
+checks it (and before `html: false` returns, so a text-only peek is checked
+too), and `html: false`, which asks for the text and no export at all.
 
 A daemon that dies between the export and the restore leaves that one message
 read, with nothing to retry it on the next start; the folder it wrote is still

@@ -15,7 +15,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { argvFor, himalayaBin, noteFor, resetBodyLocks, resetFolderCache, resetHimalayaBin, resetSlkBin, resetTeemsBin, resetUndoStore, run, slkBin, teemsBin, ACTION_TIMEOUT_MS, BODY_BUDGET_MS, BODY_MAX_HTML, BODY_MAX_TEXT, FOLDER_TTL_MS, UNDO_TTL_MS } from "../extensions/canvas/actions.mjs";
+import { argvFor, himalayaBin, noteFor, resetBodyLocks, resetFolderCache, resetHimalayaBin, resetSlkBin, resetTeemsBin, resetUndoStore, run, slkBin, teemsBin, BODY_BUDGET_MS, BODY_MAX_HTML, BODY_MAX_TEXT, CLEAR_SEEN_TIMEOUT_MS, FOLDER_TTL_MS, UNDO_TTL_MS } from "../extensions/canvas/actions.mjs";
 import { recordDone } from "../extensions/canvas/daemon.mjs";
 import { postDirectAction, postUndone } from "../extensions/canvas/nav.mjs";
 import { checkImagePath } from "../extensions/canvas/image-proxy.mjs";
@@ -622,8 +622,12 @@ test("mail.body's html arg is a boolean, and a text-only ask never exports or li
     assert.deepEqual(verbs(fake.calls), ["message read"], "a peek reads the text and nothing else");
 
     const bare = await run("mail.body", { account: "acme", id: "42", html: false, messageId: "abc.123@example.com" }, opts);
-    assert.equal(bare.ok, true, "a text-only ask has nothing to check a Message-ID for");
-    assert.deepEqual(verbs(fake.calls).slice(1), ["message read"], "so it reads no headers");
+    assert.equal(bare.ok, true, "a text-only ask still checks the card's Message-ID");
+    assert.equal(bare.detail, "the card asked for text only");
+    assert.deepEqual(verbs(fake.calls).slice(1), ["message read", "message read"], "so the headers are read as well as the text");
+    const moved = await run("mail.body", { account: "acme", id: "42", html: false, messageId: "other@example.com" }, opts);
+    assert.equal(moved.status, 409, "and a card whose message changed is refused, text and all");
+    assert.equal(moved.kind, "changed");
 
     for (const bad of ["no", 0, 1, null, [], {}]) {
       const refused = await run("mail.body", { account: "acme", id: "42", html: bad }, opts);
@@ -671,9 +675,27 @@ test("one budget covers the whole read: no export when it is spent, and a restor
     const r = await run("mail.body", { account: "acme", id: "42" }, { execFile: exec, bin: "/bin/himalaya", root, now: () => at });
     assert.equal(r.bodyHtml, BODY_HTML, "the export ran inside the budget");
     assert.deepEqual(verbs(fake.calls), ["message read", "envelope list", "message export", "flag remove"], "and the restore ran after it, budget or no budget");
-    assert.equal(timeouts.at(-1), ACTION_TIMEOUT_MS, "the restore is never given a spent budget's timeout");
+    assert.equal(timeouts.at(-1), CLEAR_SEEN_TIMEOUT_MS, "the restore is never given a spent budget's timeout, and never the 15s an action call gets either");
     assert.ok(timeouts[0] <= BODY_BUDGET_MS, "the first call may use the whole budget");
     assert.equal(existsSync(fake.dirs[0]), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the export folder is removed before the restore waits on himalaya", async () => {
+  resetBodyLocks();
+  const root = bodyRoot();
+  const fake = bodyHimalaya();
+  const stillThere = [];
+  const exec = (path, argv, opts, cb) => {
+    if (argv[0] === "flag") stillThere.push(...fake.dirs.map((dir) => existsSync(dir)));
+    return fake.exec(path, argv, opts, cb);
+  };
+  try {
+    const r = await run("mail.body", { account: "acme", id: "42" }, { execFile: exec, bin: "/bin/himalaya", root });
+    assert.equal(r.bodyHtml, BODY_HTML);
+    assert.deepEqual(stillThere, [false], "nothing the export wrote is on disk while the flag is put back");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -684,9 +706,11 @@ test("a restore that fails twice is a 502 that says the message may show as read
   const root = bodyRoot();
   const fake = bodyHimalaya();
   const restores = [];
+  const restoreTimeouts = [];
   const exec = (path, argv, opts, cb) => {
     if (argv[0] === "flag") {
       restores.push(argv);
+      restoreTimeouts.push(opts.timeout);
       return cb(Object.assign(new Error("exit 1"), { code: 1 }), "", "cannot clear");
     }
     return fake.exec(path, argv, opts, cb);
@@ -699,6 +723,7 @@ test("a restore that fails twice is a 502 that says the message may show as read
     assert.match(r.body, /Two items\./, "the text that was read comes back with the warning");
     assert.equal(r.bodyHtml, undefined, "the page is not handed html it may not have");
     assert.equal(restores.length, 2, "the restore is tried once more");
+    assert.deepEqual(restoreTimeouts, [CLEAR_SEEN_TIMEOUT_MS, CLEAR_SEEN_TIMEOUT_MS], "each attempt is cut short, so the warning reaches the page before its own timeout");
     assert.doesNotMatch(JSON.stringify(r), /cannot clear/, "the tool's own words stay in the log");
     assert.equal(existsSync(fake.dirs[0]), false);
   } finally {
