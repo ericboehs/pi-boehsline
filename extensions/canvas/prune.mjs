@@ -48,7 +48,7 @@
 // daemon keeps serving pages. --dry-run changes nothing on disk, not even the
 // log, and prints every line it would have written.
 
-import { appendFileSync, existsSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -129,7 +129,7 @@ function writeJsonAtomic(path, value) {
  */
 export function fileTime(path) {
   try {
-    const st = statSync(path);
+    const st = lstatSync(path);
     return Math.max(st.mtimeMs, st.ctimeMs);
   } catch {
     return undefined;
@@ -672,6 +672,7 @@ export function pruneMailBodies(root, now = Date.now(), dryRun = false) {
   const tmp = join(resolve(root), "tmp");
   let names = [];
   try {
+    if (!lstatSync(tmp).isDirectory()) return [];
     names = readdirSync(tmp);
   } catch {
     return [];
@@ -682,12 +683,12 @@ export function pruneMailBodies(root, now = Date.now(), dryRun = false) {
     const dir = join(tmp, name);
     const st = (() => {
       try {
-        return statSync(dir);
+        return lstatSync(dir);
       } catch {
         return undefined;
       }
     })();
-    if (!st?.isDirectory() || st.isSymbolicLink?.()) continue;
+    if (!st?.isDirectory()) continue;
     if (now - fileTime(dir) < MAILBODY_STALE_MS) continue;
     if (!dryRun) {
       try {

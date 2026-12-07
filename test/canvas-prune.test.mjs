@@ -8,7 +8,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -170,6 +170,44 @@ test("a mail body's export folder left under tmp goes once it is ten minutes old
   assert.deepEqual(fresh.mailBodies, [], "a folder younger than ten minutes may be an export in flight");
   assert.equal(existsSync(young), true);
   assert.equal(existsSync(join(younger, "tmp", "keep.txt")), true, "a file that is not one of ours stays");
+});
+
+test("a symlinked mail body folder and a symlinked tmp are never followed or removed", async () => {
+  const root = makeRoot();
+  const outside = mkdtempSync(join(tmpdir(), "canvas-prune-outside-"));
+  const kept = join(outside, "keep.txt");
+  writeFileSync(kept, "not ours");
+  mkdirSync(join(root, "tmp"), { recursive: true });
+  const link = join(root, "tmp", "mailbody-link");
+  symlinkSync(outside, link);
+  const mode = statSync(outside).mode & 0o777;
+  const res = await pruneCanvas({ root, now: Date.now() + 11 * 60_000, sessionFiles: new Map() });
+  assert.deepEqual(res.mailBodies, [], "a symlink named like an export folder is not one of ours");
+  assert.equal(lstatSync(link).isSymbolicLink(), true, "and it is still there");
+  assert.equal(existsSync(kept), true, "what it points at is untouched");
+  assert.equal(statSync(outside).mode & 0o777, mode, "nothing under it is chmodded either");
+
+  const linked = makeRoot();
+  const target = mkdtempSync(join(tmpdir(), "canvas-prune-target-"));
+  const exportDir = join(target, "mailbody-abc123");
+  mkdirSync(exportDir);
+  writeFileSync(join(exportDir, "index.html"), "<p>a message</p>");
+  symlinkSync(target, join(linked, "tmp"));
+  const through = await pruneCanvas({ root: linked, now: Date.now() + 11 * 60_000, sessionFiles: new Map() });
+  assert.deepEqual(through.mailBodies, [], "a tmp that is a symlink is not looked through");
+  assert.equal(existsSync(exportDir), true, "so nothing outside the canvas root is deleted");
+  assert.equal(lstatSync(join(linked, "tmp")).isSymbolicLink(), true);
+  rmSync(target, { recursive: true, force: true });
+  rmSync(outside, { recursive: true, force: true });
+});
+
+test("fileTime reads a symlink's own time and never follows it", () => {
+  const root = makeRoot();
+  const link = join(root, "link.txt");
+  symlinkSync(join(root, "not-there.txt"), link);
+  const t = fileTime(link);
+  assert.equal(typeof t, "number", "a dangling symlink still has a time of its own");
+  assert.ok(Math.abs(Date.now() - t) < 60_000, "the link's, not a target that cannot even be read");
 });
 
 test("stale Files changed entries go with their base, cur and diff files", () => {

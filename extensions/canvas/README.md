@@ -769,7 +769,11 @@ checks it, and `html: false`, which asks for the text and no export at all.
 
 A daemon that dies between the export and the restore leaves that one message
 read, with nothing to retry it on the next start; the folder it wrote is still
-under `<root>/tmp` and the nightly prune removes it after ten minutes.
+under `<root>/tmp` and the nightly prune removes it after ten minutes. Both
+`<root>/tmp` and the `mailbody-*` folder inside it must be real directories:
+the read refuses a `tmp` that is a symlink, and the prune reads each with
+`lstat`, so a link is neither written through, chmodded nor removed, and
+the ages it judges are the link's own, never a target's.
 
 The daemon signs `bodyHtml` with the asking page's own session id
 (`signBodyHtml`) before it answers, so a remote `<img>` becomes a proxied

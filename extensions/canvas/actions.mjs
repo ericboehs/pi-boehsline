@@ -12,7 +12,7 @@
 
 import { execFile as nodeExecFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { accessSync, chmodSync, closeSync, constants, fstatSync, mkdirSync, mkdtempSync, openSync, readSync, rmSync, statSync } from "node:fs";
+import { accessSync, chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, rmSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 
 export const ACTION_TIMEOUT_MS = 15_000;
@@ -413,6 +413,7 @@ function clipText(text, max) {
 function bodyDir(root) {
   const parent = join(root, "tmp");
   mkdirSync(parent, { recursive: true, mode: 0o700 });
+  if (!lstatSync(parent).isDirectory()) throw new Error("the temp folder is not a plain directory");
   chmodSync(parent, 0o700);
   return mkdtempSync(join(parent, "mailbody-"));
 }

@@ -765,6 +765,28 @@ test("a symlinked index.html is refused", async () => {
   }
 });
 
+test("a symlinked temp folder is never written through, so the html is left out", async () => {
+  resetBodyLocks();
+  const root = bodyRoot();
+  const outside = mkdtempSync(join(tmpdir(), "canvas-body-outside-"));
+  writeFileSync(join(outside, "keep.txt"), "not ours");
+  const mode = statSync(outside).mode & 0o777;
+  symlinkSync(outside, join(root, "tmp"));
+  const fake = bodyHimalaya();
+  try {
+    const r = await run("mail.body", { account: "acme", id: "42" }, { execFile: fake.exec, bin: "/bin/himalaya", root });
+    assert.equal(r.ok, true);
+    assert.match(r.body, /Two items\./, "the text is the whole answer");
+    assert.equal(r.bodyHtml, undefined, "a tmp that is a symlink is not an export folder");
+    assert.deepEqual(verbs(fake.calls), ["message read", "envelope list"], "so nothing is exported into it");
+    assert.deepEqual(readdirSync(outside), ["keep.txt"], "the folder it points at is untouched");
+    assert.equal(statSync(outside).mode & 0o777, mode, "and its mode is not changed either");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
 test("a body read and a mail.read take turns per account and id, so a read cannot undo the restore", async () => {
   resetBodyLocks();
   const root = bodyRoot();
