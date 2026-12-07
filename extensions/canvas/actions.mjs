@@ -389,13 +389,14 @@ const mailRun = (ctx, argv, maxBuffer = ACTION_MAX_OUTPUT, timeout = ACTION_TIME
 // no done entry, no note, no undo. himalaya 1.2 prints it as text (`--preview`
 // keeps it unread, `--no-headers` drops the header block the card already
 // shows), and that text is the answer as it came: a body that happens to be
-// JSON is a body, never a pair of parts to interpret. A message that has a
-// text/html part also gets that part exported, which is the one thing that
-// touches the seen flag: the flag is cleared again in a finally.
+// JSON is a body, never a pair of parts to interpret. The message is also
+// exported for its html: a plain+html message prints only the plain part, so
+// nothing in that text says what else it carries, and a missing or empty
+// index.html leaves the text as the whole answer. The export is the one thing
+// that touches the seen flag, and the flag is cleared again in a finally.
 export const BODY_MAX_TEXT = 64 * 1024;
 export const BODY_MAX_HTML = 512 * 1024;
 const MAY_SHOW_READ = "the message may now show as read";
-const MML_HTML_PART = /<#[ \t]?part\b[^>\n]{0,300}?type[ \t]*=[ \t]*"?text\/html\b/i;
 export const BODY_BUDGET_MS = 14_000;
 const FLAG_REMOVE_SEEN = (v) => ["flag", "remove", "-a", v.account, "-f", v.folder, v.id, "seen"];
 // One megabyte is far more than a 64 KB answer, so a long message is cut by the
@@ -467,7 +468,6 @@ async function readMessageBody(v, ctx) {
     body: cut ? clipText(body, BODY_MAX_TEXT) : body,
     ...(cut ? { truncated: true } : {}),
   };
-  if (!MML_HTML_PART.test(printed)) return answer;
   if (v.html === false) return { ...answer, detail: "the card asked for text only" };
   if (outOfTime()) return { ...answer, ...late };
   if (v.messageId) {

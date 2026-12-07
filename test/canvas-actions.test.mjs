@@ -463,6 +463,10 @@ function bodyHimalaya(state = {}) {
       const dir = argv[argv.indexOf("-d") + 1];
       dirs.push(dir);
       if (state.exportFails) return cb(Object.assign(new Error("exit 1"), { code: 1 }), "", "cannot export");
+      if (state.noHtml) {
+        writeFileSync(join(dir, "plain.txt"), state.preview ?? MML_HTML_OUT);
+        return cb(null, "", "");
+      }
       writeFileSync(join(dir, "raw.html"), state.html ?? BODY_HTML);
       if (state.symlink) symlinkSync(join(dir, "raw.html"), join(dir, "index.html"));
       else writeFileSync(join(dir, "index.html"), state.html ?? BODY_HTML);
@@ -670,14 +674,31 @@ test("a restore that fails twice is a 502 that says the message may show as read
   }
 });
 
-test("a message with no html part never exports, so a plain read cannot mark it seen", async () => {
+const PLAIN_PREVIEW = "Hi Sam,\n\nTwo items.\n";
+
+test("a message whose preview has no MML marker is exported too, so a plain+html mail opens as html", async () => {
   resetBodyLocks();
   const root = bodyRoot();
-  const fake = bodyHimalaya({ preview: "Hi Sam,\n\nTwo items.\n" });
+  const fake = bodyHimalaya({ preview: PLAIN_PREVIEW });
   try {
     const r = await run("mail.body", { account: "acme", id: "42" }, { execFile: fake.exec, bin: "/bin/himalaya", root });
-    assert.deepEqual(r, { ok: true, body: "Hi Sam,\n\nTwo items." });
-    assert.deepEqual(verbs(fake.calls), ["message read"], "one preview read and nothing else");
+    assert.equal(r.ok, true);
+    assert.equal(r.body, "Hi Sam,\n\nTwo items.", "the text that was read is still the answer");
+    assert.equal(r.bodyHtml, BODY_HTML, "a plain+html message prints only its plain part, so the export is what finds the html");
+    assert.deepEqual(verbs(fake.calls), ["message read", "envelope list", "message export", "flag remove"], "and the unseen message is put back in the finally");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an export that writes no index.html leaves the text as the whole answer", async () => {
+  resetBodyLocks();
+  const root = bodyRoot();
+  const fake = bodyHimalaya({ preview: PLAIN_PREVIEW, noHtml: true });
+  try {
+    const r = await run("mail.body", { account: "acme", id: "42" }, { execFile: fake.exec, bin: "/bin/himalaya", root });
+    assert.deepEqual(r, { ok: true, body: "Hi Sam,\n\nTwo items." }, "a message with no html part answers its text alone");
+    assert.deepEqual(verbs(fake.calls), ["message read", "envelope list", "message export", "flag remove"], "the export ran, found nothing, and the restore still ran");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -937,10 +958,11 @@ test("POST /s/<id>/action needs the page's header, a real session, and an allowl
   mkdirSync(session, { recursive: true });
   writeFileSync(join(session, "meta.json"), JSON.stringify({ name: "act", pid: process.pid, started: new Date().toISOString() }));
   const argsLog = join(root, "himalaya-args.txt");
+  const readLog = join(root, "himalaya-read-args.txt");
   const bin = join(root, "himalaya");
   writeFileSync(
     bin,
-    `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsLog}'\nif [ "$1" = message ] && [ "$2" = read ]; then\n  case "$*" in *" 77"|*" 78") printf '<#part type=text/html>\\n<p>Hi Sam.</p>\\n<#/part>\\n'; exit 0;; esac\n  printf 'Message-ID: <abc.123@example.com>\\nSubject: Release 4.16\\nFrom: Dana Park <dana@example.com>\\n\\nBody here.\\n'\n  exit 0\nfi\nif [ "$1" = message ] && [ "$2" = export ]; then\n  dir=""; prev=""\n  for a in "$@"; do if [ "$prev" = "-d" ]; then dir="$a"; fi; prev="$a"; done\n  printf '<p>Hi Sam.</p><img src="https://pixel.example.com/t.gif" width="1" height="1"><img src="https://cdn.example.com/a.png">' > "$dir/index.html"\n  exit 0\nfi\nif [ "$1" = flag ] && [ "$2" = remove ]; then\n  case "$*" in *" 78 "*) echo "cannot clear" >&2; exit 1;; esac\n  exit 0\nfi\nif [ "$1" = envelope ]; then\n  case "$*" in *"not flag seen"*) printf '[{"id":"77","subject":"Release 4.16","from":{"name":"Dana Park","addr":"dana@example.com"}},{"id":"78","subject":"Release 4.16","from":{"name":"Dana Park","addr":"dana@example.com"}}]\\n';; *) printf '[{"id":"9","subject":"Release 4.16","from":{"name":"Dana Park","addr":"dana@example.com"}}]\\n';; esac\n  exit 0\nfi\nif [ "$1" = template ] && [ "$2" = reply ]; then\n  printf 'From: eric@example.com\\nTo: dana@example.com\\nIn-Reply-To: <abc.123@example.com>\\n\\nOn it\\n'\n  exit 0\nfi\ncase "$*" in *" 13") echo "cannot open /home/example/.config/himalaya/config.toml" >&2; exit 3;; esac\n`,
+    `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsLog}'\nif [ "$1" = message ] && [ "$2" = read ]; then\n  printf '%s\\n' "$@" > '${readLog}'\n  case "$*" in *" 77"|*" 78") printf '<#part type=text/html>\\n<p>Hi Sam.</p>\\n<#/part>\\n'; exit 0;; esac\n  printf 'Message-ID: <abc.123@example.com>\\nSubject: Release 4.16\\nFrom: Dana Park <dana@example.com>\\n\\nBody here.\\n'\n  exit 0\nfi\nif [ "$1" = message ] && [ "$2" = export ]; then\n  dir=""; prev=""\n  for a in "$@"; do if [ "$prev" = "-d" ]; then dir="$a"; fi; prev="$a"; done\n  printf '<p>Hi Sam.</p><img src="https://pixel.example.com/t.gif" width="1" height="1"><img src="https://cdn.example.com/a.png">' > "$dir/index.html"\n  exit 0\nfi\nif [ "$1" = flag ] && [ "$2" = remove ]; then\n  case "$*" in *" 78 "*) echo "cannot clear" >&2; exit 1;; esac\n  exit 0\nfi\nif [ "$1" = envelope ]; then\n  case "$*" in *"not flag seen"*) printf '[{"id":"77","subject":"Release 4.16","from":{"name":"Dana Park","addr":"dana@example.com"}},{"id":"78","subject":"Release 4.16","from":{"name":"Dana Park","addr":"dana@example.com"}}]\\n';; *) printf '[{"id":"9","subject":"Release 4.16","from":{"name":"Dana Park","addr":"dana@example.com"}}]\\n';; esac\n  exit 0\nfi\nif [ "$1" = template ] && [ "$2" = reply ]; then\n  printf 'From: eric@example.com\\nTo: dana@example.com\\nIn-Reply-To: <abc.123@example.com>\\n\\nOn it\\n'\n  exit 0\nfi\ncase "$*" in *" 13") echo "cannot open /home/example/.config/himalaya/config.toml" >&2; exit 3;; esac\n`,
   );
   chmodSync(bin, 0o755);
   const teemsArgs = join(root, "teems-args.txt");
@@ -1059,7 +1081,8 @@ test("POST /s/<id>/action needs the page's header, a real session, and an allowl
     assert.equal(answered.ok, true);
     assert.match(answered.body, /Body here\./, "the message text comes back to the page");
     assert.equal(answered.undo, undefined, "a read mints no undo");
-    assert.deepEqual(readFileSync(argsLog, "utf8").trim().split("\n"), ["message", "read", "--preview", "--no-headers", "-a", "acme", "-f", "INBOX", "42"], "read-only, and never without --preview");
+    assert.match(answered.bodyHtml, /<p>Hi Sam\.<\/p>/, "a message with no MML marker still gets its html exported");
+    assert.deepEqual(readFileSync(readLog, "utf8").trim().split("\n"), ["message", "read", "--preview", "--no-headers", "-a", "acme", "-f", "INBOX", "42"], "read-only, and never without --preview");
     assert.deepEqual(JSON.parse(readFileSync(join(session, "sections.json"), "utf8"))[0].done, heldDone, "a read records no done item, so the card is not handled");
     assert.equal(notes().length, heldNotes, "and queues no note");
     assert.equal((await postJson(port, "/s/s-act/action", { direct: { op: "mail.body", account: "acme", id: "42", folder: "-rf /" } })).status, 400);

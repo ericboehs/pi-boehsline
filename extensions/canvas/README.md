@@ -730,9 +730,12 @@ cached per account, folder and id for the life of the page, so a redraw costs
 nothing. A spec that already carries `body` or `bodyHtml` is drawn as it is,
 with no fetch and no upload of the message through the daemon.
 
-**A message's own HTML.** When the `--preview` text has a `<#part type=text/html>`
-marker, the read also asks for the message's html, and answers
-`{ok, body, truncated?, bodyHtml?, htmlTruncated?}`. The export is the one thing
+**A message's own HTML.** The read also asks for the message's html, and answers
+`{ok, body, truncated?, bodyHtml?, htmlTruncated?}`. A plain+html message
+(multipart/alternative: most newsletters and notifications) prints only its
+plain part, with no marker for the html in it, so there is nothing in the
+text to tell on: the export runs whenever the card did not ask for text alone,
+and a missing or empty `index.html` leaves the text as the whole answer. The export is the one thing
 that touches the seen flag, so it is done carefully: the read first asks
 himalaya for the message's own state (`envelope list --page-size 200 -o json not
 flag seen`); a message it cannot place on a full page, or a list that fails, is
