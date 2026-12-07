@@ -5,9 +5,9 @@
  * (0600): its session file, cwd, tmux pane and socket, whether the approval guardian is
  * bypassed, and whether it is idle. SIGUSR2 asks pi to shut down; ctx.shutdown() waits until
  * the agent is idle, so a running turn finishes first. The script then starts
- * `pi --session <file>` in the same pane and, if the guardian was bypassed, types
- * `/approval-guardian bypass` into the new pi: the guardian's own command, never a flag or a
- * file that could start pi bypassed.
+ * `pi --session <file>` in the same pane; a session that ended bypassed is restored by the
+ * guardian itself at session_start (its own marker names the session file), so nothing is typed
+ * into the new pi.
  */
 
 import { chmodSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";

@@ -24,4 +24,4 @@ done
 ```
 
 Exclude the pane you are running in. A restarted session resumes its session file and, if the approval
-guardian was bypassed, types `/approval-guardian bypass` back in.
+guardian was bypassed, the guardian turns the bypass back on itself as the new pi starts.

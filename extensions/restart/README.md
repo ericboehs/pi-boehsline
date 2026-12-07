@@ -13,9 +13,9 @@ agent is idle, so a running turn finishes first.
 1. sends `SIGUSR2` and waits for pi to exit (15 minutes at most, `--wait`);
 2. starts `pi --session <file>` in the same pane (typed into the pane's shell, or the pane is
    respawned when it closed with pi);
-3. if the guardian was bypassed, types `/approval-guardian bypass` into the new pi. The bypass
-   is turned back on by the guardian's own command, never by a flag or a file that could start
-   pi bypassed.
+3. if the session ended bypassed, the guardian turns the bypass back on itself as the new pi
+   starts; `pi-restart-all` types nothing into the pane for it. The bypass is never a flag or a
+   file that could start pi bypassed.
 
 It runs in the background (under the tmux server, so it can restart the pi that started it) and
 logs to `~/.local/state/pi-restart/last.log`. `--dry-run` lists what it would do, `--only %12`
