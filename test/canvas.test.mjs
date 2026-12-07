@@ -2393,8 +2393,10 @@ test("a slack-thread names its channel, keeps each ts, and takes Slack's own rea
   try {
     writeFileSync(join(dir, "channels-acme.json"), JSON.stringify({ "eng-platform": "C0ENG0001", "design": "C0DES0001" }));
     writeFileSync(join(dir, "channels-big.json"), Buffer.alloc(2 * 1024 * 1024 + 1, 0x7b));
-    writeFileSync(join(dir, "channels-dir.json"), "{not json");
+    writeFileSync(join(dir, "channels-bad.json"), "{not json");
+    mkdirSync(join(dir, "channels-sub.json"));
     symlinkSync(dir, join(dir, "linked"));
+    symlinkSync(join(dir, "channels-acme.json"), join(dir, "channels-link.json"));
     const spec = (s) => JSON.parse(normalizeWidget({ type: "slack-thread", messages: [{ name: "Ada Lovelace", text: "hi" }], ...s }, undefined, dir));
 
     assert.equal(spec({ workspace: "acme", channel: "C0ENG0001" }).channelName, "eng-platform", "an id is looked up in slk's channel cache");
@@ -2406,7 +2408,11 @@ test("a slack-thread names its channel, keeps each ts, and takes Slack's own rea
     assert.equal(spec({ workspace: "acme", channel: "D0DM00001", channelName: "Ada Lovelace" }).channelName, "Ada Lovelace", "a given name wins over the fallback");
     assert.equal(spec({ workspace: "../../etc", channel: "C0ENG0001" }).channelName, "C0ENG0001", "a workspace that is not a plain name reads no cache");
     assert.equal(spec({ workspace: "big", channel: "C0ENG0001" }).channelName, "C0ENG0001", "a cache file over 2 MB is ignored");
-    assert.equal(spec({ workspace: "dir", channel: "C0ENG0001" }).channelName, "C0ENG0001", "an unreadable cache file is ignored");
+    assert.equal(spec({ workspace: "bad", channel: "C0ENG0001" }).channelName, "C0ENG0001", "an unreadable cache file is ignored");
+    assert.equal(spec({ workspace: "sub", channel: "C0ENG0001" }).channelName, "C0ENG0001", "a cache path that is not a regular file is never opened");
+    assert.equal(spec({ channel: "C0ENG0001", channelName: "eng-platform" }).channelName, "eng-platform", "a given name wins without reading the cache");
+    assert.equal(spec({ channel: "C0ENG0001", reply: { direct: { op: "slack.reply", workspace: "acme", channel: "C0ENG0001", thread: "1796655182.924959" } } }).channelName, "eng-platform", "the workspace falls back to the reply's own");
+    assert.equal(slackCachedChannelName("C0ENG0001", "link", dir), undefined, "a symlinked cache file is refused");
     assert.equal(slackCachedChannelName("C0ENG0001", "acme", join(dir, "nope")), undefined, "a missing cache folder is ignored");
     assert.equal(slackCachedChannelName("C0ENG0001", "acme", join(dir, "linked")), undefined, "a symlinked cache folder is refused");
     assert.equal(slackCachedChannelName("C0ENG0001", "ACME", dir), undefined, "a workspace that is not a plain name reads nothing");
@@ -2415,6 +2421,7 @@ test("a slack-thread names its channel, keeps each ts, and takes Slack's own rea
     const users = spec({ channel: "eng-platform", users: { U0ADA0001: "Ada Lovelace", "not-a-user-id": "X", U0ADA0002: "a".repeat(100) } }).users;
     assert.deepEqual(Object.keys(users), ["U0ADA0001", "U0ADA0002"], "an id that is not a Slack user id is left out");
     assert.equal(users.U0ADA0002.length, 80, "a user's name is one line of at most 80");
+    assert.equal(spec({ channel: "c", users: { "not-a-user-id": 5 } }).users, undefined, "an id that is not a Slack id is dropped before its name is read");
     assert.throws(() => spec({ channel: "c", users: { U0ADA0002: 5 } }), /users\.U0ADA0002 must be a string/);
 
     const ts = spec({ channel: "c", messages: [{ name: "Ada Lovelace", ts: "1796655182.924959", at: "2026-12-07T08:53:02", text: "hi" }] }).messages[0];
@@ -2431,6 +2438,17 @@ test("a slack-thread names its channel, keeps each ts, and takes Slack's own rea
     assert.deepEqual(rx[3], { e: "\u{1F440}", n: 1, on: false });
     assert.equal(rx.length, 4, "the merged names are one reaction each");
     assert.deepEqual(spec({ channel: "c", messages: [{ name: "A", text: "hi", reactions: [{ e: "\u{1F44D}", n: 2 }] }] }).messages[0].reactions[0], { e: "\u{1F44D}", n: 2, on: false }, "the emoji shape is unchanged");
+
+    const colon = spec({ channel: "c", messages: [{ name: "A", text: "hi", reactions: [{ name: ":+1::skin-tone-2:", count: 1 }, { name: ":+1:", count: 1 }] }] }).messages[0].reactions;
+    assert.deepEqual(colon, [{ e: "\u{1F44D}", n: 2, on: false }], "the colon-wrapped skin-tone form merges into its base");
+
+    const many = [{ name: "+1", count: 1 }, ...Array.from({ length: 9 }, (_, k) => ({ name: `custom_${k}`, count: 1 })), { name: "+1::skin-tone-5", count: 2 }];
+    const merged = spec({ channel: "c", messages: [{ name: "A", text: "hi", reactions: many }] }).messages[0].reactions;
+    assert.equal(merged.length, 10, "more reactions than the cap are trimmed, never refused");
+    assert.deepEqual(merged[0], { e: "\u{1F44D}", n: 3, on: false }, "the merge happens before the trim");
+
+    const github = JSON.parse(normalizeWidget({ type: "github-issue", repo: "a/b", number: 7, title: "t", messages: [{ id: "m0", author: "a", body: "b", reactions: [{ e: "\u{1F44D}", n: 1 }, { e: "\u{1F44D}", n: 2 }] }] })).messages[0].reactions;
+    assert.equal(github.length, 2, "only a slack card merges duplicate reactions");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

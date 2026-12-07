@@ -587,6 +587,24 @@ test("widgetPrompt writes the Slack reply, broadcast, reactions, snooze and read
   assert.equal(widgetPrompt("slack-thread", slack, { kind: "draft" }), "Draft a concise reply in #platform-dev (thread_ts 1764878120.441900) to the last message, and show it to me before sending.");
 });
 
+test("widgetPrompt names a Slack channel by name, keeps its id, and finds the thread for a lone message", () => {
+  const named = { type: "slack-thread", channel: "C0ENG0001", channelName: "eng-platform", threadTs: "1764878120.441900" };
+  assert.equal(widgetPrompt("slack-thread", named, { kind: "reply", text: "On it" }), "Send this Slack reply via slk in #eng-platform (C0ENG0001) (thread_ts 1764878120.441900):\n\n> On it", "the name is shown and the id kept for slk");
+  const direct = { kind: "reaction", emoji: "\u2705", on: true, author: "Ada Lovelace" };
+  assert.equal(widgetPrompt("slack-thread", named, { ...direct, ts: "1764878000.000100" }), "Add the \u2705 reaction via slk on @Ada Lovelace's message in #eng-platform (C0ENG0001) (thread_ts 1764878120.441900, message 1764878000.000100).", "a reaction names its own message");
+  assert.equal(widgetPrompt("slack-thread", named, direct), "Add the \u2705 reaction via slk on @Ada Lovelace's message in #eng-platform (C0ENG0001) (thread_ts 1764878120.441900).", "and falls back to the thread");
+
+  const dm = { type: "slack-thread", channel: "D0DM00001" };
+  assert.equal(widgetPrompt("slack-thread", dm, { kind: "reply", text: "hi" }), "Send this Slack reply via slk in Direct message (D0DM00001):\n\n> hi", "a DM is never written with a #");
+  assert.equal(widgetPrompt("slack-thread", { ...dm, channelName: "Ada Lovelace" }, { kind: "reply", text: "hi" }), "Send this Slack reply via slk in Ada Lovelace (D0DM00001):\n\n> hi");
+
+  const lone = { type: "slack-thread", channel: "platform-dev", messages: [{ name: "Ada Lovelace", ts: "1764878000.000100", text: "a top-level message" }] };
+  assert.equal(widgetPrompt("slack-thread", lone, { kind: "reply", text: "On it" }), "Send this Slack reply via slk in #platform-dev (thread_ts 1764878000.000100):\n\n> On it", "a lone message answers in its own thread");
+  const direct1 = { type: "slack-thread", channel: "platform-dev", reply: { direct: { op: "slack.reply", channel: "#platform-dev", thread: "1764878120.441900" } } };
+  assert.equal(widgetPrompt("slack-thread", direct1, { kind: "reply", text: "On it" }), "Send this Slack reply via slk in #platform-dev (thread_ts 1764878120.441900):\n\n> On it", "reply.direct.thread is the thread too");
+  assert.equal(widgetPrompt("slack-thread", { type: "slack-thread", channel: "platform-dev", messages: [{ name: "A", text: "x" }, { name: "B", text: "y" }] }, { kind: "reaction", emoji: "\u2705", on: true }), "Add the \u2705 reaction via slk on @the message's message in #platform-dev.", "two messages with no thread name none");
+});
+
 test("widgetPrompt writes the Teams reply, reaction, draft and follow-up", () => {
   const teams = { type: "teams-thread", team: "Platform Operations", channel: "General", subject: "Q4 platform maintenance" };
   assert.equal(widgetPrompt("teams-thread", teams, { kind: "reply", text: "Tuesday works" }), 'Post this reply to the Teams thread in Platform Operations / General ("Q4 platform maintenance"):\n\n> Tuesday works');

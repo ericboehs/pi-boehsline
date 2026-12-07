@@ -1497,6 +1497,10 @@ test("a slack card reads in the viewer's clock: ISO, a Slack ts or free text", (
   assert.equal(when("2026-11-30T08:53:00").text, "Nov 30, 8:53 AM", "older, the month and day");
   assert.equal(when("2:14 PM"), null, "free text is not a date");
   assert.equal(when(""), null);
+  assert.equal(when("Dec 7"), null, "a loose date V8 would guess at stays as written");
+  assert.equal(when("12"), null);
+  assert.equal(when("2026-12-07").text, "12:00 AM", "a date alone is local midnight, not UTC");
+  assert.equal(when("2026-12-07").title, "Mon, Dec 7, 2026, 12:00:00 AM");
   assert.equal(when("2026-12-04T08:53:00").title, "Fri, Dec 4, 2026, 8:53:00 AM", "the title is the full local date and time");
 
   const el = render.renderWidget(
@@ -1571,6 +1575,64 @@ test("Slack mrkdwn builds nodes: bold, italic, strike, code, fences, quotes, lin
   assert.equal(body.querySelector(".cw-slack-quote b").textContent, "bold", "a quote line keeps its own marks");
 });
 
+test("Slack fences keep their text: a same-line fence, a closing fence on a code line, and an unclosed one", () => {
+  const card = (body) => render.renderWidget({ type: "slack-thread", channel: "eng-platform", messages: [{ name: "Ada Lovelace", text: body }] });
+  const one = card("```let x = 1;```\nafter the block");
+  assert.equal(one.querySelectorAll("pre").length, 1, "a one-line fence is one block");
+  assert.equal(one.querySelector("pre code").textContent, "let x = 1;", "its code is not lost");
+  assert.ok(text(one.querySelector(".cw-text")).includes("after the block"), "and the line after it is not swallowed");
+
+  const tail = card("```first\nsecond```\nafter");
+  assert.equal(tail.querySelector("pre code").textContent, "first\nsecond", "text after the opener is code, and a code line ending in a fence closes it");
+  assert.ok(text(tail.querySelector(".cw-text")).includes("after"));
+
+  const open = card("```never closed");
+  assert.equal(open.querySelector("pre"), null, "an unclosed fence draws no block");
+  assert.ok(text(open.querySelector(".cw-text")).includes("```never closed"), "its opener shows as the text it is");
+
+  assert.equal(card("```&lt;div&gt;```").querySelector("pre code").textContent, "<div>", "fenced code is entity-decoded once");
+});
+
+test("Slack quotes come from &gt; and marks only fire at word boundaries", () => {
+  const el = render.renderWidget({
+    type: "slack-thread",
+    channel: "eng-platform",
+    messages: [{ name: "Ada Lovelace", text: ["&gt; a quoted line *bold*", "my_var_name and 2*3*4", "see https://example.com/a_b_c_d", "_italic_ works"].join("\n") }],
+  });
+  const quote = el.querySelector(".cw-slack-quote");
+  assert.ok(quote, "Slack's API sends a quote as &gt; ");
+  assert.equal(quote.textContent, "a quoted line bold");
+  assert.equal(quote.querySelector("b").textContent, "bold");
+  const body = el.querySelector(".cw-text");
+  assert.deepEqual([...body.querySelectorAll("i")].map((n) => n.textContent), ["italic"], "snake_case is not italic");
+  assert.deepEqual([...body.querySelectorAll("b")].map((n) => n.textContent), ["bold"], "2*3*4 is not bold");
+  assert.ok(text(body).includes("my_var_name and 2*3*4"), "the text keeps its marks as written");
+  assert.ok(text(body).includes("https://example.com/a_b_c_d"), "a bare URL keeps its underscores");
+});
+
+test("Slack's unknown entities show their label, and a hidden broadcast box never broadcasts", () => {
+  const opts = {};
+  const sent = sends(opts);
+  const entities = render.renderWidget({
+    type: "slack-thread",
+    channel: "eng-platform",
+    messages: [{ name: "Ada Lovelace", text: "<!date^1796655182^{date}^pinned|pinned today> <!subteam^S0ENG01>" }],
+  });
+  assert.ok(text(entities.querySelector(".cw-text")).includes("pinned today"), "an unknown entity shows its label");
+  assert.deepEqual([...entities.querySelectorAll(".cw-mention")].map((n) => n.textContent), ["@group"], "an unlabelled subteam is @group");
+
+  const one = render.renderWidget({ type: "slack-thread", workspace: "Acme", channel: "eng-platform", broadcastDefault: true, messages: [{ name: "Ada Lovelace", text: "the deploy is done" }] }, opts);
+  assert.equal(one.querySelector(".cw-broadcast"), null, "no thread, no box");
+  assert.equal(one.querySelector("input.cw-checkbox"), null, "the hidden box is not even drawn, so it can't be checked");
+  typeInto(one.querySelector("textarea"), "on it");
+  click(buttonWith(one, "Send reply"));
+  assert.equal(sent.pop()[0], "Send this Slack reply via slk in #eng-platform:\n\n> on it", "a hidden box never asks for a broadcast");
+
+  const dm = render.renderWidget({ type: "slack-thread", channel: "D0DM00001", channelName: "Ada Lovelace", threadTs: "1796655182.924959", messages: [{ name: "Ada Lovelace", text: "hi", ts: "1796655182.924959" }] }, opts);
+  assert.equal(dm.querySelector(".cw-broadcast"), null, "a DM has nothing to broadcast to");
+  assert.equal(text(dm.querySelector(".cw-top-chan")), "Ada Lovelace", "a DM's given name shows without a #");
+});
+
 test("one Slack message is a single message: no divider, no count, and no broadcast box without a thread", () => {
   const opts = {};
   sends(opts);
@@ -1618,6 +1680,18 @@ test("a Slack add-reaction button is a small smiley, not another count", () => {
   assert.equal(sent.length, 0, "the first tap only arms it");
   click(el.querySelector(".cw-confirm"));
   assert.equal(sent.pop()[0], "Add the \u2705 reaction via slk on @Ada Lovelace's message in #platform-dev (thread_ts 1764878120.441900).");
+
+  const ro = render.renderWidget({ ...SLACK_SPEC, id: "ro-rx", messages: [{ name: "Ada Lovelace", text: "hi", reactions: [{ e: "\u{1F44D}", n: 1 }] }] });
+  assert.equal(ro.querySelector(".cw-rx-add"), null, "a read-only card offers no add-reaction button");
+  assert.equal(tag(ro.querySelector(".cw-rx")), "span", "and its reaction is a plain pill");
+
+  const tsy = render.renderWidget(
+    { type: "slack-thread", id: "rx-ts", channel: "C0ENG0001", channelName: "eng-platform", threadTs: "1796655182.924959", messages: [{ name: "Ada Lovelace", ts: "1796655100.000100", text: "hi" }, { name: "Grace Hopper", ts: "1796655182.924959", text: "there" }] },
+    opts,
+  );
+  click(tsy.querySelector(".cw-rx-add"));
+  click(tsy.querySelector(".cw-confirm"));
+  assert.equal(sent.pop()[0], "Add the \u2705 reaction via slk on @Ada Lovelace's message in #eng-platform (C0ENG0001) (thread_ts 1796655182.924959, message 1796655100.000100).", "a reaction names the message it targets, and the channel keeps its id");
 });
 
 test("renderWidget's teams-thread inserts a mention and sends the reply", () => {
