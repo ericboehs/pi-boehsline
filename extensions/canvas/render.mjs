@@ -2860,7 +2860,7 @@ function cwPillAction(label, cls, prompt, opts, onSent) {
 function cwReactionRow(reactions, build, opts) {
   const row = h("div", { class: "cw-rx-row" });
   for (const r of (Array.isArray(reactions) ? reactions : []).slice(0, 12)) {
-    const item = { e: cwLine(r?.e, 40), n: Number(r?.n) || 0, on: r?.on === true };
+    const item = { e: cwLine(r?.e, 50), n: Number(r?.n) || 0, on: r?.on === true };
     const face = () => `${item.e}${item.n ? ` ${item.n}` : ""}`;
     const pill = cwPillAction(face(), `cw-pill cw-rx${item.on ? " on" : ""}`, () => build(item, !item.on), opts, () => {
       item.on = !item.on;
@@ -3372,16 +3372,25 @@ function cwGithubIssue(spec, opts) {
 const CW_SLACK_ID = /^[CGD][A-Z0-9]{6,}$/;
 const CW_SLACK_TS = /^\d{10}(?:\.\d{1,6})?$/;
 const CW_SLACK_USER = /^[UWBA][A-Z0-9]{7,15}$/;
-const CW_SLACK_QUOTE = /^\s{0,3}>\s?/;
+const CW_SLACK_QUOTE = /^\s{0,3}(?:>|&gt;)\s?/;
+const CW_SLACK_DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+const CW_SLACK_FENCE = /^\s{0,3}```(.*)$/;
+const CW_SLACK_FENCE_END = /```\s*$/;
+const CW_SLACK_BARE_URL = /https?:\/\/[^\s<>]+/g;
 
 function cwSlackName(spec) {
   const raw = (cwLine(spec?.channelName, 80) || cwLine(spec?.channel, 80) || "channel").replace(/^#/, "");
   return CW_SLACK_ID.test(raw) && raw.startsWith("D") ? "Direct message" : raw;
 }
 
+const cwSlackDm = (spec) => {
+  const id = cwLine(spec?.channel, 80);
+  return CW_SLACK_ID.test(id) ? id.startsWith("D") : cwSlackName(spec) === "Direct message";
+};
+
 const cwSlackChan = (spec) => {
   const name = cwSlackName(spec);
-  return name === "Direct message" ? name : `#${name}`;
+  return cwSlackDm(spec) ? name : `#${name}`;
 };
 
 const cwSlackPlain = (s) => String(s ?? "").replace(/&(amp|lt|gt);/g, (_, k) => (k === "amp" ? "&" : k === "lt" ? "<" : ">"));
@@ -3394,8 +3403,12 @@ const CW_SLACK_STAMP = new Intl.DateTimeFormat("en-US", { weekday: "short", year
 function cwSlackDate(value) {
   const raw = cwLine(value, 80);
   if (!raw) return null;
-  const at = CW_SLACK_TS.test(raw) ? new Date(Number(raw.slice(0, 10)) * 1000) : new Date(cwIsoish(raw));
-  return Number.isNaN(at.getTime()) ? null : at;
+  const at =
+    CW_SLACK_TS.test(raw) ? new Date(Number(raw.slice(0, 10)) * 1000)
+    : CW_ISO_DATE.test(raw) ? new Date(cwIsoish(raw))
+    : CW_SLACK_DATE_ONLY.test(raw) ? new Date(Number(raw.slice(0, 4)), Number(raw.slice(5, 7)) - 1, Number(raw.slice(8, 10)))
+    : null;
+  return !at || Number.isNaN(at.getTime()) ? null : at;
 }
 
 export function cwSlackWhen(value, now = new Date()) {
@@ -3431,7 +3444,8 @@ function cwSlackEntity(body, ctx) {
     return h("span", { class: "cw-channel" }, `#${name}`);
   }
   if (/^!(?:here|channel|everyone)$/.test(left)) return h("span", { class: "cw-mention" }, `@${left.slice(1)}`);
-  if (/^!subteam\^[A-Z0-9]{1,20}$/.test(left)) return label ? h("span", { class: "cw-mention" }, label.startsWith("@") ? label : `@${label}`) : null;
+  if (/^!subteam\^[A-Z0-9]{1,20}$/.test(left)) return h("span", { class: "cw-mention" }, label ? (label.startsWith("@") ? label : `@${label}`) : "@group");
+  if (left.startsWith("!") && label) return h("span", {}, label);
   return null;
 }
 
@@ -3448,6 +3462,9 @@ function cwSlackRun(str) {
 function cwSlackInline(src, ctx, depth = 0) {
   const s = cwText(src);
   const out = [];
+  const urls = [...s.matchAll(CW_SLACK_BARE_URL)].map((u) => [u.index, u.index + u[0].length]);
+  const inUrl = (i) => urls.some(([a, b]) => i >= a && i < b);
+  const loose = (c) => !/[A-Za-z0-9]/.test(c ?? "");
   let plain = "";
   const flush = () => {
     if (!plain) return;
@@ -3457,7 +3474,8 @@ function cwSlackInline(src, ctx, depth = 0) {
   let i = 0;
   while (i < s.length) {
     const ch = s[i];
-    if (ch === "`" || ch === "<" || (depth < 3 && (ch === "*" || ch === "_" || ch === "~"))) {
+    const mark = depth < 3 && (ch === "*" || ch === "_" || ch === "~") && loose(s[i - 1]) && !inUrl(i);
+    if (ch === "`" || ch === "<" || mark) {
       const rest = s.slice(i, i + 2100);
       let m;
       if (ch === "`" && (m = /^`([^`\n]+)`/.exec(rest))) {
@@ -3475,19 +3493,19 @@ function cwSlackInline(src, ctx, depth = 0) {
           continue;
         }
       }
-      if (depth < 3 && ch === "*" && (m = /^\*\*([^\n]+?)\*\*/.exec(rest) || /^\*([^\s*](?:[^*\n]*[^\s*])?)\*/.exec(rest))) {
+      if (mark && ch === "*" && (m = /^\*\*([^\n]+?)\*\*/.exec(rest) || /^\*([^\s*](?:[^*\n]*[^\s*])?)\*/.exec(rest)) && loose(s[i + m[0].length])) {
         flush();
         out.push(h("b", {}, ...cwSlackInline(m[1], ctx, depth + 1)));
         i += m[0].length;
         continue;
       }
-      if (depth < 3 && ch === "_" && (m = /^_([^\s_](?:[^_\n]*[^\s_])?)_/.exec(rest))) {
+      if (mark && ch === "_" && (m = /^_([^\s_](?:[^_\n]*[^\s_])?)_/.exec(rest)) && loose(s[i + m[0].length])) {
         flush();
         out.push(h("i", {}, ...cwSlackInline(m[1], ctx, depth + 1)));
         i += m[0].length;
         continue;
       }
-      if (depth < 3 && ch === "~" && (m = /^~([^\s~](?:[^~\n]*[^\s~])?)~/.exec(rest))) {
+      if (mark && ch === "~" && (m = /^~([^\s~](?:[^~\n]*[^\s~])?)~/.exec(rest)) && loose(s[i + m[0].length])) {
         flush();
         out.push(h("s", {}, ...cwSlackInline(m[1], ctx, depth + 1)));
         i += m[0].length;
@@ -3516,12 +3534,31 @@ function cwSlackBlocks(text, ctx) {
     run = [];
   };
   for (let i = 0; i < lines.length; i++) {
-    if (/^\s{0,3}```/.test(lines[i])) {
-      flushRun();
+    const fence = CW_SLACK_FENCE.exec(lines[i]);
+    if (fence) {
+      const rest = fence[1];
+      const inlineEnd = CW_SLACK_FENCE_END.exec(rest);
       const code = [];
-      let j = i + 1;
-      for (; j < lines.length && !/^\s{0,3}```\s*$/.test(lines[j]); j++) code.push(lines[j]);
-      out.push(h("pre", { class: "cw-slack-pre" }, h("code", {}, code.join("\n"))));
+      let j = i;
+      if (inlineEnd) code.push(rest.slice(0, inlineEnd.index));
+      else {
+        if (rest) code.push(rest);
+        for (j = i + 1; j < lines.length; j++) {
+          const end = CW_SLACK_FENCE_END.exec(lines[j]);
+          if (!end) {
+            code.push(lines[j]);
+            continue;
+          }
+          if (end.index) code.push(lines[j].slice(0, end.index));
+          break;
+        }
+        if (j >= lines.length) {
+          run.push(lines[i]);
+          continue;
+        }
+      }
+      flushRun();
+      out.push(h("pre", { class: "cw-slack-pre" }, h("code", {}, cwSlackPlain(code.join("\n")))));
       i = j;
       continue;
     }
@@ -3540,6 +3577,7 @@ function cwSlackBlocks(text, ctx) {
 }
 
 function cwAddReaction(prompt, opts) {
+  if (!cwSendable(opts)) return null;
   const btn = cwPillAction("", "cw-rx-add", prompt, opts);
   btn.setAttribute("title", "Add reaction");
   btn.setAttribute("aria-label", "Add reaction");
@@ -3624,8 +3662,9 @@ function cwSlack(spec, opts) {
   const list = h("div", { class: "cw-msgs" });
   messages.forEach((m, i) => {
     const name = cwLine(m.name, 80) || "someone";
-    const rx = cwReactionRow(m.reactions, (item, on) => widgetPrompt("slack-thread", spec, { kind: "reaction", emoji: item.e, on, author: name }), opts);
-    rx.append(cwAddReaction(() => widgetPrompt("slack-thread", spec, { kind: "reaction", emoji: "\u2705", on: true, author: name }), opts));
+    const rx = cwReactionRow(m.reactions, (item, on) => widgetPrompt("slack-thread", spec, { kind: "reaction", emoji: item.e, on, author: name, ts: m.ts }), opts);
+    const add = cwAddReaction(() => widgetPrompt("slack-thread", spec, { kind: "reaction", emoji: "\u2705", on: true, author: name, ts: m.ts }), opts);
+    if (add) rx.append(add);
     list.append(
       h(
         "div",
@@ -3644,6 +3683,7 @@ function cwSlack(spec, opts) {
   });
   root.append(list);
 
+  const showBroadcast = inThread && !cwSlackDm(spec);
   const broadcast = h("input", { class: "cw-checkbox", type: "checkbox" });
   broadcast.checked = spec.broadcastDefault === true;
   const memo = cwSentMemo(spec, opts);
@@ -3673,7 +3713,7 @@ function cwSlack(spec, opts) {
     fill: memo.sent ? "" : cwText(spec.draft),
     direct: replyDirect,
     itemId: cwLine(spec.id, 40),
-    to: replyDirect ? `Sends to ${cwLine(replyDirect.workspace, 40)} ${cwLine(replyDirect.channel, 80)}` : "",
+    to: replyDirect ? `Sends to ${cwLine(replyDirect.workspace, 40)} ${cwSlackChan(spec)}` : "",
     off: () => broadcast.checked,
     send: (text) => widgetPrompt("slack-thread", spec, { kind: "reply", text, broadcast: broadcast.checked }),
     draft: () => widgetPrompt("slack-thread", spec, { kind: "draft" }),
@@ -3682,7 +3722,7 @@ function cwSlack(spec, opts) {
       memo.direct = Boolean(meta?.direct);
       appendSent(text, meta?.direct);
     },
-    extras: inThread ? h("label", { class: "cw-broadcast" }, broadcast, ` Also send to ${chan}`) : null,
+    extras: showBroadcast ? h("label", { class: "cw-broadcast" }, broadcast, ` Also send to ${chan}`) : null,
   });
   if (spec.quickReplies?.length) root.append(cwQuickReplies(spec.quickReplies, composer));
   root.append(composer.el);

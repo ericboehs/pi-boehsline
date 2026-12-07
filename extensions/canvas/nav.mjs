@@ -1072,16 +1072,26 @@ function issuePrompt(spec, a) {
 
 /** The prompt a Slack thread action sends: a reply (optionally broadcast), a reaction, snooze, read. */
 function slackPrompt(spec, a) {
-  const raw = oneText(spec.channel, 80) || "channel";
-  const channel = raw.startsWith("#") ? raw : `#${raw}`;
-  const thread = oneText(spec.threadTs, 40);
+  const id = oneText(spec.channel, 80) || "channel";
+  const named = oneText(spec.channelName, 80).replace(/^#/, "");
+  const bare = id.replace(/^#/, "");
+  const dm = /^D[A-Z0-9]{6,}$/.test(bare);
+  const label = named || (dm ? "Direct message" : bare);
+  const tail = label === bare ? "" : ` (${id})`;
+  const channel = dm ? `${label}${tail}` : `#${label}${tail}`;
+  const thread = oneText(spec.threadTs, 40) || oneText(spec.reply?.direct?.thread, 40) || (Array.isArray(spec.messages) && spec.messages.length === 1 ? oneText(spec.messages[0]?.ts, 40) : "");
   const inThread = thread ? ` (thread_ts ${thread})` : "";
+  const where = (at) =>
+    thread && at && at !== thread ? ` (thread_ts ${thread}, message ${at})`
+    : thread ? inThread
+    : at ? ` (message ${at})`
+    : "";
   if (a.kind === "reply") {
     const text = String(a.text ?? "").trim();
     if (!text) return "";
     return `Send this Slack reply via slk in ${channel}${inThread}${a.broadcast ? ", and also broadcast it to the channel" : ""}:\n\n${quoted(text)}`;
   }
-  if (a.kind === "reaction") return `${a.on ? "Add" : "Remove"} the ${oneText(a.emoji, 40)} reaction via slk on ${who(a.author, "the message")}'s message in ${channel}${inThread}.`;
+  if (a.kind === "reaction") return `${a.on ? "Add" : "Remove"} the ${oneText(a.emoji, 50)} reaction via slk on ${who(a.author, "the message")}'s message in ${channel}${where(oneText(a.ts, 40))}.`;
   if (a.kind === "snooze") return `Snooze the watch item for ${channel}${inThread} for 2 hours.`;
   if (a.kind === "read") return `Mark ${channel}${inThread} done on my watch list.`;
   if (a.kind === "draft") return `Draft a concise reply in ${channel}${inThread} to the last message, and show it to me before sending.`;

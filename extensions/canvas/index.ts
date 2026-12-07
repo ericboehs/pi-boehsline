@@ -2032,7 +2032,10 @@ export function slackCachedChannelName(channelId: unknown, workspace: unknown, c
   try {
     const dir = lstatSync(cacheDir);
     if (!dir.isDirectory() || dir.isSymbolicLink()) return undefined;
-    fd = openSync(join(cacheDir, `channels-${workspace}.json`), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const file = join(cacheDir, `channels-${workspace}.json`);
+    const named = lstatSync(file);
+    if (!named.isFile() || named.isSymbolicLink()) return undefined;
+    fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
     const st = fstatSync(fd);
     if (!st.isFile() || st.size <= 0 || st.size > 2 * 1024 * 1024) return undefined;
     const map = JSON.parse(readFileSync(fd, "utf8"));
@@ -2324,22 +2327,24 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
   };
   const reactions = (v: unknown, where: string, slack = false) => {
     const rows: { e: string; n: number; on: boolean }[] = [];
-    const list0 = list(v, where, WIDGET_MAX_REACTIONS);
-    for (let i = 0; i < list0.length; i++) {
-      const r: any = list0[i];
+    if (v == null) return rows;
+    if (!Array.isArray(v)) throw new Error(`${where} must be an array`);
+    if (!slack && v.length > WIDGET_MAX_REACTIONS) throw new Error(`${where} takes at most ${WIDGET_MAX_REACTIONS}`);
+    for (let i = 0; i < v.length; i++) {
+      const r: any = v[i];
       if (!r || typeof r !== "object") throw new Error(`${where}[${i}] must be an object`);
       const raw = slack ? need(r.e ?? r.emoji ?? r.name, `${where}[${i}].e`, 48) : need(r.e ?? r.emoji, `${where}[${i}].e`, 16);
-      const name = slack ? raw.replace(/^:/, "").replace(/::skin-tone-[2-6]$/, "").replace(/:$/, "") : raw;
+      const name = slack ? raw.replace(/:+$/, "").replace(/::skin-tone-[2-6]$/, "").replace(/^:/, "") : raw;
       const e = slack && !/[^ -~]/.test(name) ? (SLACK_EMOJI[name] ?? (/^[a-z0-9_+-]{1,48}$/i.test(name) ? `:${name}:` : raw)) : raw;
-      const n = int(r.n ?? r.count, `${where}[${i}].n`, 100000) ?? 0;
+      const n = int(slack ? r.n ?? r.count : r.n, `${where}[${i}].n`, 100000) ?? 0;
       const on = r.on === true;
-      const seen = rows.find((x) => x.e === e);
+      const seen = slack ? rows.find((x) => x.e === e) : undefined;
       if (seen) {
         seen.n += n;
         seen.on = seen.on || on;
       } else rows.push({ e, n, on });
     }
-    return rows;
+    return rows.slice(0, WIDGET_MAX_REACTIONS);
   };
   const mentions = (v: unknown, where: string) => list(v, where, 10).map((m: unknown, i: number) => need(m, `${where}[${i}]`, 80));
   const quick = (v: unknown, where: string) => list(v, where, WIDGET_MAX_QUICK).map((q: unknown, i: number) => need(q, `${where}[${i}]`, 200));
@@ -2517,13 +2522,14 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
       const where = need(s.channel, "channel", 80);
       const given = line(s.channelName, "channelName", 80);
       const chanId = SLACK_CHANNEL_ID_RE.test(where) ? where : "";
-      const cachedId = chanId ? slackCachedChannelName(chanId, oneLine(s.workspace ?? "", 40), slackCacheDir) : undefined;
+      const cachedId = chanId && !given ? slackCachedChannelName(chanId, oneLine(s.workspace ?? reply?.workspace ?? "", 40), slackCacheDir) : undefined;
       const shown = given ?? (!chanId ? where.replace(/^#/, "") : (cachedId ?? (chanId.startsWith("D") ? "Direct message" : where)));
       const users = s.users != null && typeof s.users === "object" && !Array.isArray(s.users) ? s.users : {};
       const userMap: Record<string, string> = {};
       for (const [id, name] of Object.entries(users as Record<string, unknown>).slice(0, 100)) {
+        if (!SLACK_USER_ID_RE.test(id)) continue;
         const who = line(name, `users.${id}`, 80);
-        if (SLACK_USER_ID_RE.test(id) && who) userMap[id] = who;
+        if (who) userMap[id] = who;
       }
       out = {
         ...common,
