@@ -673,6 +673,12 @@ is a local skip: nothing is sent, the card leaves the stack, the tally counts it
 as kept unread, Undo brings it back, and the message stays unread on the server.
 Trash stays an action of the list row and of the opened card.
 
+**The unread dot.** An email card, and a triage-deck item (whose value the card it
+opens carries), takes an optional `unread`. `false` means the message itself is
+already read, so no dot and no unread look even while its Mark read button is
+there; `true`, or no field at all, keeps the old rule (a dot until Mark read is
+tapped on this page).
+
 **Where an action runs.** The daemon runs an allowlisted op with `execFile`,
 never a shell, on the machine the daemon lives on: `himalaya` for `mail.*`,
 `slk` for `slack.*`, `teems` for `outlook.*`, each found on the daemon's PATH

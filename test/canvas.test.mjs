@@ -2090,6 +2090,16 @@ test("normalizeWidget takes the six types and keeps only the source's typed fiel
   }
   assert.equal(JSON.parse(normalizeWidget({ type: "triage-deck", items: [{ id: "i", source: "email", title: "t", messageId: "<deck.item@example.com>" }] })).items[0].messageId, "deck.item@example.com", "a deck item carries its Message-ID");
   assert.throws(() => normalizeWidget({ type: "triage-deck", items: [{ id: "i", source: "email", title: "t", messageId: "nope" }] }), /items\[0\]\.messageId/);
+  const unreadFlag = (v) => JSON.parse(normalizeWidget({ type: "email", subject: "s", unread: v })).unread;
+  assert.equal(unreadFlag(false), false, "an email card's unread: false is kept, so the card knows the message is read");
+  assert.equal(unreadFlag(true), true);
+  assert.equal(unreadFlag(undefined), undefined, "no unread field is left out, so old specs behave the same");
+  assert.equal(unreadFlag(null), undefined, "null is the same as unset");
+  for (const bad of ["no", 0, 1, []]) assert.throws(() => normalizeWidget({ type: "email", subject: "s", unread: bad }), /unread must be true or false/, JSON.stringify(bad));
+  const deckUnread = (v) => JSON.parse(normalizeWidget({ type: "triage-deck", items: [{ id: "i", source: "email", title: "t", unread: v }] })).items[0].unread;
+  assert.equal(deckUnread(false), false, "a deck item carries its own unread flag");
+  assert.equal(deckUnread(undefined), undefined);
+  assert.throws(() => normalizeWidget({ type: "triage-deck", items: [{ id: "i", source: "email", title: "t", unread: "no" }] }), /items\[0\]\.unread must be true or false/);
 
   const im = JSON.parse(normalizeWidget({ type: "imessage", protocol: "sms", contact: "Jordan", sublabel: "Mobile", messages: [{ id: "i1", from: "them", text: "Tacos tonight?" }, { id: "i2", from: "me", text: "Thai!", tapback: "❤️", delivered: "Delivered" }], quickReplies: ["Heading down in 10!"] }));
   assert.equal(im.protocol, "sms");

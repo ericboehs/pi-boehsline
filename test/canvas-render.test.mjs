@@ -3466,6 +3466,37 @@ test("a mail card shows Undo only when the result carried a token, and never for
   assert.equal(deck.querySelector(".cw-mail-fold-undo")?.hidden, true, "the deck's open card keeps the deck's own Undo window");
 });
 
+test("a mail card's unread dot follows the message's own unread flag", () => {
+  const opts = { onDirectAction: async () => ({ ok: true }) };
+  const read = render.renderWidget(MAIL_DIRECT("w2e-read-flag", { unread: false }), opts);
+  assert.equal(read.querySelector(".cw-mail-dot"), null, "unread: false is a message that is already read, so no dot");
+  assert.equal(read.classList.contains("cw-mail-unread"), false, "and no unread look");
+  assert.ok(mailToolOf(read, "Mark read"), "its Mark read is still there to tap");
+
+  const flagged = render.renderWidget(MAIL_DIRECT("w2e-unread-flag", { unread: true }), opts);
+  assert.ok(flagged.querySelector(".cw-mail-dot"), "unread: true keeps the dot");
+  assert.ok(flagged.classList.contains("cw-mail-unread"));
+
+  const bare = render.renderWidget(MAIL_DIRECT("w2e-unread-missing"), opts);
+  assert.ok(bare.querySelector(".cw-mail-dot"), "a spec with no unread field keeps today's rule");
+  assert.ok(bare.classList.contains("cw-mail-unread"));
+});
+
+test("a deck item's unread: false reaches the card it opens", () => {
+  const deck = render.renderWidget({
+    type: "triage-deck",
+    layout: "list",
+    items: [
+      { id: "w2e-deck-read", source: "email", from: "Dana Park", title: "Sign-off", unread: false, actions: [{ label: "Mark read", role: "read", direct: { op: "mail.read", account: "acme", id: "7" } }] },
+      { id: "w2e-deck-unread", source: "email", from: "Dana Park", title: "Sign-off", actions: [{ label: "Mark read", role: "read", direct: { op: "mail.read", account: "acme", id: "8" } }] },
+    ],
+  });
+  click(deck.querySelectorAll(".cw-deck-row")[0]);
+  assert.equal(deck.querySelector(".cw-mail-dot"), null, "the card of a deck item that says it is read draws no dot");
+  click(deck.querySelector(".cw-deck-row"));
+  assert.ok(deck.querySelector(".cw-mail-dot"), "and an item with no unread still draws one");
+});
+
 test("a mail card's Mark read leaves it open, shows Read on the button and drops the unread dot", async () => {
   const el = render.renderWidget(MAIL_DIRECT("w1e-read"), { onDirectAction: async () => ({ ok: true }) });
   assert.ok(el.classList.contains("cw-mail-unread"), "an unread card says so");

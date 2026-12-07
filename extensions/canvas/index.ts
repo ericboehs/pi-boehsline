@@ -2255,6 +2255,11 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string): st
     if (!/^[!-~]{1,250}$/.test(bare) || !bare.includes("@")) throw new Error(`${where} must be a Message-ID like <local@domain>`);
     return bare;
   };
+  const unread = (v: unknown, where: string): boolean | undefined => {
+    if (v == null) return undefined;
+    if (typeof v !== "boolean") throw new Error(`${where} must be true or false`);
+    return v;
+  };
   const avatarData = (v: unknown, where: string, fallback?: () => string | undefined): string | undefined => {
     optString(v, where);
     if (typeof v === "string" && v.length <= WIDGET_MAX_AVATAR_DATA && WIDGET_AVATAR_DATA_RE.test(v)) return v;
@@ -2506,6 +2511,7 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string): st
     const emailHtml = withoutExternalBanner(rawHtml);
     const look = openHref(s.url, "url");
     const msgId = messageId(s.messageId, "messageId");
+    const isUnread = unread(s.unread, "unread");
     const reply = replyDirect(s.reply, "reply", msgId ?? "");
     out = {
       ...common,
@@ -2513,6 +2519,7 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string): st
       ...(s.client === "outlook" || s.client === "mail" ? { client: s.client } : {}),
       ...(look ? { url: look } : {}),
       ...(msgId ? { messageId: msgId } : {}),
+      ...(isUnread === undefined ? {} : { unread: isUnread }),
       ...(reply ? { reply: { direct: reply } } : {}),
       ...(line(s.account, "account", 200) ? { account: oneLine(s.account, 200) } : {}),
       ...(line(s.mailbox, "mailbox", 120) ? { mailbox: oneLine(s.mailbox, 120) } : {}),
@@ -2564,6 +2571,7 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string): st
       const sendPrompt = reply ? body(reply.sendPrompt, `items[${i}].reply.sendPrompt`) : "";
       const replyAct = replyDirect(reply, `items[${i}].reply`, messageId(it.messageId, `items[${i}].messageId`) ?? "");
       const itemMsgId = messageId(it.messageId, `items[${i}].messageId`);
+      const itemUnread = unread(it.unread, `items[${i}].unread`);
       const itemHtml = body(it.bodyHtml, `items[${i}].bodyHtml`, WIDGET_MAX_EMAIL_BODY);
       return {
         id: need(it.id, `items[${i}].id`, 40),
@@ -2583,6 +2591,7 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string): st
         ...(itemHtml ? { bodyHtml: signHtml ? signHtml(itemHtml) : itemHtml } : {}),
         ...(httpsHref(it.url, `items[${i}].url`) ? { url: httpsHref(it.url, `items[${i}].url`) } : {}),
         ...(itemMsgId ? { messageId: itemMsgId } : {}),
+        ...(itemUnread === undefined ? {} : { unread: itemUnread }),
         ...(reply
           ? {
               reply: {
@@ -3628,7 +3637,7 @@ export default function canvas(pi: ExtensionAPI) {
       "- tree: a repo layout or the files a change touches. {root?,caption?,entries:{path: added|changed|deleted|renamed|moved|note|{tag,note}}}|[paths]; trailing / = folder",
       "- diff: a change. Patch in body/path, or git makes it from ref/paths",
       "- options: a decision between approaches (not a pros/cons table). {question?,options:[{label,summary?,pros?,cons?,cost?,scores?:{Effort:0-5},recommended?(one),pick?(prompt for its Pick button)}]}, 2-6",
-      "- widget: a source you are replying to, drawn natively with its own composer. {type:github-pr|github-issue|slack-thread|teams-thread|email|imessage, plus that source's fields: repo/number/title/body/diff/comments or channel/messages or subject/from/to/summary/body/bodyHtml/url/messageId/external or contact/messages, actions?:[{label,prompt?,style?,direct?:{op,...}}], reply?:{direct:{op,...}}}; a button with a prompt hands a short editable prompt back to pi; a button with direct acts at once with no prompt and no turn, and pi hears one fixed line on its next turn. Ops and their args: slack.read {workspace,channel}, slack.reply {workspace,channel,thread?,text}, mail.archive/mail.read/mail.trash {account,id,messageId?} (a move or a read acts on INBOX by uid, so pass the card's messageId and the daemon answers 409 when that uid is now another message), mail.body {account,id,folder?} (read-only: the message text, folder is INBOX or the account's archive folder and defaults to INBOX; an email card with account+id, and a triage-deck mail item with account+id, fetch it on first expand, and a spec that already carries body/bodyHtml shows that without fetching), mail.reply {account,id,messageId,text} (INBOX only, In-Reply-To but no References), outlook.archive/outlook.read/outlook.trash {id} (id = the teems short id or Graph id for an Outlook card); actions[] omit text, reply.direct (a triage-deck item's reply, a slack-thread, an email) fills the typed text in on Send. A widget.type of triage-deck {title?,subtitle?,layout?:stack|list,items:[{id,source,from?,at?,host?,badge?,title,summary?,body?,bodyHtml?,url?,messageId?,account?,folder?,actions?,reply?}]} is the deck: one card at a time (the first left, the next two behind it) with Trash/Read/Archive, a swipe or the arrow keys to handle it and a tap to open it; layout:list draws the plain list instead",
+      "- widget: a source you are replying to, drawn natively with its own composer. {type:github-pr|github-issue|slack-thread|teams-thread|email|imessage, plus that source's fields: repo/number/title/body/diff/comments or channel/messages or subject/from/to/summary/body/bodyHtml/url/messageId/external/unread or contact/messages, actions?:[{label,prompt?,style?,direct?:{op,...}}], reply?:{direct:{op,...}}}; a button with a prompt hands a short editable prompt back to pi; a button with direct acts at once with no prompt and no turn, and pi hears one fixed line on its next turn. Ops and their args: slack.read {workspace,channel}, slack.reply {workspace,channel,thread?,text}, mail.archive/mail.read/mail.trash {account,id,messageId?} (a move or a read acts on INBOX by uid, so pass the card's messageId and the daemon answers 409 when that uid is now another message), mail.body {account,id,folder?} (read-only: the message text, folder is INBOX or the account's archive folder and defaults to INBOX; an email card with account+id, and a triage-deck mail item with account+id, fetch it on first expand, and a spec that already carries body/bodyHtml shows that without fetching), mail.reply {account,id,messageId,text} (INBOX only, In-Reply-To but no References), outlook.archive/outlook.read/outlook.trash {id} (id = the teems short id or Graph id for an Outlook card); actions[] omit text, reply.direct (a triage-deck item's reply, a slack-thread, an email) fills the typed text in on Send. A widget.type of triage-deck {title?,subtitle?,layout?:stack|list,items:[{id,source,from?,at?,host?,badge?,title,summary?,body?,bodyHtml?,url?,messageId?,unread?,account?,folder?,actions?,reply?}]} is the deck: one card at a time (the first left, the next two behind it) with Trash/Read/Archive, a swipe or the arrow keys to handle it and a tap to open it; layout:list draws the plain list instead",
       "- video: a screen recording of a UI flow or bug, via path",
       "- pdf: a document, via path",
       "- html-plan: a packed /html-plan file, via path",

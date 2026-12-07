@@ -4725,7 +4725,7 @@ function cwMailParts(spec, opts, cfg = {}) {
 
   const toLine = cwAddrList(spec.to);
   const hasRead = Boolean(cwMailRole(spec, "read"));
-  if (hasRead && st.role !== "read") {
+  if (hasRead && st.role !== "read" && spec.unread !== false) {
     ui.unread = h("span", { class: "cw-mail-dot", title: "Unread", "aria-label": "Unread" });
     root.classList.add("cw-mail-unread");
   }
@@ -5462,6 +5462,7 @@ function cwTriageDeck(spec, opts) {
       bodyHtml: it.bodyHtml,
       url: it.url,
       ...(typeof it.messageId === "string" ? { messageId: it.messageId } : {}),
+      ...(it.unread === undefined ? {} : { unread: it.unread }),
       to: it.to,
       id: it.id,
       ...(mailAccount ? { account: mailAccount } : {}),
