@@ -111,6 +111,7 @@ export function checkImagePath(secret, sessionId, sig, b64) {
 }
 
 const tiny = (v) => typeof v === "string" && /^\s*[01]\s*(px)?\s*$/i.test(v);
+const tinyStyle = (style) => typeof style === "string" && /(?:^|;)\s*(?:width|height)\s*:\s*[01](?:\.0+)?(?:px)?\s*(?:!\s*important)?\s*(?:;|$)/i.test(style);
 
 const isWs = (c) => c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f";
 
@@ -228,6 +229,7 @@ export function signBodyHtml(html, sessionId, secret) {
     const width = attrOf(attrs, "width")?.value;
     const height = attrOf(attrs, "height")?.value;
     if (tiny(decodeEntities(width ?? "")) || tiny(decodeEntities(height ?? ""))) return null;
+    if (tinyStyle(decodeEntities(attrOf(attrs, "style")?.value ?? ""))) return null;
     const src = attrOf(attrs, "src")?.value;
     const srcset = attrOf(attrs, "srcset")?.value;
     const srcUrl = src == null ? "" : decodeEntities(src).trim();

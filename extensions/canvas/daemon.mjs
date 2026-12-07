@@ -29,6 +29,7 @@ import { fileURLToPath } from "node:url";
 import { systemTheme, themeDefault } from "./theme.mjs";
 import { run as runDirectAction, noteFor } from "./actions.mjs";
 import { IMG_HEADERS, createImageProxy, readImageSecret, signBodyHtml } from "./image-proxy.mjs";
+import { BODY_HTML_MAX } from "./nav.mjs";
 
 import { MEETING_STATE_DIR, MeetingFeed, notesDirPath, notesFilePath } from "./meeting-feed.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -1172,10 +1173,7 @@ async function directAction(req, res, id) {
     if (r.kind === "seen") return send(res, r.status || 502, JSON.stringify({ error: r.error, kind: "seen", body: r.body, ...(r.truncated ? { truncated: true } : {}) }), { "Content-Type": "application/json; charset=utf-8" });
     return send(res, r.status || 502, r.error);
   }
-  if (readOnly) {
-    const bodyHtml = bodyHtmlForPage(r.bodyHtml, id);
-    return json(res, { ok: true, body: r.body, ...(r.truncated ? { truncated: true } : {}), ...(bodyHtml ? { bodyHtml } : {}), ...(r.htmlTruncated ? { htmlTruncated: true } : {}) });
-  }
+  if (readOnly) return json(res, readOnlyBody(r, id));
   if (op === "slack.reply" || op === "mail.reply") return json(res, { ok: true });
   return settled(op === "mail.undo" ? null : op, r.undo);
 }
@@ -1267,6 +1265,13 @@ const imageSecretValue = () => (imageSecret || (imageSecret = readImageSecret(RO
 
 export function bodyHtmlForPage(html, sid) {
   return typeof html === "string" && html ? signBodyHtml(html, sid, imageSecretValue) : "";
+}
+
+/** The page's whole answer to a read-only op, with its html signed and inside the page's cap. */
+export function readOnlyBody(r, id) {
+  const bodyHtml = bodyHtmlForPage(r.bodyHtml, id);
+  const cut = bodyHtml.length > BODY_HTML_MAX;
+  return { ok: true, body: r.body, ...(r.truncated ? { truncated: true } : {}), ...(bodyHtml && !cut ? { bodyHtml } : {}), ...(cut || r.htmlTruncated ? { htmlTruncated: true } : {}) };
 }
 export let imageProxy = createImageProxy({ secret: imageSecretValue });
 

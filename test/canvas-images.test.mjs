@@ -51,6 +51,21 @@ test("signBodyHtml signs remote srcs, drops srcset (promoting its first candidat
   assert.ok(out.includes("<p>hello</p>"));
 });
 
+test("a tracking pixel sized by an inline style is dropped too", () => {
+  const html = [
+    '<img src="https://example.com/s1.png" style="width:1px;height:1px">',
+    '<img src="https://example.com/s2.png" style="HEIGHT: 0px !important; border:0">',
+    '<img src="https://example.com/s3.png" style="width: 1.0px; color: red">',
+    '<img src="https://example.com/keep.png" style="width:2px; height:2px">',
+    '<img src="https://example.com/keep2.png" style="max-width:1px">',
+  ].join("");
+  const out = signBodyHtml(html, "sess-1", SECRET);
+  for (const gone of ["s1.png", "s2.png", "s3.png"]) assert.ok(!out.includes(gone), `${gone} is a pixel and never reaches the page`);
+  const srcs = [...out.matchAll(/src="(\/s\/sess-1\/img\/[0-9a-f]{32}\/[A-Za-z0-9_-]+)"/g)].map((m) => m[1]);
+  assert.equal(srcs.length, 2, "a 2px image and a max-width image are not pixels");
+  assert.deepEqual(srcs.map((s) => checkImagePath(SECRET, "sess-1", signedPath(s).sig, signedPath(s).b64)).sort(), ["https://example.com/keep.png", "https://example.com/keep2.png"]);
+});
+
 test("signBodyHtml reads attributes like a browser: quoted >, &amp;, whitespace and an unquoted src", () => {
   const html = ['<img alt="a>b" src=" https://example.com/q.png?a=1&amp;b=2 ">', '<img src=https://example.com/unquoted.png/>', '<img src="https://example.com/keep.png">'].join("");
   const out = signBodyHtml(html, "sess-1", SECRET);
@@ -474,6 +489,17 @@ test("the daemon signs a message's html for the asking session, and drops its pi
   assert.equal(checkImagePath(readFileSync(join(ROOT, "image-secret"), "utf8").trim(), "sess-1", signed.sig, signed.b64), "https://cdn.example.com/a.png", "the one image is signed with the canvas key, for this session");
   assert.equal(daemon.bodyHtmlForPage("", "sess-1"), "", "no html is no answer");
   assert.equal(daemon.bodyHtmlForPage(undefined, "sess-1"), "", "and never a string from something else");
+});
+
+test("a signed html over the page's cap is dropped and flagged, never sent half of it", () => {
+  const images = '<img src="https://cdn.example.com/a.png">'.repeat(60);
+  const html = `<p>${"x".repeat(512 * 1024 - 3000)}</p>${images}`;
+  const answer = daemon.readOnlyBody({ ok: true, body: "hi", bodyHtml: html }, "sess-1");
+  assert.equal(answer.bodyHtml, undefined, "signing pushed it past what the page takes, so none of it is sent");
+  assert.equal(answer.htmlTruncated, true, "and the page is told, instead of the cap dropping it in silence");
+  assert.equal(answer.body, "hi");
+  assert.deepEqual(daemon.readOnlyBody({ ok: true, body: "hi", bodyHtml: "<p>x</p>" }, "sess-1"), { ok: true, body: "hi", bodyHtml: "<p>x</p>" }, "an html inside the cap is sent as it was signed");
+  assert.deepEqual(daemon.readOnlyBody({ ok: true, body: "hi", htmlTruncated: true }, "sess-1"), { ok: true, body: "hi", htmlTruncated: true }, "actions' own flag still rides along");
 });
 
 async function freePort() {

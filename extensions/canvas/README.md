@@ -780,7 +780,11 @@ the ages it judges are the link's own, never a target's.
 
 The daemon signs `bodyHtml` with the asking page's own session id
 (`signBodyHtml`) before it answers, so a remote `<img>` becomes a proxied
-`/s/<id>/img/<sig>/<b64>` url and 1x1 tracking pixels are dropped. A proxied
+`/s/<id>/img/<sig>/<b64>` url and 1x1 tracking pixels are dropped (a `width` or
+`height` attribute, or an inline `style`, that says 0 or 1 px). Signing makes
+the html longer, and the page takes at most 512 KB of it: an answer that grows
+past that is left out whole and carries `htmlTruncated`, so the page never
+has to drop it in silence. A proxied
 image that is not a pixel still tells the sender the message was opened: the
 proxy hides the reader's address, not the fetch. The card
 keeps the html beside the text in its page cache and draws it through the same

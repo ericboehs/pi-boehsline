@@ -771,7 +771,7 @@ test("N7: a message's html has one path: the daemon signs it for the asking sess
   const daemonSrc = readFileSync(join(ROOT_DIR, "extensions/canvas/daemon.mjs"), "utf8");
   assert.match(daemonSrc, /bodyHtmlForPage\(r\.bodyHtml, id\)/, "the daemon signs it with the page's own session id before answering");
   const actions = readFileSync(join(ROOT_DIR, "extensions/canvas/actions.mjs"), "utf8");
-  assert.match(actions, /\["not", "flag", "seen"\]/, "the read state is asked of himalaya, never taken from the page");
+  assert.match(actions, /envelopesIn\(ctx, account, folder, \[\], timeout\)/, "the message's own row is asked of himalaya (its flags and its attachment count), never taken from the page");
   assert.match(actions, /chmodSync\(parent, 0o700\)/, "the export's temp folder is the owner's alone");
   assert.match(actions, /finally \{[\s\S]{0,400}rmSync\(dir, \{ recursive: true, force: true \}\)/, "and it is removed in a finally, whatever the export did");
 });

@@ -868,7 +868,7 @@ const SECTION_REF = /^[A-Za-z0-9_-]{1,64}$/;
 const DONE_REF = /^[\x20-\x7E]{1,40}$/;
 // A message body the daemon answers with (mail.body). Same cap as actions.mjs.
 const BODY_TEXT_MAX = 64 * 1024;
-const BODY_HTML_MAX = 512 * 1024;
+export const BODY_HTML_MAX = 512 * 1024;
 
 const doneId = (id) => {
   const s = typeof id === "string" || typeof id === "number" ? String(id) : "";
