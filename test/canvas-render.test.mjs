@@ -4271,14 +4271,92 @@ test("a deck stack's peek asks for the text alone, and the opened card is the on
   assert.ok(text(root).includes("Rich words."), "the opened card draws the html");
 });
 
-test("the mail footer and its tools wrap at phone width, so Show HTML cannot widen the card", () => {
+test("Show less sits at the left end of the mail card's action bar, not on a row of its own", () => {
+  const el = render.renderWidget(MAIL_DIRECT("w2e-bar"), {});
+  const more = el.querySelector(".cw-mail-more");
+  const bar = el.querySelector(".cw-mail-foot");
+  const tools = el.querySelector(".cw-mail-tools");
+  assert.ok(more && bar && tools, "a toggle, a bar and an icon row");
+  assert.equal(more.parentElement, bar, "the toggle and the icons share one bar element");
+  assert.equal(tools.parentElement, bar, "not one inside the other");
+  assert.equal(bar.firstElementChild, more, "the toggle leads the bar");
+  assert.deepEqual([...bar.children].map((c) => c.className), ["cw-mail-more", "cw-mail-view", "cw-mail-tools"], "one row: the toggle, the view switch, then the icons");
+  assert.equal(el.querySelectorAll(".cw-mail-foot").length, 1, "no second bar under the body");
+  assert.equal(bar.querySelector(".cw-mail-more"), more, "and no toggle row nested anywhere");
+  assert.deepEqual([...tools.querySelectorAll("button")].map((b) => b.getAttribute("aria-label")), ["Mark read", "Trash", "Archive", "Reply"], "the icons keep their order at the right end");
+
+  const label = more.querySelector("span");
+  assert.equal(text(label), "Show full message", "with its label");
+  assert.ok(more.querySelector("svg"), "and its chevron");
+  assert.equal(more.getAttribute("aria-expanded"), "false");
+  click(more);
+  assert.equal(text(label), "Show less", "and it still folds the words");
+  assert.equal(more.getAttribute("aria-expanded"), "true");
+  assert.ok(el.classList.contains("cw-mail-exp"));
+});
+
+test("a mail card with no action icons still shows Show less alone in that bar", () => {
+  const el = render.renderWidget(MAIL_DIRECT("w2e-bar-empty"), {});
+  const bar = el.querySelector(".cw-mail-foot");
+  const more = el.querySelector(".cw-mail-more");
+  bar.querySelector(".cw-mail-tools").remove();
+  assert.equal(more.parentElement, bar, "the toggle keeps the bar");
+  assert.equal(more.hidden, false, "and stays on show with no icons beside it");
+  assert.deepEqual([...bar.children].map((c) => c.className), ["cw-mail-more", "cw-mail-view"], "nothing else is drawn in the row");
+
   const css = readFileSync(new URL("../extensions/canvas/render.css", import.meta.url), "utf8");
-  assert.match(css, /\.cw-mail-foot \{[^}]*flex-wrap: wrap/, "the footer may wrap");
-  assert.match(css, /\.cw-mail-tools \{[^}]*flex-wrap: wrap/, "and so may the tools");
+  const rule = (sel) => {
+    const at = css.indexOf(`${sel} {`);
+    assert.ok(at !== -1, `${sel} has a rule`);
+    return css.slice(at, css.indexOf("}", at));
+  };
+  assert.doesNotMatch(rule(".cw-mail-more"), /flex: 1|width: 100%/, "the toggle does not stretch across an empty bar");
+  assert.match(rule(".cw-mail-more"), /flex: 0 1 auto/, "it takes only the room its words need");
+});
+
+test("a body that fits keeps the icon row exactly as it was", () => {
+  const px = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  stubHost({ html: `<p>Hi Sam</p><img src="${px}">` });
+  const el = render.renderWidget({ ...MAIL_DIRECT("w2e-bar-short"), body: "", bodyHtml: `<p>Hi Sam</p><img src="${px}">` }, {});
+  const box = el.querySelector(".cw-mail-frame").shadowRoot.querySelector(".cw-clip");
+  Object.defineProperty(box, "clientHeight", { get: () => 200, configurable: true });
+  Object.defineProperty(box, "scrollHeight", { get: () => 120, configurable: true });
+  box.querySelector("img").dispatchEvent(new dom.window.Event("load"));
+
+  const more = el.querySelector(".cw-mail-more");
+  const bar = el.querySelector(".cw-mail-foot");
+  const tools = el.querySelector(".cw-mail-tools");
+  assert.equal(more.hidden, true, "a body that fits has no toggle");
+  assert.equal(bar.lastElementChild, tools, "the icon row is still the bar");
+  assert.deepEqual([...bar.children].map((c) => c.className), ["cw-mail-more", "cw-mail-view", "cw-mail-tools"], "with no row added for the absent toggle");
+  assert.deepEqual([...tools.querySelectorAll("button")].map((b) => b.getAttribute("aria-label")), ["Mark read", "Trash", "Archive", "Reply"], "every icon is still there");
+
+  const css = readFileSync(new URL("../extensions/canvas/render.css", import.meta.url), "utf8");
+  assert.match(css, /\.cw-mail-more\[hidden\] \{ display: none; \}/, "a hidden toggle takes no room in the bar");
+});
+
+test("the mail bar stays on one line at phone width: the toggle truncates, the icons keep their size", () => {
+  const css = readFileSync(new URL("../extensions/canvas/render.css", import.meta.url), "utf8");
+  const rule = (sel) => {
+    const at = css.indexOf(`${sel} {`);
+    assert.ok(at !== -1, `${sel} has a rule`);
+    return css.slice(at, css.indexOf("}", at));
+  };
+  const bar = rule(".cw-mail-foot");
+  assert.match(bar, /flex-wrap: nowrap/, "the bar is one line, never two");
+  assert.doesNotMatch(bar, /border-top/, "and carries no divider of its own");
+  assert.match(rule(".cw-mail-more"), /min-width: 0/, "the toggle may shrink");
+  assert.match(rule(".cw-mail-more > span"), /white-space: nowrap/, "its words stay on one line");
+  assert.match(rule(".cw-mail-more > span"), /text-overflow: ellipsis/, "and truncate when the bar is tight");
+  assert.match(rule(".cw-mail-more > svg"), /flex: 0 0 auto/, "the chevron keeps its size");
+  const tools = rule(".cw-mail-tools");
+  assert.match(tools, /flex: 0 0 auto/, "the icons keep their size");
+  assert.match(tools, /flex-wrap: nowrap/, "and never wrap");
+  assert.match(tools, /margin-left: auto/, "and stay at the right end");
   const phone = /@container \(max-width: 420px\) \{([\s\S]*?)\n\}/.exec(css);
   assert.ok(phone, "a phone-width container rule exists");
-  assert.match(phone[1], /\.cw-mail \.cw-mail-tools \{ flex: 1 0 100%/, "the tools take a row of their own");
-  assert.doesNotMatch(css, /\.cw-mail-(view|more) \{[^}]*white-space: nowrap/, "no toggle is held on one line");
+  assert.doesNotMatch(phone[1], /flex: 1 0 100%/, "the icons do not take a row of their own");
+  assert.doesNotMatch(phone[1], /\.cw-mail-tools \{[^}]*margin-left: 0/, "nor leave the toggle alone on one");
 });
 
 test("a fetched body without html keeps no toggle", async () => {

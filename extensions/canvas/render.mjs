@@ -4709,7 +4709,7 @@ function cwMailParts(spec, opts, cfg = {}) {
   if (cfg.showFlag !== false) tools.push(mailTool("flag", "Flag"));
   if (cfg.showRead !== false && readAct) tools.push(mailTool("read", "Mark read"));
   tools.push(mailTool("trash", "Trash"), mailTool("archive", "Archive"), replyBtn);
-  const foot = h("div", { class: "cw-mail-foot" }, viewBtn, moreBtn, h("div", { class: "cw-mail-tools" }, ...tools));
+  const foot = h("div", { class: "cw-mail-foot" }, moreBtn, viewBtn, h("div", { class: "cw-mail-tools" }, ...tools));
 
   const sourceRow = () => {
     const label = cfg.source ? cwSrcText(cfg.source) : h("span", { class: "cw-src-label" }, account ? h("b", {}, account) : null, account ? " \u00b7 " : "", folder);
