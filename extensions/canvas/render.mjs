@@ -3781,6 +3781,7 @@ function cwFitFrame(host, body, wrap, btn, mount) {
     wrap.style.transformOrigin = "";
     wrap.style.width = "";
     wrap.style.height = "";
+    wrap.style.marginBottom = "";
   };
   const read = () => {
     naturalW = wrap.scrollWidth;
@@ -3805,7 +3806,7 @@ function cwFitFrame(host, body, wrap, btn, mount) {
       else {
         wrap.style.transformOrigin = "top left";
         if (naturalW > 0) wrap.style.width = `${naturalW}px`;
-        if (naturalH > 0) wrap.style.height = `${naturalH * z}px`;
+        if (naturalH > 0) wrap.style.marginBottom = `${naturalH * (z - 1)}px`;
         wrap.style.transform = `scale(${z})`;
       }
     }
@@ -3821,11 +3822,13 @@ function cwFitFrame(host, body, wrap, btn, mount) {
   const fit = (force) => {
     const width = host.clientWidth;
     if (!(width > 0) || (!force && width === frameWidth)) return;
+    const was = zoom;
+    const keep = zoomed();
     frameWidth = width;
     reset();
     read();
     fitted = cwFitZoom(naturalW, width);
-    paint(fitted);
+    paint(keep ? cwPinchZoom(was, 1, fitted, CW_ZOOM_MAX) : fitted);
   };
 
   const focusOf = (x, y) => {
@@ -3921,8 +3924,14 @@ function cwFitFrame(host, body, wrap, btn, mount) {
     if (points.size >= 2) return;
     e.preventDefault?.();
     const scale = Number(e.scale) > 0 ? Number(e.scale) : 1;
+    if (!gestureFrom) gestureFrom = zoom;
     const [fx, fy] = focusOf(e.clientX || 0, e.clientY || 0);
     setZoom(cwPinchZoom(gestureFrom || zoom, scale, fitted, CW_ZOOM_MAX), fx, fy);
+  };
+
+  const onGestureEnd = (e) => {
+    gestureFrom = 0;
+    e.preventDefault?.();
   };
 
   const onFit = (e) => {
@@ -3948,6 +3957,7 @@ function cwFitFrame(host, body, wrap, btn, mount) {
   host.addEventListener("wheel", onWheel, { passive: false });
   host.addEventListener("gesturestart", onGestureStart);
   host.addEventListener("gesturechange", onGestureChange);
+  host.addEventListener("gestureend", onGestureEnd);
   btn?.addEventListener("click", onFit);
   let unwatch = null;
   let sawConnected = false;
@@ -3977,6 +3987,7 @@ function cwFitFrame(host, body, wrap, btn, mount) {
     host.removeEventListener("wheel", onWheel);
     host.removeEventListener("gesturestart", onGestureStart);
     host.removeEventListener("gesturechange", onGestureChange);
+    host.removeEventListener("gestureend", onGestureEnd);
     btn?.removeEventListener("click", onFit);
     for (const img of imgs) img.removeEventListener("load", again);
     points.clear();
@@ -5719,6 +5730,18 @@ function cwTriageDeck(spec, opts) {
       mark("", 0);
     };
     el.addEventListener("pointerdown", (e) => {
+      if (e.isPrimary === false && drag?.axis === "x") {
+        const stealing = drag.id;
+        drag = null;
+        dragged = false;
+        settle();
+        if (stealing != null) {
+          try {
+            el.releasePointerCapture?.(stealing);
+          } catch {}
+        }
+        return;
+      }
       if (e.button > 0 || e.isPrimary === false || drag) return;
       if (e.target !== el && e.target.closest?.("button, a, input, textarea, select, [data-cw-zoomed], [data-cw-scroll-x]")) return;
       dragged = false;

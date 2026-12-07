@@ -5196,6 +5196,100 @@ test("a pinch on an opened email zooms it in place, and Fit takes it back", () =
   assert.match(css.slice(at, css.indexOf("}", at)), /touch-action: pan-x pan-y/, "the browser is told to keep its own pinch off this frame");
 });
 
+test("a frame's own resize keeps the zoom the reader is in", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const real = globalThis.ResizeObserver;
+  const made = [];
+  globalThis.ResizeObserver = class {
+    constructor(fn) {
+      this.fn = fn;
+      made.push(this);
+    }
+    observe(el) {
+      this.el = el;
+    }
+    disconnect() {}
+  };
+  try {
+    stubHost({ html: "<p>Fine print</p>" });
+    const card = render.renderWidget({ ...EMAIL_SPEC, body: "", bodyHtml: "<p>Fine print</p>" }, {});
+    const host = card.querySelector(".cw-mail-frame");
+    document.body.append(card);
+    const wrap = host.shadowRoot.querySelector(".cw-fit");
+    Object.defineProperty(wrap, "scrollWidth", { value: 600, configurable: true });
+    Object.defineProperty(wrap, "scrollHeight", { value: 40, configurable: true });
+    Object.defineProperty(host, "clientWidth", { value: 340, configurable: true });
+    const watcher = made.find((r) => r.el === host);
+    watcher.fn([]);
+    assert.match(wrap.style.transform, /^scale\(0\.56/, "600px of body in a 340px card is scaled to the fit");
+    const tap = () => {
+      finger(host, "pointerdown", 50, 50, 1);
+      finger(host, "pointerup", 50, 50, 1);
+      t.mock.timers.tick(10);
+    };
+    tap();
+    tap();
+    assert.equal(host.classList.contains("cw-zoomed"), true, "a double tap zooms in");
+    assert.equal(wrap.style.transform, "scale(2)");
+    Object.defineProperty(host, "clientWidth", { value: 300, configurable: true });
+    watcher.fn([]);
+    assert.equal(wrap.style.transform, "scale(2)", "a URL bar taking 40px of the card does not snap the reader's zoom back to the fit");
+    assert.equal(host.classList.contains("cw-zoomed"), true);
+  } finally {
+    globalThis.ResizeObserver = real;
+  }
+});
+
+test("a repeated gesturechange does not compound, and gestureend starts a fresh gesture", () => {
+  stubHost({ html: "<p>Fine print</p>" });
+  const host = render.renderWidget({ ...EMAIL_SPEC, body: "", bodyHtml: "<p>Fine print</p>" }, {}).querySelector(".cw-mail-frame");
+  const wrap = host.shadowRoot.querySelector(".cw-fit");
+  Object.defineProperty(wrap, "scrollWidth", { value: 600, configurable: true });
+  Object.defineProperty(wrap, "scrollHeight", { value: 40, configurable: true });
+  const change = (scale) => {
+    const e = new dom.window.Event("gesturechange", { bubbles: true, cancelable: true });
+    e.scale = scale;
+    host.dispatchEvent(e);
+    return e;
+  };
+  change(1.5);
+  assert.equal(wrap.style.transform, "scale(1.5)", "a change with no gesturestart still sets the gesture's scale");
+  change(1.5);
+  assert.equal(wrap.style.transform, "scale(1.5)", "Safari repeating the same spread is still 1.5x, not 2.25x");
+  assert.equal(wrap.style.height, "", "the scaled body is not also laid out at the scaled height");
+  assert.equal(wrap.style.marginBottom, "20px", "its room is made under it instead, so nothing is clipped or left empty");
+  const end = new dom.window.Event("gestureend", { bubbles: true, cancelable: true });
+  host.dispatchEvent(end);
+  assert.equal(end.defaultPrevented, true, "the end is the frame's too");
+  change(1.5);
+  assert.equal(wrap.style.transform, "scale(2.25)", "a change after the end starts from where the last gesture left it");
+  change(1.5);
+  assert.equal(wrap.style.transform, "scale(2.25)", "and that new gesture does not compound either");
+});
+
+test("a second finger landing after the card started to drag cancels the swipe", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const seen = [];
+  const el = render.renderWidget(STACK_SPEC, { sectionId: "s-ds-pinch", onSend: () => {}, onDirectAction: async (d, m) => (seen.push(m), { ok: true }) });
+  const wrap = topWrap(el);
+  press(wrap, "pointerdown", 10, 10, 1);
+  press(wrap, "pointermove", 60, 12, 1);
+  assert.equal(wrap.classList.contains("cw-deck-dragging"), true, "the first finger has the card");
+  const second = new dom.window.MouseEvent("pointerdown", { bubbles: true, clientX: 120, clientY: 12 });
+  second.pointerId = 2;
+  second.isPrimary = false;
+  wrap.dispatchEvent(second);
+  assert.equal(wrap.style.transform, "", "the second finger puts the card back");
+  assert.equal(wrap.classList.contains("cw-deck-dragging"), false);
+  assert.equal(el.querySelector(".cw-deck-stack-stamp").hidden, true);
+  press(wrap, "pointermove", 300, 12, 1);
+  assert.equal(wrap.style.transform, "", "and the first finger cannot drag it any more");
+  press(wrap, "pointerup", 300, 12, 1);
+  t.mock.timers.tick(3000);
+  await flush();
+  assert.deepEqual(seen, [], "nothing was swiped away by either finger");
+});
+
 test("a double tap toggles between the fit zoom and twice the size", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   stubHost({ html: "<p>Fine print</p>" });
