@@ -3754,6 +3754,11 @@ test("a mail card outside INBOX falls back to its prompt, and an INBOX card's di
   assert.equal(deck.querySelector('.cw-deck-ia-btn[aria-label="Archive"]'), null, "a deck row keeps no direct control for a card outside INBOX");
   const prompted = render.renderWidget({ type: "triage-deck", layout: "list", items: [{ id: "d2", source: "email", from: "Dana Park", title: "T", folder: "Archive", actions: [{ role: "archive", label: "Archive", prompt: "Archive the letter", direct: { op: "mail.archive", account: "acme", id: "7" } }] }] }, deckOpts);
   assert.ok(prompted.querySelector('.cw-deck-ia-btn[aria-label="Archive"]'), "but one with a prompt still shows");
+
+  for (const folder of ["../Sent", "-bad", "Sent\u0000"])
+    assert.equal(mailToolOf(render.renderWidget({ ...MAIL_DIRECT("9"), folder, messageId: "abc123@example.com" }, opts), "Archive").classList.contains("cw-direct"), false, `a folder the daemon would refuse (${JSON.stringify(folder)}) still locks the uid move`);
+  const badDeck = render.renderWidget({ type: "triage-deck", layout: "list", items: [{ id: "d3", source: "email", from: "Dana Park", title: "T", folder: "../Sent", messageId: "abc123@example.com", actions: [{ role: "archive", label: "Archive", direct: { op: "mail.archive", account: "acme", id: "7" } }] }] }, deckOpts);
+  assert.equal(badDeck.querySelector('.cw-deck-ia-btn[aria-label="Archive"]'), null, "a deck row with an unreadable folder keeps no direct control either");
 });
 
 test("mail done and memo keys name the account, so acme:42 never folds personal:42", async () => {

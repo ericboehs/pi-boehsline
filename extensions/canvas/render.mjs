@@ -4071,8 +4071,8 @@ const cwMailOpenHref = (spec) => {
 // its prompt. One that stays gets the card's Message-ID, which the daemon checks.
 const CW_MAIL_UID_OPS = new Set(["mail.archive", "mail.trash", "mail.read"]);
 const cwMailFolderLocked = (spec) => {
-  const folder = cwMailFolderArg(spec?.folder);
-  return Boolean(folder) && folder !== "INBOX";
+  const raw = cwText(spec?.folder).trim();
+  return Boolean(raw) && raw.toLowerCase() !== "inbox";
 };
 const cwMailDirectFor = (spec, direct) => {
   if (!direct || typeof direct !== "object" || !CW_MAIL_UID_OPS.has(direct.op)) return direct;
