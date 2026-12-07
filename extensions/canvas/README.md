@@ -664,21 +664,27 @@ reads "Direct message". `channel` itself stays the id, so the reply's
 `reply.direct.channel` is the one slk understands.
 
 `at` may be ISO 8601 (a time with no zone is local), a Slack ts
-(`1796655182.924959`) or text; a message's own `ts` is used when it has one.
-A time it can read shows in the viewer's own clock as `8:53 AM` today,
-`Mon 8:53 AM` within the last six days and `Dec 7, 8:53 AM` otherwise, in a
-`<time>` whose title is the full local stamp; anything else stays as written.
+(`1796655182.924959`) or a date alone (`2026-12-07`, read as local midnight);
+a message's own `ts` is used when it has one. A time it can read shows in the
+viewer's own clock as `8:53 AM` today, `Mon 8:53 AM` within the last six days
+and `Dec 7, 8:53 AM` otherwise, in a `<time>` whose title is the full local
+stamp; anything else, `Dec 7` and `12` included, stays as written.
 
 `text` is Slack's own mrkdwn, not markdown: `*bold*`, `_italic_`, `~strike~`,
-`` `code` ``, fenced blocks, `> ` quote lines, `<https://url|label>` and
-`<https://url>` links (http, https or mailto only), `<@U...|name>` mentions
-(a bare `<@U...>` takes its name from the spec's optional `users` map, ids
-checked by regex and names one line of at most 80), `<#C...|name>` channel
-references, `<!here>`, `<!channel>`, `<!everyone>` and
-`<!subteam^S...|@group>`, with `&amp;`, `&lt;` and `&gt;` decoded once and
-markdown `**bold**` from an agent still bold. It is built as DOM nodes, never
-`innerHTML`, so a `<javascript:...|x>` entity is text and an `<img onerror=...>`
-stays the characters it is.
+`` `code` ``, fenced blocks (code may follow the opening backticks on the same
+line, a one-line fence closes itself, a line ending in three backticks closes
+the block, and an unclosed fence stays plain text), `> ` and `&gt; ` quote
+lines, `<https://url|label>` and `<https://url>` links (http, https or mailto
+only), `<@U...|name>` mentions (a bare `<@U...>` takes its name from the spec's
+optional `users` map, ids checked by regex and names one line of at most 80),
+`<#C...|name>` channel references, `<!here>`, `<!channel>`, `<!everyone>` and
+`<!subteam^S...|@group>` (an unknown `<!...|label>` shows its label, an
+unlabelled subteam reads `@group`), with `&amp;`, `&lt;` and `&gt;` decoded
+once and markdown `**bold**` from an agent still bold. A mark opens and closes
+only at a word boundary, so `snake_case_name`, `2*3*4` and a bare URL keep
+their own characters. It is built as DOM nodes, never `innerHTML`, so a
+`<javascript:...|x>` entity is text and an `<img onerror=...>` stays the
+characters it is.
 
 `reactions` takes either shape: `[{e, n, on}]`, or Slack's own
 `[{name: "+1", count: 2}]`. The common Slack names (`+1`, `thumbsup`, `-1`,
@@ -689,9 +695,11 @@ summed, and a name with no emoji shows as `:name:`. A count is tappable, and
 the small smiley-plus beside it sends the check reaction.
 
 One message with no `threadTs` (or a `threadTs` equal to its own `ts`) is a
-single message: no reply divider, no reply count and no "Also send to"
-checkbox, which appears only when the reply goes to a thread (`reply.direct.thread`,
-a `threadTs`, or two or more messages). Its composer still says "Reply in
+single message: no reply divider and no reply count. The "Also send to"
+checkbox appears only when the reply goes to a thread (`reply.direct.thread`,
+a `threadTs` even when it is the root's own `ts`, or two or more messages),
+never for a `D...` direct message, and its spec default (`broadcastDefault`)
+counts only while the box is actually shown. Its composer still says "Reply in
 thread to #name...", because a reply starts the thread. A top-level channel
 message is therefore passed alone, with `reply.direct.thread` set to its `ts`.
 
