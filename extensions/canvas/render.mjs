@@ -4281,7 +4281,7 @@ function cwMailUnwrap(text) {
   return keep.length ? keep.map(textOf).join("\n\n") : loose.join("\n");
 }
 
-const CW_MAIL_INVISIBLE = /[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\u3164\ufeff\uffa0]/g;
+const CW_MAIL_INVISIBLE = /[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\u3164\ufeff\uffa0]/g;
 const CW_MAIL_BLANK = /[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g;
 
 const cwMailVisible = (text) => String(text ?? "").replace(CW_MAIL_INVISIBLE, "").replace(CW_MAIL_BLANK, " ");
@@ -4462,7 +4462,6 @@ function cwMailParts(spec, opts, cfg = {}) {
   const hasSummary = Boolean(cwText(spec.summary).trim());
   const specHtml = Boolean(String(spec.bodyHtml ?? "").trim() && window.DOMPurify);
   const specPlain = Boolean(cwText(spec.body).trim());
-  let hasHtml = specHtml;
   const memo = cwMailMemo(spec, opts);
   const bodyDirect = specHtml || specPlain ? null : cwMailBodyDirect(spec);
   const bodyKey = bodyDirect ? `${bodyDirect.account}\n${bodyDirect.folder ?? ""}\n${bodyDirect.id}` : "";
@@ -4721,7 +4720,7 @@ function cwMailParts(spec, opts, cfg = {}) {
     return scroll <= client + 1;
   };
   const bodyNeedsMore = (box) => {
-    if (!box) return !hasHtml;
+    if (!box) return !specHtml;
     if (!st.expanded) return bodyFits(box);
     return Number.isFinite(box.scrollHeight) && box.scrollHeight <= CW_MAIL_CLIP_MAX + 1;
   };

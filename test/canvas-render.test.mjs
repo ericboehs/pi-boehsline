@@ -4469,14 +4469,16 @@ test("Show less sits at the left end of the mail card's action bar, not on a row
   assert.ok(el.classList.contains("cw-mail-exp"));
 });
 
-test("a mail card with no action icons still shows Show less alone in that bar", () => {
+test("a mail card's foot keeps the toggle beside the icons it draws, and the toggle takes only its words' room", () => {
   const el = render.renderWidget(MAIL_DIRECT("w2e-bar-empty"), {});
   const bar = el.querySelector(".cw-mail-foot");
   const more = el.querySelector(".cw-mail-more");
-  bar.querySelector(".cw-mail-tools").remove();
+  const tools = bar.querySelector(".cw-mail-tools");
+  assert.ok(tools, "the card draws its own tools");
+  assert.deepEqual([...tools.children].map((c) => c.getAttribute("aria-label") ?? c.getAttribute("title")), ["Flag", "Mark read", "Trash", "Archive", "Reply"], "five tools, in that order");
   assert.equal(more.parentElement, bar, "the toggle keeps the bar");
-  assert.equal(more.hidden, false, "and stays on show with no icons beside it");
-  assert.deepEqual([...bar.children].map((c) => c.className), ["cw-mail-more", "cw-mail-view"], "nothing else is drawn in the row");
+  assert.equal(more.hidden, false, "and stays on show beside them");
+  assert.deepEqual([...bar.children].map((c) => c.className), ["cw-mail-more", "cw-mail-view", "cw-mail-tools"], "nothing else is drawn in the row");
 
   const css = readFileSync(new URL("../extensions/canvas/render.css", import.meta.url), "utf8");
   const rule = (sel) => {
@@ -4484,7 +4486,7 @@ test("a mail card with no action icons still shows Show less alone in that bar",
     assert.ok(at !== -1, `${sel} has a rule`);
     return css.slice(at, css.indexOf("}", at));
   };
-  assert.doesNotMatch(rule(".cw-mail-more"), /flex: 1|width: 100%/, "the toggle does not stretch across an empty bar");
+  assert.doesNotMatch(rule(".cw-mail-more"), /flex: 1|width: 100%/, "the toggle does not stretch across the bar");
   assert.match(rule(".cw-mail-more"), /flex: 0 1 auto/, "it takes only the room its words need");
 });
 
@@ -4643,6 +4645,16 @@ const fetchedBody = async (id, body, sectionId) => {
   await tick();
   return el.querySelector(".cw-mail-frame").shadowRoot;
 };
+
+test("a joined emoji keeps its joiners, and a script keeps its non-joiner", async () => {
+  const family = "👨\u200d👩\u200d👧";
+  const word = "می\u200cخواهم";
+  const root = await fetchedBody("1016", `Family ${family} and ${word} today.`, "w2e-joiner");
+  const shown = text(root);
+  assert.ok(shown.includes(family), `the family emoji stays one glyph: ${JSON.stringify(shown)}`);
+  assert.ok(shown.includes(word), "the Persian word keeps its zero-width non-joiner");
+  assert.ok(!/[\u200b\u200e\u200f]/.test(shown), "a zero-width space and the direction marks still go");
+});
 
 test("a fetched newsletter body reads as text, not MML and tracking URLs", async () => {
   const root = await fetchedBody("991", NEWSLETTER_MML, "w2e-newsletter");
@@ -6129,5 +6141,6 @@ test("reduced motion moves the card without a tilt, and the stamp still says whe
     else delete dom.window.matchMedia;
   }
   const css = readFileSync(new URL("../extensions/canvas/render.css", import.meta.url), "utf8");
-  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\n  \.cw-deck-stack-top \{ transition: none; \}/, "the stylesheet leaves the card still too");
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\n  \.cw-deck-stack-wrap \{ transition: none; \}/, "the stylesheet leaves the card still too");
+  assert.doesNotMatch(css, /\.cw-deck-stack-top \{ transition: none; \}/, "the rule names the element that actually moves");
 });
