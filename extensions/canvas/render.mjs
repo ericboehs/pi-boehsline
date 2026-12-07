@@ -3685,7 +3685,7 @@ function cwSlack(spec, opts) {
 
   const showBroadcast = inThread && !cwSlackDm(spec);
   const broadcast = h("input", { class: "cw-checkbox", type: "checkbox" });
-  broadcast.checked = spec.broadcastDefault === true;
+  broadcast.checked = showBroadcast && spec.broadcastDefault === true;
   const memo = cwSentMemo(spec, opts);
   const appendSent = (text, direct) => {
     msgCount += 1;
