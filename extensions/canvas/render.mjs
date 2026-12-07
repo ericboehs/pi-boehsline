@@ -554,6 +554,24 @@ export function safeStyleAttributes(root, opts = {}) {
   return root;
 }
 
+const HTML_ATTR_MAX = { width: 2000, height: 2000, cellpadding: 200, cellspacing: 200, border: 20 };
+
+export function capHtmlAttributes(root) {
+  for (const el of root.querySelectorAll("[width], [height], [cellpadding], [cellspacing], [border]")) {
+    for (const [name, max] of Object.entries(HTML_ATTR_MAX)) {
+      const raw = el.getAttribute(name);
+      if (raw == null) continue;
+      const n = Number(String(raw).trim());
+      if (Number.isFinite(n) && n > max) el.setAttribute(name, String(max));
+    }
+  }
+  for (const el of root.querySelectorAll("[bgcolor]")) {
+    const color = String(el.getAttribute("bgcolor") ?? "").trim().toLowerCase();
+    if (!isColor(color)) el.removeAttribute("bgcolor");
+  }
+  return root;
+}
+
 // GFM task items: marked writes a disabled checkbox, which MD_CLEAN's no-<input>
 // rule would drop with its meaning. A span with a box character keeps it, inert.
 const TASK_BOX = /<input (checked="" )?disabled="" type="checkbox"\s*\/?>/g;
@@ -608,6 +626,7 @@ export function renderSanitizedHtml(rawHtml, opts = {}) {
   const facts = elementFacts(tpl.content, imgOk);
   stripHiddenContent(tpl.content, { imgSrc: imgOk, facts });
   stripExternalBanner(tpl.content);
+  capHtmlAttributes(tpl.content);
   safeStyleAttributes(tpl.content, { facts });
   for (const bad of tpl.content.querySelectorAll("svg, math, picture, source, video, audio, track, iframe, frame, object, embed")) bad.remove();
   for (const n of tpl.content.querySelectorAll("[srcset], [background], [poster]")) for (const attr of ["srcset", "background", "poster"]) n.removeAttribute(attr);
@@ -4057,7 +4076,7 @@ const cwMailBodyDirect = (spec, html = true) => {
 // The card's Message-ID, bare, as actions.mjs takes it, or "" when it has none.
 const cwMailMessageIdArg = (spec) => {
   const bare = cwLine(spec?.messageId, 254).replace(/^</, "").replace(/>$/, "").trim();
-  return /^[^\s<>]{3,254}$/.test(bare) ? bare : "";
+  return /^[!-;=?-~]{3,254}$/.test(bare) ? bare : "";
 };
 
 const CW_MAIL_OPEN_ID = /^[!-;=?-~]{3,254}$/;

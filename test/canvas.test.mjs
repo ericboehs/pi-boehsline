@@ -2085,7 +2085,7 @@ test("normalizeWidget takes the six types and keeps only the source's typed fiel
   assert.equal(msgId("<abc.123@example.com>"), "abc.123@example.com", "the angle brackets are stripped");
   assert.equal(msgId(" <abc.123@example.com> "), "abc.123@example.com");
   assert.equal(msgId(""), undefined, "an empty messageId is left out");
-  for (const bad of ["<>", "abc", "abc@@example.com\nBcc: x", "abc @example.com", "<abc@example.com", "a".repeat(251) + "@example.com", "caf\u00e9@example.com"]) {
+  for (const bad of ["<>", "abc", "abc@@example.com\nBcc: x", "abc @example.com", "<abc@example.com", "ab<c@example.com", "ab>c@example.com", "a".repeat(251) + "@example.com", "caf\u00e9@example.com"]) {
     assert.throws(() => normalizeWidget({ type: "email", subject: "s", messageId: bad }), /messageId/, JSON.stringify(bad));
   }
   assert.equal(JSON.parse(normalizeWidget({ type: "triage-deck", items: [{ id: "i", source: "email", title: "t", messageId: "<deck.item@example.com>" }] })).items[0].messageId, "deck.item@example.com", "a deck item carries its Message-ID");

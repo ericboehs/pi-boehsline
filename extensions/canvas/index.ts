@@ -2252,7 +2252,7 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string): st
     const wrapped = out.startsWith("<") || out.endsWith(">");
     if (wrapped && !(out.startsWith("<") && out.endsWith(">"))) throw new Error(`${where} must be a Message-ID like <local@domain>`);
     const bare = wrapped ? out.slice(1, -1) : out;
-    if (!/^[!-~]{1,250}$/.test(bare) || !bare.includes("@")) throw new Error(`${where} must be a Message-ID like <local@domain>`);
+    if (!/^[!-;=?-~]{3,254}$/.test(bare) || !bare.includes("@")) throw new Error(`${where} must be a Message-ID like <local@domain>`);
     return bare;
   };
   const unread = (v: unknown, where: string): boolean | undefined => {

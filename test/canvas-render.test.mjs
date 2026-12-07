@@ -1708,6 +1708,34 @@ test("an email's own tables draw as the email styles them, not as a markdown tab
   assert.match(render.CW_HTML_SHADOW_CSS, /th,td\{padding:5px 8px;border:1px solid/, "and its cells their padding and border");
 });
 
+test("an email's layout attributes are capped, and a colour it names is a real one", () => {
+  const html = [
+    '<table width="999999" height="99999999" cellpadding="9999" cellspacing="-5" border="900" bgcolor="#f4f4f4"><tr>',
+    '<td bgcolor="javascript:alert(1)" width="600" height="40" style="padding:4px">cell</td>',
+    '<td bgcolor="REBECCA PURPLE">x</td>',
+    '</tr></table>',
+    '<img src="data:image/png;base64,AAA" width="99999" height="1e9">',
+    '<img src="data:image/png;base64,AAA" width="80" height="20">',
+  ].join("");
+  stubHost({ html });
+  const root = render.renderWidget({ ...EMAIL_SPEC, body: "", bodyHtml: html }, {}).querySelector(".cw-mail-frame").shadowRoot;
+  const table = root.querySelector("table");
+  assert.equal(table.getAttribute("width"), "2000", "a table wider than any card is clamped to 2000");
+  assert.equal(table.getAttribute("height"), "2000");
+  assert.equal(table.getAttribute("cellpadding"), "200");
+  assert.equal(table.getAttribute("cellspacing"), "-5", "a negative is not a size to clamp");
+  assert.equal(table.getAttribute("border"), "20");
+  assert.equal(table.getAttribute("bgcolor"), "#f4f4f4", "a real colour stays");
+  const [bad, spaced, wide, normal] = root.querySelectorAll("td, img");
+  assert.equal(bad.getAttribute("bgcolor"), null, "a bgcolor that is not a colour is dropped");
+  assert.equal(bad.getAttribute("width"), "600", "a size inside the cap is untouched");
+  assert.equal(spaced.getAttribute("bgcolor"), null, "a name with a space is not a colour either");
+  assert.equal(wide.getAttribute("width"), "2000", "an image is clamped too");
+  assert.equal(wide.getAttribute("height"), "2000");
+  assert.equal(normal.getAttribute("width"), "80");
+  assert.equal(normal.getAttribute("height"), "20");
+});
+
 test("email HTML cannot draw over the page: SVG and MathML never survive", () => {
   const signed = "/s/s1/img/0123456789abcdef0123456789abcdef/aHR0cHM6Ly9leGFtcGxlLmNvbS9hLnBuZw";
   const html = `<svg width="1" height="1" overflow="visible"><a href="https://evil.test"><rect width="300" height="300"/><text>Archive</text></a></svg><math><mtext>x</mtext></math><p>keep <a href="https://example.com">this</a></p><img src="${signed}">`;
@@ -4268,6 +4296,14 @@ test("a card asks for its message's html with the card's own Message-ID, and a t
   await tick();
   assert.equal(asked.at(-1).messageId, undefined, "a value that is not one is left out");
   assert.ok(bare.querySelector(".cw-mail-frame"));
+
+  const odd = ["abc<123@example.com", "abc>123@example.com", "caf\u00e9@example.com", "abc\u00a0def@example.com"];
+  for (const [i, messageId] of odd.entries()) {
+    const card = render.renderWidget({ ...EMAIL_SPEC, body: "", account: "acme", id: String(67 + i), messageId }, { sectionId: "w2e-msgid-odd", onDirectAction: async (d) => (asked.push(d), { ok: true, body: "T" }) });
+    await tick();
+    assert.equal(asked.at(-1).messageId, undefined, `${JSON.stringify(messageId)} is not printable ASCII without brackets, so no uid check rides on it`);
+    assert.ok(card.querySelector(".cw-mail-frame"));
+  }
 });
 
 test("a restore failure is shown beside the message, never as a generic failure", async () => {
