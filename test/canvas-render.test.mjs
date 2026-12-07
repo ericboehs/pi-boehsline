@@ -4647,8 +4647,8 @@ const fetchedBody = async (id, body, sectionId) => {
 };
 
 test("a joined emoji keeps its joiners, and a script keeps its non-joiner", async () => {
-  const family = "👨\u200d👩\u200d👧";
-  const word = "می\u200cخواهم";
+  const family = "\u{1f468}\u200d\u{1f469}\u200d\u{1f467}";
+  const word = "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645";
   const root = await fetchedBody("1016", `Family ${family} and ${word} today.`, "w2e-joiner");
   const shown = text(root);
   assert.ok(shown.includes(family), `the family emoji stays one glyph: ${JSON.stringify(shown)}`);
