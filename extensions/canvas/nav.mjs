@@ -1081,7 +1081,7 @@ function slackPrompt(spec, a) {
     if (!text) return "";
     return `Send this Slack reply via slk in ${channel}${inThread}${a.broadcast ? ", and also broadcast it to the channel" : ""}:\n\n${quoted(text)}`;
   }
-  if (a.kind === "reaction") return `${a.on ? "Add" : "Remove"} the ${oneText(a.emoji, 8)} reaction via slk on ${who(a.author, "the message")}'s message in ${channel}${inThread}.`;
+  if (a.kind === "reaction") return `${a.on ? "Add" : "Remove"} the ${oneText(a.emoji, 40)} reaction via slk on ${who(a.author, "the message")}'s message in ${channel}${inThread}.`;
   if (a.kind === "snooze") return `Snooze the watch item for ${channel}${inThread} for 2 hours.`;
   if (a.kind === "read") return `Mark ${channel}${inThread} done on my watch list.`;
   if (a.kind === "draft") return `Draft a concise reply in ${channel}${inThread} to the last message, and show it to me before sending.`;

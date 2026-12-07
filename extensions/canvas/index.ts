@@ -1964,6 +1964,28 @@ const DIRECT_MAX_KEYS = 12;
 const DIRECT_MAX_BYTES = 2048;
 const DIRECT_MAX_STRING = 160;
 const SLACK_USER_ID_RE = /^[UWBA][A-Z0-9]{7,15}$/;
+const SLACK_CHANNEL_ID_RE = /^[CGD][A-Z0-9]{6,}$/;
+const SLACK_WORKSPACE_RE = /^[a-z0-9_-]{1,40}$/;
+const SLACK_CHANNEL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
+const SLACK_EMOJI: Record<string, string> = {
+  "+1": "\u{1F44D}",
+  thumbsup: "\u{1F44D}",
+  "-1": "\u{1F44E}",
+  thumbsdown: "\u{1F44E}",
+  white_check_mark: "\u2705",
+  heavy_check_mark: "\u2714\uFE0F",
+  heart: "\u2764\uFE0F",
+  eyes: "\u{1F440}",
+  tada: "\u{1F389}",
+  joy: "\u{1F602}",
+  pray: "\u{1F64F}",
+  raised_hands: "\u{1F64C}",
+  fire: "\u{1F525}",
+  "100": "\u{1F4AF}",
+  rocket: "\u{1F680}",
+  smile: "\u{1F604}",
+  laughing: "\u{1F606}",
+};
 const GITHUB_LOGIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i;
 const AVATAR_EXTS: [string, string][] = [
   ["jpg", "image/jpeg"],
@@ -2001,6 +2023,27 @@ function readCachedAvatar(cacheDir: string, stem: string): string | undefined {
 export function slackCachedAvatar(userId: unknown, cacheDir = join(homedir(), ".cache", "slk", "images")): string | undefined {
   if (typeof userId !== "string" || !SLACK_USER_ID_RE.test(userId)) return undefined;
   return readCachedAvatar(cacheDir, `avatar-${userId}`);
+}
+
+export function slackCachedChannelName(channelId: unknown, workspace: unknown, cacheDir = join(homedir(), ".cache", "slk")): string | undefined {
+  if (typeof channelId !== "string" || !SLACK_CHANNEL_ID_RE.test(channelId)) return undefined;
+  if (typeof workspace !== "string" || !SLACK_WORKSPACE_RE.test(workspace)) return undefined;
+  let fd: number | undefined;
+  try {
+    const dir = lstatSync(cacheDir);
+    if (!dir.isDirectory() || dir.isSymbolicLink()) return undefined;
+    fd = openSync(join(cacheDir, `channels-${workspace}.json`), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size <= 0 || st.size > 2 * 1024 * 1024) return undefined;
+    const map = JSON.parse(readFileSync(fd, "utf8"));
+    if (!map || typeof map !== "object" || Array.isArray(map)) return undefined;
+    for (const [name, id] of Object.entries(map as Record<string, unknown>)) if (id === channelId && SLACK_CHANNEL_NAME_RE.test(name)) return name;
+    return undefined;
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
 }
 
 /** Matches Teems::Services::AvatarCache#safe_key (~/.cache/teems/avatars/avatar-<safe>.<ext>). */
@@ -2200,7 +2243,7 @@ export function withoutExternalBanner(text: string): string {
  * canvas limit. A message's own text may keep its newlines; everything that is
  * a label is flattened to one line.
  */
-export function normalizeWidget(s: any, signHtml?: (html: string) => string): string {
+export function normalizeWidget(s: any, signHtml?: (html: string) => string, slackCacheDir?: string): string {
   if (!s || typeof s !== "object" || Array.isArray(s)) throw new Error('widget needs a JSON object with a "type"');
   const type = s.type;
   if (typeof type !== "string" || !(WIDGET_TYPES as readonly string[]).includes(type)) throw new Error(`widget.type must be one of ${WIDGET_TYPES.join(", ")}`);
@@ -2279,11 +2322,25 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string): st
     if (v.length > max) throw new Error(`${where} takes at most ${max}`);
     return v;
   };
-  const reactions = (v: unknown, where: string) =>
-    list(v, where, WIDGET_MAX_REACTIONS).map((r: any, i: number) => {
+  const reactions = (v: unknown, where: string, slack = false) => {
+    const rows: { e: string; n: number; on: boolean }[] = [];
+    const list0 = list(v, where, WIDGET_MAX_REACTIONS);
+    for (let i = 0; i < list0.length; i++) {
+      const r: any = list0[i];
       if (!r || typeof r !== "object") throw new Error(`${where}[${i}] must be an object`);
-      return { e: need(r.e ?? r.emoji, `${where}[${i}].e`, 16), n: int(r.n, `${where}[${i}].n`, 100000) ?? 0, on: r.on === true };
-    });
+      const raw = slack ? need(r.e ?? r.emoji ?? r.name, `${where}[${i}].e`, 48) : need(r.e ?? r.emoji, `${where}[${i}].e`, 16);
+      const name = slack ? raw.replace(/^:/, "").replace(/::skin-tone-[2-6]$/, "").replace(/:$/, "") : raw;
+      const e = slack && !/[^ -~]/.test(name) ? (SLACK_EMOJI[name] ?? (/^[a-z0-9_+-]{1,48}$/i.test(name) ? `:${name}:` : raw)) : raw;
+      const n = int(r.n ?? r.count, `${where}[${i}].n`, 100000) ?? 0;
+      const on = r.on === true;
+      const seen = rows.find((x) => x.e === e);
+      if (seen) {
+        seen.n += n;
+        seen.on = seen.on || on;
+      } else rows.push({ e, n, on });
+    }
+    return rows;
+  };
   const mentions = (v: unknown, where: string) => list(v, where, 10).map((m: unknown, i: number) => need(m, `${where}[${i}]`, 80));
   const quick = (v: unknown, where: string) => list(v, where, WIDGET_MAX_QUICK).map((q: unknown, i: number) => need(q, `${where}[${i}]`, 200));
   const directValue = (v: unknown, where: string, depth: number): unknown => {
@@ -2449,17 +2506,31 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string): st
         ...(color(m.color, `messages[${i}].color`) ? { color: color(m.color, `messages[${i}].color`) } : {}),
         ...(line(m.badge, `messages[${i}].badge`, 24) ? { badge: oneLine(m.badge, 24) } : {}),
         ...(line(m.at, `messages[${i}].at`, 60) ? { at: oneLine(m.at, 60) } : {}),
+        ...(line(m.ts, `messages[${i}].ts`, 40) ? { ts: oneLine(m.ts, 40) } : {}),
         text: body(m.text ?? m.body, `messages[${i}].text`),
-        reactions: reactions(m.reactions ?? m.rx, `messages[${i}].reactions`),
+        reactions: reactions(m.reactions ?? m.rx, `messages[${i}].reactions`, type === "slack-thread"),
       };
     });
     if (!messages.length) throw new Error("messages needs at least one message");
     if (type === "slack-thread") {
       const reply = replyDirect(s.reply, "reply");
+      const where = need(s.channel, "channel", 80);
+      const given = line(s.channelName, "channelName", 80);
+      const chanId = SLACK_CHANNEL_ID_RE.test(where) ? where : "";
+      const cachedId = chanId ? slackCachedChannelName(chanId, oneLine(s.workspace ?? "", 40), slackCacheDir) : undefined;
+      const shown = given ?? (!chanId ? where.replace(/^#/, "") : (cachedId ?? (chanId.startsWith("D") ? "Direct message" : where)));
+      const users = s.users != null && typeof s.users === "object" && !Array.isArray(s.users) ? s.users : {};
+      const userMap: Record<string, string> = {};
+      for (const [id, name] of Object.entries(users as Record<string, unknown>).slice(0, 100)) {
+        const who = line(name, `users.${id}`, 80);
+        if (SLACK_USER_ID_RE.test(id) && who) userMap[id] = who;
+      }
       out = {
         ...common,
         ...(line(s.workspace, "workspace", 80) ? { workspace: oneLine(s.workspace, 80) } : {}),
-        channel: need(s.channel, "channel", 80),
+        channel: where,
+        channelName: shown,
+        ...(Object.keys(userMap).length ? { users: userMap } : {}),
         ...(line(s.threadTs, "threadTs", 40) ? { threadTs: oneLine(s.threadTs, 40) } : {}),
         messages,
         ...(s.quickReplies != null ? { quickReplies: quick(s.quickReplies, "quickReplies") } : {}),
@@ -3637,7 +3708,7 @@ export default function canvas(pi: ExtensionAPI) {
       "- tree: a repo layout or the files a change touches. {root?,caption?,entries:{path: added|changed|deleted|renamed|moved|note|{tag,note}}}|[paths]; trailing / = folder",
       "- diff: a change. Patch in body/path, or git makes it from ref/paths",
       "- options: a decision between approaches (not a pros/cons table). {question?,options:[{label,summary?,pros?,cons?,cost?,scores?:{Effort:0-5},recommended?(one),pick?(prompt for its Pick button)}]}, 2-6",
-      "- widget: a source you are replying to, drawn natively with its own composer. {type:github-pr|github-issue|slack-thread|teams-thread|email|imessage, plus that source's fields: repo/number/title/body/diff/comments or channel/messages or subject/from/to/summary/body/bodyHtml/url/messageId/external/unread or contact/messages, actions?:[{label,prompt?,style?,direct?:{op,...}}], reply?:{direct:{op,...}}}; a button with a prompt hands a short editable prompt back to pi; a button with direct acts at once with no prompt and no turn, and pi hears one fixed line on its next turn. Ops and their args: slack.read {workspace,channel}, slack.reply {workspace,channel,thread?,text}, mail.archive/mail.read/mail.trash {account,id,messageId?} (a move or a read acts on INBOX by uid, so pass the card's messageId and the daemon answers 409 when that uid is now another message), mail.body {account,id,folder?} (read-only: the message text, folder is INBOX or the account's archive folder and defaults to INBOX; an email card with account+id, and a triage-deck mail item with account+id, fetch it on first expand, and a spec that already carries body/bodyHtml shows that without fetching), mail.reply {account,id,messageId,text} (INBOX only, In-Reply-To but no References), outlook.archive/outlook.read/outlook.trash {id} (id = the teems short id or Graph id for an Outlook card); actions[] omit text, reply.direct (a triage-deck item's reply, a slack-thread, an email) fills the typed text in on Send. A widget.type of triage-deck {title?,subtitle?,layout?:stack|list,items:[{id,source,from?,at?,host?,badge?,title,summary?,body?,bodyHtml?,url?,messageId?,unread?,account?,folder?,actions?,reply?}]} is the deck: one card at a time (the first left, the next two behind it) with Trash/Read/Archive, a swipe or the arrow keys to handle it and a tap to open it; layout:list draws the plain list instead",
+      "- widget: a source you are replying to, drawn natively with its own composer. {type:github-pr|github-issue|slack-thread|teams-thread|email|imessage, plus that source's fields: repo/number/title/body/diff/comments or channel/messages or subject/from/to/summary/body/bodyHtml/url/messageId/external/unread or contact/messages, actions?:[{label,prompt?,style?,direct?:{op,...}}], reply?:{direct:{op,...}}}; a button with a prompt hands a short editable prompt back to pi; a button with direct acts at once with no prompt and no turn, and pi hears one fixed line on its next turn. Ops and their args: slack.read {workspace,channel}, slack.reply {workspace,channel,thread?,text}, mail.archive/mail.read/mail.trash {account,id,messageId?} (a move or a read acts on INBOX by uid, so pass the card's messageId and the daemon answers 409 when that uid is now another message), mail.body {account,id,folder?} (read-only: the message text, folder is INBOX or the account's archive folder and defaults to INBOX; an email card with account+id, and a triage-deck mail item with account+id, fetch it on first expand, and a spec that already carries body/bodyHtml shows that without fetching), mail.reply {account,id,messageId,text} (INBOX only, In-Reply-To but no References), outlook.archive/outlook.read/outlook.trash {id} (id = the teems short id or Graph id for an Outlook card); actions[] omit text, reply.direct (a triage-deck item's reply, a slack-thread, an email) fills the typed text in on Send. slack-thread: messages are the thread in order (parent first) with full text (never an excerpt), ts or ISO at, reactions; for a top-level channel message pass that message alone and set reply.direct.thread to its ts; pass channelName. A widget.type of triage-deck {title?,subtitle?,layout?:stack|list,items:[{id,source,from?,at?,host?,badge?,title,summary?,body?,bodyHtml?,url?,messageId?,unread?,account?,folder?,actions?,reply?}]} is the deck: one card at a time (the first left, the next two behind it) with Trash/Read/Archive, a swipe or the arrow keys to handle it and a tap to open it; layout:list draws the plain list instead",
       "- video: a screen recording of a UI flow or bug, via path",
       "- pdf: a document, via path",
       "- html-plan: a packed /html-plan file, via path",
