@@ -178,6 +178,8 @@ bypass 期間，editor 下方會持續保留單行警告。停用期間，受保
 
 指令會立即切換狀態，即使 agent run 仍在進行中。啟用 bypass 會取消進行中的 reviewer，並允許其等待中的受保護 tool call 繼續；但不會放行或重試先前已阻擋的 call、不會自行觸發新的 agent turn，也不代表授予 agent 額外權限。bypass 只保存在目前 process 的記憶體中，並綁定到目前 session file。同一 session 的 `/reload` 後仍會保持並重新顯示警告。遇到 `/new`、`/resume`、`/fork` 或 process 重啟就會自動清除，其他 session 的 `/reload` 不會繼承它。只有互動式 TUI mode 能啟用；RPC、JSON 與 print mode 因無法保證持續顯示警告而會拒絕。reload 到這些 mode 時不會恢復 bypass。
 
+A session that ended bypassed gets the bypass turned back on when it is resumed or restarted into, with a notice saying so and the same warning below the editor.
+
 bypass／enable 通知只顯示於 UI。Guardian 刻意不把這個控制狀態注入 agent context：持久的「已 bypass」訊息可能在重新啟用後變成過期資訊，也可能被誤解為工作授權。要 agent 執行什麼，仍應另外下達明確指令。
 
 這會移除一層重要安全邊界，只應在明確且短暫的時間窗使用。
