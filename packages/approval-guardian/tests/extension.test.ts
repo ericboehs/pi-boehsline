@@ -2,15 +2,18 @@ import assert from "node:assert/strict";
 import {
 	mkdirSync,
 	mkdtempSync,
+	readFileSync,
 	rmSync,
+	statSync,
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import type { ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import approvalGuardian, {
+	BYPASS_AGAIN_COMMAND,
 	BYPASS_STATE_ENTRY_TYPE,
 	bypassedWhenLeft,
 	actionFromToolCall,
@@ -2087,7 +2090,13 @@ test("fails closed on contradictory high and critical allow decisions", () => {
 function bypassHarness() {
 	const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
 	const root = mkdtempSync(join(tmpdir(), "guardian-bypass-restore-"));
-	process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+	const agentDir = join(root, "agent");
+	process.env.PI_CODING_AGENT_DIR = agentDir;
+	const sessionFile = join(root, "guardian-bypass-restore.jsonl");
+	const otherSessionFile = join(root, "guardian-held-elsewhere.jsonl");
+	writeFileSync(sessionFile, "");
+	writeFileSync(otherSessionFile, "");
+	const markerFile = join(agentDir, "approval-guardian", "bypassed-sessions.json");
 	const handlers = new Map<
 		string,
 		(event: { reason?: string }, ctx: never) => unknown
@@ -2117,6 +2126,9 @@ function bypassHarness() {
 	} as never);
 
 	let branch: unknown[] = [];
+	let entries: unknown[] = [];
+	let sessionId = "guardian-session-1";
+	let currentSessionFile = sessionFile;
 	const notices: Array<[string, string]> = [];
 	const widgets: Array<[string, string[] | undefined, unknown]> = [];
 	let editor = "";
@@ -2129,7 +2141,9 @@ function bypassHarness() {
 			modelRegistry: { find: () => undefined, hasConfiguredAuth: () => false },
 			sessionManager: {
 				getBranch: () => branch,
-				getSessionFile: () => "/tmp/guardian-bypass-restore.jsonl",
+				getEntries: () => entries,
+				getSessionId: () => sessionId,
+				getSessionFile: () => currentSessionFile,
 			},
 			ui: {
 				theme: { fg: (_color: string, text: string) => text },
@@ -2151,6 +2165,7 @@ function bypassHarness() {
 		notices.length = 0;
 		widgets.length = 0;
 		emitted.length = 0;
+		appended.length = 0;
 		await handlers.get("session_start")?.({ reason }, ctx(mode));
 	};
 	const bypassWidgetShown = () => {
@@ -2165,14 +2180,34 @@ function bypassHarness() {
 				name === APPROVAL_GUARDIAN_BYPASS_STATE_EVENT &&
 				(data as { active?: boolean }).active === active,
 		);
-	const cleanup = () => {
+	const shutdown = () => {
 		handlers.get("session_shutdown")?.({ reason: "quit" }, ctx());
+	};
+	const cleanup = () => {
+		shutdown();
 		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
 		rmSync(root, { recursive: true, force: true });
 	};
 	const restoreNotices = () =>
 		notices.filter(([text]) => text === RESTORED_NOTICE);
+	const bypassNotices = () =>
+		notices.filter(([text]) => text === RESTORED_NOTICE || text === OFFERED_NOTICE);
+	const markerRows = (): Record<string, { sessionFile?: unknown; at?: unknown }> => {
+		try {
+			return JSON.parse(readFileSync(markerFile, "utf8"));
+		} catch {
+			return {};
+		}
+	};
+	const writeMarkerRows = (rows: unknown, file = markerFile) => {
+		mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+		writeFileSync(file, JSON.stringify(rows));
+	};
+	const markerRowFor = (
+		id = sessionId,
+		file = currentSessionFile,
+	) => ({ [id]: { sessionFile: file, at: "2026-01-01T00:00:00.000Z" } });
 	return {
 		commands,
 		appended,
@@ -2180,15 +2215,35 @@ function bypassHarness() {
 		widgets,
 		ctx,
 		start,
+		shutdown,
 		cleanup,
 		restoreNotices,
+		bypassNotices,
 		bypassWidgetShown,
 		bypassStateEmitted,
+		markerFile: () => markerFile,
+		markerRows,
+		writeMarkerRows,
+		markerRowFor,
+		sessionFile: () => sessionFile,
+		otherSessionFile: () => otherSessionFile,
 		setBranch: (next: unknown[]) => {
 			branch = next;
 		},
+		setEntries: (next: unknown[]) => {
+			entries = next;
+		},
+		setSession: (id: string, file: string) => {
+			sessionId = id;
+			currentSessionFile = file;
+		},
 		editorText: () => editor,
 		editorWrites: () => editorWrites,
+		setEditor: (text: string) => {
+			editor = text;
+		},
+		markerMode: () => statSync(markerFile).mode & 0o777,
+		markerDirMode: () => statSync(dirname(markerFile)).mode & 0o777,
 	};
 }
 
@@ -2200,6 +2255,8 @@ const bypassEntry = (active: boolean) => ({
 
 const RESTORED_NOTICE =
 	"Approval Guardian bypass restored: this session ended bypassed. Covered agent tool calls run without review until /approval-guardian enable.";
+const OFFERED_NOTICE =
+	"This session had Approval Guardian bypassed when it ended. The bypass is off now; press Enter to turn it back on.";
 
 test("reads the last bypass entry on the branch", () => {
 	assert.equal(bypassedWhenLeft([]), false);
@@ -2218,7 +2275,9 @@ test("reads the last bypass entry on the branch", () => {
 test("a resumed session that ended bypassed turns the bypass back on", async () => {
 	const harness = bypassHarness();
 	try {
+		harness.setEntries([bypassEntry(true)]);
 		harness.setBranch([bypassEntry(true)]);
+		harness.writeMarkerRows(harness.markerRowFor());
 		await harness.start("resume");
 
 		assert.equal(harness.bypassStateEmitted(true), true, "the state event says bypassed");
@@ -2234,13 +2293,26 @@ test("a resumed session that ended bypassed turns the bypass back on", async () 
 		assert.equal(harness.editorWrites(), 0, "nothing is typed into the editor");
 		assert.deepEqual(
 			harness.appended,
-			[[BYPASS_STATE_ENTRY_TYPE, { active: true }]],
-			"the branch records the restored bypass",
+			[],
+			"the file already ends bypassed: the restore records nothing",
+		);
+		assert.deepEqual(
+			Object.keys(harness.markerRows()),
+			["guardian-session-1"],
+			"the row is rewritten for the next resume",
+		);
+		assert.equal(
+			harness.markerRows()["guardian-session-1"]?.sessionFile,
+			harness.sessionFile(),
 		);
 
 		await harness.commands.get("approval-guardian")?.handler("enable", harness.ctx());
 		assert.equal(harness.bypassWidgetShown(), false, "the restored bypass is a real bypass");
 		assert.equal(harness.bypassStateEmitted(false), true);
+		assert.deepEqual(harness.markerRows(), {}, "enable forgets the marker");
+		assert.deepEqual(harness.appended, [
+			[BYPASS_STATE_ENTRY_TYPE, { active: false }],
+		]);
 	} finally {
 		harness.cleanup();
 	}
@@ -2249,16 +2321,16 @@ test("a resumed session that ended bypassed turns the bypass back on", async () 
 test("a startup session that ended bypassed turns the bypass back on", async () => {
 	const harness = bypassHarness();
 	try {
+		harness.setEntries([bypassEntry(true), { type: "message" }]);
 		harness.setBranch([bypassEntry(true), { type: "message" }]);
+		harness.writeMarkerRows(harness.markerRowFor());
 		await harness.start("startup");
 
 		assert.equal(harness.bypassStateEmitted(true), true);
 		assert.equal(harness.bypassWidgetShown(), true);
 		assert.deepEqual(harness.restoreNotices(), [[RESTORED_NOTICE, "warning"]]);
 		assert.equal(harness.editorWrites(), 0);
-		assert.deepEqual(harness.appended, [
-			[BYPASS_STATE_ENTRY_TYPE, { active: true }],
-		]);
+		assert.deepEqual(harness.appended, []);
 	} finally {
 		harness.cleanup();
 	}
@@ -2267,13 +2339,21 @@ test("a startup session that ended bypassed turns the bypass back on", async () 
 test("a non-TUI resume never restores the bypass", async () => {
 	const harness = bypassHarness();
 	try {
+		harness.setEntries([bypassEntry(true)]);
 		harness.setBranch([bypassEntry(true)]);
+		harness.writeMarkerRows(harness.markerRowFor());
 		for (const mode of ["rpc", "json", "print"]) {
 			await harness.start("resume", mode);
 			assert.equal(harness.bypassStateEmitted(true), false, `${mode}: no state event`);
 			assert.equal(harness.bypassWidgetShown(), false, `${mode}: no widget`);
 			assert.deepEqual(harness.restoreNotices(), [], `${mode}: no restore notice`);
 			assert.deepEqual(harness.appended, [], `${mode}: nothing recorded`);
+			assert.equal(harness.editorWrites(), 0, `${mode}: no offer either`);
+			assert.deepEqual(
+				Object.keys(harness.markerRows()),
+				["guardian-session-1"],
+				`${mode}: the marker stays for the TUI`,
+			);
 		}
 	} finally {
 		harness.cleanup();
@@ -2283,37 +2363,279 @@ test("a non-TUI resume never restores the bypass", async () => {
 test("a session that ended enabled, or one with no bypass entry, is left alone", async () => {
 	const harness = bypassHarness();
 	try {
-		for (const branch of [
+		for (const entries of [
 			[],
 			[bypassEntry(true), bypassEntry(false)],
 			[{ type: "custom", customType: "other", data: { active: true } }],
 		]) {
-			harness.setBranch(branch);
+			harness.setEntries(entries);
+			harness.setBranch(entries);
+			harness.writeMarkerRows(harness.markerRowFor());
 			await harness.start("resume");
 			assert.equal(harness.bypassStateEmitted(true), false);
 			assert.equal(harness.bypassWidgetShown(), false);
 			assert.deepEqual(harness.restoreNotices(), []);
 			assert.deepEqual(harness.appended, []);
+			assert.equal(harness.editorWrites(), 0, "no offer either");
 		}
 	} finally {
 		harness.cleanup();
 	}
 });
 
-test("only resume and startup restore the bypass, never a new, forked or reloaded session", async () => {
+test("a bypass entry with no marker for this session only offers the command", async () => {
 	const harness = bypassHarness();
 	try {
+		harness.setEntries([bypassEntry(true)]);
 		harness.setBranch([bypassEntry(true)]);
-		for (const reason of ["new", "fork", "reload"]) {
-			await harness.start(reason);
-			assert.equal(harness.bypassStateEmitted(true), false, `${reason}: no state event`);
-			assert.equal(harness.bypassWidgetShown(), false, `${reason}: no widget`);
-			assert.deepEqual(harness.restoreNotices(), [], `${reason}: no restore notice`);
-			assert.deepEqual(harness.appended, [], `${reason}: nothing recorded`);
-			assert.equal(harness.editorWrites(), 0);
+		await harness.start("resume");
+
+		assert.equal(harness.bypassStateEmitted(true), false, "no bypass without a marker");
+		assert.equal(harness.bypassWidgetShown(), false);
+		assert.deepEqual(harness.restoreNotices(), []);
+		assert.deepEqual(harness.bypassNotices(), [[OFFERED_NOTICE, "warning"]]);
+		assert.equal(harness.editorText(), BYPASS_AGAIN_COMMAND);
+		assert.deepEqual(harness.appended, [], "the entry alone turns nothing on");
+		assert.deepEqual(harness.markerRows(), {}, "no marker is invented");
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test("a marker for another session id or another session file only offers the command", async () => {
+	const harness = bypassHarness();
+	try {
+		for (const rows of [
+			harness.markerRowFor("guardian-session-other"),
+			harness.markerRowFor("guardian-session-1", harness.otherSessionFile()),
+		]) {
+			harness.setEntries([bypassEntry(true)]);
+			harness.setBranch([bypassEntry(true)]);
+			harness.setEditor("");
+			harness.writeMarkerRows(rows);
+			await harness.start("resume");
+
+			assert.equal(harness.bypassStateEmitted(true), false, JSON.stringify(rows));
+			assert.equal(harness.bypassWidgetShown(), false);
+			assert.deepEqual(harness.restoreNotices(), []);
+			assert.deepEqual(harness.bypassNotices(), [[OFFERED_NOTICE, "warning"]]);
+			assert.equal(harness.editorText(), BYPASS_AGAIN_COMMAND);
+			assert.deepEqual(harness.markerRows(), rows, "a foreign row is left alone");
 		}
 	} finally {
 		harness.cleanup();
 	}
 });
+
+test("the marker records the bypassed session 0600, and enable deletes the row", async () => {
+	const harness = bypassHarness();
+	try {
+		await harness.commands.get("approval-guardian")?.handler("bypass", harness.ctx());
+
+		assert.deepEqual(
+			Object.keys(harness.markerRows()),
+			["guardian-session-1"],
+			"the row names the session",
+		);
+		assert.equal(
+			harness.markerRows()["guardian-session-1"]?.sessionFile,
+			harness.sessionFile(),
+		);
+		assert.equal(harness.markerMode(), 0o600);		assert.equal(harness.markerDirMode(), 0o700);
+
+		await harness.commands.get("approval-guardian")?.handler("enable", harness.ctx());
+		assert.deepEqual(harness.markerRows(), {});
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test("the marker is refreshed when a bypassed session shuts down", async () => {
+	const harness = bypassHarness();
+	try {
+		await harness.commands.get("approval-guardian")?.handler("bypass", harness.ctx());
+		harness.writeMarkerRows({});
+		harness.shutdown();
+
+		assert.deepEqual(Object.keys(harness.markerRows()), ["guardian-session-1"]);
+		assert.equal(
+			harness.markerRows()["guardian-session-1"]?.sessionFile,
+			harness.sessionFile(),
+		);
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test("the marker keeps at most 200 rows, dropping the oldest", async () => {
+	const harness = bypassHarness();
+	try {
+		const rows: Record<string, unknown> = {};
+		for (let index = 0; index < 205; index++) {
+			rows[`old-session-${String(index).padStart(3, "0")}`] = {
+				sessionFile: `/tmp/old-${index}.jsonl`,
+				at: `2025-01-01T00:00:${String(index % 60).padStart(2, "0")}.000Z`,
+			};
+		}
+		harness.writeMarkerRows(rows);
+
+		await harness.commands.get("approval-guardian")?.handler("bypass", harness.ctx());
+
+		const kept = Object.keys(harness.markerRows());
+		assert.equal(kept.length, 200);
+		assert.equal(kept.includes("old-session-000"), false, "the oldest is dropped");
+		assert.equal(kept.includes("old-session-204"), true);
+		assert.equal(kept.includes("guardian-session-1"), true, "the new row is kept");
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test("a corrupt marker file restores nothing", async () => {
+	const harness = bypassHarness();
+	try {
+		harness.setEntries([bypassEntry(true)]);
+		harness.setBranch([bypassEntry(true)]);
+		mkdirSync(dirname(harness.markerFile()), { recursive: true, mode: 0o700 });
+		writeFileSync(harness.markerFile(), "{not json");
+		await harness.start("resume");
+
+		assert.equal(harness.bypassStateEmitted(true), false);
+		assert.equal(harness.bypassWidgetShown(), false);
+		assert.equal(harness.editorText(), BYPASS_AGAIN_COMMAND);
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test("navigating the tree back to a bypassed node does not restore it", async () => {
+	const harness = bypassHarness();
+	try {
+		await harness.commands.get("approval-guardian")?.handler("bypass", harness.ctx());
+		harness.setEntries([bypassEntry(true)]);
+		harness.setBranch([bypassEntry(true)]);
+		await harness.commands.get("approval-guardian")?.handler("enable", harness.ctx());
+		assert.deepEqual(harness.markerRows(), {}, "enable forgets the marker");
+
+		harness.setEntries([bypassEntry(true), bypassEntry(false)]);
+		harness.setBranch([bypassEntry(true)]);
+		harness.shutdown();
+		await harness.start("resume");
+
+		assert.equal(harness.bypassStateEmitted(true), false, "the file ends enabled");
+		assert.equal(harness.bypassWidgetShown(), false);
+		assert.deepEqual(harness.bypassNotices(), [], "no restore and no offer");
+		assert.equal(harness.editorWrites(), 0, "the branch's bypassed node is not enough");
+		assert.deepEqual(harness.appended, []);
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test("a restored bypass survives /reload of that session", async () => {
+	const harness = bypassHarness();
+	try {
+		harness.setEntries([bypassEntry(true)]);
+		harness.setBranch([bypassEntry(true)]);
+		harness.writeMarkerRows(harness.markerRowFor());
+		await harness.start("resume");
+		assert.equal(harness.bypassWidgetShown(), true);
+
+		await harness.start("reload");
+		assert.equal(harness.bypassStateEmitted(true), true, "the reload keeps the bypass");
+		assert.equal(harness.bypassWidgetShown(), true);
+		assert.deepEqual(harness.restoreNotices(), [], "no second restore notice");
+		assert.equal(harness.editorWrites(), 0);
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test("a reload alone never turns the bypass on", async () => {
+	const harness = bypassHarness();
+	try {
+		harness.setEntries([bypassEntry(true)]);
+		harness.setBranch([bypassEntry(true)]);
+		harness.writeMarkerRows(harness.markerRowFor());
+		await harness.start("reload");
+
+		assert.equal(harness.bypassStateEmitted(true), false);
+		assert.equal(harness.bypassWidgetShown(), false);
+		assert.deepEqual(harness.bypassNotices(), []);
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test("a restored bypass is not carried into another session", async () => {
+	const harness = bypassHarness();
+	try {
+		harness.setEntries([bypassEntry(true)]);
+		harness.setBranch([bypassEntry(true)]);
+		harness.writeMarkerRows(harness.markerRowFor());
+		await harness.start("resume");
+		assert.equal(harness.bypassWidgetShown(), true);
+
+		harness.setSession("guardian-session-2", harness.otherSessionFile());
+		harness.setEntries([]);
+		harness.setBranch([]);
+		await harness.start("resume");
+
+		assert.equal(harness.bypassStateEmitted(true), false);
+		assert.equal(harness.bypassWidgetShown(), false);
+		assert.deepEqual(harness.bypassNotices(), []);
+		assert.equal(harness.editorWrites(), 0);
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test("a forked or new session records the inherited bypass as off", async () => {
+	const harness = bypassHarness();
+	try {
+		for (const reason of ["new", "fork"]) {
+			harness.setEntries([bypassEntry(true)]);
+			harness.setBranch([bypassEntry(true)]);
+			await harness.start(reason);
+
+			assert.equal(harness.bypassStateEmitted(true), false, `${reason}: no state event`);
+			assert.equal(harness.bypassWidgetShown(), false, `${reason}: no widget`);
+			assert.deepEqual(harness.bypassNotices(), [], `${reason}: no notice`);
+			assert.equal(harness.editorWrites(), 0, `${reason}: no offer`);
+			assert.deepEqual(
+				harness.appended,
+				[[BYPASS_STATE_ENTRY_TYPE, { active: false }]],
+				`${reason}: the copied bypass is recorded as off`,
+			);
+			assert.deepEqual(harness.markerRows(), {}, `${reason}: no marker row`);
+		}
+	} finally {
+		harness.cleanup();
+	}
+});
+
+test("resuming a fork of a bypassed session restores nothing", async () => {
+	const harness = bypassHarness();
+	try {
+		harness.setEntries([bypassEntry(true)]);
+		harness.setBranch([bypassEntry(true)]);
+		await harness.start("fork");
+		assert.deepEqual(harness.appended, [
+			[BYPASS_STATE_ENTRY_TYPE, { active: false }],
+		]);
+
+		harness.setSession("guardian-session-fork", harness.otherSessionFile());
+		harness.setEntries([bypassEntry(true), bypassEntry(false)]);
+		harness.setBranch([bypassEntry(true), bypassEntry(false)]);
+		await harness.start("resume");
+
+		assert.equal(harness.bypassStateEmitted(true), false);
+		assert.equal(harness.bypassWidgetShown(), false);
+		assert.deepEqual(harness.bypassNotices(), []);
+		assert.equal(harness.editorWrites(), 0);
+	} finally {
+		harness.cleanup();
+	}
+});
+
 

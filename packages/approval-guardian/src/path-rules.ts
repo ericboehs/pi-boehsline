@@ -331,6 +331,7 @@ export function isPiPrivatePath(segments: string[], file: string): boolean {
 	if (relativeSegments[0] === "agent") {
 		if (
 			relativeSegments[1] === "sessions" ||
+			relativeSegments[1] === "approval-guardian" ||
 			startsWithSegments(relativeSegments, ["agent", "delegates", "jobs"])
 		) {
 			return true;

@@ -12,6 +12,11 @@ import {
 	DIRECT_USER_INPUT_ENTRY_TYPE,
 	DirectUserInputTracker,
 } from "../src/authorization-provenance.ts";
+import {
+	consumeMatchingBypassMarker,
+	forgetBypassMarker,
+	rememberBypassMarker,
+} from "../src/bypass-marker.ts";
 import { loadGuardianConfig, type GuardianConfig } from "../src/config.ts";
 import { DirectoryScanCache } from "../src/directory-scan-cache.ts";
 import {
@@ -96,8 +101,9 @@ const TEMPORARY_BYPASS_PROCESS_SLOT = Symbol.for(
 
 /** A session entry recording each bypass change, so a resumed session knows it ended bypassed. */
 export const BYPASS_STATE_ENTRY_TYPE = "approval-guardian-bypass-state";
+export const BYPASS_AGAIN_COMMAND = "/approval-guardian bypass";
 
-/** Whether the branch's last bypass change turned it on: the session ended bypassed. */
+/** Whether the last bypass change in these entries turned it on: the session ended bypassed. */
 export function bypassedWhenLeft(entries: readonly unknown[]): boolean {
 	for (let i = entries.length - 1; i >= 0; i--) {
 		const entry = entries[i] as
@@ -112,6 +118,14 @@ export function bypassedWhenLeft(entries: readonly unknown[]): boolean {
 
 function sessionFileOf(ctx: ExtensionContext): string | undefined {
 	return ctx.sessionManager.getSessionFile?.();
+}
+
+function sessionIdOf(ctx: ExtensionContext): string | undefined {
+	return ctx.sessionManager.getSessionId?.();
+}
+
+function entriesOf(ctx: ExtensionContext): readonly unknown[] {
+	return ctx.sessionManager.getEntries?.() ?? [];
 }
 
 function persistedBypassSessionFile(): string | undefined | null {
@@ -269,13 +283,18 @@ export default function approvalGuardian(
 		resetRuntime();
 		if (wasBypassed) clearBypassWarning(ctx);
 		// Only /reload replaces this runtime inside the same process. /new,
-		// /resume, /fork, and startup must not inherit a bypass from the slot.
+		// /resume, /fork, and startup must not inherit a bypass from the slot
+		// (the session entry and the guardian marker may restore one below).
 		if (event.reason === "reload") restoreTemporaryBypassAfterReload(ctx);
 		else if (wasBypassed) persistTemporaryBypass(false);
-		if (event.reason === "resume" || event.reason === "startup") offerBypassAgain(ctx);
+		if (event.reason === "resume" || event.reason === "startup") restoreBypassOnResume(ctx);
+		else if (event.reason === "new" || event.reason === "fork") markInheritedBypassOff(ctx);
 		syncGuardianRuntimeHealth(ctx, statusCallbacks);
 	});
 	pi.on("session_shutdown", (event: SessionShutdownEvent, ctx) => {
+		if (temporaryBypassActive) {
+			rememberBypassMarker(sessionIdOf(ctx), sessionFileOf(ctx));
+		}
 		const persistedSessionFile = persistedBypassSessionFile();
 		if (
 			event?.reason !== "reload" &&
@@ -309,7 +328,7 @@ export default function approvalGuardian(
 	const setTemporaryBypass = (
 		nextActive: boolean,
 		ctx: ExtensionContext,
-		options: { quiet?: boolean } = {},
+		options: { quiet?: boolean; record?: boolean } = {},
 	): void => {
 		if (nextActive && ctx.mode !== "tui") {
 			throw new Error(
@@ -320,6 +339,8 @@ export default function approvalGuardian(
 			if (nextActive || persistedBypassSessionFile() === sessionFileOf(ctx)) {
 				persistTemporaryBypass(nextActive, sessionFileOf(ctx));
 			}
+			if (nextActive) rememberBypassMarker(sessionIdOf(ctx), sessionFileOf(ctx));
+			else forgetBypassMarker(sessionIdOf(ctx));
 			if (nextActive) showBypassWarning(ctx);
 			else clearBypassWarning(ctx);
 			pi.events?.emit(APPROVAL_GUARDIAN_BYPASS_STATE_EVENT, {
@@ -336,7 +357,11 @@ export default function approvalGuardian(
 
 		temporaryBypassActive = nextActive;
 		persistTemporaryBypass(nextActive, sessionFileOf(ctx));
-		pi.appendEntry?.(BYPASS_STATE_ENTRY_TYPE, { active: nextActive });
+		if (nextActive) rememberBypassMarker(sessionIdOf(ctx), sessionFileOf(ctx));
+		else forgetBypassMarker(sessionIdOf(ctx));
+		if (options.record !== false) {
+			pi.appendEntry?.(BYPASS_STATE_ENTRY_TYPE, { active: nextActive });
+		}
 		disposeReviewerControllers();
 		reviewerSwitchNoticeKeys.clear();
 		circuitBreaker.reset();
@@ -352,7 +377,7 @@ export default function approvalGuardian(
 					[
 						"Approval Guardian is temporarily BYPASSED.",
 						"Covered agent tool calls will proceed without Guardian review until /approval-guardian enable.",
-						"This does not grant the agent additional authorization. The bypass stays on across /reload and resets when the session is replaced or Pi restarts.",
+						"This does not grant the agent additional authorization. The bypass stays on across /reload and comes back when this session is resumed or restarted into while bypassed.",
 					].join("\n"),
 					"warning",
 				);
@@ -371,16 +396,40 @@ export default function approvalGuardian(
 		);
 	};
 
-	// A session resumed or restarted into that ended bypassed gets the bypass turned back on, so a
-	// restart does not silently change how it runs; the persistent warning stays on screen.
-	const offerBypassAgain = (ctx: ExtensionContext): void => {
+	// A session entry alone restores nothing: only this install's marker for this session and its
+	// session file turns the bypass on, so an imported or copied session only gets the command
+	// offered in its editor, never a bypass nobody asked for.
+	const restoreBypassOnResume = (ctx: ExtensionContext): void => {
 		if (ctx.mode !== "tui") return;
-		if (!bypassedWhenLeft(ctx.sessionManager.getBranch?.() ?? [])) return;
-		setTemporaryBypass(true, ctx, { quiet: true });
+		if (!bypassedWhenLeft(entriesOf(ctx))) return;
+		if (!consumeMatchingBypassMarker(sessionIdOf(ctx), sessionFileOf(ctx))) {
+			offerBypassAgain(ctx);
+			return;
+		}
+		setTemporaryBypass(true, ctx, { quiet: true, record: false });
 		ctx.ui.notify(
 			"Approval Guardian bypass restored: this session ended bypassed. Covered agent tool calls run without review until /approval-guardian enable.",
 			"warning",
 		);
+	};
+
+	// A resumed session that ended bypassed gets the bypass command typed into its editor, never
+	// run: turning the bypass back on still takes the user's Enter. An editor already holding text
+	// is left alone. Used when the guardian has no marker for this session file.
+	const offerBypassAgain = (ctx: ExtensionContext): void => {
+		if ((ctx.ui.getEditorText?.() ?? "").trim() !== "") return;
+		ctx.ui.setEditorText?.(BYPASS_AGAIN_COMMAND);
+		ctx.ui.notify(
+			"This session had Approval Guardian bypassed when it ended. The bypass is off now; press Enter to turn it back on.",
+			"warning",
+		);
+	};
+
+	// `/fork` copies the bypass entry into the new session, and `/new` could inherit one from a
+	// replacement: record that it is off, so a later resume of that session cannot turn it on.
+	const markInheritedBypassOff = (ctx: ExtensionContext): void => {
+		if (!bypassedWhenLeft(entriesOf(ctx))) return;
+		pi.appendEntry?.(BYPASS_STATE_ENTRY_TYPE, { active: false });
 	};
 
 	pi.events?.on(APPROVAL_GUARDIAN_BYPASS_CONTROL_EVENT, (data: unknown) => {
