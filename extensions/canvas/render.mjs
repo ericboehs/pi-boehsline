@@ -3949,16 +3949,27 @@ function cwFitFrame(host, body, wrap, btn, mount) {
   host.addEventListener("gesturestart", onGestureStart);
   host.addEventListener("gesturechange", onGestureChange);
   btn?.addEventListener("click", onFit);
+  let unwatch = null;
+  let sawConnected = false;
   if (typeof ResizeObserver === "function") {
-    ro = new ResizeObserver(() => fit(false));
+    ro = new ResizeObserver(() => {
+      if (!host.isConnected) {
+        if (sawConnected) stop();
+        return;
+      }
+      sawConnected = true;
+      fit(false);
+    });
     ro.observe(host);
-  } else cwFitOnResize(() => (fit(true), host));
+  } else unwatch = cwFitOnResize(() => (fit(true), host));
   fit(false);
-  return () => {
+  function stop() {
     if (timer) clearTimeout(timer);
     timer = 0;
     ro?.disconnect?.();
     ro = null;
+    unwatch?.();
+    unwatch = null;
     host.removeEventListener("pointerdown", onDown);
     host.removeEventListener("pointermove", onMove);
     host.removeEventListener("pointerup", onUp);
@@ -3971,7 +3982,8 @@ function cwFitFrame(host, body, wrap, btn, mount) {
     points.clear();
     presses.clear();
     pinch = null;
-  };
+  }
+  return stop;
 }
 
 /** Untrusted HTML in a shadow root, so its markup can't restyle the page. */
@@ -4013,11 +4025,16 @@ let cwFitResizeWired = false;
 
 function cwFitOnResize(sync) {
   CW_FIT_WATCH.add(sync);
-  if (cwFitResizeWired || typeof window === "undefined" || typeof window.addEventListener !== "function") return;
-  cwFitResizeWired = true;
-  window.addEventListener("resize", () => {
-    for (const fn of CW_FIT_WATCH) if (fn()?.isConnected === false) CW_FIT_WATCH.delete(fn);
-  });
+  if (!cwFitResizeWired && typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    cwFitResizeWired = true;
+    window.addEventListener("resize", () => {
+      for (const fn of CW_FIT_WATCH) {
+        const el = fn();
+        if (!el || el.isConnected === false) CW_FIT_WATCH.delete(fn);
+      }
+    });
+  }
+  return () => CW_FIT_WATCH.delete(sync);
 }
 
 const cwSectionOf = (opts) => cwLine(opts?.sectionId, 64);
@@ -4947,6 +4964,11 @@ function cwMailParts(spec, opts, cfg = {}) {
   watchFit();
   ensureMsg(true);
   if (memo.sent) showSent(memo.sent);
+  root.cwMailStop = () => {
+    ui.frame?.cwFitStop?.();
+    ui.fit?.disconnect?.();
+    ui.fit = null;
+  };
   return { root, source: src, foldRow, headRow };
 }
 
@@ -5829,6 +5851,7 @@ function cwTriageDeck(spec, opts) {
   function drawList() {
     const focused = list.contains(document.activeElement);
     st.rows.clear();
+    for (const card of list.querySelectorAll(".cw-mail")) card.cwMailStop?.();
     list.replaceChildren();
     const live = active();
     const shown = live.length ? shownNow() : [];

@@ -1657,6 +1657,75 @@ test("a rendered mail body is wrapped for fitting and watched for resizes and la
   }
 });
 
+test("a frame stops watching once its host leaves the page, and its resize watch is removed too", () => {
+  const real = globalThis.ResizeObserver;
+  const observers = [];
+  globalThis.ResizeObserver = class {
+    constructor(fn) {
+      this.fn = fn;
+      observers.push(this);
+    }
+    observe(el) {
+      this.observed = el;
+    }
+    disconnect() {
+      this.disconnected = true;
+    }
+  };
+  try {
+    stubHost({ html: "<p>Fine print</p>" });
+    const host = render.renderWidget({ ...EMAIL_SPEC, body: "", bodyHtml: "<p>Fine print</p>" }, {}).querySelector(".cw-mail-frame");
+    document.body.append(host);
+    const seen = observers.find((o) => o.observed === host);
+    assert.ok(seen, "the frame is watched while it is on the page");
+    seen.fn([]);
+    assert.equal(seen.disconnected, undefined, "a resize of a frame still on the page only refits it");
+    host.remove();
+    seen.fn([]);
+    assert.equal(seen.disconnected, true, "once the host is gone the observer is let go, instead of watching a thrown-away card");
+  } finally {
+    globalThis.ResizeObserver = real;
+  }
+});
+
+test("a stopped frame is no longer refit by a window resize", () => {
+  const real = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = undefined;
+  stubHost({ html: '<div style="width:600px">wide</div>' });
+  try {
+    const card = render.renderWidget({ ...EMAIL_SPEC, body: "", bodyHtml: '<div style="width:600px">wide</div>' }, {});
+    const host = card.querySelector(".cw-mail-frame");
+    document.body.append(card);
+    const wrap = host.shadowRoot.querySelector(".cw-fit");
+    Object.defineProperty(wrap, "scrollWidth", { value: 600, configurable: true });
+    Object.defineProperty(wrap, "scrollHeight", { value: 40, configurable: true });
+    Object.defineProperty(host, "clientWidth", { value: 340, configurable: true });
+    window.dispatchEvent(new dom.window.Event("resize"));
+    const fitted = wrap.style.transform;
+    assert.match(fitted, /^scale\(0\.5/, "600px of body in a 340px card is scaled down");
+    host.cwFitStop();
+    Object.defineProperty(host, "clientWidth", { value: 900, configurable: true });
+    window.dispatchEvent(new dom.window.Event("resize"));
+    assert.equal(wrap.style.transform, fitted, "a stopped frame is never refit by the window's own resize");
+  } finally {
+    globalThis.ResizeObserver = real;
+  }
+});
+
+test("the deck stops an opened card's frame before it redraws its list", () => {
+  stubHost({ html: "<p>Fine print</p>" });
+  const item = { ...MAIL_STACK_ITEM, body: "", bodyHtml: "<p>Fine print</p>" };
+  const el = render.renderWidget({ ...STACK_SPEC, layout: "stack", items: [item, ...STACK_SPEC.items] }, { onSend: () => {}, onDirectAction: async () => ({ ok: true }) });
+  click(topCard(el));
+  const frame = el.querySelector(".cw-deck-item.open .cw-mail-frame");
+  assert.ok(frame, "the tap opens the mail card");
+  let stopped = 0;
+  frame.cwFitStop = () => stopped++;
+  click(el.querySelector(".cw-deck-layout"));
+  assert.equal(stopped, 1, "the card's frame is stopped before the list is replaced, so its observer and listeners go with it");
+  assert.ok(el.querySelector(".cw-deck-row"), "and the list draws the rows instead");
+});
+
 test("the shadow body wraps its long lines and images instead of overflowing", () => {
   stubHost({ html: "<pre>a very long line</pre>" });
   const style = render
