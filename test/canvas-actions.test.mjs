@@ -446,8 +446,8 @@ test("mail.body caps the text at 64 KB, flags the cut and never splits a surroga
 
 const MML_HTML_OUT = ["<#multipart type=alternative>", "<#part type=text/plain>", "Hi Sam,", "", "Two items.", "<#/part>", "<#part type=text/html>", "<p>Hi Sam,</p>", "<#/part>", "<#/multipart>", ""].join("\n");
 const BODY_HTML = '<p>Hi Sam,</p><img src="https://cdn.example.com/logo.png">';
-const UNSEEN_42 = [{ id: "42", flags: [], subject: "Release 4.16", from: { name: "Dana Park", addr: "dana@example.com" } }];
-const READ_42 = [{ id: "42", flags: ["Seen"], subject: "Release 4.16", from: { name: "Dana Park", addr: "dana@example.com" } }];
+const UNSEEN_42 = [{ id: "42", flags: [], subject: "Release 4.16", from: { name: "Dana Park", addr: "dana@example.com" }, has_attachment: false }];
+const READ_42 = [{ id: "42", flags: ["Seen"], subject: "Release 4.16", from: { name: "Dana Park", addr: "dana@example.com" }, has_attachment: false }];
 
 function bodyHimalaya(state = {}) {
   const calls = [];
@@ -516,7 +516,7 @@ test("a body with an html part is exported, its flag cleared, and its temp dir r
 test("a body that was already read is exported without a flag change", async () => {
   resetBodyLocks();
   const root = bodyRoot();
-  const fake = bodyHimalaya({ unseen: [{ id: "7", subject: "Other", from: { addr: "sam@example.com" } }] });
+  const fake = bodyHimalaya({ unseen: [...READ_42, { id: "7", subject: "Other", from: { addr: "sam@example.com" }, flags: [], has_attachment: false }] });
   try {
     const r = await run("mail.body", { account: "acme", id: "42" }, { execFile: fake.exec, bin: "/bin/himalaya", root });
     assert.equal(r.bodyHtml, BODY_HTML);
@@ -591,10 +591,48 @@ test("a read message without an attachment still exports its html", async () => 
   }
 });
 
+test("a list without the message's own row is no state at all, so text only and no restore", async () => {
+  resetBodyLocks();
+  const root = bodyRoot();
+  const fake = bodyHimalaya({ unseen: [{ id: "7", flags: [], subject: "Other", from: { addr: "sam@example.com" }, has_attachment: false }] });
+  try {
+    const r = await run("mail.body", { account: "acme", id: "42" }, { execFile: fake.exec, bin: "/bin/himalaya", root });
+    assert.equal(r.ok, true);
+    assert.match(r.body, /Two items\./, "the text is the whole answer");
+    assert.equal(r.bodyHtml, undefined, "a uid that is not in the list is not a message without an attachment");
+    assert.deepEqual(verbs(fake.calls), ["message read", "envelope list"], "no export and no flag change on a state nobody knows");
+    assert.equal(existsSync(join(root, "tmp")), false, "and no temp folder is made");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a row whose flags or attachment count are not the shapes himalaya promises is no state either", async () => {
+  resetBodyLocks();
+  const root = bodyRoot();
+  const shapes = [
+    [{ id: "42", flags: [], subject: "Release 4.16", from: { addr: "dana@example.com" } }],
+    [{ id: "42", flags: [], subject: "Release 4.16", from: { addr: "dana@example.com" }, has_attachment: "no" }],
+    [{ id: "42", flags: "Seen", subject: "Release 4.16", from: { addr: "dana@example.com" }, has_attachment: false }],
+    [{ id: "42", flags: { Seen: true }, subject: "Release 4.16", from: { addr: "dana@example.com" }, has_attachment: false }],
+  ];
+  try {
+    for (const unseen of shapes) {
+      const fake = bodyHimalaya({ unseen });
+      const r = await run("mail.body", { account: "acme", id: "42" }, { execFile: fake.exec, bin: "/bin/himalaya", root });
+      assert.equal(r.ok, true, `${JSON.stringify(unseen[0])} still answers its text`);
+      assert.equal(r.bodyHtml, undefined, `no export for ${JSON.stringify(unseen[0])}`);
+      assert.deepEqual(verbs(fake.calls), ["message read", "envelope list"], "and no flag is cleared on a guess");
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("a message with an attachment is never exported, so its file names never reach the disk", async () => {
   resetBodyLocks();
   const root = bodyRoot();
-  const fake = bodyHimalaya({ unseen: [{ id: "42", subject: "Release 4.16", from: { addr: "dana@example.com" }, has_attachment: true }] });
+  const fake = bodyHimalaya({ unseen: [{ id: "42", flags: [], subject: "Release 4.16", from: { addr: "dana@example.com" }, has_attachment: true }] });
   try {
     const r = await run("mail.body", { account: "acme", id: "42" }, { execFile: fake.exec, bin: "/bin/himalaya", root });
     assert.equal(r.ok, true);
@@ -680,6 +718,59 @@ test("one budget covers the whole read: no export when it is spent, and a restor
     assert.equal(existsSync(fake.dirs[0]), false);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a card that names its Message-ID gets no text when the budget runs out before the check", async () => {
+  resetBodyLocks();
+  const root = bodyRoot();
+  const lateFake = bodyHimalaya();
+  let lateAt = 1_000_000;
+  const lateExec = (path, argv, opts, cb) => {
+    lateAt += 16_000;
+    return lateFake.exec(path, argv, opts, cb);
+  };
+  try {
+    const r = await run("mail.body", { account: "acme", id: "42", messageId: "abc.123@example.com" }, { execFile: lateExec, bin: "/bin/himalaya", root, now: () => lateAt });
+    assert.equal(r.status, 409, "a message the card's Message-ID could not confirm is refused");
+    assert.equal(r.kind, "unreadable");
+    assert.equal(r.body, undefined, "not even the text that was read is handed out unchecked");
+    assert.deepEqual(verbs(lateFake.calls), ["message read"], "the header check is never started on a spent budget");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  resetBodyLocks();
+  const peekRoot = bodyRoot();
+  const peekFake = bodyHimalaya();
+  let peekAt = 1_000_000;
+  const peekExec = (path, argv, opts, cb) => {
+    peekAt += 16_000;
+    return peekFake.exec(path, argv, opts, cb);
+  };
+  try {
+    const r = await run("mail.body", { account: "acme", id: "42", html: false, messageId: "abc.123@example.com" }, { execFile: peekExec, bin: "/bin/himalaya", root: peekRoot, now: () => peekAt });
+    assert.equal(r.status, 409, "a text-only ask that cannot check the header is refused too");
+    assert.equal(r.kind, "unreadable");
+    assert.deepEqual(verbs(peekFake.calls), ["message read"], "and it stops at the read");
+  } finally {
+    rmSync(peekRoot, { recursive: true, force: true });
+  }
+
+  resetBodyLocks();
+  const plainRoot = bodyRoot();
+  const plainFake = bodyHimalaya();
+  let plainAt = 1_000_000;
+  const plainExec = (path, argv, opts, cb) => {
+    plainAt += 16_000;
+    return plainFake.exec(path, argv, opts, cb);
+  };
+  try {
+    const r = await run("mail.body", { account: "acme", id: "42" }, { execFile: plainExec, bin: "/bin/himalaya", root: plainRoot, now: () => plainAt });
+    assert.equal(r.ok, true, "a card that names no Message-ID keeps its text late or not");
+    assert.match(r.body, /Two items\./);
+  } finally {
+    rmSync(plainRoot, { recursive: true, force: true });
   }
 });
 
@@ -1042,7 +1133,7 @@ test("POST /s/<id>/action needs the page's header, a real session, and an allowl
   const bin = join(root, "himalaya");
   writeFileSync(
     bin,
-    `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsLog}'\nif [ "$1" = message ] && [ "$2" = read ]; then\n  printf '%s\\n' "$@" > '${readLog}'\n  case "$*" in *" 77"|*" 78") printf '<#part type=text/html>\\n<p>Hi Sam.</p>\\n<#/part>\\n'; exit 0;; esac\n  printf 'Message-ID: <abc.123@example.com>\\nSubject: Release 4.16\\nFrom: Dana Park <dana@example.com>\\n\\nBody here.\\n'\n  exit 0\nfi\nif [ "$1" = message ] && [ "$2" = export ]; then\n  printf '%s\\n' "$*" >> '${exportLog}'\n  dir=""; prev=""\n  for a in "$@"; do if [ "$prev" = "-d" ]; then dir="$a"; fi; prev="$a"; done\n  printf '<p>Hi Sam.</p><img src="https://pixel.example.com/t.gif" width="1" height="1"><img src="https://cdn.example.com/a.png">' > "$dir/index.html"\n  exit 0\nfi\nif [ "$1" = flag ] && [ "$2" = remove ]; then\n  case "$*" in *" 78 "*) echo "cannot clear" >&2; exit 1;; esac\n  exit 0\nfi\nif [ "$1" = envelope ]; then\n  case "$*" in *"from dana"*) printf '[{"id":"9","flags":["Seen"],"subject":"Release 4.16","from":{"name":"Dana Park","addr":"dana@example.com"}}]\\n';; *) printf '[{"id":"77","flags":[],"subject":"Statement","from":{"name":"Sam Okafor","addr":"sam@example.com"},"has_attachment":false},{"id":"78","flags":[],"subject":"Statement","from":{"name":"Sam Okafor","addr":"sam@example.com"},"has_attachment":false},{"id":"79","flags":["Seen"],"subject":"Statement","from":{"name":"Sam Okafor","addr":"sam@example.com"},"has_attachment":true}]\\n';; esac\n  exit 0\nfi\nif [ "$1" = template ] && [ "$2" = reply ]; then\n  printf 'From: eric@example.com\\nTo: dana@example.com\\nIn-Reply-To: <abc.123@example.com>\\n\\nOn it\\n'\n  exit 0\nfi\ncase "$*" in *" 13") echo "cannot open /home/example/.config/himalaya/config.toml" >&2; exit 3;; esac\n`,
+    `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsLog}'\nif [ "$1" = message ] && [ "$2" = read ]; then\n  printf '%s\\n' "$@" > '${readLog}'\n  case "$*" in *" 77"|*" 78") printf '<#part type=text/html>\\n<p>Hi Sam.</p>\\n<#/part>\\n'; exit 0;; esac\n  printf 'Message-ID: <abc.123@example.com>\\nSubject: Release 4.16\\nFrom: Dana Park <dana@example.com>\\n\\nBody here.\\n'\n  exit 0\nfi\nif [ "$1" = message ] && [ "$2" = export ]; then\n  printf '%s\\n' "$*" >> '${exportLog}'\n  dir=""; prev=""\n  for a in "$@"; do if [ "$prev" = "-d" ]; then dir="$a"; fi; prev="$a"; done\n  printf '<p>Hi Sam.</p><img src="https://pixel.example.com/t.gif" width="1" height="1"><img src="https://cdn.example.com/a.png">' > "$dir/index.html"\n  exit 0\nfi\nif [ "$1" = flag ] && [ "$2" = remove ]; then\n  case "$*" in *" 78 "*) echo "cannot clear" >&2; exit 1;; esac\n  exit 0\nfi\nif [ "$1" = envelope ]; then\n  case "$*" in *"from dana"*) printf '[{"id":"9","flags":["Seen"],"subject":"Release 4.16","from":{"name":"Dana Park","addr":"dana@example.com"}}]\\n';; *) printf '[{"id":"42","flags":["Seen"],"subject":"Statement","from":{"name":"Sam Okafor","addr":"sam@example.com"},"has_attachment":false},{"id":"77","flags":[],"subject":"Statement","from":{"name":"Sam Okafor","addr":"sam@example.com"},"has_attachment":false},{"id":"78","flags":[],"subject":"Statement","from":{"name":"Sam Okafor","addr":"sam@example.com"},"has_attachment":false},{"id":"79","flags":["Seen"],"subject":"Statement","from":{"name":"Sam Okafor","addr":"sam@example.com"},"has_attachment":true}]\\n';; esac\n  exit 0\nfi\nif [ "$1" = template ] && [ "$2" = reply ]; then\n  printf 'From: eric@example.com\\nTo: dana@example.com\\nIn-Reply-To: <abc.123@example.com>\\n\\nOn it\\n'\n  exit 0\nfi\ncase "$*" in *" 13") echo "cannot open /home/example/.config/himalaya/config.toml" >&2; exit 3;; esac\n`,
   );
   chmodSync(bin, 0o755);
   const teemsArgs = join(root, "teems-args.txt");

@@ -561,8 +561,9 @@ export function capHtmlAttributes(root) {
     for (const [name, max] of Object.entries(HTML_ATTR_MAX)) {
       const raw = el.getAttribute(name);
       if (raw == null) continue;
-      const n = Number(String(raw).trim());
-      if (Number.isFinite(n) && n > max) el.setAttribute(name, String(max));
+      const digits = /^(\d+)/.exec(String(raw).trim());
+      if (!digits) el.removeAttribute(name);
+      else if (Number(digits[1]) > max) el.setAttribute(name, String(max));
     }
   }
   for (const el of root.querySelectorAll("[bgcolor]")) {
@@ -4098,7 +4099,9 @@ const cwMailBodyDirect = (spec, html = true) => {
   const account = cwText(spec?.account ?? spec?.mailbox).trim();
   const id = cwText(spec?.id).trim();
   if (!CW_MAIL_ACCOUNT.test(account) || !CW_MAIL_ID.test(id)) return null;
-  const folder = cwMailFolderArg(spec?.folder);
+  const named = cwText(spec?.folder).trim();
+  const folder = cwMailFolderArg(named);
+  if (named && !folder) return null;
   const messageId = cwMailMessageIdArg(spec);
   return { op: "mail.body", account, id, ...(folder ? { folder } : {}), ...(messageId ? { messageId } : {}), ...(html ? {} : { html: false }) };
 };
@@ -4328,12 +4331,21 @@ const cwMailParenUrl = (word) => {
 };
 
 const CW_MAIL_LABELISH = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:[/:?#].*)?$/i;
+const CW_MAIL_WIDE_LETTER = /\p{L}/u;
+const CW_MAIL_ASCII = /^[\x00-\x7f]*$/;
 
-const cwMailUrlish = (label) =>
+const cwMailLabelWords = (label) =>
   String(label)
     .split(" ")
     .map((w) => w.replace(/^[\[(<{"']+/, "").replace(/[\])>}"',.;:!?]+$/, ""))
-    .some((w) => /^(?:https?:\/\/|www\.)/i.test(w) || CW_MAIL_LABELISH.test(w));
+    .filter(Boolean);
+
+const cwMailLabelish = (word) =>
+  CW_MAIL_LABELISH.test(word) || (word.includes(".") && !CW_MAIL_ASCII.test(word) && CW_MAIL_WIDE_LETTER.test(word));
+
+const cwMailHostish = (word) => /^(?:https?:\/\/|www\.)/i.test(word) || cwMailLabelish(word);
+
+const cwMailUrlish = (label) => cwMailLabelWords(label).some(cwMailHostish);
 
 const cwMailLabelStart = (words) => {
   let at = words.length;
@@ -4348,13 +4360,12 @@ const cwMailLabelStart = (words) => {
 };
 
 const cwMailLabelHosts = (label) =>
-  String(label)
-    .split(" ")
-    .map((w) => w.replace(/^[\[(<{"']+/, "").replace(/[\])>}"',.;:!?]+$/, ""))
+  cwMailLabelWords(label)
+    .filter(cwMailHostish)
     .map((w) => {
       if (/^https?:\/\//i.test(w)) return cwMailHost(w);
       if (/^www\./i.test(w)) return cwMailHost(`https://${w}`);
-      return CW_MAIL_LABELISH.test(w) ? cwMailHost(`https://${w.split(/[/:?#]/)[0]}`) : "";
+      return cwMailHost(`https://${w.split(/[/:?#]/)[0]}`);
     })
     .filter(Boolean)
     .map((h) => h.toLowerCase().replace(/^www\./, ""));
@@ -4365,8 +4376,10 @@ const cwMailLabelText = (label, href) => {
   const named = cwLine(label, CW_MAIL_LABEL_MAX);
   if (!host || !cwMailUrlish(named)) return named;
   const own = host.toLowerCase().replace(/^www\./, "");
-  if (cwMailLabelHosts(named).includes(own)) return named;
-  return `${named} (${host})`;
+  const words = cwMailLabelWords(named).filter(cwMailHostish);
+  const hosts = cwMailLabelHosts(named);
+  const trusted = hosts.length > 0 && hosts.every((h) => h === own) && words.every((w) => !w.includes("@"));
+  return trusted ? named : `${named} (${host})`;
 };
 
 const cwMailLink = (href, label) => ({ t: "a", v: cwMailLabelText(label, href), href, title: label ? cwMailHost(href) : "" });

@@ -448,8 +448,8 @@ async function mailState(ctx, account, folder, id, timeout = ACTION_TIMEOUT_MS) 
   const page = await envelopesIn(ctx, account, folder, [], timeout);
   if (!page) return null;
   const row = page.find((e) => e.id === id);
-  if (!row) return page.length >= SCAN_PAGE ? null : { unseen: false, attachment: false };
-  return { unseen: !seenFlag(row.flags), attachment: row.has_attachment === true };
+  if (!row || !Array.isArray(row.flags) || typeof row.has_attachment !== "boolean") return null;
+  return { unseen: !seenFlag(row.flags), attachment: row.has_attachment };
 }
 
 async function clearSeen(ctx, v) {
@@ -472,8 +472,8 @@ async function readMessageBody(v, ctx) {
     body: cut ? clipText(body, BODY_MAX_TEXT) : body,
     ...(cut ? { truncated: true } : {}),
   };
-  if (v.messageId && !outOfTime()) {
-    const wrong = changedMessage(await movedHint(ctx, v.account, v.id, v.folder, left()), v.messageId);
+  if (v.messageId) {
+    const wrong = changedMessage(outOfTime() ? null : await movedHint(ctx, v.account, v.id, v.folder, left()), v.messageId);
     if (wrong) return wrong;
   }
   if (v.html === false) return { ...answer, detail: "the card asked for text only" };

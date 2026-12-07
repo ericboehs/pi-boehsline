@@ -1783,6 +1783,7 @@ test("an email's layout attributes are capped, and a colour it names is a real o
     '<td bgcolor="javascript:alert(1)" width="600" height="40" style="padding:4px">cell</td>',
     '<td bgcolor="REBECCA PURPLE">x</td>',
     '</tr></table>',
+    '<table width="999999px" height=" 99999 " border="wide"><tr><td>y</td></tr></table>',
     '<img src="data:image/png;base64,AAA" width="99999" height="1e9">',
     '<img src="data:image/png;base64,AAA" width="80" height="20">',
   ].join("");
@@ -1792,15 +1793,20 @@ test("an email's layout attributes are capped, and a colour it names is a real o
   assert.equal(table.getAttribute("width"), "2000", "a table wider than any card is clamped to 2000");
   assert.equal(table.getAttribute("height"), "2000");
   assert.equal(table.getAttribute("cellpadding"), "200");
-  assert.equal(table.getAttribute("cellspacing"), "-5", "a negative is not a size to clamp");
+  assert.equal(table.getAttribute("cellspacing"), null, "a negative is not a plain size, so it is dropped");
   assert.equal(table.getAttribute("border"), "20");
   assert.equal(table.getAttribute("bgcolor"), "#f4f4f4", "a real colour stays");
-  const [bad, spaced, wide, normal] = root.querySelectorAll("td, img");
+  const suffix = root.querySelectorAll("table")[1];
+  assert.equal(suffix.getAttribute("width"), "2000", "browsers read the leading digits, so a suffixed size is clamped too");
+  assert.equal(suffix.getAttribute("height"), "2000", "and a padded one");
+  assert.equal(suffix.getAttribute("border"), null, "a border that is no size at all is dropped");
+  const [bad, spaced] = root.querySelectorAll("table")[0].querySelectorAll("td");
+  const [wide, normal] = root.querySelectorAll("img");
   assert.equal(bad.getAttribute("bgcolor"), null, "a bgcolor that is not a colour is dropped");
   assert.equal(bad.getAttribute("width"), "600", "a size inside the cap is untouched");
   assert.equal(spaced.getAttribute("bgcolor"), null, "a name with a space is not a colour either");
   assert.equal(wide.getAttribute("width"), "2000", "an image is clamped too");
-  assert.equal(wide.getAttribute("height"), "2000");
+  assert.equal(wide.getAttribute("height"), "1e9", "a number no browser reads whole is left as the small leading digits it is");
   assert.equal(normal.getAttribute("width"), "80");
   assert.equal(normal.getAttribute("height"), "20");
 });
@@ -4772,6 +4778,22 @@ test("a spoofed label that merely mentions the real host still shows where it go
   assert.ok(text(links[2]).endsWith("www.example.com/login") && !text(links[2]).includes("(example.com)"), `a label on the link's own site (www or not) adds nothing: ${text(links[2])}`);
 });
 
+test("a label that hides a userinfo, names a second host or spells a homoglyph still shows where it goes", async () => {
+  const homoglyph = "p\u0430ypal.com";
+  const body = [
+    "[https://bank.example@evil.example] (https://evil.example/x)",
+    "bank.example or evil.example (https://evil.example/y)",
+    `${homoglyph} (https://paypal.example/z)`,
+  ].join("\n");
+  const root = await fetchedBody("1088", body, "w2e-label-spoofs");
+  const links = [...root.querySelectorAll("a")];
+  assert.equal(links.length, 3, "three labelled links");
+  assert.equal(text(links[0]), "[https://bank.example@evil.example] (evil.example)", "a userinfo before the host is called out, even when the host parses as the link's own");
+  assert.equal(text(links[1]), "bank.example or evil.example (evil.example)", "a label that names a second host is called out too");
+  assert.equal(text(links[2]), `${homoglyph} (paypal.example)`, "a lookalike in another script is judged as a host and called out");
+  for (const link of links) assert.ok(!text(link).endsWith("()"), "the real host is never an empty string");
+});
+
 test("a label whose own host is the link's keeps just the label, and the host is on every label link", async () => {
   const root = await fetchedBody("1005", "Read more (https://news.example/story)", "w2e-title");
   const [a] = root.querySelectorAll("a");
@@ -4893,6 +4915,10 @@ test("a mail card sends its own folder, and only a whole account and id", async 
   assert.equal(seen.length, 2, "an id too long to be one is not cut down and sent: nothing is asked");
   render.renderWidget({ ...EMAIL_SPEC, body: "", account: "a".repeat(40), id: "59" }, host);
   assert.equal(seen.length, 2, "nor an account that is not a whole account name");
+  for (const folder of ["../Sent", "-bad", "Sent\u0000"])
+    render.renderWidget({ ...EMAIL_SPEC, body: "", account: "acme", id: "58", folder }, host);
+  await tick();
+  assert.equal(seen.length, 2, "a folder with text but no usable name is not read as INBOX: nothing is asked");
 });
 
 test("a triage-deck row from a mail source fetches its message when it opens", async () => {
