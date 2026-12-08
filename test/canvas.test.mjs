@@ -1869,11 +1869,13 @@ test("daemon follows the Omarchy theme: serves it, and tells pages when it switc
     stream.end();
     await new Promise((r) => setTimeout(r, 300));
     // The watcher may be armed after the stream opens and can lag under load, so
-    // keep switching (the way omarchy-theme-set does) until it speaks.
+    // switch again (the way omarchy-theme-set does) until it speaks. Each switch
+    // waits out the daemon's 300 ms debounce: switching faster restarts its timer
+    // every time, so it never reads the theme and never speaks.
     const EVENT = /event: system-theme\ndata: (.*)\n/;
-    for (let i = 0; i < 120 && !EVENT.test(buf); i++) {
+    for (let i = 0; i < 20 && !EVENT.test(buf); i++) {
       put("flexoki-light", "#fffcf0", "#100f0f");
-      await new Promise((r) => setTimeout(r, 250));
+      for (let j = 0; j < 10 && !EVENT.test(buf); j++) await new Promise((r) => setTimeout(r, 100));
     }
     const m = buf.match(EVENT);
     assert.ok(m, "no system-theme event");
