@@ -10,7 +10,8 @@
 #      --session FILE and --cd DIR (with --only) resume FILE instead and type
 #      `cd -- DIR && pi --session FILE`; a respawned pane's shell starts in DIR too.
 #   3. The guardian turns its temporary bypass back on itself when the resumed session ended
-#      bypassed, so nothing is typed into the new pi.
+#      bypassed, so nothing is typed into the new pi; the script polls the fresh record and says
+#      whether it came back (a lost marker leaves the command offered in the editor).
 # A record counts only when it is a regular file of ours named <pid>.json and that pid is a "pi"
 # process on the pane's tty. Sessions without the extension are listed: /reload them once.
 # --reload-old types /reload into those that agent-link shows idle (~/.claude/sessions/<pid>.json);
@@ -123,6 +124,20 @@ new_record() {
     sleep 1
   done
   return 1
+}
+
+# Whether the fresh record shows the guardian's bypass back on, polled: the guardian restores it
+# at session_start, after the new pi's record first appears. A lost marker only prefills the
+# editor, so the report is what the record itself says.
+record_bypassed() {
+  local f="$1" seconds="${PI_RESTART_BYPASS_WAIT:-15}" deadline
+  case "$seconds" in ''|*[!0-9]*) seconds=15 ;; esac
+  deadline=$((SECONDS + seconds))
+  while [ $SECONDS -lt $deadline ]; do
+    [ "$(field "$f" bypass)" = true ] && return 0
+    sleep 1
+  done
+  [ "$(field "$f" bypass)" = true ]
 }
 
 # The command typed into the pane (or run by the respawned shell): a session to resume, and a
@@ -261,7 +276,11 @@ restart_one() {
   fi
   local new_pid; new_pid=$(field "$fresh" pid)
   if [ "$bypass" = true ]; then
-    say "$name: resumed as pid $new_pid; the guardian restores the bypass itself"
+    if record_bypassed "$fresh"; then
+      say "$name: resumed as pid $new_pid, guardian bypass restored"
+    else
+      say "$name: resumed as pid $new_pid, but the bypass didn't come back: the editor offers /approval-guardian bypass"
+    fi
     return
   fi
   say "$name: resumed as pid $new_pid"

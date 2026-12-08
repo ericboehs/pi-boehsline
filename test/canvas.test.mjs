@@ -2175,10 +2175,8 @@ test("normalizeWidget carries a reply's direct op for the composer's Send", () =
   assert.deepEqual(mail.reply, { direct: { op: "mail.reply", account: "acme", id: "42", messageId: "abc123@example.com" } }, "a mail reply carries the card's messageId, required");
   assert.throws(() => normalizeWidget({ type: "email", subject: "S", reply: { direct: { op: "mail.reply", account: "acme", id: "42" } } }), /needs a messageId/, "a card with no Message-ID cannot build a mail reply");
   assert.throws(() => normalizeWidget({ type: "email", subject: "S", messageId: "abc123@example.com", reply: { direct: { op: "mail.reply", account: "acme", id: "42", messageId: "not a message id" } } }), /messageId must be a Message-ID/, "and one it cannot read is refused too");
-  const deck = JSON.parse(normalizeWidget({ type: "triage-deck", items: [{ id: "ev-1", source: "slack", title: "T", reply: { sendPrompt: "Reply: {text}", direct: { op: "slack.reply", workspace: "acme", channel: "#general" } } }] }));
-  assert.deepEqual(deck.items[0].reply, { sendPrompt: "Reply: {text}", direct: { op: "slack.reply", workspace: "acme", channel: "#general" } }, "a deck item's reply keeps its fallback prompt and its direct op");
-  const deckMail = JSON.parse(normalizeWidget({ type: "triage-deck", items: [{ id: "ev-2", source: "email", title: "T", messageId: "abc123@example.com", reply: { direct: { op: "mail.reply", account: "acme", id: "42" } } }] }));
-  assert.deepEqual(deckMail.items[0].reply.direct, { op: "mail.reply", account: "acme", id: "42", messageId: "abc123@example.com" }, "a deck item's mail reply carries the card's messageId, so a shifted id never replies to somebody else");
+  const deckMail = JSON.parse(normalizeWidget({ type: "triage-deck", items: [{ id: "ev-1", source: "email", title: "T", messageId: "abc123@example.com", reply: { sendPrompt: "Reply: {text}", direct: { op: "mail.reply", account: "acme", id: "42" } } }] }));
+  assert.deepEqual(deckMail.items[0].reply, { sendPrompt: "Reply: {text}", direct: { op: "mail.reply", account: "acme", id: "42", messageId: "abc123@example.com" } }, "a deck item's reply keeps its fallback prompt and its mail direct");
   const mailWithId = JSON.parse(normalizeWidget({ type: "email", subject: "S", messageId: "abc123@example.com", reply: { direct: { op: "mail.reply", account: "acme", id: "42" } } }));
   assert.equal(mailWithId.reply.direct.messageId, "abc123@example.com", "the email card's reply is pinned to its own message too");
   const own = JSON.parse(normalizeWidget({ type: "email", subject: "S", messageId: "abc123@example.com", reply: { direct: { op: "mail.reply", account: "acme", id: "42", messageId: "given@example.com" } } }));
@@ -2186,6 +2184,69 @@ test("normalizeWidget carries a reply's direct op for the composer's Send", () =
   assert.equal(JSON.parse(normalizeWidget({ type: "email", subject: "S", reply: { direct: null } })).reply, undefined, "no direct, no reply block");
   assert.throws(() => normalizeWidget({ type: "email", subject: "S", reply: { direct: { op: "Mail Reply" } } }), /reply\.direct\.op/);
   assert.throws(() => normalizeWidget({ type: "email", subject: "S", reply: "mail.reply" }), /reply must be an object/);
+});
+
+test("a typed reply uses only the op its card can send", () => {
+  const messages = [{ name: "Ada Lovelace", text: "hi" }];
+  const slackReply = { op: "slack.reply", workspace: "acme", channel: "C0ENG0001" };
+  const mailReply = { op: "mail.reply", account: "acme", id: "42" };
+  assert.throws(
+    () => normalizeWidget({ type: "email", subject: "S", messageId: "abc123@example.com", reply: { direct: slackReply } }),
+    /slack\.reply needs a card channel, so only a slack-thread card can send one/,
+    "an email card can never post to a Slack channel behind its own back",
+  );
+  assert.throws(
+    () => normalizeWidget({ type: "triage-deck", items: [{ id: "ev-1", source: "slack", title: "T", reply: { direct: slackReply } }] }),
+    /slack\.reply needs a card channel, so only a slack-thread card can send one/,
+    "a deck item has no channel of its own, so it cannot send one either",
+  );
+  assert.throws(
+    () => normalizeWidget({ type: "slack-thread", workspace: "acme", channel: "C0ENG0001", messages, reply: { direct: mailReply } }),
+    /a slack-thread card replies with slack\.reply, not mail\.reply/,
+    "and a slack-thread card never sends mail",
+  );
+  const mail = JSON.parse(normalizeWidget({ type: "email", subject: "S", messageId: "abc123@example.com", reply: { direct: mailReply } }));
+  assert.deepEqual(mail.reply.direct, { ...mailReply, messageId: "abc123@example.com" }, "the mail card's own mail.reply still works");
+});
+
+test("a slack reply direct must name the card's own channel and workspace", () => {
+  const card = (reply, extra = {}) =>
+    normalizeWidget({
+      type: "slack-thread",
+      workspace: "acme",
+      channel: "C0ENG0001",
+      messages: [{ name: "Ada Lovelace", text: "hi" }],
+      reply: { direct: reply },
+      ...extra,
+    });
+  const direct = { op: "slack.reply", workspace: "acme", channel: "C0ENG0001" };
+  assert.equal(JSON.parse(card(direct)).reply.direct.channel, "C0ENG0001", "the card's own channel");
+  assert.deepEqual(
+    JSON.parse(
+      normalizeWidget({
+        type: "slack-thread",
+        workspace: "acme",
+        channel: "platform-dev",
+        messages: [{ name: "Ada Lovelace", text: "hi" }],
+        reply: { direct: { ...direct, channel: "#platform-dev" } },
+      }),
+    ).reply.direct.channel,
+    "#platform-dev",
+    "a #name and its name are the same channel",
+  );
+  assert.throws(() => card({ ...direct, channel: "C0OTHER01" }), /direct\.channel must be the card's own channel/, "another id is refused");
+  assert.throws(() => card({ ...direct, channel: "#other-channel" }), /direct\.channel must be the card's own channel/, "another name is refused");
+  assert.throws(() => card({ ...direct, workspace: "beta" }), /direct\.workspace must be the card's own workspace/, "another workspace is refused");
+  assert.throws(() => card({ op: "slack.reply", channel: "C0ENG0001" }), /direct\.workspace must be the card's own workspace/, "a missing workspace is refused too: slk would use its own default");
+  const noWorkspace = JSON.parse(
+    normalizeWidget({
+      type: "slack-thread",
+      channel: "platform-dev",
+      messages: [{ name: "Ada Lovelace", text: "hi" }],
+      reply: { direct: { op: "slack.reply", workspace: "acme", channel: "platform-dev" } },
+    }),
+  );
+  assert.equal(noWorkspace.reply.direct.workspace, "acme", "a card with no workspace trusts the reply's own");
 });
 
 test("actions[] can never carry text or a send op: a typed reply comes from the composer only", () => {
@@ -2463,6 +2524,12 @@ test("a slack-thread names its channel, keeps each ts, and takes Slack's own rea
 
     const github = JSON.parse(normalizeWidget({ type: "github-issue", repo: "a/b", number: 7, title: "t", messages: [{ id: "m0", author: "a", body: "b", reactions: [{ e: "\u{1F44D}", n: 1 }, { e: "\u{1F44D}", n: 2 }] }] })).messages[0].reactions;
     assert.equal(github.length, 2, "only a slack card merges duplicate reactions");
+
+    const huge = Array.from({ length: 201 }, () => ({ name: "+1", count: 1 }));
+    assert.throws(() => spec({ channel: "c", messages: [{ name: "A", text: "hi", reactions: huge }] }), /reactions takes at most 200/, "a slack reaction list is refused whole before the loop");
+    const full = Array.from({ length: 200 }, (_, k) => ({ name: k % 2 ? "+1" : "eyes", count: 1 }));
+    const mergedFull = spec({ channel: "c", messages: [{ name: "A", text: "hi", reactions: full }] }).messages[0].reactions;
+    assert.deepEqual(mergedFull, [{ e: "\u{1F440}", n: 100, on: false }, { e: "\u{1F44D}", n: 100, on: false }], "200 rows merge in one pass, in first-seen order");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

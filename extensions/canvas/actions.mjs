@@ -38,7 +38,8 @@ const GRAPH_ID_RE = /^[A-Za-z0-9_=+/-]{8,512}$/;
 const TOKEN_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const CHANNEL_RE = /^(#?[a-z0-9][a-z0-9._-]{0,79}|[CDG][A-Z0-9]{8,12})$/;
 const THREAD_RE = /^\d{10}\.\d{6}$/;
-const MESSAGE_ID_RE = /^[^\s<>]{3,254}$/;
+// A Message-ID, printable ASCII only, matching index.ts's messageId and render.mjs's check.
+const MESSAGE_ID_RE = /^[!-;=?-~]{3,254}$/;
 // A mail folder name: "INBOX", "Archive", "[Gmail]/All Mail". No control bytes
 // and no leading - (which himalaya would read as another option).
 const FOLDER_RE = /^[A-Za-z0-9[][A-Za-z0-9 ._+&()/[\]-]{0,119}$/;

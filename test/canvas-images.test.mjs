@@ -56,14 +56,18 @@ test("a tracking pixel sized by an inline style is dropped too", () => {
     '<img src="https://example.com/s1.png" style="width:1px;height:1px">',
     '<img src="https://example.com/s2.png" style="HEIGHT: 0px !important; border:0">',
     '<img src="https://example.com/s3.png" style="width: 1.0px; color: red">',
+    '<img src="https://example.com/s4.png" style="width:0.5px; height:0.5px">',
+    '<img src="https://example.com/s5.png" style="width:0.5pt; height:0.5pt">',
+    '<img src="https://example.com/s6.png" style="width:0.0625em; height:0.0625em">',
     '<img src="https://example.com/keep.png" style="width:2px; height:2px">',
     '<img src="https://example.com/keep2.png" style="max-width:1px">',
+    '<img src="https://example.com/keep3.png" style="width:1em; height:1em">',
   ].join("");
   const out = signBodyHtml(html, "sess-1", SECRET);
-  for (const gone of ["s1.png", "s2.png", "s3.png"]) assert.ok(!out.includes(gone), `${gone} is a pixel and never reaches the page`);
+  for (const gone of ["s1.png", "s2.png", "s3.png", "s4.png", "s5.png", "s6.png"]) assert.ok(!out.includes(gone), `${gone} is a pixel and never reaches the page`);
   const srcs = [...out.matchAll(/src="(\/s\/sess-1\/img\/[0-9a-f]{32}\/[A-Za-z0-9_-]+)"/g)].map((m) => m[1]);
-  assert.equal(srcs.length, 2, "a 2px image and a max-width image are not pixels");
-  assert.deepEqual(srcs.map((s) => checkImagePath(SECRET, "sess-1", signedPath(s).sig, signedPath(s).b64)).sort(), ["https://example.com/keep.png", "https://example.com/keep2.png"]);
+  assert.equal(srcs.length, 3, "a 2px image, a max-width image and a 1em image are not pixels");
+  assert.deepEqual(srcs.map((s) => checkImagePath(SECRET, "sess-1", signedPath(s).sig, signedPath(s).b64)).sort(), ["https://example.com/keep.png", "https://example.com/keep2.png", "https://example.com/keep3.png"]);
 });
 
 test("signBodyHtml reads attributes like a browser: quoted >, &amp;, whitespace and an unquoted src", () => {

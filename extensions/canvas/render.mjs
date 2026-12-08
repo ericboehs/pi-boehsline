@@ -3393,6 +3393,19 @@ const cwSlackChan = (spec) => {
   return cwSlackDm(spec) ? name : `#${name}`;
 };
 
+// The channel a slack.reply direct really sends to. A plain name is shown as itself, never the
+// card's channelName (which can be any text); channelName is used only for an id, and only when
+// that id is the card's own.
+const cwSlackReplyChan = (spec, replyDirect) => {
+  const direct = cwLine(replyDirect?.channel, 80);
+  if (!direct) return cwSlackChan(spec);
+  const bare = direct.replace(/^#/, "");
+  if (!CW_SLACK_ID.test(bare)) return `#${bare}`;
+  const same = cwLine(spec?.channel, 80).replace(/^#/, "") === bare;
+  const given = same ? cwLine(spec?.channelName, 80)?.replace(/^#/, "") : "";
+  return bare.startsWith("D") ? (given || "Direct message") : `#${given || bare}`;
+};
+
 const cwSlackPlain = (s) => String(s ?? "").replace(/&(amp|lt|gt);/g, (_, k) => (k === "amp" ? "&" : k === "lt" ? "<" : ">"));
 
 const CW_SLACK_CLOCK = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" });
@@ -3435,7 +3448,7 @@ function cwSlackEntity(body, ctx) {
   if (/^(?:https?:\/\/\S+|mailto:\S+)$/i.test(left)) {
     const href = cwSlackPlain(left).slice(0, 2000);
     if (!/^(?:https?:\/\/\S+|mailto:\S+)$/i.test(href)) return null;
-    return h("a", { href, target: "_blank", rel: "noopener noreferrer" }, label || href);
+    return h("a", { href, target: "_blank", rel: "noopener noreferrer" }, label ? cwMailLabelText(label, href) : href);
   }
   if (left[0] === "@" && CW_SLACK_USER.test(left.slice(1))) return h("span", { class: "cw-mention" }, `@${label || cwLine(ctx.users?.[left.slice(1)], 80) || left.slice(1)}`);
   if (left[0] === "#" && CW_SLACK_ID.test(left.slice(1))) {
@@ -3713,7 +3726,7 @@ function cwSlack(spec, opts) {
     fill: memo.sent ? "" : cwText(spec.draft),
     direct: replyDirect,
     itemId: cwLine(spec.id, 40),
-    to: replyDirect ? `Sends to ${cwLine(replyDirect.workspace, 40)} ${cwSlackChan(spec)}` : "",
+    to: replyDirect ? `Sends to ${cwLine(replyDirect.workspace, 40)} ${cwSlackReplyChan(spec, replyDirect)}` : "",
     off: () => broadcast.checked,
     send: (text) => widgetPrompt("slack-thread", spec, { kind: "reply", text, broadcast: broadcast.checked }),
     draft: () => widgetPrompt("slack-thread", spec, { kind: "draft" }),
@@ -4618,7 +4631,7 @@ const cwMailLabelText = (label, href) => {
   const own = host.toLowerCase().replace(/^www\./, "");
   const words = cwMailLabelWords(named).filter(cwMailHostish);
   const hosts = cwMailLabelHosts(named);
-  const trusted = hosts.length > 0 && hosts.every((h) => h === own) && words.every((w) => !w.includes("@"));
+  const trusted = hosts.length > 0 && hosts.length === words.length && hosts.every((h) => h === own) && words.every((w) => !w.includes("@"));
   return trusted ? named : `${named} (${host})`;
 };
 

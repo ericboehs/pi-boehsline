@@ -200,3 +200,90 @@ esac
 	assert.match(call, /fnox hook-env -s zsh/, "the secrets load before pi");
 	assert.ok(call.indexOf("fnox hook-env") < call.indexOf("pi --session"), call);
 });
+
+/**
+ * A restart of a bypassed session: a fake pi writes the exiting record on SIGUSR2, and a fake
+ * tmux starts a "new pi" whose record the given script writes (bypass off at first, the guardian
+ * turning it on a moment later, or never).
+ */
+async function bypassRestart(t, freshScript) {
+	const f = await restartFixture();
+	const next = spawn("sleep", ["60"], { stdio: "ignore" });
+	t.after(async () => {
+		next.kill("SIGKILL");
+		await f.cleanup();
+	});
+	const live = path.join(f.state, "pi-restart", "live");
+	const base = JSON.parse(readFileSync(path.join(live, `${f.sleeper.pid}.json`), "utf8"));
+	f.sleeper.kill("SIGKILL");
+	rmSync(path.join(live, `${f.sleeper.pid}.json`));
+	const exiting = path.join(f.root, "exiting.json");
+	// Launched through a shell that exits at once, so the fake pi is an orphan launchd reaps when
+	// it dies: node's own child would linger as a zombie (still "alive") while spawnSync blocks.
+	const script = path.join(f.root, "fake-pi");
+	writeFileSync(
+		script,
+		'#!/bin/bash\ntrap \'cp -f "$1" "$2/$$.json"; exit 0\' USR2\nwhile :; do sleep 0.2; done\n',
+		{ mode: 0o755 },
+	);
+	const launched = spawnSync(
+		"bash",
+		["-c", `${quote(script)} ${quote(exiting)} ${quote(live)} >/dev/null 2>&1 & echo $!`],
+		{ encoding: "utf8" },
+	);
+	const pid = Number(launched.stdout.trim());
+	t.after(() => {
+		try {
+			process.kill(pid, "SIGKILL");
+		} catch {}
+	});
+	const record = { ...base, pid, bypass: false, idle: true };
+	writeFileSync(path.join(live, `${pid}.json`), JSON.stringify(record));
+	writeFileSync(exiting, JSON.stringify({ ...record, bypass: true, exiting: true }));
+	const fresh = path.join(live, `${next.pid}.json`);
+	const writeFresh = (bypass) => `printf %s ${quote(JSON.stringify({ ...record, pid: next.pid, bypass }))} > ${quote(fresh)}`;
+	writeFileSync(
+		path.join(f.bin, "tmux"),
+		`#!/bin/bash
+case "$*" in
+  *pane_tty*) printf '/dev/ttys999\\n' ;;
+  *session_name*) printf 'code\\tbotsun\\n' ;;
+  *send-keys*) ${writeFresh(false)}; ( ${freshScript(writeFresh)} ) & echo sent ;;
+  *pane_id*) echo %12 ;;
+  *pane_dead*) echo 0 ;;
+  *pane_current_command*) echo zsh ;;
+  *) exit 1 ;;
+esac
+`,
+		{ mode: 0o755 },
+	);
+	return f;
+}
+
+const runRestart = (f, wait) =>
+	spawnSync(SCRIPT, ["--foreground", "--wait", "10"], {
+		encoding: "utf8",
+		timeout: 60_000,
+		env: {
+			...process.env,
+			PATH: `${f.bin}:${process.env.PATH}`,
+			XDG_STATE_HOME: f.state,
+			SHELL: "/bin/zsh",
+			PI_RESTART_BYPASS_WAIT: wait,
+		},
+	});
+
+test("pi-restart-all says the guardian restored a bypassed session's bypass", async (t) => {
+	const f = await bypassRestart(t, (writeFresh) => `sleep 1; ${writeFresh(true)}`);
+	const result = runRestart(f, "5");
+	assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+	assert.match(result.stdout, /resumed as pid \d+, guardian bypass restored/, "reported from the fresh record");
+	assert.doesNotMatch(result.stdout, /didn't come back/);
+});
+
+test("pi-restart-all says a bypass that never came back, instead of claiming it did", async (t) => {
+	const f = await bypassRestart(t, () => "true");
+	const result = runRestart(f, "1");
+	assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+	assert.match(result.stdout, /resumed as pid \d+, but the bypass didn't come back: the editor offers \/approval-guardian bypass/, "what actually happened");
+});

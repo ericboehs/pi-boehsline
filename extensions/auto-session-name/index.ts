@@ -24,6 +24,7 @@
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { namingCatalog, suggestIcon, validSuggestion, type NamingCatalog } from "../../lib/icon-suggestion.ts";
+import { isInboundPeerPrompt } from "../../packages/agent-link/mentions.ts";
 import { textOf } from "../../lib/text.ts";
 
 /**
@@ -166,7 +167,7 @@ export function recentContext(branch: unknown[], maxChars = 2000): string {
     if (role !== "user" && role !== "assistant") continue;
     const t = messageText(entry.message?.content);
     if (!t) continue;
-    if (t.startsWith("[cross-agent") || t.startsWith("[reply from")) continue;
+    if (isInboundPeerPrompt(t)) continue;
     const chunk = `${role}: ${t.slice(0, 400)}`;
     parts.unshift(chunk);
     used += chunk.length;
@@ -388,13 +389,14 @@ export async function generateNaming(
 }
 
 /**
- * The opening prompt when it says enough to name a session from (a few words, not a bare "hi" or
- * a relayed cross-agent message), trimmed to what the naming call reads; else "".
+ * The opening prompt when it says enough to name a session from (a few words, not a bare "hi",
+ * a relayed cross-agent message, a slash command, or a skill body expanded into the prompt), trimmed
+ * to what the naming call reads; else "".
  */
 export function promptForNaming(prompt: unknown, minWords = 3, minChars = 12): string {
   if (typeof prompt !== "string") return "";
   const t = prompt.trim();
-  if (!t || t.startsWith("[cross-agent") || t.startsWith("[reply from") || t.startsWith("/")) return "";
+  if (!t || isInboundPeerPrompt(t) || t.startsWith("/") || t.startsWith("<skill")) return "";
   if (t.length < minChars || t.split(/\s+/).length < minWords) return "";
   return t.slice(0, 2000);
 }

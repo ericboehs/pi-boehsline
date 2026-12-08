@@ -1575,6 +1575,18 @@ test("Slack mrkdwn builds nodes: bold, italic, strike, code, fences, quotes, lin
   assert.equal(body.querySelector(".cw-slack-quote b").textContent, "bold", "a quote line keeps its own marks");
 });
 
+test("a Slack link's label is checked against the host it opens, like a mail link", () => {
+  const el = render.renderWidget({
+    type: "slack-thread",
+    channel: "eng-platform",
+    messages: [{ name: "Ada Lovelace", text: "<https://evil.example|https://bank.example> <https://example.com/a|the label>" }],
+  });
+  const links = [...el.querySelectorAll(".cw-text a")];
+  assert.equal(text(links[0]), "https://bank.example (evil.example)", "a URL label naming another host is called out");
+  assert.equal(links[0].getAttribute("href"), "https://evil.example", "and still opens where it said it would");
+  assert.equal(text(links[1]), "the label", "a plain label is left alone");
+});
+
 test("Slack fences keep their text: a same-line fence, a closing fence on a code line, and an unclosed one", () => {
   const card = (body) => render.renderWidget({ type: "slack-thread", channel: "eng-platform", messages: [{ name: "Ada Lovelace", text: body }] });
   const one = card("```let x = 1;```\nafter the block");
@@ -4245,6 +4257,35 @@ test("a slack composer's Send runs reply.direct with the typed text, and falls b
   assert.match(text(promptEl.querySelector(".cw-msg.cw-sent")), /Sent to pi/);
 });
 
+test("a slack composer's Sends to line names the channel the direct reply really uses", () => {
+  const opts = { onDirectAction: async () => ({ ok: true }) };
+  const card = (spec, direct) => render.renderWidget({ ...spec, reply: { direct } }, opts);
+  const messages = [{ name: "Ada Lovelace", text: "the deploy is done" }];
+  const elsewhere = card(
+    { type: "slack-thread", workspace: "acme", channel: "eng-platform", channelName: "eng-platform", messages },
+    { op: "slack.reply", workspace: "acme", channel: "#ops-alerts" },
+  );
+  assert.equal(text(elsewhere.querySelector(".cw-compose-to")), "Sends to acme #ops-alerts", "the direct channel, not the card's");
+
+  const otherId = card(
+    { type: "slack-thread", workspace: "acme", channel: "C0ENG0001", channelName: "eng-platform", messages },
+    { op: "slack.reply", workspace: "acme", channel: "C0OTHER01" },
+  );
+  assert.equal(text(otherId.querySelector(".cw-compose-to")), "Sends to acme #C0OTHER01", "a name is only used for the card's own id");
+
+  const same = card(
+    { type: "slack-thread", workspace: "acme", channel: "C0ENG0001", channelName: "eng-platform", messages },
+    { op: "slack.reply", workspace: "acme", channel: "C0ENG0001" },
+  );
+  assert.equal(text(same.querySelector(".cw-compose-to")), "Sends to acme #eng-platform", "the card's name when the ids match");
+
+  const plainName = card(
+    { type: "slack-thread", workspace: "acme", channel: "eng-platform", channelName: "bank-alerts", messages },
+    { op: "slack.reply", workspace: "acme", channel: "eng-platform" },
+  );
+  assert.equal(text(plainName.querySelector(".cw-compose-to")), "Sends to acme #eng-platform", "a plain channel name is shown as itself, never a made-up channelName");
+});
+
 test("a mail card's Send runs mail.reply, shows the sent text under the card, and a redraw never sends it again", async () => {
   const seen = [];
   const opts = {
@@ -5011,6 +5052,14 @@ test("a label that hides a userinfo, names a second host or spells a homoglyph s
   assert.equal(text(links[1]), "bank.example or evil.example (evil.example)", "a label that names a second host is called out too");
   assert.equal(text(links[2]), `${homoglyph} (paypal.example)`, "a lookalike in another script is judged as a host and called out");
   for (const link of links) assert.ok(!text(link).endsWith("()"), "the real host is never an empty string");
+});
+
+test("a label is trusted only when every host-like word is the link's own host", async () => {
+  const joined = "bank\u200d.example";
+  const root = await fetchedBody("1089", `${joined} login.example (https://login.example/x)`, "w2e-label-unparsed");
+  const [a] = root.querySelectorAll("a");
+  assert.ok(text(a).startsWith(`${joined} login.example`), `the label stays as written: ${text(a)}`);
+  assert.ok(text(a).endsWith("(login.example)"), `a host-like word that fails to parse still makes the label untrusted: ${text(a)}`);
 });
 
 test("a label whose own host is the link's keeps just the label, and the host is on every label link", async () => {

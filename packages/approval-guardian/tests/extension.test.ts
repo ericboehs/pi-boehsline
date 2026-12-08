@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import {
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	readdirSync,
 	rmSync,
 	statSync,
 	symlinkSync,
+	unlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -2096,7 +2099,16 @@ function bypassHarness() {
 	const otherSessionFile = join(root, "guardian-held-elsewhere.jsonl");
 	writeFileSync(sessionFile, "");
 	writeFileSync(otherSessionFile, "");
-	const markerFile = join(agentDir, "approval-guardian", "bypassed-sessions.json");
+	const markerDir = join(agentDir, "approval-guardian", "bypassed");
+	const markerName = (id: string) => `${createHash("sha256").update(id, "utf8").digest("hex")}.json`;
+	const markerFile = (id = sessionId) => join(markerDir, markerName(id));
+	const markerFiles = () => {
+		try {
+			return readdirSync(markerDir).filter((name) => /^[0-9a-f]{64}\.json$/.test(name));
+		} catch {
+			return [];
+		}
+	};
 	const handlers = new Map<
 		string,
 		(event: { reason?: string }, ctx: never) => unknown
@@ -2194,15 +2206,27 @@ function bypassHarness() {
 	const bypassNotices = () =>
 		notices.filter(([text]) => text === RESTORED_NOTICE || text === OFFERED_NOTICE);
 	const markerRows = (): Record<string, { sessionFile?: unknown; at?: unknown }> => {
-		try {
-			return JSON.parse(readFileSync(markerFile, "utf8"));
-		} catch {
-			return {};
+		const rows: Record<string, { sessionFile?: unknown; at?: unknown }> = {};
+		for (const name of markerFiles()) {
+			try {
+				const row = JSON.parse(readFileSync(join(markerDir, name), "utf8"));
+				if (row && typeof row.sessionId === "string") rows[row.sessionId] = { sessionFile: row.sessionFile, at: row.at };
+			} catch {}
 		}
+		return rows;
 	};
-	const writeMarkerRows = (rows: unknown, file = markerFile) => {
-		mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-		writeFileSync(file, JSON.stringify(rows));
+	// Writes one file per session, the way the guardian does, so `{}` clears every marker.
+	const writeMarkerRows = (rows: unknown) => {
+		mkdirSync(markerDir, { recursive: true, mode: 0o700 });
+		for (const name of markerFiles()) unlinkSync(join(markerDir, name));
+		if (!rows || typeof rows !== "object") return;
+		for (const [id, row] of Object.entries(rows as Record<string, { sessionFile?: unknown; at?: unknown }>)) {
+			writeFileSync(
+				markerFile(id),
+				`${JSON.stringify({ sessionId: id, sessionFile: row?.sessionFile, at: row?.at })}\n`,
+				{ mode: 0o600 },
+			);
+		}
 	};
 	const markerRowFor = (
 		id = sessionId,
@@ -2221,7 +2245,7 @@ function bypassHarness() {
 		bypassNotices,
 		bypassWidgetShown,
 		bypassStateEmitted,
-		markerFile: () => markerFile,
+		markerFile,
 		markerRows,
 		writeMarkerRows,
 		markerRowFor,
@@ -2242,8 +2266,8 @@ function bypassHarness() {
 		setEditor: (text: string) => {
 			editor = text;
 		},
-		markerMode: () => statSync(markerFile).mode & 0o777,
-		markerDirMode: () => statSync(dirname(markerFile)).mode & 0o777,
+		markerMode: () => statSync(markerFile()).mode & 0o777,
+		markerDirMode: () => statSync(markerDir).mode & 0o777,
 	};
 }
 
