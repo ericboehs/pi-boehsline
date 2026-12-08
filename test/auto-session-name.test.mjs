@@ -490,6 +490,8 @@ test("a thin or relayed opening prompt waits for the reply", async () => {
   assert.equal(promptForNaming("continue please"), "");
   assert.equal(promptForNaming("/auto-name now please ok"), "");
   assert.equal(promptForNaming("[cross-agent from x] fix the build please"), "");
+  assert.equal(promptForNaming("<skill name=\"deploy\">\nrun the deploy checklist for the release"), "", "a skill body expanded into the prompt names nothing");
+  assert.equal(promptForNaming("<skill"), "");
   assert.equal(promptForNaming(undefined), "");
   assert.equal(promptForNaming("  fix the flaky CI test  "), "fix the flaky CI test");
   const s = stubPi();
