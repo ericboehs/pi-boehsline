@@ -4278,6 +4278,12 @@ test("a slack composer's Sends to line names the channel the direct reply really
     { op: "slack.reply", workspace: "acme", channel: "C0ENG0001" },
   );
   assert.equal(text(same.querySelector(".cw-compose-to")), "Sends to acme #eng-platform", "the card's name when the ids match");
+
+  const plainName = card(
+    { type: "slack-thread", workspace: "acme", channel: "eng-platform", channelName: "bank-alerts", messages },
+    { op: "slack.reply", workspace: "acme", channel: "eng-platform" },
+  );
+  assert.equal(text(plainName.querySelector(".cw-compose-to")), "Sends to acme #eng-platform", "a plain channel name is shown as itself, never a made-up channelName");
 });
 
 test("a mail card's Send runs mail.reply, shows the sent text under the card, and a redraw never sends it again", async () => {

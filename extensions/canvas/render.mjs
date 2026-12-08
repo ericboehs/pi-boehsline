@@ -3393,20 +3393,17 @@ const cwSlackChan = (spec) => {
   return cwSlackDm(spec) ? name : `#${name}`;
 };
 
-// The channel a slack.reply direct really sends to, with the card's name only when the two ids
-// are the same channel, so a card cannot label another channel with the name it shows.
+// The channel a slack.reply direct really sends to. A plain name is shown as itself, never the
+// card's channelName (which can be any text); channelName is used only for an id, and only when
+// that id is the card's own.
 const cwSlackReplyChan = (spec, replyDirect) => {
   const direct = cwLine(replyDirect?.channel, 80);
   if (!direct) return cwSlackChan(spec);
-  const card = cwLine(spec?.channel, 80);
   const bare = direct.replace(/^#/, "");
-  const cardBare = card.replace(/^#/, "");
-  const same = CW_SLACK_ID.test(bare) && CW_SLACK_ID.test(cardBare)
-    ? bare === cardBare
-    : !CW_SLACK_ID.test(bare) && !CW_SLACK_ID.test(cardBare) && bare.toLowerCase() === cardBare.toLowerCase();
+  if (!CW_SLACK_ID.test(bare)) return `#${bare}`;
+  const same = cwLine(spec?.channel, 80).replace(/^#/, "") === bare;
   const given = same ? cwLine(spec?.channelName, 80)?.replace(/^#/, "") : "";
-  if (CW_SLACK_ID.test(bare)) return bare.startsWith("D") ? (given || "Direct message") : `#${given || bare}`;
-  return `#${given || bare}`;
+  return bare.startsWith("D") ? (given || "Direct message") : `#${given || bare}`;
 };
 
 const cwSlackPlain = (s) => String(s ?? "").replace(/&(amp|lt|gt);/g, (_, k) => (k === "amp" ? "&" : k === "lt" ? "<" : ">"));

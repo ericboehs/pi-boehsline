@@ -2399,9 +2399,12 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
       if (!prompt.trim() && !act) throw new Error(`${where}[${i}] needs a prompt or a direct action`);
       return { label: need(a.label, `${where}[${i}].label`, 40), prompt: prompt.slice(0, 3800), ...(act ? { direct: act } : {}), ...(a.role === "flag" || a.role === "trash" || a.role === "archive" || a.role === "read" ? { role: a.role } : {}), style: a.style === "primary" ? "primary" : "plain" };
     });
-  // A slack.reply direct must name the card's own channel (and workspace when both state one), so
-  // a card showing #eng-platform can never post somewhere else: the composer's "Sends to" line is
-  // built from this same channel and is the only place the user sees it.
+  // A typed reply is sent by the card's own composer, so its op must match the card. Only a
+  // slack-thread card (the one that passes a card channel) can slack.reply, and only to its own
+  // channel and workspace when both state one, so a card showing #eng-platform can never post
+  // somewhere else: the composer's "Sends to" line is built from this same channel and is the
+  // only place the user sees it. An email card and a triage-deck item can only mail.reply, and a
+  // slack-thread card refuses that.
   const replyDirect = (
     v: unknown,
     where: string,
@@ -2414,13 +2417,15 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
     if (d == null) return undefined;
     const out = direct(d, `${where}.direct`) as Record<string, unknown>;
     if (out.op === "mail.reply") {
+      if (card.channel) throw new Error(`${where}.direct: a slack-thread card replies with slack.reply, not mail.reply`);
       const given = out.messageId == null || out.messageId === "" ? mailId : messageId(out.messageId, `${where}.direct.messageId`);
       if (!given) throw new Error(`${where}.direct: mail.reply needs a messageId`);
       return { ...out, messageId: given };
     }
     if (out.op === "slack.reply") {
+      if (!card.channel) throw new Error(`${where}.direct: slack.reply needs a card channel, so only a slack-thread card can send one`);
       const channel = typeof out.channel === "string" ? out.channel : "";
-      if (card.channel && slackChannelKey(channel) !== slackChannelKey(card.channel)) {
+      if (slackChannelKey(channel) !== slackChannelKey(card.channel)) {
         throw new Error(`${where}.direct.channel must be the card's own channel`);
       }
       const workspace = typeof out.workspace === "string" ? out.workspace.trim().toLowerCase() : "";
@@ -3750,7 +3755,7 @@ export default function canvas(pi: ExtensionAPI) {
       "- tree: a repo layout or the files a change touches. {root?,caption?,entries:{path: added|changed|deleted|renamed|moved|note|{tag,note}}}|[paths]; trailing / = folder",
       "- diff: a change. Patch in body/path, or git makes it from ref/paths",
       "- options: a decision between approaches (not a pros/cons table). {question?,options:[{label,summary?,pros?,cons?,cost?,scores?:{Effort:0-5},recommended?(one),pick?(prompt for its Pick button)}]}, 2-6",
-      "- widget: a source you are replying to, drawn natively with its own composer. {type:github-pr|github-issue|slack-thread|teams-thread|email|imessage, plus that source's fields: repo/number/title/body/diff/comments or channel/messages or subject/from/to/summary/body/bodyHtml/url/messageId/external/unread or contact/messages, actions?:[{label,prompt?,style?,direct?:{op,...}}], reply?:{direct:{op,...}}}; a button with a prompt hands a short editable prompt back to pi; a button with direct acts at once with no prompt and no turn, and pi hears one fixed line on its next turn. Ops and their args: slack.read {workspace,channel}, slack.reply {workspace,channel,thread?,text}, mail.archive/mail.read/mail.trash {account,id,messageId?} (a move or a read acts on INBOX by uid, so pass the card's messageId and the daemon answers 409 when that uid is now another message), mail.body {account,id,folder?} (read-only: the message text, folder is INBOX or the account's archive folder and defaults to INBOX; an email card with account+id, and a triage-deck mail item with account+id, fetch it on first expand, and a spec that already carries body/bodyHtml shows that without fetching), mail.reply {account,id,messageId,text} (INBOX only, In-Reply-To but no References), outlook.archive/outlook.read/outlook.trash {id} (id = the teems short id or Graph id for an Outlook card); actions[] omit text, reply.direct (a triage-deck item's reply, a slack-thread, an email) fills the typed text in on Send. slack-thread: messages are the thread in order (parent first) with full text (never an excerpt), ts or ISO at, reactions; for a top-level channel message pass that message alone and set reply.direct.thread to its ts; pass channelName. A widget.type of triage-deck {title?,subtitle?,layout?:stack|list,items:[{id,source,from?,at?,host?,badge?,title,summary?,body?,bodyHtml?,url?,messageId?,unread?,account?,folder?,actions?,reply?}]} is the deck: one card at a time (the first left, the next two behind it) with Trash/Read/Archive, a swipe or the arrow keys to handle it and a tap to open it; layout:list draws the plain list instead",
+      "- widget: a source you are replying to, drawn natively with its own composer. {type:github-pr|github-issue|slack-thread|teams-thread|email|imessage, plus that source's fields: repo/number/title/body/diff/comments or channel/messages or subject/from/to/summary/body/bodyHtml/url/messageId/external/unread or contact/messages, actions?:[{label,prompt?,style?,direct?:{op,...}}], reply?:{direct:{op,...}}}; a button with a prompt hands a short editable prompt back to pi; a button with direct acts at once with no prompt and no turn, and pi hears one fixed line on its next turn. Ops and their args: slack.read {workspace,channel}, slack.reply {workspace,channel,thread?,text}, mail.archive/mail.read/mail.trash {account,id,messageId?} (a move or a read acts on INBOX by uid, so pass the card's messageId and the daemon answers 409 when that uid is now another message), mail.body {account,id,folder?} (read-only: the message text, folder is INBOX or the account's archive folder and defaults to INBOX; an email card with account+id, and a triage-deck mail item with account+id, fetch it on first expand, and a spec that already carries body/bodyHtml shows that without fetching), mail.reply {account,id,messageId,text} (INBOX only, In-Reply-To but no References), outlook.archive/outlook.read/outlook.trash {id} (id = the teems short id or Graph id for an Outlook card); actions[] omit text, reply.direct fills the typed text in on Send, and its op must be the one the card can send: a slack-thread card sends slack.reply (its own channel and workspace only) and refuses mail.reply, while an email card and a triage-deck item send mail.reply only and refuse slack.reply. slack-thread: messages are the thread in order (parent first) with full text (never an excerpt), ts or ISO at, reactions; for a top-level channel message pass that message alone and set reply.direct.thread to its ts; pass channelName. A widget.type of triage-deck {title?,subtitle?,layout?:stack|list,items:[{id,source,from?,at?,host?,badge?,title,summary?,body?,bodyHtml?,url?,messageId?,unread?,account?,folder?,actions?,reply?}]} is the deck: one card at a time (the first left, the next two behind it) with Trash/Read/Archive, a swipe or the arrow keys to handle it and a tap to open it; layout:list draws the plain list instead",
       "- video: a screen recording of a UI flow or bug, via path",
       "- pdf: a document, via path",
       "- html-plan: a packed /html-plan file, via path",
