@@ -17,6 +17,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
+	bypassMarkerDir,
 	bypassMarkerPath,
 	bypassedDir,
 	consumeMatchingBypassMarker,
@@ -152,6 +153,18 @@ test("a row moved under another session's name is never that session's marker", 
 		assert.deepEqual(readBypassMarkers(), {}, "the name and the row disagree");
 		assert.equal(consumeMatchingBypassMarker("session-b", file), false);
 		assert.equal(consumeMatchingBypassMarker("session-a", file), false, "the file is not session-a's either");
+	});
+});
+
+test("the old one-file marker is removed on the first run", () => {
+	withAgentDir(() => {
+		mkdirSync(bypassMarkerDir(), { recursive: true, mode: 0o700 });
+		const legacy = join(bypassMarkerDir(), "bypassed-sessions.json");
+		writeFileSync(legacy, `${JSON.stringify({ "session-a": { sessionFile: "/tmp/a.jsonl", at: "2026-01-01T00:00:00.000Z" } })}\n`);
+
+		assert.deepEqual(readBypassMarkers(), {}, "the old file restores nothing");
+		assert.equal(existsSync(legacy), false, "and it is deleted, not left behind");
+		assert.doesNotThrow(() => readBypassMarkers(), "a second run with nothing to remove is fine");
 	});
 });
 

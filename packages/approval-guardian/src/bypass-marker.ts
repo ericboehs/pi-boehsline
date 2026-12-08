@@ -1,8 +1,11 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
 	chmodSync,
-	lstatSync,
+	closeSync,
+	constants,
+	fstatSync,
 	mkdirSync,
+	openSync,
 	readFileSync,
 	readdirSync,
 	realpathSync,
@@ -20,6 +23,8 @@ export const BYPASS_MARKER_DIR_NAME = "approval-guardian";
  * marker to a rename race nor let a stale row overwrite a newer one.
  */
 export const BYPASS_MARKER_SUBDIR_NAME = "bypassed";
+/** The one-file marker that preceded the per-session files. It is never read, only removed. */
+export const LEGACY_BYPASS_MARKER_FILE_NAME = "bypassed-sessions.json";
 const MAX_MARKER_FILES = 200;
 const MAX_MARKER_BYTES = 64 * 1024;
 const MARKER_NAME_RE = /^[0-9a-f]{64}\.json$/;
@@ -41,6 +46,17 @@ export function bypassedDir(): string {
 	return join(bypassMarkerDir(), BYPASS_MARKER_SUBDIR_NAME);
 }
 
+/**
+ * Best effort: drop the old one-file marker on the first run after an upgrade. It is never read,
+ * so a session that was bypassed when the upgrade happened does not get its bypass back; leaving
+ * the file would only keep a stale list of sessions that restore nothing.
+ */
+export function removeLegacyBypassMarkerFile(): void {
+	try {
+		unlinkSync(join(bypassMarkerDir(), LEGACY_BYPASS_MARKER_FILE_NAME));
+	} catch {}
+}
+
 function markerName(sessionId: string): string {
 	return `${createHash("sha256").update(sessionId, "utf8").digest("hex")}.json`;
 }
@@ -55,13 +71,25 @@ function isMarkerRow(value: unknown): value is Record<string, unknown> {
 
 /** This install's row for this session, or undefined for a missing, foreign or malformed file. */
 function readMarker(path: string, expectedName: string): BypassMarkerRow | undefined {
-	let raw: string;
+	// O_NOFOLLOW: a symlink swapped in between the listing and the open is opened as itself, never
+	// followed, so no marker can be read through a link to another file.
+	let fd: number;
 	try {
-		const info = lstatSync(path);
-		if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_MARKER_BYTES) return undefined;
-		raw = readFileSync(path, "utf8");
+		fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
 	} catch {
 		return undefined;
+	}
+	let raw: string;
+	try {
+		const info = fstatSync(fd);
+		if (!info.isFile() || info.size > MAX_MARKER_BYTES) return undefined;
+		raw = readFileSync(fd, "utf8");
+	} catch {
+		return undefined;
+	} finally {
+		try {
+			closeSync(fd);
+		} catch {}
 	}
 	let parsed: unknown;
 	try {
@@ -84,6 +112,7 @@ function readMarker(path: string, expectedName: string): BypassMarkerRow | undef
 }
 
 export function readBypassMarkers(dir = bypassedDir()): BypassMarkers {
+	removeLegacyBypassMarkerFile();
 	let names: string[];
 	try {
 		names = readdirSync(dir);
@@ -177,6 +206,7 @@ export function rememberBypassMarker(
 	now: Date = new Date(),
 ): void {
 	if (!sessionId || !sessionFile) return;
+	removeLegacyBypassMarkerFile();
 	try {
 		writeMarker({ sessionId, sessionFile, at: now.toISOString() });
 		pruneBypassMarkers(bypassMarkerPath(sessionId));
