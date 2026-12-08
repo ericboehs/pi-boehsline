@@ -16,7 +16,7 @@ import { basename, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import canvasExtension, { ActivityTracker, daemonVersion, STATUS_PROMPT, checkChart, compareOptions, deliverInbox, normalizeSpec, parseDelimited, diffSkipReason, fileId, filesMarkdown, refreshFiles, snapshotBase, syncCopies, gitDiff, isSensitivePath, jobsSpec, jobsCard, durableViews, readDurableViews, scheduledSpec, sessionViews, MAX_SCHEDULED, logTail, looksLikeDiff, makePatch, isSectionId, parseExtras, shotsMarkdown, agentTraffic, agentsMarkdown, bashExit, runSpec, streamable, tailLines, readPeers, resolvePeerName, tallyFiles, lastReply, sessionInfo, uniichatInfo, lastTurn, mergeOps, normalizeCode, normalizeOptions, normalizeTracker, normalizeTree, normalizeWidget, hasExternalSenderBanner, withoutExternalBanner, slackCachedAvatar, slackCachedChannelName, teemsCachedAvatar, githubCachedAvatar, imessageCachedAvatar, WIDGET_TYPES, WIDGET_MAX_TEXT, WIDGET_MAX_EMAIL_BODY, WIDGET_MAX_BYTES, WIDGET_MAX_DECK_ITEMS, WIDGET_MAX_REMINDERS, WIDGET_MAX_EVENTS, parseLineRange, nextSteps, claimInbox, ackInbox, withoutNextSteps, leftHalfBounds, openTodos, parseStatus, tmuxMeta, todoBoard, turnDigest, upsertSection, worthStatus } from "../extensions/canvas/index.ts";
+import canvasExtension, { ActivityTracker, daemonVersion, STATUS_PROMPT, checkChart, compareOptions, deliverInbox, normalizeSpec, parseDelimited, diffSkipReason, fileId, filesMarkdown, refreshFiles, snapshotBase, syncCopies, gitDiff, isSensitivePath, jobsSpec, jobsCard, durableViews, readDurableViews, scheduledSpec, sessionViews, MAX_SCHEDULED, logTail, looksLikeDiff, makePatch, isSectionId, parseExtras, shotsMarkdown, agentTraffic, agentsMarkdown, bashExit, runSpec, streamable, tailLines, readPeers, resolvePeerName, tallyFiles, lastReply, sessionInfo, uniichatInfo, lastTurn, mergeOps, normalizeCode, normalizeOptions, normalizeTracker, normalizeTree, normalizeWidget, hasExternalSenderBanner, withoutExternalBanner, slackCachedAvatar, slackCachedChannelName, slackCachedUserId, teemsCachedAvatar, githubCachedAvatar, imessageCachedAvatar, WIDGET_TYPES, WIDGET_MAX_TEXT, WIDGET_MAX_EMAIL_BODY, WIDGET_MAX_BYTES, WIDGET_MAX_DECK_ITEMS, WIDGET_MAX_REMINDERS, WIDGET_MAX_EVENTS, parseLineRange, nextSteps, claimInbox, ackInbox, withoutNextSteps, leftHalfBounds, openTodos, parseStatus, tmuxMeta, todoBoard, turnDigest, upsertSection, worthStatus } from "../extensions/canvas/index.ts";
 import { checkImagePath, signBodyHtml } from "../extensions/canvas/image-proxy.mjs";
 import { allowedHost, byteRange, clipTarget, hiddenChange, newestMtime, sectionsChanged, sessionOf, visibleSections, latestClient, listSessions, pageSections, prune, queueMessage, queueNote, readAcks, readReply, readWatch, replyPreview, sessionForPane, sessionState, tmuxOf, withKit, PLAN_JS, SANDBOXED_SECTION_CSP, scriptableType, parseGitStatus, usageRows, gitInfo, sessionInfoOf } from "../extensions/canvas/daemon.mjs";
 
@@ -2417,6 +2417,20 @@ test("a slack-thread names its channel, keeps each ts, and takes Slack's own rea
     assert.equal(slackCachedChannelName("C0ENG0001", "acme", join(dir, "linked")), undefined, "a symlinked cache folder is refused");
     assert.equal(slackCachedChannelName("C0ENG0001", "ACME", dir), undefined, "a workspace that is not a plain name reads nothing");
     assert.equal(slackCachedChannelName("not-an-id", "acme", dir), undefined);
+
+    writeFileSync(join(dir, "users-acme.json"), JSON.stringify({ U0ADA0001: "Ada Lovelace", U0SAM0001: "Sam Doe", U0SAM0002: "Sam Doe", "not-a-user-id": "Grace Hopper" }));
+    mkdirSync(join(dir, "images"));
+    writeFileSync(join(dir, "images", "avatar-U0ADA0001.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    assert.equal(slackCachedUserId("Ada Lovelace", "acme", dir), "U0ADA0001", "a name maps to its one user id");
+    assert.equal(slackCachedUserId(" Ada Lovelace ", "acme", dir), "U0ADA0001", "surrounding spaces are ignored");
+    assert.equal(slackCachedUserId("Sam Doe", "acme", dir), undefined, "a name two users share picks neither");
+    assert.equal(slackCachedUserId("Grace Hopper", "acme", dir), undefined, "a key that is not a user id is never returned");
+    assert.equal(slackCachedUserId("Ada Lovelace", "../acme", dir), undefined, "a workspace that is not a plain name reads nothing");
+    const face = (s) => spec({ channel: "C0ENG0001", ...s }).messages[0].avatarData;
+    assert.match(face({ workspace: "acme" }) ?? "", /^data:image\/png;base64,/, "a message with only a name gets its cached avatar");
+    assert.match(face({ reply: { direct: { op: "slack.reply", workspace: "acme", channel: "C0ENG0001", thread: "1796655182.924959" } } }) ?? "", /^data:image\/png;base64,/, "the workspace falls back to the reply's own for the avatar too");
+    assert.equal(face({ workspace: "acme", messages: [{ name: "Sam Doe", text: "hi" }] }), undefined, "an ambiguous name gets no avatar");
+    assert.equal(face({}), undefined, "no workspace, no lookup");
 
     const users = spec({ channel: "eng-platform", users: { U0ADA0001: "Ada Lovelace", "not-a-user-id": "X", U0ADA0002: "a".repeat(100) } }).users;
     assert.deepEqual(Object.keys(users), ["U0ADA0001", "U0ADA0002"], "an id that is not a Slack user id is left out");

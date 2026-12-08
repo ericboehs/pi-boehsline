@@ -2025,28 +2025,41 @@ export function slackCachedAvatar(userId: unknown, cacheDir = join(homedir(), ".
   return readCachedAvatar(cacheDir, `avatar-${userId}`);
 }
 
-export function slackCachedChannelName(channelId: unknown, workspace: unknown, cacheDir = join(homedir(), ".cache", "slk")): string | undefined {
-  if (typeof channelId !== "string" || !SLACK_CHANNEL_ID_RE.test(channelId)) return undefined;
+/** Reads one of slk's per-workspace JSON caches (~/.cache/slk/<prefix>-<workspace>.json) as a plain object. */
+function readSlackCache(prefix: string, workspace: unknown, cacheDir: string): Record<string, unknown> | undefined {
   if (typeof workspace !== "string" || !SLACK_WORKSPACE_RE.test(workspace)) return undefined;
   let fd: number | undefined;
   try {
     const dir = lstatSync(cacheDir);
     if (!dir.isDirectory() || dir.isSymbolicLink()) return undefined;
-    const file = join(cacheDir, `channels-${workspace}.json`);
+    const file = join(cacheDir, `${prefix}-${workspace}.json`);
     const named = lstatSync(file);
     if (!named.isFile() || named.isSymbolicLink()) return undefined;
     fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
     const st = fstatSync(fd);
     if (!st.isFile() || st.size <= 0 || st.size > 2 * 1024 * 1024) return undefined;
     const map = JSON.parse(readFileSync(fd, "utf8"));
-    if (!map || typeof map !== "object" || Array.isArray(map)) return undefined;
-    for (const [name, id] of Object.entries(map as Record<string, unknown>)) if (id === channelId && SLACK_CHANNEL_NAME_RE.test(name)) return name;
-    return undefined;
+    return map && typeof map === "object" && !Array.isArray(map) ? (map as Record<string, unknown>) : undefined;
   } catch {
     return undefined;
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
+}
+
+export function slackCachedChannelName(channelId: unknown, workspace: unknown, cacheDir = join(homedir(), ".cache", "slk")): string | undefined {
+  if (typeof channelId !== "string" || !SLACK_CHANNEL_ID_RE.test(channelId)) return undefined;
+  const map = readSlackCache("channels", workspace, cacheDir);
+  for (const [name, id] of Object.entries(map ?? {})) if (id === channelId && SLACK_CHANNEL_NAME_RE.test(name)) return name;
+  return undefined;
+}
+
+/** The user id slk's users cache gives a display name, only when exactly one user has that name. */
+export function slackCachedUserId(name: unknown, workspace: unknown, cacheDir = join(homedir(), ".cache", "slk")): string | undefined {
+  if (typeof name !== "string" || !name.trim()) return undefined;
+  const map = readSlackCache("users", workspace, cacheDir);
+  const ids = Object.entries(map ?? {}).filter(([id, who]) => SLACK_USER_ID_RE.test(id) && who === name.trim()).map(([id]) => id);
+  return ids.length === 1 ? ids[0] : undefined;
 }
 
 /** Matches Teems::Services::AvatarCache#safe_key (~/.cache/teems/avatars/avatar-<safe>.<ext>). */
@@ -2492,13 +2505,15 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
       ...(body(s.draft, "draft") ? { draft: body(s.draft, "draft") } : {}),
     };
   } else if (type === "slack-thread" || type === "teams-thread") {
+    const slackWs = type === "slack-thread" ? (s.workspace ?? s.reply?.direct?.workspace ?? s.reply?.workspace) : undefined;
+    const slackDir = slackCacheDir ?? join(homedir(), ".cache", "slk");
     const messages = list(s.messages, "messages", WIDGET_MAX_MESSAGES).map((m: any, i: number) => {
       if (!m || typeof m !== "object") throw new Error(`messages[${i}] must be an object`);
       const img = avatarData(
         m.avatarData ?? m.avatarUrl,
         `messages[${i}].avatarData`,
         type === "slack-thread"
-          ? () => slackCachedAvatar(m.userId ?? m.user_id)
+          ? () => slackCachedAvatar(m.userId ?? m.user_id ?? slackCachedUserId(m.name ?? m.author, slackWs, slackDir), join(slackDir, "images"))
           : () => teemsCachedAvatar(m.userId ?? m.user_id ?? m.email ?? m.upn),
       );
       return {
