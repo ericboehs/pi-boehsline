@@ -19,6 +19,7 @@ import {
   lookPrompt,
   parseModelList,
   parseNamingReply,
+  promptForNaming,
   recentContext,
   sanitizeName,
   summarizeError,
@@ -454,6 +455,56 @@ test("a quiet miss (no naming model) tries again on a later turn, up to the cap,
   for (let i = 0; i < 3; i++) await settle(t, ctx([]));
   await settle(t, ctx([{ provider: "opencode-go", id: "deepseek-v4.1-flash" }]));
   assert.equal(other, undefined, "gave up after MAX_AUTO_FAILURES quiet misses");
+});
+
+test("the name is asked for from the opening prompt as the run starts", async () => {
+  const s = stubPi();
+  let name;
+  s.pi.getSessionName = () => name;
+  s.pi.setSessionName = (next) => {
+    name = next;
+  };
+  const sources = [];
+  const reg = {
+    ...fakeRegistry([{ provider: "opencode-go", id: "deepseek-v4.1-flash" }], {}),
+    complete: async (_m, req) => (sources.push(req.messages[0].content), { stopReason: "stop", content: [{ type: "text", text: "Cactus Winter Keeper" }] }),
+  };
+  const ctx = {
+    hasUI: true,
+    ui: { notify: () => {}, setStatus: () => {}, setWidget: () => {} },
+    sessionManager: { getBranch: () => [] },
+    modelRegistry: reg,
+  };
+  autoSessionName(s.pi);
+  await s.fire("before_agent_start", { messageType: "user", prompt: "my cactus keeps dying every winter" }, ctx);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(name, "Cactus Winter Keeper");
+  assert.deepEqual(sources, ["user: my cactus keeps dying every winter"]);
+  await s.fire("message_end", { message: { role: "assistant", content: [{ type: "text", text: "Let me look." }] } }, ctx);
+  await settle(s, ctx);
+  assert.equal(sources.length, 1, "asked once: the reply and settle don't ask again");
+});
+
+test("a thin or relayed opening prompt waits for the reply", async () => {
+  assert.equal(promptForNaming("hi"), "");
+  assert.equal(promptForNaming("continue please"), "");
+  assert.equal(promptForNaming("/auto-name now please ok"), "");
+  assert.equal(promptForNaming("[cross-agent from x] fix the build please"), "");
+  assert.equal(promptForNaming(undefined), "");
+  assert.equal(promptForNaming("  fix the flaky CI test  "), "fix the flaky CI test");
+  const s = stubPi();
+  let asked = 0;
+  const ctx = {
+    hasUI: true,
+    ui: { notify: () => {} },
+    sessionManager: { getBranch: () => [] },
+    modelRegistry: { ...fakeRegistry([{ provider: "opencode-go", id: "deepseek-v4.1-flash" }], {}), complete: async () => (asked++, { stopReason: "stop", content: [] }) },
+  };
+  autoSessionName(s.pi);
+  await s.fire("before_agent_start", { messageType: "user", prompt: "hi" }, ctx);
+  await s.fire("before_agent_start", { messageType: "custom", message: {} }, ctx);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(asked, 0);
 });
 
 test("the name is asked for at the first assistant reply with text, not only at settle", async () => {

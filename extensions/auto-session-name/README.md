@@ -1,6 +1,6 @@
 # auto-session-name
 
-Names a fresh session after its first turn, unless you already named it. **Command:** `/auto-name` (regenerate now).
+Names a fresh session as soon as its first run starts, from your opening prompt (a prompt too short to name from, like "hi", waits for the first reply), unless you already named it. **Command:** `/auto-name` (regenerate now).
 
 Names read like a character on the job: the thing being worked on, then one role noun, in Title Case with spaces and at most 30 characters. A chicken coop door that alerts every morning becomes **Chicken Door Alert Tamer**; a flaky CI test, **Flaky CI Wrangler**.
 

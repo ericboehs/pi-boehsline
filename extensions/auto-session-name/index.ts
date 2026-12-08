@@ -387,13 +387,25 @@ export async function generateNaming(
   throw Object.assign(new Error(errors.join("; ")), { quiet: usingFallback });
 }
 
+/**
+ * The opening prompt when it says enough to name a session from (a few words, not a bare "hi" or
+ * a relayed cross-agent message), trimmed to what the naming call reads; else "".
+ */
+export function promptForNaming(prompt: unknown, minWords = 3, minChars = 12): string {
+  if (typeof prompt !== "string") return "";
+  const t = prompt.trim();
+  if (!t || t.startsWith("[cross-agent") || t.startsWith("[reply from") || t.startsWith("/")) return "";
+  if (t.length < minChars || t.split(/\s+/).length < minWords) return "";
+  return t.slice(0, 2000);
+}
+
 export default function (pi: ExtensionAPI) {
   let attempted = false;
   let failures = 0;
   const namer: NamerState = {};
 
-  async function applyGeneratedName(ctx: ExtensionContext, opts: { force: boolean }): Promise<string> {
-    const source = recentContext(ctx.sessionManager.getBranch() || []);
+  async function applyGeneratedName(ctx: ExtensionContext, opts: { force: boolean; source?: string }): Promise<string> {
+    const source = opts.source ?? recentContext(ctx.sessionManager.getBranch() || []);
     if (!source) return "";
     // What Botsun offers to dress the session in: null with no Botsun, and then the name is all.
     const naming = await generateNaming(ctx, source, namer, undefined, namingCatalog());
@@ -422,7 +434,7 @@ export default function (pi: ExtensionAPI) {
 
   // One automatic try per fresh session (a few on real failures): as soon as the first assistant
   // reply with text is in, so the name doesn't wait for the whole turn, else when the turn settles.
-  async function autoName(ctx: ExtensionContext): Promise<void> {
+  async function autoName(ctx: ExtensionContext, source?: string): Promise<void> {
     if (process.env.PI_AUTO_NAME === "0") return;
     // A subagent's child goes by its task title (agent-link registers it under that), not a
     // generated name, and it skips the naming model's round trip.
@@ -433,7 +445,7 @@ export default function (pi: ExtensionAPI) {
     }
     attempted = true;
     try {
-      const title = await applyGeneratedName(ctx, { force: false });
+      const title = await applyGeneratedName(ctx, { force: false, source });
       if (title) failures = 0;
       else attempted = false;
     } catch (e) {
@@ -449,6 +461,17 @@ export default function (pi: ExtensionAPI) {
       }
     }
   }
+
+  // First choice: name from the opening prompt as the run starts, so the title shows up while the
+  // agent works. A prompt too thin to name from ("hi", "continue") waits for the reply below.
+  pi.on("before_agent_start", (event, ctx) => {
+    if (attempted) return;
+    const e = event as { messageType?: string; prompt?: string };
+    if (e.messageType !== "user") return;
+    const prompt = promptForNaming(e.prompt);
+    if (!prompt) return;
+    void autoName(ctx, `user: ${prompt}`).catch(() => {});
+  });
 
   pi.on("message_end", (event, ctx) => {
     const m = (event as { message?: { role?: string; content?: unknown } }).message;
