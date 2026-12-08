@@ -257,7 +257,7 @@ test("narrows Pi private reads to known confidential data", () => {
 		"/home/test/.pi/agent/approval-guardian.json",
 		"/home/test/.pi/agent/llm-provider-api-key",
 		"/home/test/.pi/agent/sessions/project/session.jsonl",
-		"/home/test/.pi/agent/approval-guardian/bypassed-sessions.json",
+		"/home/test/.pi/agent/approval-guardian/bypassed/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0.json",
 		"/home/test/.pi/agent/delegates/jobs/job.json",
 		"/home/test/.pi/context-mode/content",
 		"/home/test/.pi/context-mode/content/index.db",
@@ -462,7 +462,7 @@ test("reviews sensitive paths inside the project", () => {
 	);
 	assert.equal(
 		classifyMutationPath(
-			"/home/test/.pi/agent/approval-guardian/bypassed-sessions.json",
+			"/home/test/.pi/agent/approval-guardian/bypassed/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0.json",
 			"/repo/project",
 		).sensitive,
 		true,

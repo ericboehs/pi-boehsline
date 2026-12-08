@@ -1,21 +1,32 @@
+import { createHash, randomBytes } from "node:crypto";
 import {
 	chmodSync,
+	lstatSync,
 	mkdirSync,
 	readFileSync,
+	readdirSync,
 	realpathSync,
 	renameSync,
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
 export const BYPASS_MARKER_DIR_NAME = "approval-guardian";
-export const BYPASS_MARKER_FILE_NAME = "bypassed-sessions.json";
-const MAX_MARKER_ROWS = 200;
+/**
+ * One marker per session, named after sha256(sessionId). A session's shutdown and another
+ * session's startup then never share a file, so a parallel pi-restart-all can neither lose a
+ * marker to a rename race nor let a stale row overwrite a newer one.
+ */
+export const BYPASS_MARKER_SUBDIR_NAME = "bypassed";
+const MAX_MARKER_FILES = 200;
 const MAX_MARKER_BYTES = 64 * 1024;
+const MARKER_NAME_RE = /^[0-9a-f]{64}\.json$/;
 
 export interface BypassMarkerRow {
+	/** The session the marker belongs to: its sha256 is the file name, so a copied file is ignored. */
+	sessionId: string;
 	sessionFile: string;
 	at: string;
 }
@@ -26,65 +37,138 @@ export function bypassMarkerDir(): string {
 	return join(getAgentDir(), BYPASS_MARKER_DIR_NAME);
 }
 
-export function bypassMarkerPath(): string {
-	return join(bypassMarkerDir(), BYPASS_MARKER_FILE_NAME);
+export function bypassedDir(): string {
+	return join(bypassMarkerDir(), BYPASS_MARKER_SUBDIR_NAME);
 }
 
-function isMarkerRow(value: unknown): value is BypassMarkerRow {
-	if (!value || typeof value !== "object") return false;
-	const row = value as { sessionFile?: unknown; at?: unknown };
-	return typeof row.sessionFile === "string" && typeof row.at === "string";
+function markerName(sessionId: string): string {
+	return `${createHash("sha256").update(sessionId, "utf8").digest("hex")}.json`;
 }
 
-export function readBypassMarkers(path = bypassMarkerPath()): BypassMarkers {
+export function bypassMarkerPath(sessionId: string): string {
+	return join(bypassedDir(), markerName(sessionId));
+}
+
+function isMarkerRow(value: unknown): value is Record<string, unknown> {
+	return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+/** This install's row for this session, or undefined for a missing, foreign or malformed file. */
+function readMarker(path: string, expectedName: string): BypassMarkerRow | undefined {
 	let raw: string;
 	try {
+		const info = lstatSync(path);
+		if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_MARKER_BYTES) return undefined;
 		raw = readFileSync(path, "utf8");
 	} catch {
-		return {};
+		return undefined;
 	}
-	if (raw.length > MAX_MARKER_BYTES) return {};
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(raw);
 	} catch {
+		return undefined;
+	}
+	if (!isMarkerRow(parsed)) return undefined;
+	const row = parsed as { sessionId?: unknown; sessionFile?: unknown; at?: unknown };
+	if (
+		typeof row.sessionId !== "string" ||
+		typeof row.sessionFile !== "string" ||
+		typeof row.at !== "string"
+	) {
+		return undefined;
+	}
+	// A row moved under another session's name is not that session's marker.
+	if (markerName(row.sessionId) !== expectedName) return undefined;
+	return { sessionId: row.sessionId, sessionFile: row.sessionFile, at: row.at };
+}
+
+export function readBypassMarkers(dir = bypassedDir()): BypassMarkers {
+	let names: string[];
+	try {
+		names = readdirSync(dir);
+	} catch {
 		return {};
 	}
-	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
 	const markers: BypassMarkers = {};
-	for (const [sessionId, row] of Object.entries(parsed)) {
-		if (isMarkerRow(row)) markers[sessionId] = row;
+	for (const name of names) {
+		if (!MARKER_NAME_RE.test(name)) continue;
+		const row = readMarker(join(dir, name), name);
+		if (row) markers[row.sessionId] = row;
 	}
 	return markers;
 }
 
-function byAge(markers: BypassMarkers): Array<[string, BypassMarkerRow]> {
-	return Object.entries(markers).sort(([, a], [, b]) =>
-		a.at === b.at ? 0 : a.at < b.at ? -1 : 1,
-	);
+interface MarkerFile {
+	path: string;
+	row: BypassMarkerRow;
 }
 
-function cappedMarkers(markers: BypassMarkers): BypassMarkers {
-	let kept = byAge(markers).slice(-MAX_MARKER_ROWS);
-	while (kept.length > 0 && JSON.stringify(Object.fromEntries(kept)).length > MAX_MARKER_BYTES) {
-		kept = kept.slice(1);
-	}
-	return Object.fromEntries(kept);
-}
-
-function writeBypassMarkers(markers: BypassMarkers, path = bypassMarkerPath()): void {
-	const dir = bypassMarkerDir();
-	mkdirSync(dir, { recursive: true, mode: 0o700 });
-	chmodSync(dir, 0o700);
-	const temporaryPath = `${path}.tmp`;
+function markerFiles(dir = bypassedDir()): MarkerFile[] {
+	let names: string[];
 	try {
-		unlinkSync(temporaryPath);
-	} catch {}
-	writeFileSync(temporaryPath, `${JSON.stringify(markers)}\n`, {
-		mode: 0o600,
-		flag: "wx",
+		names = readdirSync(dir);
+	} catch {
+		return [];
+	}
+	const files: MarkerFile[] = [];
+	for (const name of names) {
+		if (!MARKER_NAME_RE.test(name)) continue;
+		const path = join(dir, name);
+		const row = readMarker(path, name);
+		if (row) {
+			files.push({ path, row });
+			continue;
+		}
+		// A file that can never be read restores nothing: drop it. unlink removes a link itself,
+		// never what it points at.
+		try {
+			unlinkSync(path);
+		} catch {}
+	}
+	return files;
+}
+
+/** Keep the newest MAX_MARKER_FILES markers, oldest `at` first, so a burst of sessions is capped. */
+function pruneBypassMarkers(keepPath: string): void {
+	const files = markerFiles().sort((left, right) => {
+		if (left.row.at !== right.row.at) return left.row.at < right.row.at ? -1 : 1;
+		return left.row.sessionId === right.row.sessionId ? 0 : left.row.sessionId < right.row.sessionId ? -1 : 1;
 	});
-	renameSync(temporaryPath, path);
+	let excess = Math.max(0, files.length - MAX_MARKER_FILES);
+	if (excess === 0) return;
+	const keep = files.findIndex((file) => file.path === keepPath);
+	for (let at = 0; at < files.length && excess > 0; at++) {
+		if (at === keep) continue;
+		try {
+			unlinkSync(files[at].path);
+		} catch {}
+		excess -= 1;
+	}
+}
+
+/**
+ * Writes the row to a unique temp name and renames it into place: the final file only ever
+ * appears whole and 0600, and concurrent writers can never clobber each other's temp file.
+ */
+function writeMarker(row: BypassMarkerRow): void {
+	const dir = bypassedDir();
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
+	chmodSync(bypassMarkerDir(), 0o700);
+	chmodSync(dir, 0o700);
+	const path = bypassMarkerPath(row.sessionId);
+	const temporaryPath = `${path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+	try {
+		writeFileSync(temporaryPath, `${JSON.stringify(row)}\n`, {
+			mode: 0o600,
+			flag: "wx",
+		});
+		renameSync(temporaryPath, path);
+	} finally {
+		try {
+			unlinkSync(temporaryPath);
+		} catch {}
+	}
 }
 
 export function rememberBypassMarker(
@@ -93,20 +177,16 @@ export function rememberBypassMarker(
 	now: Date = new Date(),
 ): void {
 	if (!sessionId || !sessionFile) return;
-	const markers = readBypassMarkers();
-	markers[sessionId] = { sessionFile, at: now.toISOString() };
 	try {
-		writeBypassMarkers(cappedMarkers(markers));
+		writeMarker({ sessionId, sessionFile, at: now.toISOString() });
+		pruneBypassMarkers(bypassMarkerPath(sessionId));
 	} catch {}
 }
 
 export function forgetBypassMarker(sessionId: string | undefined): void {
 	if (!sessionId) return;
-	const markers = readBypassMarkers();
-	if (!Object.hasOwn(markers, sessionId)) return;
-	delete markers[sessionId];
 	try {
-		writeBypassMarkers(markers);
+		unlinkSync(bypassMarkerPath(sessionId));
 	} catch {}
 }
 
@@ -131,13 +211,15 @@ export function consumeMatchingBypassMarker(
 	sessionFile: string | undefined,
 ): boolean {
 	if (!sessionId || !sessionFile) return false;
-	const markers = readBypassMarkers();
-	const row = Object.hasOwn(markers, sessionId) ? markers[sessionId] : undefined;
+	const path = bypassMarkerPath(sessionId);
+	const row = readMarker(path, basename(path));
 	if (!row) return false;
 	if (!sameSessionFile(sessionFile, row.sessionFile)) return false;
-	delete markers[sessionId];
 	try {
-		writeBypassMarkers(markers);
-	} catch {}
+		unlinkSync(path);
+	} catch {
+		// Fail closed: a marker that cannot be removed is not consumed, so the bypass stays off.
+		return false;
+	}
 	return true;
 }
