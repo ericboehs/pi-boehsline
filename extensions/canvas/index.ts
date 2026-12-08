@@ -1948,6 +1948,8 @@ export const WIDGET_MAX_BYTES = 256 * 1024;
 export const WIDGET_MAX_MESSAGES = 50;
 export const WIDGET_MAX_COMMENTS = 50;
 export const WIDGET_MAX_REACTIONS = 10;
+/** Slack hands a message's whole reaction list over; past this many rows it is refused whole. */
+export const WIDGET_MAX_SLACK_REACTIONS = 200;
 export const WIDGET_MAX_TEXT = 16 * 1024;
 export const WIDGET_MAX_EMAIL_BODY = 64 * 1024;
 export const WIDGET_MAX_DIFF_LINES = 400;
@@ -1966,6 +1968,12 @@ const DIRECT_MAX_STRING = 160;
 const SLACK_USER_ID_RE = /^[UWBA][A-Z0-9]{7,15}$/;
 const SLACK_CHANNEL_ID_RE = /^[CGD][A-Z0-9]{6,}$/;
 const SLACK_WORKSPACE_RE = /^[a-z0-9_-]{1,40}$/;
+// A Slack channel as an id when it is one and as a lowercased name otherwise, so a card's
+// `#name` and its reply's `name` are the same channel while an id never matches a name.
+const slackChannelKey = (value: string): string => {
+  const bare = value.trim().replace(/^#/, "");
+  return SLACK_CHANNEL_ID_RE.test(bare) ? `id:${bare}` : `name:${bare.toLowerCase()}`;
+};
 const SLACK_CHANNEL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 const SLACK_EMOJI: Record<string, string> = {
   "+1": "\u{1F44D}",
@@ -2329,7 +2337,10 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
     const rows: { e: string; n: number; on: boolean }[] = [];
     if (v == null) return rows;
     if (!Array.isArray(v)) throw new Error(`${where} must be an array`);
+    if (slack && v.length > WIDGET_MAX_SLACK_REACTIONS) throw new Error(`${where} takes at most ${WIDGET_MAX_SLACK_REACTIONS}`);
     if (!slack && v.length > WIDGET_MAX_REACTIONS) throw new Error(`${where} takes at most ${WIDGET_MAX_REACTIONS}`);
+    // Slack repeats an emoji (one row per reacting user), so merge by name in one pass.
+    const merged = slack ? new Map<string, { e: string; n: number; on: boolean }>() : undefined;
     for (let i = 0; i < v.length; i++) {
       const r: any = v[i];
       if (!r || typeof r !== "object") throw new Error(`${where}[${i}] must be an object`);
@@ -2338,11 +2349,15 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
       const e = slack && !/[^ -~]/.test(name) ? (SLACK_EMOJI[name] ?? (/^[a-z0-9_+-]{1,48}$/i.test(name) ? `:${name}:` : raw)) : raw;
       const n = int(slack ? r.n ?? r.count : r.n, `${where}[${i}].n`, 100000) ?? 0;
       const on = r.on === true;
-      const seen = slack ? rows.find((x) => x.e === e) : undefined;
+      const seen = merged?.get(e);
       if (seen) {
         seen.n += n;
         seen.on = seen.on || on;
-      } else rows.push({ e, n, on });
+      } else {
+        const row = { e, n, on };
+        merged?.set(e, row);
+        rows.push(row);
+      }
     }
     return rows.slice(0, WIDGET_MAX_REACTIONS);
   };
@@ -2384,7 +2399,15 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
       if (!prompt.trim() && !act) throw new Error(`${where}[${i}] needs a prompt or a direct action`);
       return { label: need(a.label, `${where}[${i}].label`, 40), prompt: prompt.slice(0, 3800), ...(act ? { direct: act } : {}), ...(a.role === "flag" || a.role === "trash" || a.role === "archive" || a.role === "read" ? { role: a.role } : {}), style: a.style === "primary" ? "primary" : "plain" };
     });
-  const replyDirect = (v: unknown, where: string, mailId = ""): Record<string, unknown> | undefined => {
+  // A slack.reply direct must name the card's own channel (and workspace when both state one), so
+  // a card showing #eng-platform can never post somewhere else: the composer's "Sends to" line is
+  // built from this same channel and is the only place the user sees it.
+  const replyDirect = (
+    v: unknown,
+    where: string,
+    mailId = "",
+    card: { channel?: string; workspace?: string } = {},
+  ): Record<string, unknown> | undefined => {
     if (v == null) return undefined;
     if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error(`${where} must be an object`);
     const d = (v as any).direct;
@@ -2394,6 +2417,16 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
       const given = out.messageId == null || out.messageId === "" ? mailId : messageId(out.messageId, `${where}.direct.messageId`);
       if (!given) throw new Error(`${where}.direct: mail.reply needs a messageId`);
       return { ...out, messageId: given };
+    }
+    if (out.op === "slack.reply") {
+      const channel = typeof out.channel === "string" ? out.channel : "";
+      if (card.channel && slackChannelKey(channel) !== slackChannelKey(card.channel)) {
+        throw new Error(`${where}.direct.channel must be the card's own channel`);
+      }
+      const workspace = typeof out.workspace === "string" ? out.workspace.trim().toLowerCase() : "";
+      if (card.workspace && workspace !== card.workspace.trim().toLowerCase()) {
+        throw new Error(`${where}.direct.workspace must be the card's own workspace`);
+      }
     }
     return out;
   };
@@ -2518,8 +2551,11 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
     });
     if (!messages.length) throw new Error("messages needs at least one message");
     if (type === "slack-thread") {
-      const reply = replyDirect(s.reply, "reply");
       const where = need(s.channel, "channel", 80);
+      const reply = replyDirect(s.reply, "reply", "", {
+        channel: where,
+        workspace: line(s.workspace, "workspace", 80),
+      });
       const given = line(s.channelName, "channelName", 80);
       const chanId = SLACK_CHANNEL_ID_RE.test(where) ? where : "";
       const cachedId = chanId && !given ? slackCachedChannelName(chanId, oneLine(s.workspace ?? reply?.workspace ?? "", 40), slackCacheDir) : undefined;

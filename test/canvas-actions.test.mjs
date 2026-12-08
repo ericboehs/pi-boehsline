@@ -1554,6 +1554,8 @@ test("slack.read, slack.reply and mail.reply build their exact argv, and refuse 
   assert.equal(argvFor("mail.reply", { account: "acme", id: "42", text: "hi" }).error, "messageId is required");
   assert.equal(argvFor("slack.read", { workspace: "acme", channel: "#chan", thread: "1764878120.441900" }).error, "unexpected thread");
   assert.equal(argvFor("mail.reply", { account: "acme", id: "42", text: "x".repeat(4001) }).error, "text is over 4000 characters");
+  assert.deepEqual(argvFor("mail.reply", { account: "acme", id: "42", text: "hi", messageId: "abc\u00e9@example.com" }), { status: 400, error: "messageId must be a message id" }, "a non-ASCII Message-ID is refused, as index.ts and render.mjs refuse it");
+  assert.deepEqual(argvFor("mail.archive", { account: "acme", id: "42", messageId: "abc\u0000@example.com" }), { status: 400, error: "messageId must be a message id" }, "a control byte is refused too");
 });
 
 test("mail.reply builds a template, then sends that same text through stdin, never a temp file", async () => {

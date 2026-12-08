@@ -111,7 +111,25 @@ export function checkImagePath(secret, sessionId, sig, b64) {
 }
 
 const tiny = (v) => typeof v === "string" && /^\s*[01]\s*(px)?\s*$/i.test(v);
-const tinyStyle = (style) => typeof style === "string" && /(?:^|;)\s*(?:width|height)\s*:\s*[01](?:\.0+)?(?:px)?\s*(?:!\s*important)?\s*(?:;|$)/i.test(style);
+
+// A CSS length in px: absolute units convert exactly, and a font-relative one is measured
+// against a 16px font (0.0625em is the 1px a tracking pixel hides behind). A percentage is
+// left out: it depends on the box it sits in, so 1% of a wide table is not a pixel.
+const TINY_PX_PER_UNIT = { px: 1, pt: 96 / 72, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6, em: 16, rem: 16, ex: 8, ch: 8 };
+const tinyLength = (value) => {
+  const m = /^\s*(\d*\.?\d+)\s*([a-z]*)\s*$/i.exec(String(value).replace(/!\s*important\s*$/i, ""));
+  if (!m) return false;
+  const px = TINY_PX_PER_UNIT[(m[2] || "px").toLowerCase()];
+  return px !== undefined && Number(m[1]) * px <= 1;
+};
+const tinyStyle = (style) =>
+  typeof style === "string" &&
+  style.split(";").some((decl) => {
+    const at = decl.indexOf(":");
+    if (at < 0) return false;
+    const prop = decl.slice(0, at).trim().toLowerCase();
+    return (prop === "width" || prop === "height") && tinyLength(decl.slice(at + 1));
+  });
 
 const isWs = (c) => c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f";
 
