@@ -51,6 +51,21 @@ test("signBodyHtml signs remote srcs, drops srcset (promoting its first candidat
   assert.ok(out.includes("<p>hello</p>"));
 });
 
+test("a tracking pixel sized by a width or height attribute is dropped too", () => {
+  const html = [
+    '<img src="https://example.com/a1.png" width="0.5">',
+    '<img src="https://example.com/a2.png" height="0.5pt">',
+    '<img src="https://example.com/a3.png" width="0">',
+    '<img src="https://example.com/keep-a.png" width="0.5%">',
+    '<img src="https://example.com/keep-b.png" width="1pt">',
+    '<img src="https://example.com/keep-c.png" height="2">',
+  ].join("");
+  const out = signBodyHtml(html, "sess-1", SECRET);
+  for (const gone of ["a1.png", "a2.png", "a3.png"]) assert.ok(!out.includes(gone), `${gone} is a pixel and never reaches the page`);
+  const srcs = [...out.matchAll(/src="(\/s\/sess-1\/img\/[0-9a-f]{32}\/[A-Za-z0-9_-]+)"/g)].map((m) => signedPath(m[1]));
+  assert.deepEqual(srcs.map((s) => checkImagePath(SECRET, "sess-1", s.sig, s.b64)).sort(), ["https://example.com/keep-a.png", "https://example.com/keep-b.png", "https://example.com/keep-c.png"], "a percentage, a 1pt attribute and 2px are not pixels");
+});
+
 test("a tracking pixel sized by an inline style is dropped too", () => {
   const html = [
     '<img src="https://example.com/s1.png" style="width:1px;height:1px">',

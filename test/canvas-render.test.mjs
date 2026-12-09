@@ -1587,6 +1587,19 @@ test("a Slack link's label is checked against the host it opens, like a mail lin
   assert.equal(text(links[1]), "the label", "a plain label is left alone");
 });
 
+test("a Slack link's plain label is never cut to the mail card's 80 characters", () => {
+  const long = "the whole rollout checklist for the release, with every word of it kept as written";
+  assert.ok(long.length > 80, "the label is over the mail cap");
+  const el = render.renderWidget({
+    type: "slack-thread",
+    channel: "eng-platform",
+    messages: [{ name: "Ada Lovelace", text: `<https://example.com/runbook|${long}> <https://example.com/a|https://bank.example>` }],
+  });
+  const links = [...el.querySelectorAll(".cw-text a")];
+  assert.equal(text(links[0]), long, "words, not a URL: the label stays whole");
+  assert.equal(text(links[1]), "https://bank.example (example.com)", "a host-like label still goes through the host check");
+});
+
 test("Slack fences keep their text: a same-line fence, a closing fence on a code line, and an unclosed one", () => {
   const card = (body) => render.renderWidget({ type: "slack-thread", channel: "eng-platform", messages: [{ name: "Ada Lovelace", text: body }] });
   const one = card("```let x = 1;```\nafter the block");

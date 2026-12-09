@@ -3448,7 +3448,10 @@ function cwSlackEntity(body, ctx) {
   if (/^(?:https?:\/\/\S+|mailto:\S+)$/i.test(left)) {
     const href = cwSlackPlain(left).slice(0, 2000);
     if (!/^(?:https?:\/\/\S+|mailto:\S+)$/i.test(href)) return null;
-    return h("a", { href, target: "_blank", rel: "noopener noreferrer" }, label ? cwMailLabelText(label, href) : href);
+    // Slack labels are words, not the mail card's host-like lines: only a label that names
+    // a host goes through the mail link check (and its 80-char cut); any other stays whole.
+    const shown = !label ? href : cwMailUrlish(label) ? cwMailLabelText(label, href) : label;
+    return h("a", { href, target: "_blank", rel: "noopener noreferrer" }, shown);
   }
   if (left[0] === "@" && CW_SLACK_USER.test(left.slice(1))) return h("span", { class: "cw-mention" }, `@${label || cwLine(ctx.users?.[left.slice(1)], 80) || left.slice(1)}`);
   if (left[0] === "#" && CW_SLACK_ID.test(left.slice(1))) {

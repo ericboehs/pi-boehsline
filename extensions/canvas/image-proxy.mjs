@@ -110,11 +110,10 @@ export function checkImagePath(secret, sessionId, sig, b64) {
   return got.length === want.length && timingSafeEqual(got, want) ? url : null;
 }
 
-const tiny = (v) => typeof v === "string" && /^\s*[01]\s*(px)?\s*$/i.test(v);
-
 // A CSS length in px: absolute units convert exactly, and a font-relative one is measured
 // against a 16px font (0.0625em is the 1px a tracking pixel hides behind). A percentage is
-// left out: it depends on the box it sits in, so 1% of a wide table is not a pixel.
+// left out: it depends on the box it sits in, so 1% of a wide table is not a pixel. The same
+// test reads a bare `width`/`height` attribute (HTML's default unit there is px).
 const TINY_PX_PER_UNIT = { px: 1, pt: 96 / 72, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6, em: 16, rem: 16, ex: 8, ch: 8 };
 const tinyLength = (value) => {
   const m = /^\s*(\d*\.?\d+)\s*([a-z]*)\s*$/i.exec(String(value).replace(/!\s*important\s*$/i, ""));
@@ -246,7 +245,7 @@ export function signBodyHtml(html, sessionId, secret) {
   const rewrite = (attrs) => {
     const width = attrOf(attrs, "width")?.value;
     const height = attrOf(attrs, "height")?.value;
-    if (tiny(decodeEntities(width ?? "")) || tiny(decodeEntities(height ?? ""))) return null;
+    if (tinyLength(decodeEntities(width ?? "")) || tinyLength(decodeEntities(height ?? ""))) return null;
     if (tinyStyle(decodeEntities(attrOf(attrs, "style")?.value ?? ""))) return null;
     const src = attrOf(attrs, "src")?.value;
     const srcset = attrOf(attrs, "srcset")?.value;
