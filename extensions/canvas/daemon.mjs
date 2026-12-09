@@ -1158,6 +1158,7 @@ function storedDirects(id, section, itemId) {
   const identities = [];
   for (const sec of sections) {
     if (typeof sec?.file !== "string" || !FILE_NAME.test(sec.file)) continue;
+    if (sec.kind !== "widget" || !sec.file.endsWith(".widget")) continue;
     const spec = readSectionSpec(id, sec.file);
     if (!spec) continue;
     const own = bareMessageId(spec.messageId);

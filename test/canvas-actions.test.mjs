@@ -1310,6 +1310,30 @@ test("POST /s/<id>/action needs the page's header, a real session, and an allowl
   }
 });
 
+test("a json section's actions never authorize a direct: only widget cards do", async () => {
+  const root = mkdtempSync(join(tmpdir(), "canvas-json-"));
+  const session = join(root, "s-json");
+  mkdirSync(session, { recursive: true });
+  writeFileSync(join(session, "meta.json"), JSON.stringify({ name: "json", pid: process.pid, started: new Date().toISOString() }));
+  writeFileSync(join(session, "sections.json"), JSON.stringify([{ id: "raw", title: "Raw", kind: "json", file: "raw.jsonv", at: "2026-01-01T00:00:00.000Z" }]));
+  const direct = { op: "slack.reply", workspace: "acme", channel: "C0ENG0009" };
+  writeFileSync(join(session, "raw.jsonv"), JSON.stringify({ actions: [{ direct }] }));
+  const said = join(root, "slk-args.txt");
+  const slk = join(root, "slk");
+  writeFileSync(slk, `#!/bin/sh\nprintf '%s\\n' "$@" >> '${said}'\nexit 0\n`);
+  chmodSync(slk, 0o755);
+  const d = await daemonOn(root, slk, { CANVAS_SLK_BIN: slk });
+  try {
+    assert.ok(d.up, "the daemon is up");
+    const res = await postJson(d.port, "/s/s-json/action", { direct: { ...direct, text: "hi" }, composer: true, section: "raw" });
+    assert.equal(res.status, 403, "a json section is data, not a card");
+    assert.equal(existsSync(said), false, "so slk never runs");
+  } finally {
+    d.stop();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("the daemon runs only a direct its own card stores: a foreign Slack channel is a 403", async () => {
   const root = mkdtempSync(join(tmpdir(), "canvas-card-"));
   const session = join(root, "s-card");
