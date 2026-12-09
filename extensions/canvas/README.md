@@ -661,7 +661,14 @@ checkbox show the channel's name: `channelName` when it is given, else
 inverted; a workspace must be a plain `[a-z0-9_-]` name, and an unreadable,
 symlinked or over-2 MB cache file is ignored), and a `D...` id with no name
 reads "Direct message". `channel` itself stays the id, so the reply's
-`reply.direct.channel` is the one slk understands.
+`reply.direct.channel` is the one slk understands. A card that carries a
+`reply.direct` also has to name its `workspace`, and the reply's `workspace`
+must be that same one: a channel name like `general` exists in every workspace,
+so neither side alone is enough to say where the message goes.
+
+`slk`'s users cache is `~/.cache/slk/users-<workspace>.json` (a `U...` id to
+display name map). A message with only a `name` is looked up there once per
+widget, not once per message.
 
 `at` may be ISO 8601 (a time with no zone is local), a Slack ts
 (`1796655182.924959`) or a date alone (`2026-12-07`, read as local midnight);
@@ -740,6 +747,25 @@ need a teems that takes `--no-interactive` and exits 3 for "sign in needed":
 an older one refuses the flag and every Outlook op fails with the generic line.
 teems' exit 3 shows as "Outlook needs you to sign in again", and its own words
 never reach the page.
+
+**Only an action the card stored runs.** A direct action is checked twice: by
+the card's own spec when it is written (`normalizeWidget`), and again by the
+daemon when the POST arrives. `/s/<id>/action` loads the section's stored spec
+(the section the page names, or any widget section when it names none) and runs
+the op only when its op and arguments, the typed `text` left out, equal one that
+card's `actions[].direct` or `reply.direct` says, or, for a triage deck, the
+item the POST's `itemId` names. Anything else is a 403, so page JavaScript or
+another local process cannot make the daemon post to a channel, account or
+folder the card never showed. A uid move or read may carry the card's own
+Message-ID even when the stored direct does not (`messageId` is added by the
+page). `mail.body` also runs for the message the card shows (its `account` and
+`id`), and `mail.undo` is exempt: its token is minted by the daemon for that
+session and is in no spec. A `slack.reply` is only ever stored on a
+`slack-thread` card, and only for that card's own channel and workspace; a
+triage-deck item has no channel, so a `reply.direct` with `slack.reply` is
+dropped and its `sendPrompt` stays. A card with no `workspace` cannot send a
+Slack reply either: a channel name like `general` exists in every workspace, so
+both names must be there to compare.
 
 **A move or a read names the message it means.** `mail.archive`, `mail.trash`
 and `mail.read` take an optional `messageId`: the card's own Message-ID, which
