@@ -118,6 +118,21 @@ test("recentContext prefers later turns", () => {
   assert.match(ctx, /hi/);
 });
 
+test("recentContext drops a skill body and keeps only the args that followed it", () => {
+  const skill = `<skill name="deploy" location="/tmp/skills/deploy/SKILL.md">\nReferences are relative to /tmp/skills/deploy.\n\n${"deployment checklist step ".repeat(40)}\n</skill>`;
+  const branch = [
+    { type: "message", message: { role: "user", content: [{ type: "text", text: `${skill}\n\nrelease the 4.16 hotfix` }] } },
+    { type: "message", message: { role: "assistant", content: [{ type: "text", text: "On it." }] } },
+    { type: "message", message: { role: "user", content: [{ type: "text", text: skill }] } },
+  ];
+  const ctx = recentContext(branch);
+  assert.match(ctx, /release the 4\.16 hotfix/, "the args after the block are the user's words");
+  assert.doesNotMatch(ctx, /deployment checklist step/, "the skill body never reaches the naming call");
+  assert.doesNotMatch(ctx, /<skill/, "and neither does the block itself");
+  assert.equal(ctx.match(/user:/g)?.length, 1, "a message that was only a skill body is not a turn at all");
+  assert.match(ctx, /On it\./);
+});
+
 test("hasHistory only counts a real assistant reply", () => {
   assert.equal(hasHistory([]), false);
   assert.equal(

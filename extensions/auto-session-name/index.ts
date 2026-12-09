@@ -146,12 +146,23 @@ export function titleFromContent(
   return sanitizeName(line);
 }
 
+// pi writes an expanded skill command as `<skill name="..." location="...">` + the skill body
+// + `</skill>`, then the user's own arguments after a blank line (agent-session.ts's
+// parseSkillBlock). Only those args say what the user wants, so the body is dropped here too.
+const SKILL_BLOCK = /^<skill name="([^"]+)" location="([^"]+)">\n([\s\S]*?)\n<\/skill>(?:\n\n([\s\S]+))?$/;
+
+/** A message with any skill block replaced by the args that followed it (none: ""). */
+export function withoutSkillBlock(text: string): string {
+  const match = SKILL_BLOCK.exec(text.trim());
+  return match ? (match[4] ?? "").trim() : text;
+}
+
 function messageText(content: unknown): string {
-  if (typeof content === "string") return content.trim();
+  if (typeof content === "string") return withoutSkillBlock(content).trim();
   if (!Array.isArray(content)) return "";
   return content
     .filter((b: { type?: string; text?: string }) => b?.type === "text")
-    .map((b: { text?: string }) => b.text)
+    .map((b: { text?: string }) => withoutSkillBlock(String(b.text ?? "")))
     .join(" ")
     .trim();
 }
@@ -395,7 +406,7 @@ export async function generateNaming(
  */
 export function promptForNaming(prompt: unknown, minWords = 3, minChars = 12): string {
   if (typeof prompt !== "string") return "";
-  const t = prompt.trim();
+  const t = withoutSkillBlock(prompt).trim();
   if (!t || isInboundPeerPrompt(t) || t.startsWith("/") || t.startsWith("<skill")) return "";
   if (t.length < minChars || t.split(/\s+/).length < minWords) return "";
   return t.slice(0, 2000);
