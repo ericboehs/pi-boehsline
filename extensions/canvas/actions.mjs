@@ -322,11 +322,15 @@ function once(exec, path, argv, { tool, stdin = null, maxBuffer = ACTION_MAX_OUT
  * Run one allowlisted op. Resolves { ok: true } or { status, error, kind,
  * detail }; `detail` is for the daemon log and never for the page. The injected
  * execFile (tests) is called with the same argv, options and `session` (undo);
- * `root` is the canvas root a body export's temp dir lives under.
+ * `root` is the canvas root a body export's temp dir lives under. `allowed`,
+ * when given, sees the op and its validated arguments (the shape argvFor
+ * returns) and refuses one the page's card never stored: that is a 403, not a
+ * 400, and the allowlist's own refusals still come first.
  */
-export function run(op, args, { execFile: exec = nodeExecFile, bin, session = "", root = "", now = Date.now } = {}) {
+export function run(op, args, { execFile: exec = nodeExecFile, bin, session = "", root = "", now = Date.now, allowed } = {}) {
   const v = argvFor(op, args);
   if (v.error) return Promise.resolve(v);
+  if (allowed && !allowed(op, v)) return Promise.resolve({ status: 403, error: "that action is not on this card" });
   if (v.undo && !session) return Promise.resolve({ status: 404, error: "that undo has expired" });
   const slack = op.startsWith("slack.");
   const outlook = op.startsWith("outlook.");

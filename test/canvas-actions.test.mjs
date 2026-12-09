@@ -1127,6 +1127,8 @@ test("POST /s/<id>/action needs the page's header, a real session, and an allowl
   const session = join(root, "s-act");
   mkdirSync(session, { recursive: true });
   writeFileSync(join(session, "meta.json"), JSON.stringify({ name: "act", pid: process.pid, started: new Date().toISOString() }));
+  writeFileSync(join(session, "inbox.widget"), JSON.stringify(INBOX_SPEC));
+  writeFileSync(join(session, "sections.json"), JSON.stringify(INBOX_SECTIONS));
   const argsLog = join(root, "himalaya-args.txt");
   const readLog = join(root, "himalaya-read-args.txt");
   const exportLog = join(root, "himalaya-export-args.txt");
@@ -1211,7 +1213,7 @@ test("POST /s/<id>/action needs the page's header, a real session, and an allowl
     assert.match(failureNote.text, /^Canvas: the user's mail\.archive on acme message 13 failed: the mail command failed \(exit 3\)$/, "a failure leaves its own note, with the fixed line only");
     assert.doesNotMatch(failureNote.text, /config\.toml|\/home\/example/, "never the tool's own words");
 
-    writeFileSync(join(session, "sections.json"), JSON.stringify([{ id: "inbox", done: [] }]));
+    writeFileSync(join(session, "sections.json"), JSON.stringify([{ ...INBOX_SECTIONS[0], done: [] }]));
     const bareText = await postJson(port, "/s/s-act/action", { direct: { op: "mail.reply", account: "acme", id: "42", text: "On it", messageId: "abc.123@example.com" }, itemId: "ev-9", section: "inbox" });
     assert.equal(bareText.status, 400, "a direct that carries text needs the composer flag");
     assert.equal(bareText.body, "text needs composer: true");
@@ -1308,6 +1310,39 @@ test("POST /s/<id>/action needs the page's header, a real session, and an allowl
   }
 });
 
+test("the daemon runs only a direct its own card stores: a foreign Slack channel is a 403", async () => {
+  const root = mkdtempSync(join(tmpdir(), "canvas-card-"));
+  const session = join(root, "s-card");
+  mkdirSync(session, { recursive: true });
+  writeFileSync(join(session, "meta.json"), JSON.stringify({ name: "card", pid: process.pid, started: new Date().toISOString() }));
+  writeFileSync(join(session, "sections.json"), JSON.stringify([{ id: "thread", title: "Thread", kind: "widget", file: "thread.widget", at: "2026-01-01T00:00:00.000Z" }]));
+  const own = { op: "slack.reply", workspace: "acme", channel: "C0ENG0001" };
+  writeFileSync(
+    join(session, "thread.widget"),
+    JSON.stringify({ type: "slack-thread", workspace: "acme", channel: "C0ENG0001", messages: [{ name: "Ada Lovelace", text: "hi" }], reply: { direct: own } }),
+  );
+  const said = join(root, "slk-args.txt");
+  const slk = join(root, "slk");
+  writeFileSync(slk, `#!/bin/sh\nprintf '%s\\n' "$@" >> '${said}'\nexit 0\n`);
+  chmodSync(slk, 0o755);
+  const d = await daemonOn(root, slk, { CANVAS_SLK_BIN: slk });
+  try {
+    assert.ok(d.up, "the daemon is up");
+    const post = (direct) => postJson(d.port, "/s/s-card/action", { direct, composer: true, section: "thread", itemId: "slack-reply" });
+    const foreign = await post({ ...own, channel: "#general", text: "hello" });
+    assert.equal(foreign.status, 403, "a channel the card never shows is refused before slk runs");
+    assert.equal(existsSync(said), false, "so slk never runs");
+    assert.equal((await post({ ...own, workspace: "beta", text: "hello" })).status, 403, "and another workspace is too");
+    assert.equal(existsSync(said), false, "still nothing sent");
+    const ok = await post({ ...own, text: "on it" });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(readFileSync(said, "utf8").trim().split("\n"), ["send", "C0ENG0001", "on it", "-w", "acme", "-y"], "the card's own channel still runs");
+  } finally {
+    d.stop();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("postDirectAction names the section it was drawn in, and postUndone asks for the id to be forgotten", async () => {
   const seen = [];
   const okFetch = async (url, init) => {
@@ -1340,6 +1375,42 @@ test("postDirectAction names the section it was drawn in, and postUndone asks fo
 });
 
 const WIDGET_SECTIONS = [{ id: "inbox", title: "Inbox", kind: "widget", file: "inbox.widget", at: "2026-01-01T00:00:00.000Z" }];
+const INBOX_SECTIONS = WIDGET_SECTIONS;
+
+// The daemon runs only a direct its own card stores, so every action the tests
+// below post has to be in this spec: a deck item per card the page would show.
+const INBOX_SPEC = {
+  type: "triage-deck",
+  items: [
+    {
+      id: "ev-1",
+      source: "email",
+      title: "Sign-off",
+      actions: [
+        { label: "Archive", prompt: "", direct: { op: "mail.archive", account: "acme", id: "42" } },
+        { label: "Trash", prompt: "", direct: { op: "mail.archive", account: "acme", id: "13" } },
+        { label: "Mark read", prompt: "", direct: { op: "mail.read", account: "acme", id: "7" } },
+        { label: "Outlook archive", prompt: "", direct: { op: "outlook.archive", id: "0a1b2c3d" } },
+        { label: "Outlook trash", prompt: "", direct: { op: "outlook.trash", id: "AAMkADU2YjRlLTExampleId=" } },
+        { label: "Outlook read", prompt: "", direct: { op: "outlook.read", id: "0a1b2c3d" } },
+        { label: "Outlook sign-in", prompt: "", direct: { op: "outlook.read", id: "3bad0000" } },
+        { label: "Show 42", prompt: "", direct: { op: "mail.body", account: "acme", id: "42" } },
+        { label: "Show 77", prompt: "", direct: { op: "mail.body", account: "acme", id: "77" } },
+        { label: "Show 78", prompt: "", direct: { op: "mail.body", account: "acme", id: "78" } },
+        { label: "Show 79", prompt: "", direct: { op: "mail.body", account: "acme", id: "79" } },
+      ],
+    },
+    { id: "ev-2", source: "email", title: "Outlook", actions: [{ label: "Archive", prompt: "", direct: { op: "outlook.archive", id: "0a1b2c3d" } }] },
+    { id: "ev-5", source: "email", title: "Body", actions: [{ label: "Show", prompt: "", direct: { op: "mail.body", account: "acme", id: "42" } }] },
+    {
+      id: "ev-9",
+      source: "email",
+      title: "Reply",
+      messageId: "abc.123@example.com",
+      reply: { sendPrompt: "Reply: {text}", direct: { op: "mail.reply", account: "acme", id: "42", messageId: "abc.123@example.com" } },
+    },
+  ],
+};
 
 test("recordDone writes under the root it is given, never the daemon's own", () => {
   const root = mkdtempSync(join(tmpdir(), "canvas-done-root-"));
@@ -1358,12 +1429,20 @@ test("recordDone writes under the root it is given, never the daemon's own", () 
 
 function doneRoot() {
   const root = mkdtempSync(join(tmpdir(), "canvas-done-"));
+  const spec = {
+    type: "triage-deck",
+    items: [
+      { id: "ev-1", source: "email", title: "Sign-off", actions: [{ label: "Archive", prompt: "", direct: { op: "mail.archive", account: "acme", id: "42" } }] },
+      { id: "ev-2", source: "email", title: "Trash", actions: [{ label: "Trash", prompt: "", direct: { op: "mail.archive", account: "acme", id: "13" } }] },
+      { id: "ev-9", source: "email", title: "Read", actions: [{ label: "Mark read", prompt: "", direct: { op: "mail.read", account: "acme", id: "9" } }] },
+    ],
+  };
   for (const id of ["s-done", "s-other"]) {
     const dir = join(root, id);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "meta.json"), JSON.stringify({ name: id, pid: process.pid, started: new Date().toISOString() }));
     writeFileSync(join(dir, "sections.json"), JSON.stringify(WIDGET_SECTIONS, null, 2));
-    writeFileSync(join(dir, "inbox.widget"), JSON.stringify({ type: "triage-deck", items: [{ id: "ev-1", source: "email", title: "Sign-off" }] }));
+    writeFileSync(join(dir, "inbox.widget"), JSON.stringify(spec));
   }
   const bin = join(root, "himalaya");
   writeFileSync(bin, `#!/bin/sh\ncase "$*" in *" 13") exit 3;; esac\nexit 0\n`);
@@ -1371,12 +1450,12 @@ function doneRoot() {
   return { root, bin };
 }
 
-async function daemonOn(root, bin) {
+async function daemonOn(root, bin, env = {}) {
   const logFd = openSync(join(root, "daemon.log"), "a");
   const port = await freePort();
   const child = spawn(process.execPath, [DAEMON, "--port", String(port), "--root", root, "--omarchy", join(root, "none"), "--peers", join(root, "peers"), "--version", "ta"], {
     stdio: ["ignore", "ignore", logFd],
-    env: { ...process.env, CANVAS_HIMALAYA_BIN: bin },
+    env: { ...process.env, CANVAS_HIMALAYA_BIN: bin, ...env },
   });
   let up = false;
   for (let i = 0; i < 60 && !up; i++) {
@@ -1406,6 +1485,7 @@ test("the daemon records a handled item in its own section, only on success, cap
   const d = await daemonOn(root, bin);
   try {
     assert.ok(d.up, "the daemon is up");
+    const specBefore = readFileSync(join(root, "s-done", "inbox.widget"), "utf8");
     const action = (body) => postJson(d.port, "/s/s-done/action", { direct: { op: "mail.archive", account: "acme", id: "42" }, ...body });
 
     assert.equal((await action({ itemId: "ev-1", section: "bad section!" })).status, 200);
@@ -1423,7 +1503,7 @@ test("the daemon records a handled item in its own section, only on success, cap
 
     assert.equal((await action({ itemId: "ev-1", section: "inbox" })).status, 200);
     assert.deepEqual(doneOf(root, "s-done"), [{ id: "ev-1", op: "mail.archive" }]);
-    assert.deepEqual(JSON.parse(readFileSync(join(root, "s-done", "inbox.widget"), "utf8")).items, [{ id: "ev-1", source: "email", title: "Sign-off" }], "the spec is never touched");
+    assert.equal(readFileSync(join(root, "s-done", "inbox.widget"), "utf8"), specBefore, "the spec is never touched");
 
     await action({ itemId: "ev-1", section: "inbox" });
     assert.deepEqual(doneOf(root, "s-done"), [{ id: "ev-1", op: "mail.archive" }], "the same id is recorded once");
@@ -1434,19 +1514,19 @@ test("the daemon records a handled item in its own section, only on success, cap
 
     const many = Array.from({ length: 500 }, (_, i) => ({ id: `d-${i}`, op: "mail.read" }));
     writeFileSync(join(root, "s-done", "sections.json"), JSON.stringify([{ ...WIDGET_SECTIONS[0], done: many }], null, 2));
-    await action({ itemId: "newest", section: "inbox" });
+    await action({ itemId: "ev-1", section: "inbox" });
     const capped = doneOf(root, "s-done");
     assert.equal(capped.length, 500, "the done list keeps 500 entries");
     assert.equal(capped[0].id, "d-1", "the oldest makes room for the newest");
-    assert.deepEqual(capped.at(-1), { id: "newest", op: "mail.archive" });
+    assert.deepEqual(capped.at(-1), { id: "ev-1", op: "mail.archive" });
 
     assert.equal((await postJson(d.port, "/s/s-done/action", { undone: true, section: "inbox" })).status, 400, "undone needs an itemId");
-    assert.equal((await postJson(d.port, "/s/s-done/action", { undone: true, itemId: "newest", section: "inbox" })).status, 200);
-    assert.equal(doneOf(root, "s-done").some((x) => x.id === "newest"), false, "an undone id leaves the list");
+    assert.equal((await postJson(d.port, "/s/s-done/action", { undone: true, itemId: "ev-1", section: "inbox" })).status, 200);
+    assert.equal(doneOf(root, "s-done").some((x) => x.id === "ev-1"), false, "an undone id leaves the list");
 
     writeFileSync(join(root, "s-done", "sections.json"), JSON.stringify([{ ...WIDGET_SECTIONS[0], at: "2026-01-02T00:00:00.000Z" }], null, 2));
-    await action({ itemId: "again", section: "inbox" });
-    assert.deepEqual(doneOf(root, "s-done"), [{ id: "again", op: "mail.archive" }], "a re-post starts the list empty");
+    await action({ itemId: "ev-1", section: "inbox" });
+    assert.deepEqual(doneOf(root, "s-done"), [{ id: "ev-1", op: "mail.archive" }], "a re-post starts the list empty");
     assert.equal(sectionsOf(root, "s-done")[0].at, "2026-01-02T00:00:00.000Z", "a done write is not a re-post: it keeps the entry's own stamp");
   } finally {
     d.stop();

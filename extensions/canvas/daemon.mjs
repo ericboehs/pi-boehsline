@@ -1124,6 +1124,102 @@ export function recordDone(root, id, { section, item, op } = {}) {
 /** The read-only ops: they answer the page with text (and, for a message, its signed html), and leave no done entry, no note and no undo. */
 const READ_ONLY_OPS = new Set(["mail.body"]);
 
+const bareMessageId = (value) => (typeof value === "string" ? value.trim().replace(/^</, "").replace(/>$/, "") : "");
+
+/** A section file read the same way the page's bodies are (see checkedSectionFile), or null. */
+function readSectionSpec(id, file) {
+  const found = checkedSectionFile(id, join(ROOT, id, file));
+  if (!found || found.size > 4 * 1024 * 1024) return null;
+  try {
+    const spec = JSON.parse(readFileSync(found.fd, "utf8"));
+    return spec && typeof spec === "object" && !Array.isArray(spec) ? spec : null;
+  } catch {
+    return null;
+  } finally {
+    closeSync(found.fd);
+  }
+}
+
+/**
+ * The direct actions a session's own card specs store, with the Message-ID the
+ * page may add to each (the card's own): { direct, messageId }[]. `section` and
+ * `itemId` narrow it to the card the page names; a section it does not have
+ * (or does not name) falls back to every widget section, so an action drawn
+ * before the section write still finds its card. A triage-deck item is matched
+ * by `itemId`, and a deck's own `actions[]` always count. A card's own
+ * account/id is kept as an identity so `mail.body` can read the message the
+ * card shows even when the spec stores no such direct (the page builds it).
+ */
+function storedDirects(id, section, itemId) {
+  const list = readSessionSections(id);
+  const named = section ? list.filter((s) => s?.id === section) : [];
+  const sections = named.length ? named : list;
+  const directs = [];
+  const identities = [];
+  for (const sec of sections) {
+    if (typeof sec?.file !== "string" || !FILE_NAME.test(sec.file)) continue;
+    const spec = readSectionSpec(id, sec.file);
+    if (!spec) continue;
+    const own = bareMessageId(spec.messageId);
+    const take = (direct, messageId) => {
+      if (direct && typeof direct === "object" && !Array.isArray(direct) && typeof direct.op === "string") directs.push({ direct, messageId });
+    };
+    const account = typeof spec.account === "string" ? spec.account : typeof spec.mailbox === "string" ? spec.mailbox : "";
+    if (account && typeof spec.id === "string") identities.push(`${account.trim()}\n${spec.id.trim()}`);
+    if (Array.isArray(spec.actions)) for (const a of spec.actions) take(a?.direct, own);
+    take(spec.reply?.direct, own);
+    for (const it of Array.isArray(spec.items) ? spec.items : []) {
+      if (!it || typeof it !== "object") continue;
+      if (itemId && it.id !== itemId) continue;
+      const mid = bareMessageId(it.messageId) || own;
+      if (Array.isArray(it.actions)) for (const a of it.actions) take(a?.direct, mid);
+      take(it.reply?.direct, mid);
+      if (typeof it.account === "string" && typeof it.id === "string") identities.push(`${it.account.trim()}\n${it.id.trim()}`);
+    }
+  }
+  return { directs, identities };
+}
+
+/**
+ * Whether one validated direct (argvFor's values, so `text` is the typed reply
+ * and already trimmed) is exactly one the card stored. `mail.undo` is exempt: its
+ * token is minted by this daemon for this session and is in no spec. `mail.body`
+ * also runs for the card's own message (its account and id) and ignores `html`,
+ * which is only a shape for the answer. A uid move or read may carry the card's
+ * own Message-ID even when the stored direct does not.
+ */
+function directAllowed(id, section, itemId, op, values) {
+  if (op === "mail.undo") return true;
+  const { directs, identities } = storedDirects(id, section, itemId);
+  const wanted = { ...values };
+  delete wanted.argv;
+  delete wanted.undo;
+  delete wanted.text;
+  if (op === "mail.body") delete wanted.html;
+  if (op === "mail.body" && identities.includes(`${String(wanted.account ?? "").trim()}\n${String(wanted.id ?? "").trim()}`)) return true;
+  for (const { direct, messageId } of directs) {
+    if (direct.op !== op) continue;
+    const stored = { ...direct };
+    delete stored.op;
+    delete stored.text;
+    if (op === "mail.body") delete stored.html;
+    if (op === "mail.body" && stored.folder == null) stored.folder = "INBOX";
+    let same = true;
+    for (const key of new Set([...Object.keys(stored), ...Object.keys(wanted)])) {
+      const a = key === "messageId" ? bareMessageId(stored[key]) : stored[key];
+      const b = key === "messageId" ? bareMessageId(wanted[key]) : wanted[key];
+      const left = typeof a === "string" ? a.trim() : String(a ?? "");
+      const right = typeof b === "string" ? b.trim() : String(b ?? "");
+      if (left === right) continue;
+      if (key === "messageId" && stored[key] == null && right && right === messageId) continue;
+      same = false;
+      break;
+    }
+    if (same) return true;
+  }
+  return false;
+}
+
 /** POST /s/<id>/action { direct, itemId?, label?, section?, undone? }: one allowlisted action, never a shell and never free text. */
 async function directAction(req, res, id) {
   const body = await readBody(req, 24 * 1024);
@@ -1163,11 +1259,11 @@ async function directAction(req, res, id) {
     logAction(op, args, "error 400 text needs composer");
     return send(res, 400, "text needs composer: true");
   }
-  const r = await runDirectAction(op, args, { session: id, root: ROOT });
+  const r = await runDirectAction(op, args, { session: id, root: ROOT, allowed: (name, values) => directAllowed(id, section, item, name, values) });
   logAction(op, args, r.ok ? "ok" : `error ${r.status || 502}`, r.detail);
   const readOnly = READ_ONLY_OPS.has(op);
   try {
-    if (r.status !== 400 && !readOnly) queueNote(ROOT, id, noteFor(op, args, r, body));
+    if (r.status !== 400 && r.status !== 403 && !readOnly) queueNote(ROOT, id, noteFor(op, args, r, body));
   } catch {}
   if (!r.ok) {
     if (r.kind === "seen") return send(res, r.status || 502, JSON.stringify({ error: r.error, kind: "seen", body: r.body, ...(r.truncated ? { truncated: true } : {}) }), { "Content-Type": "application/json; charset=utf-8" });
