@@ -2063,11 +2063,19 @@ export function slackCachedChannelName(channelId: unknown, workspace: unknown, c
 }
 
 /** The user id slk's users cache gives a display name, only when exactly one user has that name. */
-export function slackCachedUserId(name: unknown, workspace: unknown, cacheDir = join(homedir(), ".cache", "slk")): string | undefined {
+export function slackUserIdIn(users: Record<string, unknown> | undefined, name: unknown): string | undefined {
   if (typeof name !== "string" || !name.trim()) return undefined;
-  const map = readSlackCache("users", workspace, cacheDir);
-  const ids = Object.entries(map ?? {}).filter(([id, who]) => SLACK_USER_ID_RE.test(id) && who === name.trim()).map(([id]) => id);
+  const ids = Object.entries(users ?? {}).filter(([id, who]) => SLACK_USER_ID_RE.test(id) && who === name.trim()).map(([id]) => id);
   return ids.length === 1 ? ids[0] : undefined;
+}
+
+/** slk's per-workspace users map, read once (a widget resolves every message against the same one). */
+export function slackUsersCache(workspace: unknown, cacheDir = join(homedir(), ".cache", "slk")): Record<string, unknown> | undefined {
+  return readSlackCache("users", workspace, cacheDir);
+}
+
+export function slackCachedUserId(name: unknown, workspace: unknown, cacheDir = join(homedir(), ".cache", "slk")): string | undefined {
+  return slackUserIdIn(slackUsersCache(workspace, cacheDir), name);
 }
 
 /** Matches Teems::Services::AvatarCache#safe_key (~/.cache/teems/avatars/avatar-<safe>.<ext>). */
@@ -2414,15 +2422,17 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
     });
   // A typed reply is sent by the card's own composer, so its op must match the card. Only a
   // slack-thread card (the one that passes a card channel) can slack.reply, and only to its own
-  // channel and workspace when both state one, so a card showing #eng-platform can never post
-  // somewhere else: the composer's "Sends to" line is built from this same channel and is the
-  // only place the user sees it. An email card and a triage-deck item can only mail.reply, and a
-  // slack-thread card refuses that.
+  // channel and workspace, so a card showing #eng-platform can never post somewhere else: the
+  // composer's "Sends to" line is built from this same channel and is the only place the user
+  // sees it. A triage-deck item has no channel of its own, so its slack.reply is dropped and its
+  // sendPrompt (the prompt the composer would send to pi instead) stays. An email card and a
+  // triage-deck item can only mail.reply, and a slack-thread card refuses that.
   const replyDirect = (
     v: unknown,
     where: string,
     mailId = "",
     card: { channel?: string; workspace?: string } = {},
+    dropSlack = false,
   ): Record<string, unknown> | undefined => {
     if (v == null) return undefined;
     if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error(`${where} must be an object`);
@@ -2436,13 +2446,20 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
       return { ...out, messageId: given };
     }
     if (out.op === "slack.reply") {
-      if (!card.channel) throw new Error(`${where}.direct: slack.reply needs a card channel, so only a slack-thread card can send one`);
+      if (!card.channel) {
+        if (dropSlack) return undefined;
+        throw new Error(`${where}.direct: slack.reply needs a card channel, so only a slack-thread card can send one`);
+      }
       const channel = typeof out.channel === "string" ? out.channel : "";
       if (slackChannelKey(channel) !== slackChannelKey(card.channel)) {
         throw new Error(`${where}.direct.channel must be the card's own channel`);
       }
+      // A channel name like general exists in every workspace, so the reply must name the
+      // card's workspace too: without both there is nothing to compare, and slk would fall
+      // back to its own default.
       const workspace = typeof out.workspace === "string" ? out.workspace.trim().toLowerCase() : "";
-      if (card.workspace && workspace !== card.workspace.trim().toLowerCase()) {
+      const own = card.workspace ? card.workspace.trim().toLowerCase() : "";
+      if (!workspace || workspace !== own) {
         throw new Error(`${where}.direct.workspace must be the card's own workspace`);
       }
     }
@@ -2545,13 +2562,25 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
   } else if (type === "slack-thread" || type === "teams-thread") {
     const slackWs = type === "slack-thread" ? (s.workspace ?? s.reply?.direct?.workspace ?? s.reply?.workspace) : undefined;
     const slackDir = slackCacheDir ?? join(homedir(), ".cache", "slk");
+    // slk's users cache is up to 2 MB; every message of one widget asks the same workspace, so
+    // it is read once here (and only when a name needs a lookup) rather than once per name
+    // (up to WIDGET_MAX_MESSAGES times).
+    let slackUsers: Record<string, unknown> | undefined;
+    let slackUsersRead = false;
+    const usersOf = () => {
+      if (!slackUsersRead) {
+        slackUsersRead = true;
+        slackUsers = slackUsersCache(slackWs, slackDir);
+      }
+      return slackUsers;
+    };
     const messages = list(s.messages, "messages", WIDGET_MAX_MESSAGES).map((m: any, i: number) => {
       if (!m || typeof m !== "object") throw new Error(`messages[${i}] must be an object`);
       const img = avatarData(
         m.avatarData ?? m.avatarUrl,
         `messages[${i}].avatarData`,
         type === "slack-thread"
-          ? () => slackCachedAvatar(m.userId ?? m.user_id ?? slackCachedUserId(m.name ?? m.author, slackWs, slackDir), join(slackDir, "images"))
+          ? () => slackCachedAvatar(m.userId ?? m.user_id ?? slackUserIdIn(usersOf(), m.name ?? m.author), join(slackDir, "images"))
           : () => teemsCachedAvatar(m.userId ?? m.user_id ?? m.email ?? m.upn),
       );
       return {
@@ -2702,7 +2731,7 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
       const reply = it.reply && typeof it.reply === "object" && !Array.isArray(it.reply) ? it.reply : undefined;
       const draftPrompt = reply ? body(reply.draftPrompt, `items[${i}].reply.draftPrompt`) : "";
       const sendPrompt = reply ? body(reply.sendPrompt, `items[${i}].reply.sendPrompt`) : "";
-      const replyAct = replyDirect(reply, `items[${i}].reply`, messageId(it.messageId, `items[${i}].messageId`) ?? "");
+      const replyAct = replyDirect(reply, `items[${i}].reply`, messageId(it.messageId, `items[${i}].messageId`) ?? "", {}, true);
       const itemMsgId = messageId(it.messageId, `items[${i}].messageId`);
       const itemUnread = unread(it.unread, `items[${i}].unread`);
       const itemHtml = body(it.bodyHtml, `items[${i}].bodyHtml`, WIDGET_MAX_EMAIL_BODY);

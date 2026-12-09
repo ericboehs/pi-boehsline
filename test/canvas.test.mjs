@@ -2197,11 +2197,9 @@ test("a typed reply uses only the op its card can send", () => {
     /slack\.reply needs a card channel, so only a slack-thread card can send one/,
     "an email card can never post to a Slack channel behind its own back",
   );
-  assert.throws(
-    () => normalizeWidget({ type: "triage-deck", items: [{ id: "ev-1", source: "slack", title: "T", reply: { direct: slackReply } }] }),
-    /slack\.reply needs a card channel, so only a slack-thread card can send one/,
-    "a deck item has no channel of its own, so it cannot send one either",
-  );
+  const deckSlack = JSON.parse(normalizeWidget({ type: "triage-deck", items: [{ id: "ev-1", source: "slack", title: "T", reply: { sendPrompt: "Reply: {text}", direct: slackReply } }] }));
+  assert.equal(deckSlack.items[0].reply.direct, undefined, "a deck item has no channel of its own, so the slack direct is dropped");
+  assert.equal(deckSlack.items[0].reply.sendPrompt, "Reply: {text}", "and its prompt, which sends to pi instead, stays");
   assert.throws(
     () => normalizeWidget({ type: "slack-thread", workspace: "acme", channel: "C0ENG0001", messages, reply: { direct: mailReply } }),
     /a slack-thread card replies with slack\.reply, not mail\.reply/,
@@ -2240,15 +2238,17 @@ test("a slack reply direct must name the card's own channel and workspace", () =
   assert.throws(() => card({ ...direct, channel: "#other-channel" }), /direct\.channel must be the card's own channel/, "another name is refused");
   assert.throws(() => card({ ...direct, workspace: "beta" }), /direct\.workspace must be the card's own workspace/, "another workspace is refused");
   assert.throws(() => card({ op: "slack.reply", channel: "C0ENG0001" }), /direct\.workspace must be the card's own workspace/, "a missing workspace is refused too: slk would use its own default");
-  const noWorkspace = JSON.parse(
-    normalizeWidget({
-      type: "slack-thread",
-      channel: "platform-dev",
-      messages: [{ name: "Ada Lovelace", text: "hi" }],
-      reply: { direct: { op: "slack.reply", workspace: "acme", channel: "platform-dev" } },
-    }),
+  assert.throws(
+    () =>
+      normalizeWidget({
+        type: "slack-thread",
+        channel: "platform-dev",
+        messages: [{ name: "Ada Lovelace", text: "hi" }],
+        reply: { direct: { op: "slack.reply", workspace: "acme", channel: "platform-dev" } },
+      }),
+    /direct\.workspace must be the card's own workspace/,
+    "a card with no workspace cannot vouch for the reply's: general exists in every workspace",
   );
-  assert.equal(noWorkspace.reply.direct.workspace, "acme", "a card with no workspace trusts the reply's own");
 });
 
 test("actions[] can never carry text or a send op: a typed reply comes from the composer only", () => {
@@ -2474,7 +2474,7 @@ test("a slack-thread names its channel, keeps each ts, and takes Slack's own rea
     assert.equal(spec({ workspace: "bad", channel: "C0ENG0001" }).channelName, "C0ENG0001", "an unreadable cache file is ignored");
     assert.equal(spec({ workspace: "sub", channel: "C0ENG0001" }).channelName, "C0ENG0001", "a cache path that is not a regular file is never opened");
     assert.equal(spec({ channel: "C0ENG0001", channelName: "eng-platform" }).channelName, "eng-platform", "a given name wins without reading the cache");
-    assert.equal(spec({ channel: "C0ENG0001", reply: { direct: { op: "slack.reply", workspace: "acme", channel: "C0ENG0001", thread: "1796655182.924959" } } }).channelName, "eng-platform", "the workspace falls back to the reply's own");
+    assert.equal(spec({ workspace: "acme", channel: "C0ENG0001", reply: { direct: { op: "slack.reply", workspace: "acme", channel: "C0ENG0001", thread: "1796655182.924959" } } }).channelName, "eng-platform", "a reply direct on the card's own channel and workspace is fine");
     assert.equal(slackCachedChannelName("C0ENG0001", "link", dir), undefined, "a symlinked cache file is refused");
     assert.equal(slackCachedChannelName("C0ENG0001", "acme", join(dir, "nope")), undefined, "a missing cache folder is ignored");
     assert.equal(slackCachedChannelName("C0ENG0001", "acme", join(dir, "linked")), undefined, "a symlinked cache folder is refused");
@@ -2491,7 +2491,7 @@ test("a slack-thread names its channel, keeps each ts, and takes Slack's own rea
     assert.equal(slackCachedUserId("Ada Lovelace", "../acme", dir), undefined, "a workspace that is not a plain name reads nothing");
     const face = (s) => spec({ channel: "C0ENG0001", ...s }).messages[0].avatarData;
     assert.match(face({ workspace: "acme" }) ?? "", /^data:image\/png;base64,/, "a message with only a name gets its cached avatar");
-    assert.match(face({ reply: { direct: { op: "slack.reply", workspace: "acme", channel: "C0ENG0001", thread: "1796655182.924959" } } }) ?? "", /^data:image\/png;base64,/, "the workspace falls back to the reply's own for the avatar too");
+    assert.match(face({ workspace: "acme", reply: { direct: { op: "slack.reply", workspace: "acme", channel: "C0ENG0001", thread: "1796655182.924959" } } }) ?? "", /^data:image\/png;base64,/, "the card's own workspace names the users cache");
     assert.equal(face({ workspace: "acme", messages: [{ name: "Sam Doe", text: "hi" }] }), undefined, "an ambiguous name gets no avatar");
     assert.equal(face({}), undefined, "no workspace, no lookup");
 
