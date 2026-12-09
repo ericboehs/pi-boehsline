@@ -69,23 +69,33 @@ function isMarkerRow(value: unknown): value is Record<string, unknown> {
 	return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-/** This install's row for this session, or undefined for a missing, foreign or malformed file. */
-function readMarker(path: string, expectedName: string): BypassMarkerRow | undefined {
+/** A marker file read: its row, or why it is not one. `drop` is set only for a file that can
+ * never be a marker (a link, a non-file, an oversize or malformed row), never for a temporary
+ * open or read failure on another session's valid marker. */
+interface MarkerRead {
+	row?: BypassMarkerRow;
+	drop: boolean;
+}
+
+/** This install's row for this session, or why the file is not one. */
+function readMarkerFile(path: string, expectedName: string): MarkerRead {
 	// O_NOFOLLOW: a symlink swapped in between the listing and the open is opened as itself, never
 	// followed, so no marker can be read through a link to another file.
 	let fd: number;
 	try {
 		fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-	} catch {
-		return undefined;
+	} catch (error) {
+		// ELOOP is a link, which can never be a marker. Anything else (EMFILE, EACCES, ENFILE) may
+		// be another session's valid marker for as long as the pressure lasts: keep it.
+		return { drop: (error as NodeJS.ErrnoException)?.code === "ELOOP" };
 	}
 	let raw: string;
 	try {
 		const info = fstatSync(fd);
-		if (!info.isFile() || info.size > MAX_MARKER_BYTES) return undefined;
+		if (!info.isFile() || info.size > MAX_MARKER_BYTES) return { drop: true };
 		raw = readFileSync(fd, "utf8");
 	} catch {
-		return undefined;
+		return { drop: false };
 	} finally {
 		try {
 			closeSync(fd);
@@ -95,20 +105,25 @@ function readMarker(path: string, expectedName: string): BypassMarkerRow | undef
 	try {
 		parsed = JSON.parse(raw);
 	} catch {
-		return undefined;
+		return { drop: true };
 	}
-	if (!isMarkerRow(parsed)) return undefined;
+	if (!isMarkerRow(parsed)) return { drop: true };
 	const row = parsed as { sessionId?: unknown; sessionFile?: unknown; at?: unknown };
 	if (
 		typeof row.sessionId !== "string" ||
 		typeof row.sessionFile !== "string" ||
 		typeof row.at !== "string"
 	) {
-		return undefined;
+		return { drop: true };
 	}
 	// A row moved under another session's name is not that session's marker.
-	if (markerName(row.sessionId) !== expectedName) return undefined;
-	return { sessionId: row.sessionId, sessionFile: row.sessionFile, at: row.at };
+	if (markerName(row.sessionId) !== expectedName) return { drop: true };
+	return { drop: false, row: { sessionId: row.sessionId, sessionFile: row.sessionFile, at: row.at } };
+}
+
+/** This install's row for this session, or undefined for a missing, foreign or malformed file. */
+function readMarker(path: string, expectedName: string): BypassMarkerRow | undefined {
+	return readMarkerFile(path, expectedName).row;
 }
 
 export function readBypassMarkers(dir = bypassedDir()): BypassMarkers {
@@ -144,13 +159,15 @@ function markerFiles(dir = bypassedDir()): MarkerFile[] {
 	for (const name of names) {
 		if (!MARKER_NAME_RE.test(name)) continue;
 		const path = join(dir, name);
-		const row = readMarker(path, name);
-		if (row) {
-			files.push({ path, row });
+		const read = readMarkerFile(path, name);
+		if (read.row) {
+			files.push({ path, row: read.row });
 			continue;
 		}
-		// A file that can never be read restores nothing: drop it. unlink removes a link itself,
-		// never what it points at.
+		// A file that can never be a marker restores nothing: drop it. A temporary open or read
+		// failure (EMFILE, EACCES) on another session's valid marker is left for the next pass.
+		// unlink removes a link itself, never what it points at.
+		if (!read.drop) continue;
 		try {
 			unlinkSync(path);
 		} catch {}

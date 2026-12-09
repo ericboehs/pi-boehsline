@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -182,6 +183,32 @@ test("a symlinked marker is never read or followed", () => {
 		assert.deepEqual(readBypassMarkers(), {});
 		assert.equal(consumeMatchingBypassMarker("session-a", file), false);
 		assert.equal(readFileSync(real, "utf8").length > 0, true, "the link's target is untouched");
+	});
+});
+
+test("a marker that only fails to open for now is kept, not deleted", () => {
+	withAgentDir((root) => {
+		const path = bypassMarkerPath("session-a");
+		rememberBypassMarker("session-a", sessionFile(root, "first"));
+		chmodSync(path, 0o000);
+		try {
+			// The prune that every remember runs lists the markers again: this one cannot be
+			// opened (EACCES), which may only be for as long as the pressure lasts.
+			rememberBypassMarker("session-b", sessionFile(root, "second"));
+			assert.equal(existsSync(path), true, "a temporary open failure never drops a marker");
+		} finally {
+			chmodSync(path, 0o600);
+		}
+	});
+});
+
+test("a file that can never be a marker is dropped", () => {
+	withAgentDir((root) => {
+		const path = bypassMarkerPath("session-a");
+		rememberBypassMarker("session-a", sessionFile(root, "first"));
+		writeFileSync(path, "not json\n", { mode: 0o600 });
+		rememberBypassMarker("session-b", sessionFile(root, "second"));
+		assert.equal(existsSync(path), false, "a parse failure is definite: the file goes");
 	});
 });
 
