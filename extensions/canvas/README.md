@@ -710,6 +710,15 @@ counts only while the box is actually shown. Its composer still says "Reply in
 thread to #name...", because a reply starts the thread. A top-level channel
 message is therefore passed alone, with `reply.direct.thread` set to its `ts`.
 
+**A Teams card.** A `teams-thread` widget is a channel post (`team`, `channel`,
+`subject`, all required) or a chat: `chatType` `group`, `oneOnOne` or `meeting`,
+with `channel` holding the chat's name (the other person's for a 1:1), an
+optional `subject` and an optional `chat` id (`19:...`) that its reply and
+follow-up prompts name, so the agent can post to that exact chat. A card with
+no `team` and no `chatType` is a group chat. A chat draws its kind in the top
+bar, no subject line unless it has one, and a composer that says "Reply in
+this chat" (or "Message <name>" for a 1:1).
+
 **Handled items.** A widget's direct action (Archive, Trash, Mark read, a deck
 icon) POSTs the section and item id along with the op to `/s/<id>/action`, and
 the daemon adds `{ id, op }` to that section's own entry in `sections.json` as

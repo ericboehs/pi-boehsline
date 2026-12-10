@@ -33,7 +33,7 @@
 //   .stats, .steps, .tlw, .jsonv, .code, .tree, .opts, .kanban, .tracker,
 //   .term, .pipe, .jobs, .diffview, .mmd   the rest; their rules are in render.css
 
-import { buildTree, cardKey, cardPrompt, codeFromText, codeLayout, inlineTokens, lineLabel, mentionTokens, optionLetter, optionPrompt, pipeRows, trackerTone, widgetPrompt, wrapLabel } from "./nav.mjs";
+import { buildTree, cardKey, cardPrompt, codeFromText, codeLayout, inlineTokens, lineLabel, mentionTokens, optionLetter, optionPrompt, pipeRows, teamsChatKind, trackerTone, widgetPrompt, wrapLabel } from "./nav.mjs";
 
 export const h = (tag, attrs = {}, ...kids) => {
   const el = document.createElement(tag);
@@ -3756,6 +3756,8 @@ function cwTeams(spec, opts) {
   const team = cwLine(spec.team, 80);
   const channel = cwLine(spec.channel, 80);
   const subject = cwLine(spec.subject, 160);
+  const chatKind = teamsChatKind(spec);
+  const kindLabel = { group: "Group chat", oneOnOne: "Chat", meeting: "Meeting chat" }[chatKind] || "Channel post";
   const selfName = cwLine(spec.self, 80).toLowerCase();
   const isSelf = (m) => {
     if (!m) return true;
@@ -3767,16 +3769,16 @@ function cwTeams(spec, opts) {
   const replyTarget = [...messages].reverse().find((m) => !isSelf(m));
 
   root.append(
-    h("div", { class: "cw-top" }, h("span", { class: "cw-ws" }, `Microsoft Teams${spec.tenant ? ` · ${cwLine(spec.tenant, 80)}` : ""}`), h("span", {}, "Channel post")),
+    h("div", { class: "cw-top" }, h("span", { class: "cw-ws" }, `Microsoft Teams${spec.tenant ? ` \u00b7 ${cwLine(spec.tenant, 80)}` : ""}`), h("span", {}, kindLabel)),
     h(
       "div",
       { class: "cw-sub-head" },
-      h("div", {}, h("div", { class: "cw-chan" }, [team, channel].filter(Boolean).join(" · ") || "Channel"), h("div", { class: "cw-sub" }, subject)),
+      h("div", {}, h("div", { class: "cw-chan" }, (chatKind ? channel : [team, channel].filter(Boolean).join(" \u00b7 ")) || (chatKind ? kindLabel : "Channel")), subject ? h("div", { class: "cw-sub" }, subject) : null),
       h("div", { class: "cw-btns" }, cwPillAction("Follow up tomorrow", "cw-pill cw-soft", () => widgetPrompt("teams-thread", spec, { kind: "followup", author: replyTarget?.name }), opts)),
     ),
   );
 
-  const post = h("div", { class: "cw-post" }, h("div", { class: "cw-subject" }, subject || "(no subject)"));
+  const post = h("div", { class: "cw-post" }, chatKind && !subject ? null : h("div", { class: "cw-subject" }, subject || "(no subject)"));
   for (const m of messages) {
     const name = cwLine(m.name, 80) || "someone";
     post.append(
@@ -3805,7 +3807,7 @@ function cwTeams(spec, opts) {
   });
   const extras = h("div", { class: "cw-btns" }, ...mentions);
   const composer = cwComposer(opts, {
-    placeholder: "Reply to this Teams thread…",
+    placeholder: chatKind ? (chatKind === "oneOnOne" && channel ? `Message ${channel}\u2026` : "Reply in this chat\u2026") : "Reply to this Teams thread\u2026",
     label: "Send reply",
     cls: "cw-send",
     fill: cwText(spec.draft),

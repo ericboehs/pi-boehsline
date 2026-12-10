@@ -2570,3 +2570,28 @@ con.close()
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("normalizeWidget takes a Teams group, 1:1 or meeting chat without a team", () => {
+  const group = JSON.parse(normalizeWidget({ type: "teams-thread", chatType: "group", channel: "Release crew", chat: "19:abc123@thread.v2", messages: [{ name: "Jordan Lee", text: "Shipped" }] }));
+  assert.equal(group.chatType, "group");
+  assert.equal(group.channel, "Release crew");
+  assert.equal(group.chat, "19:abc123@thread.v2");
+  assert.equal(group.team, undefined, "a chat has no team");
+  assert.equal(group.subject, undefined);
+
+  const inferred = JSON.parse(normalizeWidget({ type: "teams-thread", channel: "Release crew", messages: [{ name: "Jordan Lee", text: "Shipped" }] }));
+  assert.equal(inferred.chatType, "group", "no team and no chatType reads as a group chat");
+
+  const dm = JSON.parse(normalizeWidget({ type: "teams-thread", chatType: "oneOnOne", channel: "Jordan Lee", subject: "Rollout", messages: [{ name: "Jordan Lee", text: "Hi" }] }));
+  assert.equal(dm.subject, "Rollout", "a chat may still carry a subject");
+
+  const post = JSON.parse(normalizeWidget({ type: "teams-thread", team: "Platform", channel: "General", subject: "Q4", messages: [{ name: "Jordan Lee", text: "Hi" }] }));
+  assert.equal(post.chatType, "channel");
+  assert.equal(post.team, "Platform");
+
+  assert.throws(() => normalizeWidget({ type: "teams-thread", chatType: "channel", channel: "General", subject: "Q4", messages: [{ name: "A", text: "x" }] }), /team/);
+  assert.throws(() => normalizeWidget({ type: "teams-thread", chatType: "channel", team: "Platform", channel: "General", messages: [{ name: "A", text: "x" }] }), /subject/);
+  assert.throws(() => normalizeWidget({ type: "teams-thread", chatType: "dm", channel: "x", messages: [{ name: "A", text: "x" }] }), /chatType must be one of/);
+  assert.throws(() => normalizeWidget({ type: "teams-thread", chatType: "group", channel: "x", chat: "not-a-chat", messages: [{ name: "A", text: "x" }] }), /chat must be a Teams chat id/);
+  assert.throws(() => normalizeWidget({ type: "teams-thread", chatType: "group", messages: [{ name: "A", text: "x" }] }), /channel/);
+});

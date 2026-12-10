@@ -1943,6 +1943,7 @@ export function normalizeTracker(s: any): string {
   });
 }
 
+export const TEAMS_CHAT_TYPES = ["channel", "group", "oneOnOne", "meeting"];
 export const WIDGET_TYPES = ["github-pr", "github-issue", "slack-thread", "teams-thread", "email", "imessage", "triage-deck", "reminders", "calendar"] as const;
 export const WIDGET_MAX_BYTES = 256 * 1024;
 export const WIDGET_MAX_MESSAGES = 50;
@@ -2560,6 +2561,25 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
       ...(body(s.draft, "draft") ? { draft: body(s.draft, "draft") } : {}),
     };
   } else if (type === "slack-thread" || type === "teams-thread") {
+    // A channel post names its team and subject; a group, 1:1 or meeting chat has neither, and
+    // `channel` is the chat's name (the other person's, for a 1:1).
+    const teamsWhere = (spec: any): Record<string, string> => {
+      if (spec.chatType != null && !TEAMS_CHAT_TYPES.includes(spec.chatType)) {
+        throw new Error(`chatType must be one of ${TEAMS_CHAT_TYPES.join(", ")}`);
+      }
+      const chatType = spec.chatType ?? (line(spec.team, "team", 80) ? "channel" : "group");
+      const chat = line(spec.chat, "chat", 200);
+      if (chat && !/^19:\S+$/.test(chat)) throw new Error("chat must be a Teams chat id (19:...)");
+      if (chatType === "channel") {
+        return { chatType, team: need(spec.team, "team", 80), channel: need(spec.channel, "channel", 80), subject: need(spec.subject, "subject", 160) };
+      }
+      return {
+        chatType,
+        channel: need(spec.channel, "channel", 80),
+        ...(line(spec.subject, "subject", 160) ? { subject: oneLine(spec.subject, 160) } : {}),
+        ...(chat ? { chat } : {}),
+      };
+    };
     const slackWs = type === "slack-thread" ? (s.workspace ?? s.reply?.direct?.workspace ?? s.reply?.workspace) : undefined;
     const slackDir = slackCacheDir ?? join(homedir(), ".cache", "slk");
     // slk's users cache is up to 2 MB; every message of one widget asks the same workspace, so
@@ -2634,9 +2654,7 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
         ...common,
         ...(line(s.tenant, "tenant", 80) ? { tenant: oneLine(s.tenant, 80) } : {}),
         ...(line(s.self, "self", 80) ? { self: oneLine(s.self, 80) } : {}),
-        team: need(s.team, "team", 80),
-        channel: need(s.channel, "channel", 80),
-        subject: need(s.subject, "subject", 160),
+        ...teamsWhere(s),
         messages,
         ...(s.mentions != null ? { mentions: mentions(s.mentions, "mentions") } : {}),
         ...(body(s.draft, "draft") ? { draft: body(s.draft, "draft") } : {}),
@@ -3799,7 +3817,7 @@ export default function canvas(pi: ExtensionAPI) {
       "- tree: a repo layout or the files a change touches. {root?,caption?,entries:{path: added|changed|deleted|renamed|moved|note|{tag,note}}}|[paths]; trailing / = folder",
       "- diff: a change. Patch in body/path, or git makes it from ref/paths",
       "- options: a decision between approaches (not a pros/cons table). {question?,options:[{label,summary?,pros?,cons?,cost?,scores?:{Effort:0-5},recommended?(one),pick?(prompt for its Pick button)}]}, 2-6",
-      "- widget: a source you are replying to, drawn natively with its own composer. {type:github-pr|github-issue|slack-thread|teams-thread|email|imessage, plus that source's fields: repo/number/title/body/diff/comments or channel/messages or subject/from/to/summary/body/bodyHtml/url/messageId/external/unread or contact/messages, actions?:[{label,prompt?,style?,direct?:{op,...}}], reply?:{direct:{op,...}}}; a button with a prompt hands a short editable prompt back to pi; a button with direct acts at once with no prompt and no turn, and pi hears one fixed line on its next turn. Ops and their args: slack.read {workspace,channel}, slack.reply {workspace,channel,thread?,text}, mail.archive/mail.read/mail.trash {account,id,messageId?} (a move or a read acts on INBOX by uid, so pass the card's messageId and the daemon answers 409 when that uid is now another message), mail.body {account,id,folder?} (read-only: the message text, folder is INBOX or the account's archive folder and defaults to INBOX; an email card with account+id, and a triage-deck mail item with account+id, fetch it on first expand, and a spec that already carries body/bodyHtml shows that without fetching), mail.reply {account,id,messageId,text} (INBOX only, In-Reply-To but no References), outlook.archive/outlook.read/outlook.trash {id} (id = the teems short id or Graph id for an Outlook card); actions[] omit text, reply.direct fills the typed text in on Send, and its op must be the one the card can send: a slack-thread card sends slack.reply (its own channel and workspace only) and refuses mail.reply, while an email card and a triage-deck item send mail.reply only and refuse slack.reply. slack-thread: messages are the thread in order (parent first) with full text (never an excerpt), ts or ISO at, reactions; for a top-level channel message pass that message alone and set reply.direct.thread to its ts; pass channelName. A widget.type of triage-deck {title?,subtitle?,layout?:stack|list,items:[{id,source,from?,at?,host?,badge?,title,summary?,body?,bodyHtml?,url?,messageId?,unread?,account?,folder?,actions?,reply?}]} is the deck: one card at a time (the first left, the next two behind it) with Trash/Read/Archive, a swipe or the arrow keys to handle it and a tap to open it; layout:list draws the plain list instead",
+      "- widget: a source you are replying to, drawn natively with its own composer. {type:github-pr|github-issue|slack-thread|teams-thread|email|imessage, plus that source's fields: repo/number/title/body/diff/comments or channel/messages or subject/from/to/summary/body/bodyHtml/url/messageId/external/unread or contact/messages, actions?:[{label,prompt?,style?,direct?:{op,...}}], reply?:{direct:{op,...}}}; a button with a prompt hands a short editable prompt back to pi; a button with direct acts at once with no prompt and no turn, and pi hears one fixed line on its next turn. Ops and their args: slack.read {workspace,channel}, slack.reply {workspace,channel,thread?,text}, mail.archive/mail.read/mail.trash {account,id,messageId?} (a move or a read acts on INBOX by uid, so pass the card's messageId and the daemon answers 409 when that uid is now another message), mail.body {account,id,folder?} (read-only: the message text, folder is INBOX or the account's archive folder and defaults to INBOX; an email card with account+id, and a triage-deck mail item with account+id, fetch it on first expand, and a spec that already carries body/bodyHtml shows that without fetching), mail.reply {account,id,messageId,text} (INBOX only, In-Reply-To but no References), outlook.archive/outlook.read/outlook.trash {id} (id = the teems short id or Graph id for an Outlook card); actions[] omit text, reply.direct fills the typed text in on Send, and its op must be the one the card can send: a slack-thread card sends slack.reply (its own channel and workspace only) and refuses mail.reply, while an email card and a triage-deck item send mail.reply only and refuse slack.reply. teams-thread: a channel post takes team, channel and subject; a chat takes chatType group|oneOnOne|meeting, channel = the chat's name (the other person's for a 1:1), an optional chat id (19:...) and no team (no team and no chatType reads as a group chat). slack-thread: messages are the thread in order (parent first) with full text (never an excerpt), ts or ISO at, reactions; for a top-level channel message pass that message alone and set reply.direct.thread to its ts; pass channelName. A widget.type of triage-deck {title?,subtitle?,layout?:stack|list,items:[{id,source,from?,at?,host?,badge?,title,summary?,body?,bodyHtml?,url?,messageId?,unread?,account?,folder?,actions?,reply?}]} is the deck: one card at a time (the first left, the next two behind it) with Trash/Read/Archive, a swipe or the arrow keys to handle it and a tap to open it; layout:list draws the plain list instead",
       "- video: a screen recording of a UI flow or bug, via path",
       "- pdf: a document, via path",
       "- html-plan: a packed /html-plan file, via path",

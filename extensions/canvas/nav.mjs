@@ -1098,26 +1098,41 @@ function slackPrompt(spec, a) {
   return "";
 }
 
+/** A Teams card's chat kind: "" for a channel post, else group, oneOnOne or meeting. */
+export function teamsChatKind(spec) {
+  const t = String(spec?.chatType ?? "");
+  if (t === "group" || t === "oneOnOne" || t === "meeting") return t;
+  if (t === "channel") return "";
+  return oneText(spec?.team, 80) ? "" : "group";
+}
+
 /** The prompt a Teams thread action sends: a reply, a reaction, a draft request, a reminder. */
 function teamsPrompt(spec, a) {
-  const where = [oneText(spec.team, 80), oneText(spec.channel, 80)].filter(Boolean).join(" / ");
+  const kind = teamsChatKind(spec);
+  const name = oneText(spec.channel, 80);
   const subject = oneText(spec.subject, 160);
-  const there = `${where || "the channel"}${subject ? ` ("${subject}")` : ""}`;
+  const chatId = /^19:\S+$/.test(oneText(spec.chat, 200)) ? ` (chat ${oneText(spec.chat, 200)})` : "";
+  const chatWord = { group: `group chat "${name}"`, oneOnOne: `chat with ${name}`, meeting: `meeting chat "${name}"` }[kind];
+  const where = [oneText(spec.team, 80), name].filter(Boolean).join(" / ");
+  const there = kind ? `the Teams ${chatWord}${chatId}` : `${where || "the channel"}${subject ? ` ("${subject}")` : ""}`;
+  const thread = kind ? "" : "Teams thread in ";
   if (a.kind === "reply") {
     const text = String(a.text ?? "").trim();
     if (!text) return "";
-    return `Post this reply to the Teams thread in ${there}:\n\n${quoted(text)}`;
+    return kind ? `Post this message to ${there}:\n\n${quoted(text)}` : `Post this reply to the Teams thread in ${there}:\n\n${quoted(text)}`;
   }
-  if (a.kind === "reaction") return `${a.on ? "Add" : "Remove"} the ${oneText(a.emoji, 8)} reaction on ${who(a.author)}'s Teams message in ${there}.`;
+  if (a.kind === "reaction") return `${a.on ? "Add" : "Remove"} the ${oneText(a.emoji, 8)} reaction on ${who(a.author)}'s ${kind ? "message in" : "Teams message in"} ${there}.`;
   if (a.kind === "draft") {
     const target = oneText(a.author, 80);
     const to = target && !/^(you|me|self)$/i.test(target) ? ` to ${who(target)}` : "";
-    return `Draft a reply${to} in Teams in ${there}, and show it to me before sending.`;
+    return `Draft a reply${to} in ${kind ? "" : "Teams in "}${there}, and show it to me before sending.`;
   }
   if (a.kind === "followup") {
     const target = oneText(a.author, 80);
     const owner = target && !/^(you|me|self)$/i.test(target) ? `${who(target)}'s ` : "the ";
-    return `Remind me tomorrow at 8:30 AM to follow up on ${owner}Teams thread in ${there}.`;
+    return kind
+      ? `Remind me tomorrow at 8:30 AM to follow up on ${owner}message in ${there}.`
+      : `Remind me tomorrow at 8:30 AM to follow up on ${owner}${thread}${there}.`;
   }
   return "";
 }

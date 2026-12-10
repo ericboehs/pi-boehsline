@@ -6451,3 +6451,29 @@ test("reduced motion moves the card without a tilt, and the stamp still says whe
   assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\n  \.cw-deck-stack-wrap \{ transition: none; \}/, "the stylesheet leaves the card still too");
   assert.doesNotMatch(css, /\.cw-deck-stack-top \{ transition: none; \}/, "the rule names the element that actually moves");
 });
+
+test("renderWidget's teams-thread draws a group or 1:1 chat without a team or subject", () => {
+  const opts = {};
+  const sent = sends(opts);
+  const group = render.renderWidget({ type: "teams-thread", chatType: "group", channel: "Release crew", chat: "19:abc123@thread.v2", messages: [{ name: "Jordan Lee", text: "Shipped" }] }, opts);
+  assert.ok(text(group).includes("Group chat"), "the top bar names the chat kind");
+  assert.ok(text(group).includes("Release crew"));
+  assert.ok(!text(group).includes("(no subject)"), "a chat without a subject draws no subject line");
+  assert.ok(!text(group).includes("Channel post"));
+  assert.equal(group.querySelector(".cw-compose textarea").placeholder, "Reply in this chat\u2026");
+  typeInto(group.querySelector(".cw-compose textarea"), "Nice work");
+  click(buttonWith(group, "Send reply"));
+  assert.equal(sent.pop()[0], 'Post this message to the Teams group chat "Release crew" (chat 19:abc123@thread.v2):\n\n> Nice work');
+  click(buttonWith(group, "Follow up tomorrow"));
+  click(group.querySelector(".cw-confirm"));
+  assert.equal(sent.pop()[0], 'Remind me tomorrow at 8:30 AM to follow up on @Jordan Lee\'s message in the Teams group chat "Release crew" (chat 19:abc123@thread.v2).');
+
+  const dm = render.renderWidget({ type: "teams-thread", chatType: "oneOnOne", channel: "Jordan Lee", messages: [{ name: "Jordan Lee", text: "Got a minute?" }] }, opts);
+  assert.ok(text(dm).includes("Chat") && text(dm).includes("Jordan Lee"));
+  assert.equal(dm.querySelector(".cw-compose textarea").placeholder, "Message Jordan Lee\u2026");
+  click(buttonWith(dm, "Draft for me"));
+  assert.equal(sent.pop()[0], "Draft a reply to @Jordan Lee in the Teams chat with Jordan Lee, and show it to me before sending.");
+
+  const meeting = render.renderWidget({ type: "teams-thread", chatType: "meeting", channel: "Weekly sync", messages: [{ name: "Jordan Lee", text: "Notes posted" }] }, opts);
+  assert.ok(text(meeting).includes("Meeting chat"));
+});
