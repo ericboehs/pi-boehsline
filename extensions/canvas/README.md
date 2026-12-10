@@ -741,6 +741,27 @@ is a local skip: nothing is sent, the card leaves the stack, the tally counts it
 as kept unread, Undo brings it back, and the message stays unread on the server.
 Trash stays an action of the list row and of the opened card.
 
+**A deck's items.** A deck shows its items in the order it was given, never
+sorted. Each row is the person (or the source when the item names none), a
+`badge` such as Closed, Merged or Draft, the `workspace`, else the `account`,
+else the `host` as a small dim chip, the time, the title and the summary with its
+source mark. `avatarData` is a small photo data URI for that person; without one
+the avatar's tint comes from the person's own name (a stable hash into the
+`--c1`-`--c8` palette), so one person keeps one colour in every row and every
+source, and the small source icon is what names the source. `at` reads the way a
+slack-thread card's does: ISO 8601, a Slack ts or a date alone, in the viewer's
+clock as the time today, the weekday inside the week and the month and day after
+it, with anything it cannot read shown as written. `outlook` is Outlook, a
+chip and a header badge of its own, while `mail` and `email` are both Mail and
+`pr` and `github` are both PR; a chip names a label, never a
+source key, so two keys with the same label draw one chip that counts and
+filters all of that label's items. A tap (or Enter) on a row or on the stack's
+top card opens it in place with its full body, or its summary when it has no
+body, and an **Open in Outlook** / **Open in Mail** / **Open in Slack** button
+for its `url` in a new tab, named after the link's host or, when the host is not
+an app it knows, after the item's own source; a message with a Message-ID and no
+url opens in Mail instead, and an item with neither has no Open button.
+
 **The unread dot.** An email card, and a triage-deck item (whose value the card it
 opens carries), takes an optional `unread`. `false` means the message itself is
 already read, so no dot and no unread look even while its Mark read button is
