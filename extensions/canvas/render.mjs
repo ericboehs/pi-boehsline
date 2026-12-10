@@ -3933,7 +3933,7 @@ function cwLinkLabel(url) {
 const cwAppLabel = (url, app) => {
   const label = cwLinkLabel(url);
   if (label && label !== "Open link") return label;
-  return app ? `Open in ${app}` : label || "Open link";
+  return label || "Open link";
 };
 
 const CW_WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -5420,8 +5420,18 @@ const cwDeckTone = (name) => {
 
 const cwDeckChip = (it) => cwLine(it.workspace, 40) || cwLine(it.account, 40) || cwLine(it.host, 40);
 
-const cwDeckWhen = (value, cls, now) => {
-  const when = cwSlackWhen(value, now);
+const cwDeckWhen = (value, cls, now = new Date()) => {
+  const raw0 = cwLine(value, 60);
+  if (CW_SLACK_DATE_ONLY.test(raw0)) {
+    const at = cwSlackDate(raw0);
+    if (at) {
+      const day = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+      const days = Math.round((day(now) - day(at)) / 86400000);
+      const text = days === 0 ? "Today" : days > 0 && days < 7 ? CW_SLACK_WDAY.format(at) : CW_SLACK_MONTH.format(at);
+      return h("time", { class: cls, datetime: raw0 }, text);
+    }
+  }
+  const when = cwSlackWhen(/^\d{13}$/.test(raw0) ? String(Number(raw0) / 1000) : value, now);
   if (when) return h("time", { class: cls, datetime: when.at.toISOString(), title: when.title }, when.text);
   const raw = cwLine(value, 60);
   return raw ? h("span", { class: cls }, raw) : null;

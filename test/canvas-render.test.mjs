@@ -2921,8 +2921,7 @@ test("a deck's timestamp is the detail's, never the raw ISO string", () => {
   assert.equal(rowAt("2026-12-07 08:53:02"), "8:53 AM", "himalaya's space form with no seconds is the same instant");
   assert.equal(rowAt(String(Math.floor(at.getTime() / 1000))), "8:53 AM", "an epoch is the same instant too");
   assert.notEqual(rowAt("2026-12-07"), "2026-12-07", "a plain date is formatted");
-  assert.equal(rowAt("2026-12-07"), "12:00 AM", "a date alone is local midnight, not UTC");
-  assert.match(rowAt("2026-12-07"), /^((Sun|Mon|Tue|Wed|Thu|Fri|Sat) )?([A-Z][a-z]{2} \d{1,2}, )?\d{1,2}:\d{2} (AM|PM)$/);
+  assert.equal(rowAt("2026-12-07"), "Today", "a date alone is a day, never a made-up midnight");
 
   const el = render.renderWidget(
     { type: "triage-deck", layout: "stack", items: [{ id: "t2", source: "email", from: "Dana Park", at: at.toISOString(), title: "T", summary: "s", body: "b" }] },
@@ -3003,7 +3002,7 @@ test("the deck keeps no view toggle, no source pill and no always-on reply box",
   assert.equal(el.querySelector(".cw-deck-body"), null);
 });
 
-test("the deck's Open label comes from the host, and a host it does not know gives the item's own app", () => {
+test("the deck's Open label comes from the host, and a host it does not know says Open link", () => {
   const label = (url, source = "pr") => {
     const el = render.renderWidget({ type: "triage-deck", layout: "list", items: [{ id: "l1", source, title: "T", url }] }, {});
     click(el.querySelector(".cw-deck-row"));
@@ -3014,13 +3013,14 @@ test("the deck's Open label comes from the host, and a host it does not know giv
   assert.equal(label("https://outlook.live.com/mail/1"), "Open in Outlook");
   assert.equal(label("https://github.com/acme/widgets/pull/4"), "Open on GitHub");
   assert.equal(label("https://www.github.com/acme/widgets"), "Open on GitHub", "www is still GitHub");
-  assert.equal(label("https://gist.github.com/acme/1"), "Open in GitHub", "a GitHub subdomain is not github.com, so the item's own app names the link");
+  assert.equal(label("https://gist.github.com/acme/1"), "Open link", "a GitHub subdomain is not github.com, so it is a plain link");
   assert.equal(label("https://acme.slack.com/archives/C1"), "Open in Slack");
   assert.equal(label("https://teams.microsoft.com/l/message/1"), "Open in Teams");
-  assert.equal(label("https://example.test/x"), "Open in GitHub", "a link with no app of its own takes the item's");
-  assert.equal(label("https://example.test/x", "outlook"), "Open in Outlook", "an Outlook item's link is never called Mail");
-  assert.equal(label("https://example.test/x", "email"), "Open in Mail", "and a Mail item's is never called Outlook");
-  assert.equal(label("https://example.test/x", "slack"), "Open in Slack");
+  assert.equal(label("https://example.test/x"), "Open link", "a web page never claims to open in the item's app");
+  for (const source of ["outlook", "email", "slack"]) {
+    assert.equal(label("https://example.test/x", source), "Open link", `a web page is a plain link, even on a ${source} item`);
+  }
+  assert.equal(label("https://outlook.office.com/mail/id/1", "outlook"), "Open in Outlook", "an Outlook item's Outlook link is never called Mail");
 });
 
 test("a deck item's at reads like a slack card's: a Slack ts, an ISO stamp or a date alone", () => {
@@ -3041,7 +3041,10 @@ test("a deck item's at reads like a slack card's: a Slack ts, an ISO stamp or a 
   assert.equal(atOf("2026-12-07T08:53:02"), "8:53 AM", "ISO with no zone is local");
   assert.equal(atOf("2026-12-04T08:53:00"), "Fri 8:53 AM", "inside the week, the weekday");
   assert.equal(atOf("2026-11-30T08:53:00"), "Nov 30, 8:53 AM", "older, the month and day");
-  assert.equal(atOf("2026-12-07"), "12:00 AM", "a date alone is local midnight");
+  assert.equal(atOf("2026-12-07"), "Today", "a date alone is a day, with no clock time");
+  assert.equal(atOf("2026-12-04"), "Fri", "inside the week, the weekday alone");
+  assert.equal(atOf("2026-11-30"), "Nov 30", "older, the month and day alone");
+  assert.equal(atOf(String(Math.floor(at.getTime()))), "8:53 AM", "a 13-digit epoch in milliseconds is the same instant");
   assert.equal(atOf("2:14 PM"), "2:14 PM", "text it cannot read stays as written");
 
   const stamp = row(ts).querySelector(".cw-deck-at");
