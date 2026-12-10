@@ -2591,8 +2591,8 @@ test("normalizeWidget takes a Teams group, 1:1 or meeting chat without a team", 
   assert.equal(group.team, undefined, "a chat has no team");
   assert.equal(group.subject, undefined);
 
-  const inferred = JSON.parse(normalizeWidget({ type: "teams-thread", channel: "Release crew", messages: [{ name: "Jordan Lee", text: "Shipped" }] }));
-  assert.equal(inferred.chatType, "group", "no team and no chatType reads as a group chat");
+  const inferred = 'teams-thread with no team and no chatType must say its kind';
+  assert.throws(() => normalizeWidget({ type: "teams-thread", channel: "Release crew", messages: [{ name: "Jordan Lee", text: "Shipped" }] }), /chatType is required/, inferred);
 
   const dm = JSON.parse(normalizeWidget({ type: "teams-thread", chatType: "oneOnOne", channel: "Jordan Lee", subject: "Rollout", messages: [{ name: "Jordan Lee", text: "Hi" }] }));
   assert.equal(dm.subject, "Rollout", "a chat may still carry a subject");
@@ -2605,5 +2605,8 @@ test("normalizeWidget takes a Teams group, 1:1 or meeting chat without a team", 
   assert.throws(() => normalizeWidget({ type: "teams-thread", chatType: "channel", team: "Platform", channel: "General", messages: [{ name: "A", text: "x" }] }), /subject/);
   assert.throws(() => normalizeWidget({ type: "teams-thread", chatType: "dm", channel: "x", messages: [{ name: "A", text: "x" }] }), /chatType must be one of/);
   assert.throws(() => normalizeWidget({ type: "teams-thread", chatType: "group", channel: "x", chat: "not-a-chat", messages: [{ name: "A", text: "x" }] }), /chat must be a Teams chat id/);
+  assert.throws(() => normalizeWidget({ type: "teams-thread", chatType: "group", channel: "x", chat: '19:abc"@thread.v2', messages: [{ name: "A", text: "x" }] }), /chat must be a Teams chat id/, "a quote is not a chat id");
+  assert.throws(() => normalizeWidget({ type: "teams-thread", chatType: "group", channel: "x", chat: `19:${"a".repeat(181)}`, messages: [{ name: "A", text: "x" }] }), /chat must be a Teams chat id/, "nor is one over 180 characters");
+  assert.equal(JSON.parse(normalizeWidget({ type: "teams-thread", chatType: "group", channel: "x", chat: `19:${"a".repeat(180)}`, messages: [{ name: "A", text: "x" }] })).chat, `19:${"a".repeat(180)}`, "180 characters still fit");
   assert.throws(() => normalizeWidget({ type: "teams-thread", chatType: "group", messages: [{ name: "A", text: "x" }] }), /channel/);
 });

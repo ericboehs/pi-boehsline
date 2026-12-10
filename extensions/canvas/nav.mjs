@@ -962,17 +962,26 @@ const oneText = (v, max) => {
 };
 
 /** A reaction's text goes into a prompt sent as Eric, so only an emoji name or one emoji may. */
-export const REACTION_NAME = /^:?[a-z0-9_+'-]{1,48}:?$/;
+export const REACTION_NAME = /^:?[a-z0-9_+'-]{1,32}:?$/;
 const REACTION_EMOJI = /\p{Extended_Pictographic}|[\u{1F1E6}-\u{1F1FF}]|\u{20E3}/u;
-// Only emoji parts: tag characters (invisible ASCII) appear only as a subdivision flag's.
-const REACTION_PARTS = /^(?:[\p{Extended_Pictographic}\p{Emoji_Modifier}\u200D\uFE0F\u20E3#*0-9\u{1F1E6}-\u{1F1FF}]|\u{1F3F4}[\u{E0061}-\u{E007A}]{2,5}\u{E007F})+$/u;
+// Only emoji parts: tag characters (invisible ASCII) appear only as a whole subdivision flag.
+const REACTION_PARTS = /^(?:[\p{Extended_Pictographic}\p{Emoji_Modifier}\u200D\uFE0F\u20E3#*0-9\u{1F1E6}-\u{1F1FF}])+$/u;
+const TAG_FLAG = /^\u{1F3F4}(?:\u{E0067}\u{E0062}(?:\u{E0065}\u{E006E}\u{E0067}|\u{E0073}\u{E0063}\u{E0074}|\u{E0077}\u{E006C}\u{E0073}))\u{E007F}$/u;
 
 export const reactionNameOk = (emoji) => {
   const text = String(emoji ?? "").trim();
   if (REACTION_NAME.test(text)) return true;
-  if (!text || text.length > 32 || !REACTION_EMOJI.test(text) || !REACTION_PARTS.test(text)) return false;
+  if (!text || text.length > 32) return false;
+  if (TAG_FLAG.test(text)) return true;
+  if (!REACTION_EMOJI.test(text) || !REACTION_PARTS.test(text)) return false;
   return Intl.Segmenter ? [...new Intl.Segmenter("en", { granularity: "grapheme" }).segment(text)].length === 1 : [...text].length === 1;
 };
+
+const PROMPT_UNSAFE = /["`\\\p{Pi}\p{Pf}\p{Ps}\p{Pe}\uFF02\uFF07\uFF40\uFF1C\uFF1E\u2033\u2036\u05F4\u3003\u02DD\u275D\u275E]/gu;
+
+/** A name a sender controls, made safe to sit between quotes in a prompt. */
+const promptSafe = (v, max = 80) =>
+  oneText(String(v ?? "").replace(PROMPT_UNSAFE, "").replace(/[\s\p{Cc}\p{Cf}\u2028\u2029]+/gu, " "), max);
 
 /** A widget prompt, cut to the cap both iOS bridges accept (never mid-surrogate). */
 export function capPrompt(text, max = WIDGET_PROMPT_MAX) {
@@ -1119,17 +1128,19 @@ export function teamsChatKind(spec) {
   const t = String(spec?.chatType ?? "");
   if (t === "group" || t === "oneOnOne" || t === "meeting") return t;
   if (t === "channel") return "";
-  return oneText(spec?.team, 80) ? "" : "group";
+  return oneText(spec?.team, 80) ? "" : null;
 }
 
 /** The prompt a Teams thread action sends: a reply, a reaction, a draft request, a reminder. */
 function teamsPrompt(spec, a) {
   const kind = teamsChatKind(spec);
-  const name = oneText(spec.channel, 80);
-  const subject = oneText(spec.subject, 160);
-  const chatId = /^19:\S+$/.test(oneText(spec.chat, 200)) ? ` (chat ${oneText(spec.chat, 200)})` : "";
+  if (kind === null) return "";
+  const name = promptSafe(spec.channel, 80);
+  const subject = promptSafe(spec.subject, 160);
+  const chat = oneText(spec.chat, 200);
+  const chatId = /^19:[A-Za-z0-9._:@-]{1,180}$/.test(chat) ? ` (chat ${chat})` : "";
   const chatWord = { group: `group chat "${name}"`, oneOnOne: `chat with ${name}`, meeting: `meeting chat "${name}"` }[kind];
-  const where = [oneText(spec.team, 80), name].filter(Boolean).join(" / ");
+  const where = [promptSafe(spec.team, 80), name].filter(Boolean).join(" / ");
   const there = kind ? `the Teams ${chatWord}${chatId}` : `${where || "the channel"}${subject ? ` ("${subject}")` : ""}`;
   const thread = kind ? "" : "Teams thread in ";
   if (a.kind === "reply") {
@@ -1138,14 +1149,14 @@ function teamsPrompt(spec, a) {
     return kind ? `Post this message to ${there}:\n\n${quoted(text)}` : `Post this reply to the Teams thread in ${there}:\n\n${quoted(text)}`;
   }
   if (a.kind === "reaction" && !reactionNameOk(oneText(a.emoji, 50))) return "";
-  if (a.kind === "reaction") return `${a.on ? "Add" : "Remove"} the ${oneText(a.emoji, 50)} reaction on ${who(a.author)}'s ${kind ? "message in" : "Teams message in"} ${there}.`;
+  if (a.kind === "reaction") return `${a.on ? "Add" : "Remove"} the ${oneText(a.emoji, 50)} reaction on ${who(promptSafe(a.author, 60))}'s ${kind ? "message in" : "Teams message in"} ${there}.`;
   if (a.kind === "draft") {
-    const target = oneText(a.author, 80);
+    const target = promptSafe(a.author, 80);
     const to = target && !/^(you|me|self)$/i.test(target) ? ` to ${who(target)}` : "";
     return `Draft a reply${to} in ${kind ? "" : "Teams in "}${there}, and show it to me before sending.`;
   }
   if (a.kind === "followup") {
-    const target = oneText(a.author, 80);
+    const target = promptSafe(a.author, 80);
     const owner = target && !/^(you|me|self)$/i.test(target) ? `${who(target)}'s ` : "the ";
     return kind
       ? `Remind me tomorrow at 8:30 AM to follow up on ${owner}message in ${there}.`
