@@ -1427,6 +1427,31 @@ test("renderWidget's github-issue posts, closes with the comment, and toggles a 
   assert.match(sent.pop()[0], /^Fix issue #392 \(acme\/widgets\), "Watchdog APNs fails/);
 });
 
+test("renderWidget's slack-thread without a thread ts draws top-level posts, and a group DM has no #", () => {
+  const spec = {
+    type: "slack-thread",
+    workspace: "acme",
+    channel: "C0EXAMPLE1",
+    channelName: "Ana Diaz, Ben Ode",
+    messages: [
+      { name: "Ana Diaz", text: "First question", at: "2026-12-10T08:36:34" },
+      { name: "Ana Diaz", text: "A second line", at: "2026-12-10T08:36:41" },
+      { name: "Ben Ode", text: "An answer", at: "2026-12-10T08:38:00" },
+    ],
+    reply: { direct: { op: "slack.reply", workspace: "acme", channel: "C0EXAMPLE1" } },
+  };
+  const el = render.renderWidget(spec, {});
+  assert.equal(el.querySelectorAll(".cw-msg").length, 3);
+  assert.equal(el.querySelector(".cw-divider"), null, "no replies divider");
+  assert.equal(el.querySelector(".cw-msg.parent"), null, "no parent message");
+  assert.equal(text(el.querySelector(".cw-top-meta")), "", "no reply count");
+  assert.ok(text(el.querySelector(".cw-top-chan")) === "Ana Diaz, Ben Ode", "a group DM is not a #channel");
+  assert.equal(el.querySelector(".cw-compose textarea").getAttribute("placeholder"), "Message Ana Diaz, Ben Ode\u2026");
+  assert.equal(el.querySelector(".cw-broadcast"), null, "no Also send to");
+  assert.equal(render.renderWidget({ ...spec, channelName: "mpdm-ana--ben-1" }, {}).querySelector(".cw-top-chan").textContent, "mpdm-ana--ben-1");
+  assert.equal(render.renderWidget({ ...spec, channelName: "platform-dev" }, {}).querySelector(".cw-top-chan").textContent, "#platform-dev");
+});
+
 test("renderWidget's slack-thread replies in thread, broadcasts, quick-replies and reacts", () => {
   const opts = {};
   const sent = sends(opts);
@@ -1666,7 +1691,7 @@ test("one Slack message is a single message: no divider, no count, and no broadc
   assert.equal(text(one.querySelector(".cw-top-meta")), "", "and no reply count, not even 'Thread'");
   assert.equal(one.querySelector(".cw-msg").classList.contains("parent"), false);
   assert.equal(one.querySelector(".cw-broadcast"), null, "a plain channel reply has nothing to broadcast to");
-  assert.equal(one.querySelector("textarea").getAttribute("placeholder"), "Reply in thread to #eng-platform\u2026");
+  assert.equal(one.querySelector("textarea").getAttribute("placeholder"), "Message #eng-platform\u2026", "no ts to thread under, so it posts to the channel");
 
   const root = render.renderWidget({ type: "slack-thread", id: "root", workspace: "Acme", channel: "eng-platform", threadTs: "1796655182.924959", messages: [{ name: "Ada Lovelace", ts: "1796655182.924959", text: "a top-level message" }] }, opts);
   assert.equal(root.querySelector(".cw-divider"), null, "a thread root on its own is still one message");
@@ -1684,7 +1709,7 @@ test("one Slack message is a single message: no divider, no count, and no broadc
 
   const dm = render.renderWidget({ type: "slack-thread", id: "dm", channel: "D0DM00001", messages: [{ name: "Ada Lovelace", text: "hi" }] }, opts);
   assert.equal(text(dm.querySelector(".cw-top-chan")), "Direct message", "a DM id is never shown as a channel id");
-  assert.equal(dm.querySelector("textarea").getAttribute("placeholder"), "Reply in thread to Direct message\u2026");
+  assert.equal(dm.querySelector("textarea").getAttribute("placeholder"), "Message Direct message\u2026", "a lone DM message with no ts posts to the DM");
 });
 
 test("a Slack add-reaction button is a small smiley, not another count", () => {

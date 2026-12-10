@@ -3385,9 +3385,13 @@ function cwSlackName(spec) {
   return CW_SLACK_ID.test(raw) && raw.startsWith("D") ? "Direct message" : raw;
 }
 
+// A DM, or a group DM: Slack names those after their members ("Ana, Ben") or mpdm-ana--ben-1,
+// and a group DM's id can start with C or G like a channel's, so the name decides.
 const cwSlackDm = (spec) => {
   const id = cwLine(spec?.channel, 80);
-  return CW_SLACK_ID.test(id) ? id.startsWith("D") : cwSlackName(spec) === "Direct message";
+  if (CW_SLACK_ID.test(id) && id.startsWith("D")) return true;
+  const name = cwSlackName(spec);
+  return name === "Direct message" || /^mpdm-/.test(name) || name.includes(", ");
 };
 
 const cwSlackChan = (spec) => {
@@ -3625,12 +3629,16 @@ function cwSlack(spec, opts) {
     channelId: CW_SLACK_ID.test(cwLine(spec.channel, 80)) ? cwLine(spec.channel, 80) : "",
     channelName: cwSlackName(spec),
   };
-  const inThread = Boolean(cwLine(spec.threadTs, 40) || replyDirect?.thread || messages.length > 1);
+  // Only a thread ts makes it a thread: several messages without one are a run of top-level
+  // posts, drawn in order with no "N replies" and a composer that posts to the conversation.
+  const lone = messages.length === 1 ? cwLine(messages[0]?.ts, 40) : "";
+  const inThread = Boolean(cwLine(spec.threadTs, 40) || replyDirect?.thread || lone);
+  const threaded = inThread && messages.length > 1;
 
   const countEl = h("span", { class: "cw-top-meta" });
   const renderCount = (count) => {
     const replies = Math.max(0, count - 1);
-    countEl.textContent = count > 1 ? `${replies} ${replies === 1 ? "reply" : "replies"}` : "";
+    countEl.textContent = inThread && count > 1 ? `${replies} ${replies === 1 ? "reply" : "replies"}` : "";
   };
   renderCount(messages.length);
 
@@ -3686,7 +3694,7 @@ function cwSlack(spec, opts) {
     list.append(
       h(
         "div",
-        { class: `cw-msg${i === 0 && messages.length > 1 ? " parent" : ""}` },
+        { class: `cw-msg${i === 0 && threaded ? " parent" : ""}` },
         cwAvatar(name, m.color, "cw-square", m.avatarData),
         h(
           "div",
@@ -3697,7 +3705,7 @@ function cwSlack(spec, opts) {
         ),
       ),
     );
-    if (i === 0 && messages.length > 1) list.append(h("div", { class: "cw-divider" }, `${messages.length - 1} ${messages.length === 2 ? "reply" : "replies"}`));
+    if (i === 0 && threaded) list.append(h("div", { class: "cw-divider" }, `${messages.length - 1} ${messages.length === 2 ? "reply" : "replies"}`));
   });
   root.append(list);
 
@@ -3708,7 +3716,9 @@ function cwSlack(spec, opts) {
   const appendSent = (text, direct) => {
     msgCount += 1;
     renderCount(msgCount);
-    if (msgCount === 2) {
+    if (!inThread) {
+      // a top-level post: no divider, just the next message
+    } else if (msgCount === 2) {
       list.firstElementChild?.classList.add("parent");
       list.append(h("div", { class: "cw-divider" }, "1 reply"));
     } else {
@@ -3725,7 +3735,7 @@ function cwSlack(spec, opts) {
     );
   };
   const composer = cwComposer(opts, {
-    placeholder: `Reply in thread to ${chan}…`,
+    placeholder: inThread ? `Reply in thread to ${chan}\u2026` : `Message ${chan}\u2026`,
     label: "Send reply",
     cls: "cw-send",
     fill: memo.sent ? "" : cwText(spec.draft),

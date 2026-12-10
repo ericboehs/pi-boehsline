@@ -1102,7 +1102,9 @@ function slackPrompt(spec, a) {
   const dm = /^D[A-Z0-9]{6,}$/.test(bare);
   const label = named || (dm ? "Direct message" : bare);
   const tail = label === bare ? "" : ` (${id})`;
-  const channel = dm ? `${label}${tail}` : `#${label}${tail}`;
+  // A group DM is named after its members ("Ana, Ben") or mpdm-..., never a #channel
+  const group = /^mpdm-/.test(label) || label.includes(", ");
+  const channel = dm || group ? `${label}${tail}` : `#${label}${tail}`;
   const thread = oneText(spec.threadTs, 40) || oneText(spec.reply?.direct?.thread, 40) || (Array.isArray(spec.messages) && spec.messages.length === 1 ? oneText(spec.messages[0]?.ts, 40) : "");
   const inThread = thread ? ` (thread_ts ${thread})` : "";
   const where = (at) =>

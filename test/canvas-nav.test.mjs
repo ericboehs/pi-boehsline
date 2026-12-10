@@ -585,6 +585,8 @@ test("widgetPrompt writes the Slack reply, broadcast, reactions, snooze and read
   assert.equal(widgetPrompt("slack-thread", slack, { kind: "snooze" }), "Snooze the watch item for #platform-dev (thread_ts 1764878120.441900) for 2 hours.");
   assert.equal(widgetPrompt("slack-thread", slack, { kind: "read" }), "Mark #platform-dev (thread_ts 1764878120.441900) done on my watch list.");
   assert.equal(widgetPrompt("slack-thread", slack, { kind: "draft" }), "Draft a concise reply in #platform-dev (thread_ts 1764878120.441900) to the last message, and show it to me before sending.");
+  const group = { channel: "C0EXAMPLE1", channelName: "Ana Diaz, Ben Ode", messages: [{ name: "Ana Diaz", text: "a" }, { name: "Ben Ode", text: "b" }] };
+  assert.equal(widgetPrompt("slack-thread", group, { kind: "reply", text: "ok" }), "Send this Slack reply via slk in Ana Diaz, Ben Ode (C0EXAMPLE1):\n\n> ok", "a group DM is not a #channel, and top-level posts have no thread_ts");
 });
 
 test("widgetPrompt names a Slack channel by name, keeps its id, and finds the thread for a lone message", () => {
