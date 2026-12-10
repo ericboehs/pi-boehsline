@@ -961,6 +961,17 @@ const oneText = (v, max) => {
   return `${head}…`;
 };
 
+/** A reaction's text goes into a prompt sent as Eric, so only an emoji name or one emoji may. */
+export const REACTION_NAME = /^:?[a-z0-9_+'-]{1,48}:?$/;
+const REACTION_EMOJI = /\p{Extended_Pictographic}|[\u{1F1E6}-\u{1F1FF}]|\u{20E3}/u;
+
+export const reactionNameOk = (emoji) => {
+  const text = String(emoji ?? "").trim();
+  if (REACTION_NAME.test(text)) return true;
+  if (!text || text.length > 32 || !REACTION_EMOJI.test(text)) return false;
+  return Intl.Segmenter ? [...new Intl.Segmenter("en", { granularity: "grapheme" }).segment(text)].length === 1 : [...text].length === 1;
+};
+
 /** A widget prompt, cut to the cap both iOS bridges accept (never mid-surrogate). */
 export function capPrompt(text, max = WIDGET_PROMPT_MAX) {
   const s = String(text ?? "");
@@ -1044,6 +1055,7 @@ function prPrompt(spec, a) {
   if (a.kind === "changes") return `On ${where}, request changes${summary ? ` with this summary:\n\n${quoted(summary)}` : ""}${inline}`;
   if (a.kind === "comment") return `On ${where}, post a review comment${summary ? `:\n\n${quoted(summary)}` : ""}${inline}`;
   if (a.kind === "merge") return `Squash-merge ${where} once its checks pass${spec.head ? `, then delete the branch \`${oneText(spec.head, 80)}\`` : ""}.`;
+  if (a.kind === "reaction" && !reactionNameOk(oneText(a.emoji, 8))) return "";
   if (a.kind === "reaction") return `${a.on ? "Add" : "Remove"} the ${oneText(a.emoji, 8)} reaction on ${who(a.author)}'s comment on ${where}.`;
   return "";
 }
@@ -1058,6 +1070,7 @@ function issuePrompt(spec, a) {
     return text ? `${verb} ${where} with this comment:\n\n${quoted(text)}` : `${verb} ${where}.`;
   }
   if (a.kind === "label") return `${a.on ? "Add" : "Remove"} the label \`${oneText(a.label, 60)}\` ${a.on ? "to" : "from"} ${where}.`;
+  if (a.kind === "reaction" && !reactionNameOk(oneText(a.emoji, 8))) return "";
   if (a.kind === "reaction") return `${a.on ? "Add" : "Remove"} the ${oneText(a.emoji, 8)} reaction on ${who(a.author)}'s comment on ${where}.`;
   if (a.kind === "fix") {
     const title = String(spec.title ?? "").trim();
@@ -1091,6 +1104,7 @@ function slackPrompt(spec, a) {
     if (!text) return "";
     return `Send this Slack reply via slk in ${channel}${inThread}${a.broadcast ? ", and also broadcast it to the channel" : ""}:\n\n${quoted(text)}`;
   }
+  if (a.kind === "reaction" && !reactionNameOk(oneText(a.emoji, 50))) return "";
   if (a.kind === "reaction") return `${a.on ? "Add" : "Remove"} the ${oneText(a.emoji, 50)} reaction via slk on ${who(a.author, "the message")}'s message in ${channel}${where(oneText(a.ts, 40))}.`;
   if (a.kind === "snooze") return `Snooze the watch item for ${channel}${inThread} for 2 hours.`;
   if (a.kind === "read") return `Mark ${channel}${inThread} done on my watch list.`;
@@ -1121,6 +1135,7 @@ function teamsPrompt(spec, a) {
     if (!text) return "";
     return kind ? `Post this message to ${there}:\n\n${quoted(text)}` : `Post this reply to the Teams thread in ${there}:\n\n${quoted(text)}`;
   }
+  if (a.kind === "reaction" && !reactionNameOk(oneText(a.emoji, 8))) return "";
   if (a.kind === "reaction") return `${a.on ? "Add" : "Remove"} the ${oneText(a.emoji, 8)} reaction on ${who(a.author)}'s ${kind ? "message in" : "Teams message in"} ${there}.`;
   if (a.kind === "draft") {
     const target = oneText(a.author, 80);

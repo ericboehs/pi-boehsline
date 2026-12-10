@@ -33,7 +33,7 @@
 //   .stats, .steps, .tlw, .jsonv, .code, .tree, .opts, .kanban, .tracker,
 //   .term, .pipe, .jobs, .diffview, .mmd   the rest; their rules are in render.css
 
-import { buildTree, cardKey, cardPrompt, codeFromText, codeLayout, inlineTokens, lineLabel, mentionTokens, optionLetter, optionPrompt, pipeRows, teamsChatKind, trackerTone, widgetPrompt, wrapLabel } from "./nav.mjs";
+import { buildTree, cardKey, cardPrompt, codeFromText, codeLayout, inlineTokens, lineLabel, mentionTokens, optionLetter, optionPrompt, pipeRows, reactionNameOk, teamsChatKind, trackerTone, widgetPrompt, wrapLabel } from "./nav.mjs";
 
 export const h = (tag, attrs = {}, ...kids) => {
   const el = document.createElement(tag);
@@ -2857,17 +2857,19 @@ function cwPillAction(label, cls, prompt, opts, onSent) {
 }
 
 /** A row of reaction pills; a tap asks the host to add or remove it. */
-function cwReactionRow(reactions, build, opts) {
+export function cwReactionRow(reactions, build, opts) {
   const row = h("div", { class: "cw-rx-row" });
   for (const r of (Array.isArray(reactions) ? reactions : []).slice(0, 12)) {
     const item = { e: cwLine(r?.e, 50), n: Number(r?.n) || 0, on: r?.on === true };
     const face = () => `${item.e}${item.n ? ` ${item.n}` : ""}`;
-    const pill = cwPillAction(face(), `cw-pill cw-rx${item.on ? " on" : ""}`, () => build(item, !item.on), opts, () => {
-      item.on = !item.on;
-      item.n = Math.max(0, item.n + (item.on ? 1 : -1));
-      pill.textContent = face();
-      pill.classList.toggle("on", item.on);
-    });
+    const pill = reactionNameOk(item.e)
+      ? cwPillAction(face(), `cw-pill cw-rx${item.on ? " on" : ""}`, () => build(item, !item.on), opts, () => {
+          item.on = !item.on;
+          item.n = Math.max(0, item.n + (item.on ? 1 : -1));
+          pill.textContent = face();
+          pill.classList.toggle("on", item.on);
+        })
+      : h("span", { class: `cw-pill cw-rx${item.on ? " on" : ""}` }, face());
     row.append(pill);
   }
   return row;
@@ -3441,7 +3443,7 @@ function cwSlackStamp(m, now) {
   return raw ? h("span", { class: "cw-time" }, raw) : null;
 }
 
-function cwSlackEntity(body, ctx) {
+export function cwSlackEntity(body, ctx) {
   const bar = body.indexOf("|");
   const left = (bar < 0 ? body : body.slice(0, bar)).trim();
   const label = bar < 0 ? "" : cwSlackPlain(body.slice(bar + 1)).trim();
