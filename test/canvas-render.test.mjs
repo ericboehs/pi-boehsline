@@ -2901,8 +2901,10 @@ test("a deck's header keeps the title on one line with its count, and the subtit
 });
 
 test("a deck's timestamp is the detail's, never the raw ISO string", () => {
+  const at = new Date(2026, 11, 7, 8, 53, 2);
+  const now = new Date(2026, 11, 7, 20, 0, 0);
   const rowAt = (value) => {
-    const el = render.renderWidget({ type: "triage-deck", layout: "list", items: [{ id: "t1", source: "email", from: "Dana Park", at: value, title: "T", summary: "s" }] }, {});
+    const el = render.renderWidget({ type: "triage-deck", layout: "list", items: [{ id: "t1", source: "email", from: "Dana Park", at: value, title: "T", summary: "s" }] }, { now });
     return text(el.querySelector(".cw-deck-at"));
   };
   assert.equal(rowAt("11:42 AM"), "11:42 AM", "a stamp that is already words stays as written");
@@ -2912,21 +2914,25 @@ test("a deck's timestamp is the detail's, never the raw ISO string", () => {
   assert.equal(rowAt("12/5"), "12/5", "nor a slash date");
   assert.equal(rowAt("5 min ago"), "5 min ago");
   assert.equal(rowAt("3"), "3", "a bare number is not read as an epoch");
-  const iso = rowAt("2026-12-06T14:12:00+00:00");
-  assert.equal(iso.includes("T14:12"), false, "no raw ISO on the row");
-  assert.match(iso, /^(Today|Yesterday|(Sun|Mon|Tue|Wed|Thu|Fri|Sat) [A-Z][a-z]{2} \d{1,2})( \d{1,2}:\d{2} (AM|PM))?$/);
-  assert.equal(rowAt("2026-12-06 14:12+00:00"), iso, "himalaya's space form with no seconds is the same instant");
-  assert.equal(rowAt(String(Date.parse("2026-12-06T14:12:00Z") / 1000)), iso, "an epoch is the same instant too");
-  assert.notEqual(rowAt("2026-12-06"), "2026-12-06", "a plain date is formatted");
-  assert.match(rowAt("2026-12-06"), /^(Today|Yesterday|(Sun|Mon|Tue|Wed|Thu|Fri|Sat) [A-Z][a-z]{2} \d{1,2})( \d{1,2}:\d{2} (AM|PM))?$/);
+  const iso = rowAt(at.toISOString());
+  assert.equal(iso, "8:53 AM", "a zoned ISO time reads in the viewer's clock, and today is just the clock");
+  assert.equal(iso.includes("T08:53"), false, "no raw ISO on the row");
+  assert.match(iso, /^((Sun|Mon|Tue|Wed|Thu|Fri|Sat) )?([A-Z][a-z]{2} \d{1,2}, )?\d{1,2}:\d{2} (AM|PM)$/);
+  assert.equal(rowAt("2026-12-07 08:53:02"), "8:53 AM", "himalaya's space form with no seconds is the same instant");
+  assert.equal(rowAt(String(Math.floor(at.getTime() / 1000))), "8:53 AM", "an epoch is the same instant too");
+  assert.notEqual(rowAt("2026-12-07"), "2026-12-07", "a plain date is formatted");
+  assert.equal(rowAt("2026-12-07"), "12:00 AM", "a date alone is local midnight, not UTC");
+  assert.match(rowAt("2026-12-07"), /^((Sun|Mon|Tue|Wed|Thu|Fri|Sat) )?([A-Z][a-z]{2} \d{1,2}, )?\d{1,2}:\d{2} (AM|PM)$/);
 
   const el = render.renderWidget(
-    { type: "triage-deck", layout: "stack", items: [{ id: "t2", source: "email", from: "Dana Park", at: "2026-12-06T14:12:00+00:00", title: "T", summary: "s", body: "b" }] },
-    { onSend: () => {}, fetchBody: false },
+    { type: "triage-deck", layout: "stack", items: [{ id: "t2", source: "email", from: "Dana Park", at: at.toISOString(), title: "T", summary: "s", body: "b" }] },
+    { now, onSend: () => {}, fetchBody: false },
   );
   assert.equal(text(el.querySelector(".cw-deck-stack-at")), iso, "the stack card's stamp is the same line");
   click(el.querySelector(".cw-deck-stack-top"));
-  assert.equal(text(el.querySelector(".cw-mail-when")), iso, "and so is the opened card's");
+  const opened = text(el.querySelector(".cw-mail-when"));
+  assert.equal(opened.includes("T08:53"), false, "and the opened card formats it too");
+  assert.match(opened, /^(Today|Yesterday) \d{1,2}:\d{2} (AM|PM)$|^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) [A-Z][a-z]{2} \d{1,2}$/, "in the mail card's own shape");
 });
 
 test("an opened mail card keeps Mark read in its own icon row, never a pill under the card", () => {
@@ -2997,21 +3003,208 @@ test("the deck keeps no view toggle, no source pill and no always-on reply box",
   assert.equal(el.querySelector(".cw-deck-body"), null);
 });
 
-test("the deck's Open label comes from the host, and an unknown host is a plain Open link", () => {
-  const label = (url) => {
-    const el = render.renderWidget({ type: "triage-deck", layout: "list", items: [{ id: "l1", source: "pr", title: "T", url }] }, {});
+test("the deck's Open label comes from the host, and a host it does not know gives the item's own app", () => {
+  const label = (url, source = "pr") => {
+    const el = render.renderWidget({ type: "triage-deck", layout: "list", items: [{ id: "l1", source, title: "T", url }] }, {});
     click(el.querySelector(".cw-deck-row"));
-    return el.querySelector(".cw-deck-open").getAttribute("title");
+    return el.querySelector(".cw-deck-open, .cw-mail-open").getAttribute("title");
   };
   assert.equal(label("https://outlook.office.com/mail/id/1"), "Open in Outlook");
   assert.equal(label("https://outlook.office365.com/mail/1"), "Open in Outlook");
   assert.equal(label("https://outlook.live.com/mail/1"), "Open in Outlook");
   assert.equal(label("https://github.com/acme/widgets/pull/4"), "Open on GitHub");
   assert.equal(label("https://www.github.com/acme/widgets"), "Open on GitHub", "www is still GitHub");
-  assert.equal(label("https://gist.github.com/acme/1"), "Open link", "a GitHub subdomain is not github.com");
+  assert.equal(label("https://gist.github.com/acme/1"), "Open in GitHub", "a GitHub subdomain is not github.com, so the item's own app names the link");
   assert.equal(label("https://acme.slack.com/archives/C1"), "Open in Slack");
   assert.equal(label("https://teams.microsoft.com/l/message/1"), "Open in Teams");
-  assert.equal(label("https://example.test/x"), "Open link", "no item is called Outlook when its link is not");
+  assert.equal(label("https://example.test/x"), "Open in GitHub", "a link with no app of its own takes the item's");
+  assert.equal(label("https://example.test/x", "outlook"), "Open in Outlook", "an Outlook item's link is never called Mail");
+  assert.equal(label("https://example.test/x", "email"), "Open in Mail", "and a Mail item's is never called Outlook");
+  assert.equal(label("https://example.test/x", "slack"), "Open in Slack");
+});
+
+test("a deck item's at reads like a slack card's: a Slack ts, an ISO stamp or a date alone", () => {
+  const at = new Date(2026, 11, 7, 8, 53, 2);
+  const now = new Date(2026, 11, 7, 20, 0, 0);
+  const ts = `${Math.floor(at.getTime() / 1000)}.363509`;
+  const row = (value, layout = "list") => {
+    const el = render.renderWidget(
+      { type: "triage-deck", layout, items: [{ id: "t-at", source: "slack", from: "Dana Park", at: value, title: "T", summary: "s", body: "b" }] },
+      { now, onSend: () => {}, fetchBody: false },
+    );
+    return el;
+  };
+  const atOf = (value) => text(row(value).querySelector(".cw-deck-at"));
+  assert.equal(atOf(ts), "8:53 AM", "a Slack ts is the viewer's clock, never the raw stamp");
+  assert.equal(atOf(ts).includes("."), false, "no microseconds on the row");
+  assert.equal(atOf(at.toISOString()), "8:53 AM", "a zoned ISO stamp is the same instant");
+  assert.equal(atOf("2026-12-07T08:53:02"), "8:53 AM", "ISO with no zone is local");
+  assert.equal(atOf("2026-12-04T08:53:00"), "Fri 8:53 AM", "inside the week, the weekday");
+  assert.equal(atOf("2026-11-30T08:53:00"), "Nov 30, 8:53 AM", "older, the month and day");
+  assert.equal(atOf("2026-12-07"), "12:00 AM", "a date alone is local midnight");
+  assert.equal(atOf("2:14 PM"), "2:14 PM", "text it cannot read stays as written");
+
+  const stamp = row(ts).querySelector(".cw-deck-at");
+  assert.equal(tag(stamp), "time", "the row's stamp is a time element");
+  assert.equal(stamp.getAttribute("datetime"), at.toISOString(), "with the instant it read");
+  assert.equal(stamp.getAttribute("title"), "Mon, Dec 7, 2026, 8:53:02 AM", "and the full local stamp on hover");
+
+  const stack = row(ts, "stack");
+  assert.equal(text(stack.querySelector(".cw-deck-stack-at")), "8:53 AM", "the stack card's stamp is the same line");
+  assert.equal(tag(stack.querySelector(".cw-deck-stack-at")), "time");
+});
+
+test("an outlook item is Outlook, and two sources with one label draw one filter chip", () => {
+  const el = render.renderWidget(
+    {
+      type: "triage-deck",
+      layout: "list",
+      items: [
+        { id: "s1", source: "outlook", from: "Dana Park", title: "Outlook one" },
+        { id: "s2", source: "email", from: "Sam Rivera", title: "Mail one" },
+        { id: "s3", source: "mail", from: "Alex Rivera", title: "Mail two" },
+        { id: "s4", source: "pr", from: "Riley Chen", title: "PR one" },
+        { id: "s5", source: "github", from: "Riley Chen", title: "PR two" },
+      ],
+    },
+    { onSend: () => {} },
+  );
+  const chips = [...el.querySelectorAll(".cw-deck-filter")].map((b) => text(b));
+  assert.deepEqual(chips, ["All (5)", "Outlook", "Mail", "PR"], "one chip per label, never two Mail chips and never a source key");
+
+  click(el.querySelectorAll(".cw-deck-filter")[2]);
+  assert.deepEqual([...el.querySelectorAll(".cw-deck-subj")].map((s) => text(s)), ["Mail one", "Mail two"], "the Mail chip covers both keys of that label");
+  assert.match(text(el.querySelector(".cw-deck-count")), /5 left/);
+  click(el.querySelectorAll(".cw-deck-filter")[3]);
+  assert.deepEqual([...el.querySelectorAll(".cw-deck-subj")].map((s) => text(s)), ["PR one", "PR two"], "and so does the PR chip");
+  click(el.querySelectorAll(".cw-deck-filter")[1]);
+  assert.deepEqual([...el.querySelectorAll(".cw-deck-subj")].map((s) => text(s)), ["Outlook one"], "Outlook is its own chip");
+
+  const badge = (source) => {
+    const deck = render.renderWidget({ type: "triage-deck", layout: "list", items: [{ id: "b1", source, from: "Dana Park", title: "T" }] }, { onSend: () => {} });
+    click(deck.querySelector(".cw-deck-row"));
+    return text(deck.querySelector(".cw-src"));
+  };
+  assert.equal(badge("outlook"), "Outlook", "an Outlook item's opened card says Outlook");
+  assert.equal(badge("email"), "Mail", "and a mail item's says Mail");
+  assert.equal(badge("mail"), "Mail");
+
+  const openLabel = (source) => {
+    const deck = render.renderWidget({ type: "triage-deck", layout: "list", items: [{ id: "o1", source, title: "T", url: "https://outlook.office.com/mail/id/1" }] }, { onSend: () => {} });
+    click(deck.querySelector(".cw-deck-row"));
+    return deck.querySelector(".cw-deck-open, .cw-mail-open").getAttribute("aria-label");
+  };
+  assert.equal(openLabel("outlook"), "Open in Outlook", "an outlook item opens in Outlook");
+  assert.equal(openLabel("email"), "Open in Outlook", "an outlook.office.com link names Outlook even from a Mail item");
+});
+
+test("one person keeps one avatar colour in every row and every source", () => {
+  const deck = (items) => render.renderWidget({ type: "triage-deck", layout: "list", items }, { onSend: () => {} });
+  const tint = (el, i) => el.querySelectorAll(".cw-deck-av")[i].getAttribute("style");
+  const both = deck([
+    { id: "a1", source: "slack", from: "Dana Park", title: "T" },
+    { id: "a2", source: "email", from: "Dana Park", title: "T" },
+    { id: "a3", source: "pr", from: "Dana Park", title: "T" },
+  ]);
+  assert.ok(tint(both, 0), "an avatar without a photo takes a palette colour");
+  assert.equal(tint(both, 1), tint(both, 0), "the same person is the same colour from another source");
+  assert.equal(tint(both, 2), tint(both, 0), "and from a third");
+  assert.match(tint(both, 0), /^background:var\(--c[1-8]\)$/, "the tint is one of the palette's eight tones");
+
+  const others = deck([
+    { id: "a4", source: "slack", from: "Dana Park", title: "T" },
+    { id: "a5", source: "slack", from: "Sam Rivera", title: "T" },
+    { id: "a6", source: "slack", from: "Alex Rivera", title: "T" },
+  ]);
+  assert.equal(tint(others, 1) === tint(others, 0) && tint(others, 2) === tint(others, 0), false, "two people are not always one colour");
+
+  const stack = render.renderWidget(
+    { type: "triage-deck", layout: "stack", items: [{ id: "a7", source: "email", from: "Dana Park", title: "T", summary: "s", body: "b" }, { id: "a8", source: "slack", from: "Dana Park", title: "U" }] },
+    { onSend: () => {}, fetchBody: false },
+  );
+  const heads = [...stack.querySelectorAll(".cw-deck-stack-hd .cw-deck-av")];
+  assert.ok(heads.length >= 2, "the stack's top card and the one behind it both carry an avatar");
+  for (const av of heads) assert.equal(av.getAttribute("style"), tint(both, 0), "the stack tints the same person the same way");
+  assert.ok(stack.querySelector(".cw-deck-stack-sum svg.cw-micon"), "the source icon still carries the source");
+
+  const photo = deck([{ id: "a9", source: "slack", from: "Dana Park", title: "T", avatarData: "data:image/png;base64,iVBORw0KGgo=" }]);
+  assert.equal(photo.querySelector(".cw-deck-av").tagName, "IMG", "a photo wins over the tint");
+});
+
+test("a deck row's chip is the workspace, else the account, else the host, in both layouts", () => {
+  const chipOf = (item, layout = "list") => {
+    const el = render.renderWidget({ type: "triage-deck", layout, items: [{ id: "c1", source: "slack", from: "Dana Park", title: "T", body: "b", ...item }] }, { onSend: () => {}, fetchBody: false });
+    const chip = el.querySelector(layout === "stack" ? ".cw-deck-stack-who-row .cw-deck-chip" : ".cw-deck-who-row .cw-deck-chip");
+    return chip ? text(chip) : null;
+  };
+  assert.equal(chipOf({ workspace: "Acme Corp", account: "acme", host: "Workstation" }), "Acme Corp", "the workspace wins");
+  assert.equal(chipOf({ account: "acme", host: "Workstation" }), "acme", "then the account");
+  assert.equal(chipOf({ host: "Workstation" }), "Workstation", "then the host");
+  assert.equal(chipOf({}), null, "nothing to name is no chip");
+  assert.equal(chipOf({ workspace: "Acme Corp", account: "acme", host: "Workstation" }, "stack"), "Acme Corp", "the stack card carries the same chip");
+  assert.equal(chipOf({ account: "acme" }, "stack"), "acme");
+  assert.equal(chipOf({}, "stack"), null);
+
+  const row = render.renderWidget({ type: "triage-deck", layout: "list", items: [{ id: "c2", source: "slack", from: "Dana Park", at: "8:53 AM", badge: "Merged", workspace: "Acme Corp", title: "T" }] }, { onSend: () => {} });
+  const who = row.querySelector(".cw-deck-who-row");
+  assert.deepEqual([...who.children].map((c) => c.className), ["cw-deck-who", "cw-deck-badge", "cw-deck-chip"], "the chip follows the who line and its badge");
+  assert.match(text(who), /Dana Park.*Merged.*Acme Corp/, "in that order");
+
+  const css = readFileSync(new URL("../extensions/canvas/render.css", import.meta.url), "utf8");
+  const rule = css.slice(css.indexOf(".cw-deck-chip {"), css.indexOf("}", css.indexOf(".cw-deck-chip {")));
+  assert.match(rule, /color: var\(--cw-dim\)/, "a dim chip");
+  assert.match(rule, /text-overflow: ellipsis/, "that ellipsizes instead of pushing the row wide");
+});
+
+test("a tap or Enter opens a deck item in place, with its body and an Open only when it has a url", () => {
+  const item = { id: "t5", source: "pr", from: "Riley Chen", at: "8:53 AM", title: "Actions minutes", summary: "Short summary", body: "The full body of the item." };
+  const list = render.renderWidget({ type: "triage-deck", layout: "list", items: [item] }, { onSend: () => {} });
+  click(list.querySelector(".cw-deck-row"));
+  const open = list.querySelector(".cw-deck-item.open .cw-deck-detail");
+  assert.ok(open, "the row expands in place");
+  assert.match(text(open.querySelector(".cw-deck-full")), /The full body of the item/, "showing the full body");
+  assert.equal(list.querySelector(".cw-deck-open"), null, "an item with no url has no Open button");
+  assert.equal(list.querySelector(".cw-deck-open, .cw-mail-open"), null);
+  click(list.querySelector(".cw-deck-row"));
+  assert.equal(list.querySelector(".cw-deck-item.open"), null, "tapping it again closes it");
+
+  const noBody = render.renderWidget({ type: "triage-deck", layout: "list", items: [{ ...item, id: "t5b", body: undefined }] }, { onSend: () => {} });
+  click(noBody.querySelector(".cw-deck-row"));
+  assert.equal(text(noBody.querySelector(".cw-deck-full")), "Short summary", "an item with no body shows its summary");
+
+  const withUrl = render.renderWidget({ type: "triage-deck", layout: "list", items: [{ ...item, id: "t5c", url: "https://github.com/acme/widgets/pull/4" }] }, { onSend: () => {} });
+  click(withUrl.querySelector(".cw-deck-row"));
+  const link = withUrl.querySelector(".cw-deck-detail .cw-deck-open");
+  assert.ok(link, "an item with a url gets an Open button");
+  assert.equal(link.getAttribute("href"), "https://github.com/acme/widgets/pull/4");
+  assert.equal(link.getAttribute("target"), "_blank", "which opens in a new tab");
+  assert.equal(link.getAttribute("rel"), "noopener noreferrer");
+  assert.equal(text(link), "Open on GitHub", "and says where it goes, in words");
+  assert.equal(link.getAttribute("aria-label"), "Open on GitHub");
+  assert.equal(link.querySelector("svg"), link.firstElementChild, "the icon comes first, then the words");
+
+  const keys = render.renderWidget({ type: "triage-deck", layout: "list", items: [{ ...item, id: "t5d", url: "https://github.com/acme/widgets/pull/4" }] }, { onSend: () => {} });
+  keys.querySelector(".cw-deck-row").dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  assert.ok(keys.querySelector(".cw-deck-item.open .cw-deck-open"), "Enter opens the same card, Open button and all");
+  keys.querySelector(".cw-deck-row").dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  assert.equal(keys.querySelector(".cw-deck-item.open"), null, "and Enter again closes it");
+
+  const stack = render.renderWidget(
+    { type: "triage-deck", layout: "stack", items: [{ ...item, id: "t5e", url: "https://github.com/acme/widgets/pull/4" }] },
+    { onSend: () => {}, fetchBody: false },
+  );
+  click(stack.querySelector(".cw-deck-stack-top"));
+  assert.ok(stack.querySelector(".cw-deck-item.open .cw-deck-detail"), "the stack's top card opens into the same detail");
+  assert.match(text(stack.querySelector(".cw-deck-item.open .cw-deck-full")), /The full body of the item/);
+  assert.equal(stack.querySelector(".cw-deck-item.open .cw-deck-open").getAttribute("target"), "_blank");
+
+  const stackKeys = render.renderWidget({ type: "triage-deck", layout: "stack", items: [{ ...item, id: "t5f", url: "https://github.com/acme/widgets/pull/4" }] }, { onSend: () => {}, fetchBody: false });
+  stackKeys.querySelector(".cw-deck-stack-top").dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  assert.ok(stackKeys.querySelector(".cw-deck-item.open .cw-deck-open"), "Enter on the stack's top card opens it too");
+
+  const noUrlStack = render.renderWidget({ type: "triage-deck", layout: "stack", items: [{ ...item, id: "t5g" }] }, { onSend: () => {}, fetchBody: false });
+  click(noUrlStack.querySelector(".cw-deck-stack-top"));
+  assert.equal(noUrlStack.querySelector(".cw-deck-open"), null, "and a stack card with no url has no Open button");
 });
 
 test("the email widget names its Open link after the host too", () => {

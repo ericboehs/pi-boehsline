@@ -3930,6 +3930,12 @@ function cwLinkLabel(url) {
   return "Open link";
 }
 
+const cwAppLabel = (url, app) => {
+  const label = cwLinkLabel(url);
+  if (label && label !== "Open link") return label;
+  return app ? `Open in ${app}` : label || "Open link";
+};
+
 const CW_WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const CW_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const cwClock = (d) => `${d.getHours() % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")} ${d.getHours() < 12 ? "AM" : "PM"}`;
@@ -3957,11 +3963,6 @@ function cwMailWhen(value, now = new Date()) {
   if (cwSameDay(at, yesterday)) return `Yesterday ${cwClock(at)}`;
   return `${CW_WEEKDAYS[at.getDay()]} ${CW_MONTHS[at.getMonth()]} ${at.getDate()}`;
 }
-
-const cwRowWhen = (value) => {
-  const raw = cwLine(value, 80);
-  return /^\d{10,13}$/.test(raw) || /^\d{4}-\d{2}-\d{2}$/.test(raw) || CW_ISO_DATE.test(raw) ? cwMailWhen(raw) : cwLine(value, 60);
-};
 
 const CW_SHADOW_BASE =
   ":host{display:block;font-size:13px;line-height:1.5;word-break:break-word}img{max-width:100%;height:auto;border-radius:4px}pre,code{white-space:pre-wrap;word-break:break-word}a{color:var(--cw-accent,#2f6fd6)}p{margin:0 0 9px}h1,h2,h3{margin:10px 0 4px;font-size:15px}";
@@ -5055,7 +5056,7 @@ function cwMailParts(spec, opts, cfg = {}) {
     const u = cwHref(spec.url) || cwMailOpenHref(spec);
     if (!u) return row;
     const mail = /^message:/i.test(u);
-    const label2 = mail ? "Open in Mail" : cwLinkLabel(u) || "Open link";
+    const label2 = mail ? "Open in Mail" : cwAppLabel(u, cfg.app);
     const open = h("a", { class: `cw-ib cw-mail-open${mail ? " cw-mail-open-mail" : ""}`, href: u, ...(/^https:/i.test(u) ? { target: "_blank" } : {}), rel: "noopener noreferrer", title: label2, "aria-label": label2 }, cwMailIcon("open", 16), mail ? h("span", {}, label2) : null);
     row.append(h("span", { class: "cw-sp" }), open);
     return row;
@@ -5390,9 +5391,9 @@ function cwIMessage(spec, opts) {
 const CW_SOURCES = {
   slack: ["Slack", "Slack", "#4a154b"],
   teams: ["Teams", "Teams", "#5b5fc7"],
-  email: ["Mail", "Outlook", "#0f6cbd"],
-  outlook: ["Mail", "Outlook", "#0f6cbd"],
-  mail: ["Mail", "Outlook", "#0f6cbd"],
+  email: ["Mail", "Mail", "#0f6cbd"],
+  outlook: ["Outlook", "Outlook", "#0f6cbd"],
+  mail: ["Mail", "Mail", "#0f6cbd"],
   pr: ["PR", "GitHub", "#2da44e"],
   github: ["PR", "GitHub", "#2da44e"],
   issue: ["Issue", "GitHub", "#2da44e"],
@@ -5407,6 +5408,26 @@ function cwSource(s) {
   const hit = CW_SOURCES[key];
   return hit ? { key, label: hit[0], app: hit[1], color: hit[2] } : { key, label: cwLine(key, 12) || "Item", app: cwLine(key, 12) || "the app", color: "" };
 }
+
+const CW_DECK_TONES = 8;
+
+const cwDeckTone = (name) => {
+  const key = cwLine(name, 80).toLowerCase();
+  let n = 0;
+  for (let i = 0; i < key.length; i++) n = (n * 31 + key.charCodeAt(i)) % 100003;
+  return key ? `c${(n % CW_DECK_TONES) + 1}` : "";
+};
+
+const cwDeckChip = (it) => cwLine(it.workspace, 40) || cwLine(it.account, 40) || cwLine(it.host, 40);
+
+const cwDeckWhen = (value, cls, now) => {
+  const when = cwSlackWhen(value, now);
+  if (when) return h("time", { class: cls, datetime: when.at.toISOString(), title: when.title }, when.text);
+  const raw = cwLine(value, 60);
+  return raw ? h("span", { class: cls }, raw) : null;
+};
+
+const cwDeckOpenLabel = (it, href) => (/^message:/i.test(href) ? "Open in Mail" : cwAppLabel(href, it.source.app));
 
 const CW_DECK_LAYOUT_KEY = "cw-deck-layout";
 const CW_DECK_PAST = { archive: "archived", trash: "trashed", read: "read", reply: "replied", flag: "flagged", unflag: "unflagged", done: "handled", toggle: "updated", snooze: "snoozed" };
@@ -5476,6 +5497,7 @@ function cwTriageDeck(spec, opts) {
   const done = CW_DECK_DONE;
   let held = cwDoneOf(opts?.done);
   let dragged = false;
+  const now = opts?.now instanceof Date ? opts.now : new Date();
   const itemKey = (id) => `${sectionId}:${cwLine(id, 40)}`;
   const root = h("div", { class: "cw cw-deck" });
   const count = h("span", { class: "cw-deck-count" });
@@ -5603,7 +5625,7 @@ function cwTriageDeck(spec, opts) {
     st.noteTimer?.unref?.();
     collapseRow(it);
     if (st.layout === "stack") drawList();
-    else if (!active().some((x) => st.filter === "all" || x.source.key === st.filter)) drawList();
+    else if (!active().some((x) => st.filter === "all" || x.source.label === st.filter)) drawList();
     drawHead();
     drawToast();
   };
@@ -5632,7 +5654,7 @@ function cwTriageDeck(spec, opts) {
     st.toast = { id: it.id, note: `Handled ${cwLine(it.title, 80)}`, undoable: true };
     collapseRow(it);
     if (st.layout === "stack") drawList();
-    else if (!active().some((x) => st.filter === "all" || x.source.key === st.filter)) drawList();
+    else if (!active().some((x) => st.filter === "all" || x.source.label === st.filter)) drawList();
     drawHead();
     drawToast();
   };
@@ -5822,6 +5844,7 @@ function cwTriageDeck(spec, opts) {
       cls: "cw-mail cw-deck-mail",
       expanded: true,
       source: it.host || it.source.label,
+      app: it.source.app,
       showFlag: Boolean(cwMailRole(mailSpec, "flag")),
       showRead: Boolean(read),
       readAct: read?.act,
@@ -5853,14 +5876,15 @@ function cwTriageDeck(spec, opts) {
 
   function detail(it, skip) {
     const box = h("div", { class: "cw-deck-detail" });
-    if (cwText(it.summary).trim()) box.append(h("div", { class: "cw-deck-full" }, ...cwParas(it.summary)));
+    const full = cwText(it.body).trim() || cwText(it.summary).trim();
+    if (full) box.append(h("div", { class: "cw-deck-full" }, ...cwParas(full)));
     const deeper = actsFor(it, skip);
     if (deeper) box.append(deeper);
     const href = cwHttpsHref(it.url) || cwMailOpenHref(it);
     if (href) {
       const mail = /^message:/i.test(href);
-      const label = mail ? "Open in Mail" : cwLinkLabel(href);
-      box.append(h("a", { class: `cw-ib cw-deck-open${mail ? " cw-deck-open-mail" : ""}`, href, ...(mail ? {} : { target: "_blank" }), rel: "noopener noreferrer", title: label, "aria-label": label }, cwMailIcon("open", 16), mail ? h("span", {}, label) : null));
+      const label = cwDeckOpenLabel(it, href);
+      box.append(h("a", { class: `cw-ib cw-deck-open${mail ? " cw-deck-open-mail" : ""}`, href, ...(mail ? {} : { target: "_blank" }), rel: "noopener noreferrer", title: label, "aria-label": label }, cwMailIcon("open", 16), h("span", {}, label)));
     }
     return box.childElementCount ? box : null;
   }
@@ -5903,15 +5927,21 @@ function cwTriageDeck(spec, opts) {
     const row = h(
       "div",
       { class: "cw-deck-row", role: "button", tabindex: "0", "aria-expanded": String(open) },
-      cwAvatar(it.from || it.source.label, it.source.color, "cw-deck-av", it.avatarData),
+      cwAvatar(it.from || it.source.label, cwDeckTone(it.from || it.source.label), "cw-deck-av", it.avatarData),
       h(
         "div",
         { class: "cw-deck-meta" },
         h(
           "div",
           { class: "cw-deck-top" },
-          h("div", { class: "cw-deck-who-row" }, h("b", { class: "cw-deck-who" }, cwLine(it.from, 80) || it.source.label), it.badge ? h("span", { class: "cw-deck-badge" }, cwLine(it.badge, 160)) : null),
-          it.at ? h("span", { class: "cw-deck-at" }, cwRowWhen(it.at)) : null,
+          h(
+            "div",
+            { class: "cw-deck-who-row" },
+            h("b", { class: "cw-deck-who" }, cwLine(it.from, 80) || it.source.label),
+            it.badge ? h("span", { class: "cw-deck-badge" }, cwLine(it.badge, 160)) : null,
+            cwDeckChip(it) ? h("span", { class: "cw-deck-chip" }, cwDeckChip(it)) : null,
+          ),
+          it.at ? cwDeckWhen(it.at, "cw-deck-at", now) : null,
         ),
         h("div", { class: "cw-deck-subj" }, cwLine(it.title, 300)),
         h("div", { class: "cw-deck-sum" }, cwSourceIcon(it.source.key, 14), h("span", { class: "cw-deck-sum-text" }, cwLine(it.summary, 400))),
@@ -5933,10 +5963,10 @@ function cwTriageDeck(spec, opts) {
   function drawHead() {
     const n = active().length;
     count.textContent = n ? `${n} left` : "";
-    const keys = [];
-    for (const it of items) if (!keys.includes(it.source.key)) keys.push(it.source.key);
-    filters.hidden = keys.length < 2;
-    filters.replaceChildren(...(filters.hidden ? [] : [filterPill("all", `All (${n})`), ...keys.map((k) => filterPill(k, cwSource(k).label))]));
+    const labels = [];
+    for (const it of items) if (!labels.includes(it.source.label)) labels.push(it.source.label);
+    filters.hidden = labels.length < 2;
+    filters.replaceChildren(...(filters.hidden ? [] : [filterPill("all", `All (${n})`), ...labels.map((label) => filterPill(label, label))]));
   }
 
   function drawToast() {
@@ -5945,7 +5975,7 @@ function cwTriageDeck(spec, opts) {
     undo.hidden = !st.toast?.undoable;
   }
 
-  const shownNow = () => active().filter((it) => st.filter === "all" || it.source.key === st.filter);
+  const shownNow = () => active().filter((it) => st.filter === "all" || it.source.label === st.filter);
 
   const topItem = () => shownNow()[0] ?? null;
 
@@ -5982,9 +6012,15 @@ function cwTriageDeck(spec, opts) {
     return h(
       "div",
       { class: "cw-deck-stack-hd" },
-      cwAvatar(it.from || it.source.label, it.source.color, "cw-deck-av", it.avatarData),
-      h("div", { class: "cw-deck-stack-who-row" }, h("b", { class: "cw-deck-stack-who" }, cwLine(it.from, 80) || it.source.label), it.badge ? h("span", { class: "cw-deck-badge" }, cwLine(it.badge, 160)) : null),
-      it.at ? h("span", { class: "cw-deck-stack-at" }, cwRowWhen(it.at)) : null,
+      cwAvatar(it.from || it.source.label, cwDeckTone(it.from || it.source.label), "cw-deck-av", it.avatarData),
+      h(
+        "div",
+        { class: "cw-deck-stack-who-row" },
+        h("b", { class: "cw-deck-stack-who" }, cwLine(it.from, 80) || it.source.label),
+        it.badge ? h("span", { class: "cw-deck-badge" }, cwLine(it.badge, 160)) : null,
+        cwDeckChip(it) ? h("span", { class: "cw-deck-chip" }, cwDeckChip(it)) : null,
+      ),
+      it.at ? cwDeckWhen(it.at, "cw-deck-stack-at", now) : null,
     );
   }
 
