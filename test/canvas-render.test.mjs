@@ -3092,7 +3092,10 @@ test("an outlook item is Outlook, and two sources with one label draw one filter
   const openLabel = (source) => {
     const deck = render.renderWidget({ type: "triage-deck", layout: "list", items: [{ id: "o1", source, title: "T", url: "https://outlook.office.com/mail/id/1" }] }, { onSend: () => {} });
     click(deck.querySelector(".cw-deck-row"));
-    return deck.querySelector(".cw-deck-open, .cw-mail-open").getAttribute("aria-label");
+    const link = deck.querySelector(".cw-deck-open, .cw-mail-open");
+    assert.equal(link.getAttribute("aria-label"), link.title, "the Open button is named for a screen reader and on hover");
+    if (link.classList.contains("cw-deck-open")) assert.equal(text(link), link.title, "and a row's own Open says the same words on the card");
+    return link.getAttribute("aria-label");
   };
   assert.equal(openLabel("outlook"), "Open in Outlook", "an outlook item opens in Outlook");
   assert.equal(openLabel("email"), "Open in Outlook", "an outlook.office.com link names Outlook even from a Mail item");
