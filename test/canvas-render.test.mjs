@@ -6671,7 +6671,7 @@ test("renderWidget's teams-thread draws a group or 1:1 chat without a team or su
   assert.ok(text(dm).includes("Chat") && text(dm).includes("Jordan Lee"));
   assert.equal(dm.querySelector(".cw-compose textarea").placeholder, "Message Jordan Lee\u2026");
   click(buttonWith(dm, "Draft for me"));
-  assert.equal(sent.pop()[0], "Draft a reply to @Jordan Lee in the Teams chat with Jordan Lee, and show it to me before sending.");
+  assert.equal(sent.pop()[0], "Draft a reply to @Jordan Lee in the Teams chat with \"Jordan Lee\", and show it to me before sending.");
 
   const meeting = render.renderWidget({ type: "teams-thread", chatType: "meeting", channel: "Weekly sync", messages: [{ name: "Jordan Lee", text: "Notes posted" }] }, opts);
   assert.ok(text(meeting).includes("Meeting chat"));

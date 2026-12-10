@@ -1139,7 +1139,7 @@ function teamsPrompt(spec, a) {
   const subject = promptSafe(spec.subject, 160);
   const chat = oneText(spec.chat, 200);
   const chatId = /^19:[A-Za-z0-9._:@-]{1,180}$/.test(chat) ? ` (chat ${chat})` : "";
-  const chatWord = { group: `group chat "${name}"`, oneOnOne: `chat with ${name}`, meeting: `meeting chat "${name}"` }[kind];
+  const chatWord = { group: `group chat "${name}"`, oneOnOne: `chat with "${name}"`, meeting: `meeting chat "${name}"` }[kind];
   const where = [promptSafe(spec.team, 80), name].filter(Boolean).join(" / ");
   const there = kind ? `the Teams ${chatWord}${chatId}` : `${where || "the channel"}${subject ? ` ("${subject}")` : ""}`;
   const thread = kind ? "" : "Teams thread in ";
