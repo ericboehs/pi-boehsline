@@ -2319,6 +2319,18 @@ test("normalizeWidget takes the triage deck, reminders and calendar, and carries
   assert.equal(JSON.parse(deckWith(" LIST ")).layout, "list", "trimmed and lowercased");
   for (const bad of ["grid", "", "lists", 5, true, {}]) assert.throws(() => deckWith(bad), /layout must be stack or list/, JSON.stringify(bad));
 
+  const deckWorkspace = (v) => JSON.parse(normalizeWidget({ type: "triage-deck", items: [{ id: "i", source: "slack", title: "t", workspace: v }] })).items[0];
+  assert.equal(deckWorkspace("Acme Corp").workspace, "Acme Corp", "a plain workspace label is carried");
+  assert.equal(deckWorkspace(" acme.dev_1-2 ").workspace, "acme.dev_1-2", "trimmed, dots, dashes and underscores are fine");
+  assert.equal(deckWorkspace("a").workspace, "a", "one character is the floor");
+  assert.equal(deckWorkspace("x".repeat(40)).workspace, "x".repeat(40), "forty is the cap");
+  assert.equal(deckWorkspace(undefined).workspace, undefined, "it is optional");
+  assert.equal(deckWorkspace("").workspace, undefined, "an empty one is no chip");
+  assert.equal(deckWorkspace("\u00a0").workspace, undefined, "a blank one is no chip either");
+  for (const bad of ["x".repeat(41), "acme/corp", "acme:corp", "acme@corp", "Acme\nCorp", "acme\u00e9", "#general", 5, true, {}, []]) {
+    assert.throws(() => deckWorkspace(bad), /items\[0\]\.workspace/, JSON.stringify(bad));
+  }
+
   const rem = JSON.parse(
     normalizeWidget({
       type: "reminders",
