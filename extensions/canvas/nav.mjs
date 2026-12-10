@@ -964,11 +964,13 @@ const oneText = (v, max) => {
 /** A reaction's text goes into a prompt sent as Eric, so only an emoji name or one emoji may. */
 export const REACTION_NAME = /^:?[a-z0-9_+'-]{1,48}:?$/;
 const REACTION_EMOJI = /\p{Extended_Pictographic}|[\u{1F1E6}-\u{1F1FF}]|\u{20E3}/u;
+// Only emoji parts: tag characters (invisible ASCII) appear only as a subdivision flag's.
+const REACTION_PARTS = /^(?:[\p{Extended_Pictographic}\p{Emoji_Modifier}\u200D\uFE0F\u20E3#*0-9\u{1F1E6}-\u{1F1FF}]|\u{1F3F4}[\u{E0061}-\u{E007A}]{2,5}\u{E007F})+$/u;
 
 export const reactionNameOk = (emoji) => {
   const text = String(emoji ?? "").trim();
   if (REACTION_NAME.test(text)) return true;
-  if (!text || text.length > 32 || !REACTION_EMOJI.test(text)) return false;
+  if (!text || text.length > 32 || !REACTION_EMOJI.test(text) || !REACTION_PARTS.test(text)) return false;
   return Intl.Segmenter ? [...new Intl.Segmenter("en", { granularity: "grapheme" }).segment(text)].length === 1 : [...text].length === 1;
 };
 
@@ -1055,8 +1057,8 @@ function prPrompt(spec, a) {
   if (a.kind === "changes") return `On ${where}, request changes${summary ? ` with this summary:\n\n${quoted(summary)}` : ""}${inline}`;
   if (a.kind === "comment") return `On ${where}, post a review comment${summary ? `:\n\n${quoted(summary)}` : ""}${inline}`;
   if (a.kind === "merge") return `Squash-merge ${where} once its checks pass${spec.head ? `, then delete the branch \`${oneText(spec.head, 80)}\`` : ""}.`;
-  if (a.kind === "reaction" && !reactionNameOk(oneText(a.emoji, 8))) return "";
-  if (a.kind === "reaction") return `${a.on ? "Add" : "Remove"} the ${oneText(a.emoji, 8)} reaction on ${who(a.author)}'s comment on ${where}.`;
+  if (a.kind === "reaction" && !reactionNameOk(oneText(a.emoji, 50))) return "";
+  if (a.kind === "reaction") return `${a.on ? "Add" : "Remove"} the ${oneText(a.emoji, 50)} reaction on ${who(a.author)}'s comment on ${where}.`;
   return "";
 }
 
@@ -1070,8 +1072,8 @@ function issuePrompt(spec, a) {
     return text ? `${verb} ${where} with this comment:\n\n${quoted(text)}` : `${verb} ${where}.`;
   }
   if (a.kind === "label") return `${a.on ? "Add" : "Remove"} the label \`${oneText(a.label, 60)}\` ${a.on ? "to" : "from"} ${where}.`;
-  if (a.kind === "reaction" && !reactionNameOk(oneText(a.emoji, 8))) return "";
-  if (a.kind === "reaction") return `${a.on ? "Add" : "Remove"} the ${oneText(a.emoji, 8)} reaction on ${who(a.author)}'s comment on ${where}.`;
+  if (a.kind === "reaction" && !reactionNameOk(oneText(a.emoji, 50))) return "";
+  if (a.kind === "reaction") return `${a.on ? "Add" : "Remove"} the ${oneText(a.emoji, 50)} reaction on ${who(a.author)}'s comment on ${where}.`;
   if (a.kind === "fix") {
     const title = String(spec.title ?? "").trim();
     return `Fix ${where}${title ? `, "${oneText(title, 140)}"` : ""}: work in a git worktree, make the fix, run the tests, then open a PR.`;
@@ -1135,8 +1137,8 @@ function teamsPrompt(spec, a) {
     if (!text) return "";
     return kind ? `Post this message to ${there}:\n\n${quoted(text)}` : `Post this reply to the Teams thread in ${there}:\n\n${quoted(text)}`;
   }
-  if (a.kind === "reaction" && !reactionNameOk(oneText(a.emoji, 8))) return "";
-  if (a.kind === "reaction") return `${a.on ? "Add" : "Remove"} the ${oneText(a.emoji, 8)} reaction on ${who(a.author)}'s ${kind ? "message in" : "Teams message in"} ${there}.`;
+  if (a.kind === "reaction" && !reactionNameOk(oneText(a.emoji, 50))) return "";
+  if (a.kind === "reaction") return `${a.on ? "Add" : "Remove"} the ${oneText(a.emoji, 50)} reaction on ${who(a.author)}'s ${kind ? "message in" : "Teams message in"} ${there}.`;
   if (a.kind === "draft") {
     const target = oneText(a.author, 80);
     const to = target && !/^(you|me|self)$/i.test(target) ? ` to ${who(target)}` : "";
