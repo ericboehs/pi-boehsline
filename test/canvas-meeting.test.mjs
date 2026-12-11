@@ -13,7 +13,18 @@ import { join } from "node:path";
 import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { CARD_AFTER_END_MS, displayTitle, isJunkTitle, JsonlTail, MeetingFeed, meetingDataDir, meetingId, normalizeLive, normalizeNotes, normalizeRecord, normalizeSlide, notesDirPath, notesFilePath, parseState, sharedTitle } from "../extensions/canvas/meeting-feed.mjs";
+import { CARD_AFTER_END_MS, displayTitle, isJunkTitle, JsonlTail, MeetingFeed as RealMeetingFeed, meetingDataDir, meetingId, normalizeLive, normalizeNotes, normalizeRecord, normalizeSlide, notesDirPath, notesFilePath, parseState, sharedTitle } from "../extensions/canvas/meeting-feed.mjs";
+
+/**
+ * MeetingFeed with no time budgets unless a test sets one: scan() and search stop after about 50 ms
+ * and return a partial answer, so on a loaded machine a 7-file history came back short. The tests
+ * of partial scans and searches pass scanBudgetMs or searchBudgetMs (0) themselves.
+ */
+class MeetingFeed extends RealMeetingFeed {
+  constructor(dir, opts = {}) {
+    super(dir, { scanBudgetMs: 1e9, searchBudgetMs: 1e9, ...opts });
+  }
+}
 
 // No test reads the real meeting-capture folder: this one is empty (a feed or daemon asked for a dir overrides it).
 process.env.MEETING_CAPTURE_DATA_DIR = mkdtempSync(join(tmpdir(), "canvas-meeting-empty-"));
