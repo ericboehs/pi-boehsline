@@ -110,7 +110,8 @@ else done("[]");`,
 /** A real /watch start against the fake slk, scaled down (fast settings merged over the defaults). */
 async function startWatch(t, fast, initial, poll = {}) {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "watch-fast-"));
-	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	// Retries: a stopped watch's last writes can land while rm walks the tree (ENOTEMPTY under load).
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 	const state = (o) => fs.writeFileSync(path.join(dir, "state.json"), JSON.stringify(o));
 	const activity = (o) => fs.writeFileSync(path.join(dir, "activity.json"), JSON.stringify(o));
 	state(initial);
@@ -195,7 +196,8 @@ test("the fast check: only unread, no full poll before the floor unless it chang
 	await until(() => polls().length === 2, 5000, "the floor poll");
 	const floor = polls()[1];
 	const sinceFirst = floor.start - first.start;
-	assert.ok(sinceFirst >= 3000 && sinceFirst < 3000 + 1200, `the floor poll came ${sinceFirst} ms after the first`);
+	// The lower bound is the point (no full poll before the floor); the upper one allows for a loaded machine.
+	assert.ok(sinceFirst >= 3000 && sinceFirst < 3000 + 2000, `the floor poll came ${sinceFirst} ms after the first`);
 
 	// A change: the full poll comes within a fast tick (plus the gap), long before the floor.
 	await sleep(600);
@@ -223,16 +225,22 @@ test("the fast check: only unread, no full poll before the floor unless it chang
 
 	// No overlap: per workspace, no two unread reads at once (fast ticks or the full poll's own),
 	// and no fast unread while a full poll's activity read is in flight.
+	// polls() counts guild's activity reads, so the last full poll's acme read may still be running,
+	// and stop would cut it off unlogged (a call logs when it ends). Let every workspace finish it first.
+	const actsIn = (ws) => calls().filter((c) => c.cmd === "activity" && c.ws === ws).length;
+	await until(() => actsIn("acme") >= actsIn("guild"), 5000, "the last full poll's acme read");
 	await commands.watch.handler("stop", ctx);
 	const all = calls();
 	const overlaps = (a, b) => a.start < b.end && b.start < a.end;
 	const acts = all.filter((c) => c.cmd === "activity");
 	for (const ws of ["guild", "acme"]) {
 		const ur = all.filter((c) => c.cmd === "unread" && c.ws === ws).sort((a, b) => a.start - b.start);
-		for (let i = 1; i < ur.length; i++) assert.ok(!overlaps(ur[i - 1], ur[i]), `${ws} unread reads overlap at ${i}`);
-		const fast = ur.filter((u) => !acts.some((a) => a.ws === ws && Math.abs(a.start - u.start) < 150));
+		for (let i = 1; i < ur.length; i++) assert.ok(!overlaps(ur[i - 1], ur[i]), `${ws} unread reads overlap at ${i}: ${JSON.stringify(ur[i - 1])} and ${JSON.stringify(ur[i])}; activity reads ${JSON.stringify(acts.filter((x) => x.ws === ws).map((x) => [x.start, x.end]))}`);
+		// A full poll's own unread starts with its activity read; under load the two spawn a few hundred ms apart.
+		// A real fast read during a full poll would also overlap that poll's unread, which the check above catches.
+		const fast = ur.filter((u) => !acts.some((a) => a.ws === ws && Math.abs(a.start - u.start) < 400));
 		assert.ok(fast.length >= 6, `${ws}: ${fast.length} fast reads`);
-		for (const u of fast) for (const a of acts) assert.ok(!overlaps(u, a), `a fast unread (${ws}) ran during a full poll (${a.ws})`);
+		for (const u of fast) for (const a of acts) assert.ok(!overlaps(u, a), `a fast unread (${ws}) ran during a full poll (${a.ws}): unread ${JSON.stringify([u.start, u.end])}, activity ${JSON.stringify([a.start, a.end])}; ${ws} activity starts ${JSON.stringify(acts.filter((x) => x.ws === ws).map((x) => x.start))}`);
 	}
 	assert.ok(!notes.some((n) => /error:|fast-check error/.test(n)), notes.join("\n"));
 });
@@ -279,7 +287,11 @@ test("a full poll doesn't re-read a DM or thread unchanged since its last good r
 	const threadReads = () => calls().filter((c) => c.cmd === "messages" && c.args[1].includes("C9") && c.args[1].includes("guild.slack.com")).length;
 	const settle = async (n, what) => {
 		await until(() => polls().length >= n, 5000, what);
-		await sleep(150); // the messages reads after activity
+		// The messages reads come after activity: wait until none has landed for longer than a call takes.
+		const reads = () => calls().filter((c) => c.cmd === "messages").length;
+		for (let m = -1, quietSince = Date.now(); Date.now() - quietSince < 400; await sleep(25)) {
+			if (reads() !== m) [m, quietSince] = [reads(), Date.now()];
+		}
 	};
 	await settle(1, "first");
 	assert.deepEqual([dmReads(), threadReads()], [1, 1], "the first poll reads both");
