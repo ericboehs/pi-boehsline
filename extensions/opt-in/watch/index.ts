@@ -1660,6 +1660,7 @@ function main(pi: ExtensionAPI) {
 	let ticking = false;
 	let fastTimer: ReturnType<typeof setInterval> | undefined;
 	let fastBusy = false; // a fast check is running
+	let fastRun: Promise<void> | undefined; // settles when the running fast check ends (never rejects)
 	let polling = false; // pollSlack is running
 	let kickPending = false; // a loop was asked for while one ran
 	let meetingActive = false;
@@ -2129,6 +2130,8 @@ function main(pi: ExtensionAPI) {
 		if (!w.started) return; // the first full poll is still coming
 		if (Date.now() >= w.nextPollAt) return kick(w); // the full poll is due (the 60 s floor): it reads unread itself
 		fastBusy = true;
+		let fastEnded = () => {};
+		fastRun = new Promise<void>((resolve) => (fastEnded = resolve));
 		const pollAt = w.lastPollAt;
 		try {
 			const answers = await Promise.all(
@@ -2160,6 +2163,8 @@ function main(pi: ExtensionAPI) {
 			w.fastErrors++;
 		} finally {
 			fastBusy = false;
+			fastRun = undefined;
+			fastEnded();
 		}
 	}
 
@@ -3130,14 +3135,19 @@ function main(pi: ExtensionAPI) {
 				w.busy = true;
 				render();
 				polling = true;
-				const change = w.changeWake;
-				w.changeWake = false;
 				try {
+					// A fast check already reading (the wake or floor timer fired mid-tick) ends first:
+					// `polling` keeps a new one from starting and drops this one's answer, and the
+					// full poll never reads Slack alongside it.
+					if (fastRun) await fastRun;
+					if (s !== w) return;
+					const change = w.changeWake;
+					w.changeWake = false;
 					await pollSlack(w);
+					w.lastPollChange = change;
 				} finally {
 					polling = false;
 				}
-				w.lastPollChange = change;
 				const iv = pollInterval(new Date(), lastActive);
 				w.mode = iv.mode;
 				w.nextPollAt = Date.now() + iv.ms;
