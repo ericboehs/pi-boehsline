@@ -41,7 +41,6 @@ type Content = Array<{ type: string; text?: string }>;
 type Outcome = { content?: Content; result?: { content?: Content }; isError?: boolean };
 type ToolCtx = { executeTool?: unknown };
 type Runner = (code: string, toolCallId: string, signal: AbortSignal, ctx: unknown) => Promise<Outcome>;
-type Reach = (input: Record<string, unknown>) => "all" | readonly string[];
 
 /** The script with a timeout_ms in its options line, unless it sets one. */
 export function withTimeout(code: string, timeoutMs = DEFAULT_TIMEOUT_MS): string {
@@ -60,15 +59,16 @@ export function withTimeout(code: string, timeoutMs = DEFAULT_TIMEOUT_MS): strin
 
 /**
  * codemode's own tool definition, captured from the exported factory: its execute() runs a
- * script with the ctx it is given, and its reachesTools names the tools a script may call (so
- * pi waits for MCP servers a script uses). pi's settings reach it through the real
- * ExtensionAPI. registerTool is caught, and appendEntry dropped: a script's store() would be
+ * script with the ctx it is given. pi's settings reach it through the real ExtensionAPI.
+ * codemode_bg declares no reachesTools: from the pi release after 1.9.1, codemode waits for an
+ * MCP server a script calls while it connects (pending namespaces). On 1.9.1 and older, a
+ * script that calls an MCP tool before its server connects fails instead of waiting. registerTool is caught, and appendEntry dropped: a script's store() would be
  * written whenever it ends, into whatever session or branch is current then.
  */
 export function codemodeRunner(
 	pi: ExtensionAPI,
 	factory: (pi: ExtensionAPI) => unknown = createCodemodeExtension(),
-): { run: Runner; reach?: Reach } | undefined {
+): { run: Runner } | undefined {
 	let definition: ToolDefinition | undefined;
 	const capture = new Proxy(pi, {
 		get(target, key, receiver) {
@@ -88,7 +88,6 @@ export function codemodeRunner(
 		run: (code, toolCallId, signal, ctx) =>
 			// biome-ignore lint/suspicious/noExplicitAny: codemode's execute takes the tool ctx pi gave this call
 			def.execute(toolCallId, { code } as any, signal, undefined, ctx as any) as Promise<Outcome>,
-		...(def.reachesTools ? { reach: def.reachesTools as Reach } : {}),
 	};
 }
 
@@ -115,7 +114,6 @@ export function registerBgCodemode(
 	const now = options.now ?? Date.now;
 	const codemode = options.runner ? { run: options.runner } : codemodeRunner(pi);
 	const runner = codemode?.run;
-	const reach = codemode && "reach" in codemode ? codemode.reach : undefined;
 	const runs = new Map<string, Run>();
 	let disposed = false;
 
@@ -159,7 +157,6 @@ export function registerBgCodemode(
 			name: Type.Optional(Type.String({ description: "A short label for the completion message" })),
 			stop: Type.Optional(Type.String({ description: "A run id to cancel instead of starting one" })),
 		}),
-		reachesTools: (input) => reach?.({ code: input.code }) ?? [],
 		async execute(toolCallId, params, _signal, _onUpdate, ctx) {
 			const input = params as { code?: string; name?: string; stop?: string };
 			if (input.stop !== undefined) {
