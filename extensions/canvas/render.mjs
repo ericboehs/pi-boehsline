@@ -3409,7 +3409,8 @@ const cwSlackReplyChan = (spec, replyDirect) => {
   if (!CW_SLACK_ID.test(bare)) return `#${bare}`;
   const same = cwLine(spec?.channel, 80).replace(/^#/, "") === bare;
   const given = same ? cwLine(spec?.channelName, 80)?.replace(/^#/, "") : "";
-  return bare.startsWith("D") ? (given || "Direct message") : `#${given || bare}`;
+  if (bare.startsWith("D")) return given || "Direct message";
+  return given && (/^mpdm-/.test(given) || given.includes(", ")) ? given : `#${given || bare}`;
 };
 
 const cwSlackPlain = (s) => String(s ?? "").replace(/&(amp|lt|gt);/g, (_, k) => (k === "amp" ? "&" : k === "lt" ? "<" : ">"));
@@ -3631,7 +3632,9 @@ function cwSlack(spec, opts) {
   };
   // Only a thread ts makes it a thread: several messages without one are a run of top-level
   // posts, drawn in order with no "N replies" and a composer that posts to the conversation.
-  const lone = messages.length === 1 ? cwLine(messages[0]?.ts, 40) : "";
+  // A lone channel message's ts is a thread to start, but not a DM's, and not when a direct send
+  // says where it goes: that send posts at top level unless it names a thread.
+  const lone = messages.length === 1 && !replyDirect && !cwSlackDm(spec) ? cwLine(messages[0]?.ts, 40) : "";
   const inThread = Boolean(cwLine(spec.threadTs, 40) || replyDirect?.thread || lone);
   const threaded = inThread && messages.length > 1;
 
