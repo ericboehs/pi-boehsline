@@ -6,10 +6,15 @@
  *   - auto-session-name's pick (pi event "session-icon:suggest"), taken only while the session
  *     has no look: a suggestion never covers one. With Botsun away it picks from Botsun's export
  *     on this Mac (lib/botsun-icons.ts localCatalog).
+ *   - a look the user set ("session-icon:set"): an /icon made with Botsun away, or /auto-name run
+ *     by hand. It replaces whatever the session had.
  *   - botsun-owner's "botsun:icon" ({look, color}): what Botsun says is saved, a /icon pick, or a
  *     suggestion Botsun took. Botsun's word wins, with one exception: a look picked here that
  *     Botsun has never had (picked offline, then pi restarted) is offered to it again when it says
- *     "automatic", rather than lost.
+ *     "automatic", rather than lost; a look the user set that Botsun hasn't taken yet is offered
+ *     to it whenever it says otherwise. Each is offered once a run: a refusal stands.
+ *
+ * "session-icon:query" ({reply}) answers the look drawn now, for /icon's picker.
  *
  * The look is kept in the session (a custom entry, never sent to the model), so a resumed session
  * shows it again without Botsun. It's drawn with Kitty graphics placeholders (Ghostty, Kitty,
@@ -20,10 +25,12 @@
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { canDrawIcons, frameFor, iconsDir, kittyBlinking, kittyDelete, placeholderRow } from "../../lib/botsun-icons.ts";
-import { suggestIcon } from "../../lib/icon-suggestion.ts";
+import { sendIconPick, suggestIcon } from "../../lib/icon-suggestion.ts";
 
 export const ENTRY_TYPE = "session-icon";
 export const SUGGEST_EVENT = "session-icon:suggest";
+export const SET_EVENT = "session-icon:set";
+export const QUERY_EVENT = "session-icon:query";
 const BOTSUN_ICON_EVENT = "botsun:icon";
 const BADGE_EVENT = "footer:name-badge";
 
@@ -39,8 +46,8 @@ const COLOR_HEX: Readonly<Record<string, string>> = {
 export interface Look {
 	look: string | null;
 	color: string | null;
-	/** Who said it: auto-session-name's pick (not on Botsun yet), or Botsun. */
-	source?: "auto" | "botsun";
+	/** Who said it: auto-session-name's suggestion or the user's pick (neither on Botsun yet), or Botsun. */
+	source?: "auto" | "pick" | "botsun";
 }
 
 /** A look as an event or an entry carries it, checked; null for anything else. */
@@ -52,7 +59,7 @@ export function takeLook(raw: unknown): Look | null {
 	const color = typeof r.color === "string" && COLOR_ID.test(r.color) ? r.color : null;
 	const source = (raw as { source?: unknown }).source;
 	const out: Look = { look, color: look ? color : null };
-	if (source === "auto" || source === "botsun") out.source = source;
+	if (source === "auto" || source === "pick" || source === "botsun") out.source = source;
 	return out;
 }
 
@@ -83,6 +90,8 @@ export default function (pi: ExtensionAPI) {
 	let drawable: boolean | undefined; // canDrawIcons(), asked once (it may ask tmux)
 	let imageId: number | undefined;
 	let drawSeq = 0;
+	// Looks offered to Botsun this run ("look/color/source"): each once, so a refusal stands.
+	const offered = new Set<string>();
 
 	const write = (s: string) => {
 		try { process.stdout.write(s); } catch {}
@@ -135,6 +144,7 @@ export default function (pi: ExtensionAPI) {
 		hasUI = !!ctx.hasUI;
 		try { sessionId = ctx.sessionManager.getSessionId?.() || undefined; } catch { sessionId = undefined; }
 		try { current = lookFromBranch(ctx.sessionManager.getBranch?.() ?? []); } catch { current = null; }
+		offered.clear();
 		void draw();
 	});
 
@@ -150,13 +160,37 @@ export default function (pi: ExtensionAPI) {
 	pi.events.on(BOTSUN_ICON_EVENT, (data: unknown) => {
 		const look = takeLook(data);
 		if (!look) return;
-		if (!look.look && current?.look && current.source === "auto") {
-			// Botsun has nothing saved, and never had this pick: offer it (botsun-owner sends it only
-			// while nothing is saved). It stays drawn here meanwhile.
-			suggestIcon({ look: current.look, ...(current.color ? { color: current.color } : {}), ...(sessionId ? { sessionId } : {}) });
-			return;
+		const same = current?.look === look.look && (!look.look || current?.color === look.color);
+		const key = current ? `${current.look}/${current.color}/${current.source}` : "";
+		if (!same && current && current.source !== "botsun" && !offered.has(key)) {
+			const offer = { look: current.look, ...(current.color ? { color: current.color } : {}), ...(sessionId ? { sessionId } : {}) };
+			if (current.source === "pick") {
+				// The user's own, not on Botsun yet: it replaces what Botsun has.
+				offered.add(key);
+				if (sendIconPick(offer)) return;
+			} else if (current.look && !look.look) {
+				// Botsun has nothing saved, and never had this suggestion: offer it (botsun-owner sends
+				// it only while nothing is saved). It stays drawn here meanwhile.
+				offered.add(key);
+				if (suggestIcon({ ...offer, look: current.look })) return;
+			}
 		}
 		set({ ...look, source: "botsun" });
+	});
+
+	pi.events.on(SET_EVENT, (data: unknown) => {
+		const look = takeLook(data);
+		if (!look) return;
+		const sid = (data as { sessionId?: unknown }).sessionId;
+		if (typeof sid === "string" && sessionId && sid !== sessionId) return;
+		offered.delete(`${look.look}/${look.color}/pick`);
+		set({ ...look, source: "pick" });
+	});
+
+	pi.events.on(QUERY_EVENT, (data: unknown) => {
+		const reply = (data as { reply?: unknown } | undefined)?.reply;
+		if (typeof reply !== "function") return;
+		try { reply(current ? { look: current.look, color: current.color } : null); } catch {}
 	});
 
 	pi.on("session_shutdown", () => {

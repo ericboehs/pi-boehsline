@@ -26,7 +26,7 @@ import {
   titleFromContent,
 } from "../extensions/auto-session-name/index.ts";
 import autoSessionName, { catalogForNaming } from "../extensions/auto-session-name/index.ts";
-import { onIconSuggestion, provideIconCatalog } from "../lib/icon-suggestion.ts";
+import { onIconPick, onIconSuggestion, provideIconCatalog } from "../lib/icon-suggestion.ts";
 import { stubPi } from "./helpers/stub-pi.mjs";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -655,4 +655,44 @@ test("a subagent's child with a task title is never auto-named", async (t) => {
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(asked, 0, "no naming call");
   assert.equal(name, undefined, "no generated name");
+});
+
+test("/auto-name by hand re-picks the look too, and that one replaces the session's", async () => {
+  const s = stubPi();
+  let name = "Old Name Keeper";
+  s.pi.getSessionName = () => name;
+  s.pi.setSessionName = (next) => {
+    name = next;
+  };
+  const suggestions = [];
+  const picks = [];
+  const stopS = onIconSuggestion((v) => suggestions.push(v));
+  const stopP = onIconPick((v) => picks.push(v));
+  provideIconCatalog(() => CATALOG);
+  const set = [];
+  const suggested = [];
+  s.pi.events.on("session-icon:set", (v) => set.push(v));
+  s.pi.events.on("session-icon:suggest", (v) => suggested.push(v));
+  const notes = [];
+  const ctx = {
+    hasUI: true,
+    ui: { notify: (text, level) => notes.push([level, text]), setStatus: () => {}, setWidget: () => {} },
+    sessionManager: { getBranch: () => [{ type: "message", message: { role: "user", content: "my cactus keeps dying" } }], getSessionId: () => "sid-9" },
+    modelRegistry: fakeRegistry([{ provider: "opencode-go", id: "deepseek-v4.1-flash" }], {
+      "opencode-go/deepseek-v4.1-flash": { stopReason: "stop", content: [{ type: "text", text: '{"name":"Cactus Winter Keeper","look":"drop","color":"blue"}' }] },
+    }),
+  };
+  try {
+    autoSessionName(s.pi);
+    await s.commands.get("auto-name").handler("", ctx);
+    assert.equal(name, "Cactus Winter Keeper");
+    assert.deepEqual(set, [{ look: "drop", color: "blue", sessionId: "sid-9" }], "the footer takes it over the old look");
+    assert.deepEqual(picks, [{ look: "drop", color: "blue", sessionId: "sid-9" }], "and Botsun gets it as a pick, not a suggestion");
+    assert.deepEqual([suggestions, suggested], [[], []]);
+    assert.deepEqual(notes.at(-1), ["info", "named Cactus Winter Keeper · icon: drop, blue"]);
+  } finally {
+    stopS();
+    stopP();
+    provideIconCatalog(null);
+  }
 });

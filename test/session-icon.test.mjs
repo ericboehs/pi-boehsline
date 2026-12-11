@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import sessionIcon, { dotBadge, ENTRY_TYPE, lookFromBranch, SUGGEST_EVENT, takeLook } from "../extensions/session-icon/index.ts";
 import { SUGGEST_EVENT as NAMER_EVENT } from "../extensions/auto-session-name/index.ts";
-import { onIconSuggestion } from "../lib/icon-suggestion.ts";
+import { onIconPick, onIconSuggestion } from "../lib/icon-suggestion.ts";
 import { stubPi } from "./helpers/stub-pi.mjs";
 
 process.env.BOTSUN_ICON_IMAGES = "0";
@@ -103,4 +103,46 @@ test("no UI, or PI_SESSION_ICON=0: kept, not drawn", async () => {
 	await sleep(5);
 	assert.equal(s.entries.length, 1);
 	assert.deepEqual(badges, []);
+});
+
+test("a look the user set replaces the session's, and goes to Botsun until it takes it", async () => {
+	const picks = [];
+	const stop = onIconPick((v) => picks.push(v));
+	try {
+		const { s, badges, ctx } = mountWith([{ type: "custom", customType: ENTRY_TYPE, data: { look: "ghost", color: "mint", source: "botsun" } }]);
+		await s.fire("session_start", { reason: "resume" }, ctx);
+		const asked = () => {
+			let said;
+			s.pi.events.emit("session-icon:query", { reply: (v) => (said = v) });
+			return said;
+		};
+		assert.deepEqual(asked(), { look: "ghost", color: "mint" }, "the picker's starting point");
+
+		s.pi.events.emit("session-icon:set", { look: "heart", color: "pink", sessionId: "sid-1" });
+		await sleep(5);
+		assert.deepEqual(s.entries.at(-1).data, { look: "heart", color: "pink", source: "pick" });
+		assert.equal(badges.at(-1), PINK_DOT);
+		assert.deepEqual(asked(), { look: "heart", color: "pink" });
+
+		// Botsun comes back still saying ghost: the user's pick is offered (once), not lost.
+		s.pi.events.emit("botsun:icon", { look: "ghost", color: "mint" });
+		assert.deepEqual(picks, [{ look: "heart", color: "pink", sessionId: "sid-1" }]);
+		assert.equal(s.entries.at(-1).data.source, "pick", "still the session's look meanwhile");
+		s.pi.events.emit("botsun:icon", { look: "heart", color: "pink" });
+		assert.deepEqual(s.entries.at(-1).data, { look: "heart", color: "pink", source: "botsun" }, "Botsun took it");
+
+		// A refused pick (Botsun puts its own back): offered once, so Botsun's word stands.
+		s.pi.events.emit("session-icon:set", { look: "nope", color: "pink" });
+		s.pi.events.emit("botsun:icon", { look: "heart", color: "pink" });
+		s.pi.events.emit("botsun:icon", { look: "heart", color: "pink" });
+		assert.equal(picks.length, 2);
+		assert.deepEqual(s.entries.at(-1).data, { look: "heart", color: "pink", source: "botsun" });
+
+		// Automatic, set with Botsun away, goes as a clear.
+		s.pi.events.emit("session-icon:set", { look: null, color: null });
+		s.pi.events.emit("botsun:icon", { look: "heart", color: "pink" });
+		assert.deepEqual(picks.at(-1), { look: null, sessionId: "sid-1" });
+	} finally {
+		stop();
+	}
 });

@@ -43,9 +43,9 @@ import { canonicalAnswer, canonicalAnswerV2, invalidAnswer, onPromptsChange, ope
 import { messageV2, messageV3, validHost, validScope } from "../../../lib/signing-v2.ts";
 import { checkPin, isPinsError, pin, ratchet, shortFingerprint, signVersionOf, type KeyKind } from "./pins.ts";
 import { canDrawIcons, pickDrawn, type PickItem } from "./icon-picker.ts";
-import { ICON_DISCONNECTED, ICON_EVENT, iconCompletions, iconLineFields, lookOf, looksOf, parseIconArgs, takeCatalog, takeLookNotes, type IconCatalog, type IconReply } from "./icon.ts";
-import { saveLookNotes } from "../../../lib/botsun-icons.ts";
-import { onIconSuggestion, provideIconCatalog, type IconSuggestion, type NamingCatalog } from "../../../lib/icon-suggestion.ts";
+import { catalogOfLooks, ICON_DISCONNECTED, ICON_EVENT, ICON_NO_CATALOG, iconCompletions, iconLineFields, lookOf, looksOf, parseIconArgs, takeCatalog, takeLookNotes, type IconCatalog, type IconReply } from "./icon.ts";
+import { localCatalog, saveLookNotes } from "../../../lib/botsun-icons.ts";
+import { onIconPick, onIconSuggestion, provideIconCatalog, type IconPick, type IconSuggestion, type NamingCatalog } from "../../../lib/icon-suggestion.ts";
 import { markRemoteSubmit, onStashChange, pushStash, stashStack, takeStash } from "../../../lib/stash-store.ts";
 import { latestFooter, latestStatuses, onFooterChange, onStatusesChange, tapFooter, type FooterChip, type FooterStatus } from "../../../lib/footer-snapshot.ts";
 import { latestTodo, onTodoChange, type TodoSnapshot } from "../../../lib/todo-snapshot.ts";
@@ -1236,10 +1236,20 @@ function applyIcons(c: Conn, msg: Record<string, unknown>): boolean {
 	if (!catalog) return false;
 	c.icons = catalog;
 	const look = lookOf(msg, catalog);
-	if (look) setIcon(c, look);
+	if (look && c.iconPending) {
+		// A pick made while Botsun was away is newer than what it has: kept as what a refusal puts
+		// back, not announced, and sent now.
+		c.iconPending.before = look;
+		c.icon = look;
+	} else if (look) setIcon(c, look);
+	flushPending(c);
 	flushSuggestion(c);
 	return true;
 }
+
+// extensions/session-icon's, by name: a look the user set, and what the session draws now.
+const SESSION_ICON_SET = "session-icon:set";
+const SESSION_ICON_QUERY = "session-icon:query";
 
 // pi's event bus, for ICON_EVENT: set by main, so a look change (a pick, Botsun's word) redraws a
 // footer avatar at once instead of on its next poll.
@@ -1296,6 +1306,7 @@ function applyIconReply(c: Conn, msg: Record<string, unknown>): boolean {
 	} else {
 		wait.resolve({ ok: false, error: cleanError(msg.error) });
 	}
+	flushPending(c);
 	flushSuggestion(c);
 	return true;
 }
@@ -1331,6 +1342,49 @@ export function suggestIconLine(c: Conn | undefined, suggestion: IconSuggestion)
 	if (suggestion.sessionId && c.sessionId && suggestion.sessionId !== c.sessionId) return;
 	c.iconSuggested = { ...suggestion, sessionId: suggestion.sessionId ?? c.sessionId ?? undefined };
 	flushSuggestion(c);
+}
+
+/**
+ * A look the user chose away from the keyboard's live /icon (an offline /icon here, or /auto-name
+ * run by hand), held as the pending pick and sent, as a plain icon line, once Botsun can take it.
+ * A look a known catalog doesn't offer is dropped; a color it doesn't have is left out.
+ */
+export function pickIconLine(c: Conn | undefined, pick: IconPick): void {
+	if (!c || c.closed || c.iconPicking) return;
+	if (pick.sessionId && c.sessionId && pick.sessionId !== c.sessionId) return;
+	let request: { kind: "clear" } | { kind: "set"; look: string; color?: string };
+	if (!pick.look) request = { kind: "clear" };
+	else {
+		if (c.icons && !looksOf(c.icons).includes(pick.look)) return;
+		const color = pick.color && (!c.icons || c.icons.colors.includes(pick.color)) ? pick.color : undefined;
+		request = color ? { kind: "set", look: pick.look, color } : { kind: "set", look: pick.look };
+	}
+	c.iconSuggested = undefined;
+	c.iconPending = { request, before: c.iconPending ? c.iconPending.before : c.icon };
+	flushPending(c);
+}
+
+/**
+ * The pending pick, sent once Botsun can take it: a live connection bound to this session and the
+ * session's file written. A refusal puts back the look it had (announced, so the footer follows);
+ * onRefused, when given, says why.
+ */
+function flushPending(c: Conn | undefined, onRefused?: (error: string) => void): void {
+	const pending = c?.iconPending;
+	if (!c || !pending || c.closed || !c.connected || !c.sock || c.iconWait) return;
+	if (!c.sessionId || c.boundId !== c.sessionId) return;
+	if (!c.sessionFile || !existsSync(c.sessionFile)) return;
+	c.iconPending = undefined;
+	if (pending.request.kind === "set" && c.icons && !looksOf(c.icons).includes(pending.request.look)) {
+		setIcon(c, pending.before ?? { look: null, color: null });
+		onRefused?.("unknown look");
+		return;
+	}
+	void sendIcon(c, pending.request).then((reply) => {
+		if (reply.ok) return;
+		setIcon(c, pending.before ?? { look: null, color: null });
+		onRefused?.(reply.error ?? "Botsun refused the icon");
+	});
 }
 
 /**
@@ -1371,6 +1425,59 @@ function announcePick(c: Conn, request: { kind: "clear" } | { kind: "set"; look:
 	} finally {
 		c.iconPicking = false;
 	}
+}
+
+/** What /icon picks from with Botsun away: the catalog it last sent, else its export on this Mac. */
+function offlineIconCatalog(c: Conn | undefined): IconCatalog | null {
+	if (c?.icons) return c.icons;
+	const local = localCatalog();
+	return local ? catalogOfLooks(local.looks.map((l) => l.id), local.colors) : null;
+}
+
+/** The look the session draws now (extensions/session-icon answers), else Botsun's last word. */
+function sessionLook(pi: ExtensionAPI, c: Conn): { look: string | null; color: string | null } | undefined {
+	let said: { look: string | null; color: string | null } | undefined;
+	try {
+		pi.events?.emit?.(SESSION_ICON_QUERY, { reply: (v: { look?: unknown; color?: unknown } | null) => {
+			if (v && (typeof v.look === "string" || v.look === null)) said = { look: v.look as string | null, color: typeof v.color === "string" ? v.color : null };
+		} });
+	} catch {}
+	return said ?? c.icon;
+}
+
+/**
+ * /icon with Botsun away: picked from what it last sent (or its export here), drawn and kept in
+ * the session at once (extensions/session-icon), and held as the pending pick for Botsun, which
+ * gets it once it is back (flushPending).
+ */
+async function iconOffline(pi: ExtensionAPI, ctx: ExtensionContext, c: Conn, parsed: { kind: "pick" } | { kind: "clear" } | { kind: "set"; look: string; color?: string }): Promise<void> {
+	const catalog = offlineIconCatalog(c);
+	if (!catalog) {
+		ctx.ui.notify(ICON_NO_CATALOG, "error");
+		return;
+	}
+	const current = sessionLook(pi, c);
+	const request = parsed.kind === "pick" ? await pickIcon(ctx, catalog, current) : parsed;
+	if (!request) return;
+	if (request.kind === "set" && !looksOf(catalog).includes(request.look)) {
+		ctx.ui.notify("unknown look", "error");
+		return;
+	}
+	if (request.kind === "set" && request.color && !catalog.colors.includes(request.color)) {
+		ctx.ui.notify("unknown color", "error");
+		return;
+	}
+	if (c.connected) {
+		// Botsun came back while the picker was open: the live path takes it from here.
+		ctx.ui.notify("Botsun is back: run /icon again", "info");
+		return;
+	}
+	const look = request.kind === "set" ? request.look : null;
+	const color = request.kind === "set" ? request.color ?? current?.color ?? null : null;
+	c.iconSuggested = undefined;
+	c.iconPending = { request, before: c.iconPending ? c.iconPending.before : c.icon };
+	try { pi.events?.emit?.(SESSION_ICON_SET, { look, color, ...(c.sessionId ? { sessionId: c.sessionId } : {}) }); } catch {}
+	ctx.ui.notify(`${iconSaid(look, color)} (Botsun gets it when it's back)`, "info");
 }
 
 /** What /icon says it set. */
@@ -3316,10 +3423,10 @@ function main(pi: ExtensionAPI): void {
 	// The phone has the icon sheet. This is the keyboard's: looks and colors come from Botsun's
 	// catalog, never a list kept here. Hidden from the phone's command list (phoneCommands).
 	pi.registerCommand("icon", {
-		description: "Set this session's icon on Botsun's Home",
-		getArgumentCompletions: (prefix) => iconCompletions(prefix, conn?.icons ?? null),
+		description: "Set this session's icon (on Botsun's Home too, now or when it's back)",
+		getArgumentCompletions: (prefix) => iconCompletions(prefix, conn?.connected ? conn.icons ?? null : offlineIconCatalog(conn)),
 		handler: async (args, ctx) => {
-			if (!conn?.connected) {
+			if (!conn) {
 				ctx.ui.notify(ICON_DISCONNECTED, "error");
 				return;
 			}
@@ -3330,6 +3437,10 @@ function main(pi: ExtensionAPI): void {
 			const parsed = parseIconArgs(args);
 			if (parsed.kind === "bad") {
 				ctx.ui.notify(parsed.error, "error");
+				return;
+			}
+			if (!conn.connected) {
+				await iconOffline(pi, ctx, conn, parsed);
 				return;
 			}
 			const request = parsed.kind === "pick" ? await pickIcon(ctx, conn.icons, conn.icon) : parsed;
@@ -3369,16 +3480,11 @@ function main(pi: ExtensionAPI): void {
 	// message is in. Only a refusal is said; the pick is on screen already.
 	const flushPendingIcon = async (ctx: ExtensionContext) => {
 		const c = conn;
-		const pending = c?.iconPending;
-		if (c && !pending) flushSuggestion(c); // a suggestion held for the file goes once it is written
-		if (!c || !pending || !c.connected || c.iconWait) return;
-		const file = sessionInfo(ctx).sessionFile;
-		if (!file || !existsSync(file)) return;
-		c.iconPending = undefined;
-		const reply = await sendIcon(c, pending.request);
-		if (reply.ok) return;
-		setIcon(c, pending.before ?? { look: null, color: null });
-		try { ctx.ui.notify(reply.error ?? "Botsun refused the icon", "error"); } catch {}
+		if (!c) return;
+		if (!c.iconPending) flushSuggestion(c); // a suggestion held for the file goes once it is written
+		flushPending(c, (error) => {
+			try { ctx.ui.notify(error, "error"); } catch {}
+		});
 	};
 	pi.on("message_end", (_event, ctx) => void flushPendingIcon(ctx));
 	pi.on("agent_end", (_event, ctx) => {
@@ -3831,6 +3937,7 @@ function main(pi: ExtensionAPI): void {
 	// connection, so a reconnect's fresh catalog is what the next name picks from.
 	provideIconCatalog(() => namingCatalogFor(conn));
 	const stopSuggestions = onIconSuggestion((suggestion) => suggestIconLine(conn, suggestion));
+	const stopPicks = onIconPick((pick) => pickIconLine(conn, pick));
 	// The session's subagents (lib/children.ts): a start or an end at once, progress at most once a second.
 	bindChildren(pi.events);
 	let subagentsTimer: ReturnType<typeof setTimeout> | undefined;
@@ -3852,6 +3959,7 @@ function main(pi: ExtensionAPI): void {
 	pi.on("session_shutdown", () => {
 		provideIconCatalog(null);
 		stopSuggestions();
+		stopPicks();
 		stopAsk();
 		stopStash();
 		stopFooter();

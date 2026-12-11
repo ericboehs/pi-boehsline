@@ -35,11 +35,24 @@ export interface IconSuggestion {
 
 const KEY = "__boehslineIconSuggestion";
 
+/**
+ * A look the user chose (an offline /icon, or a /auto-name run by hand): unlike a suggestion it
+ * replaces what Botsun has saved. A null look is automatic. botsun-owner holds it until Botsun
+ * can take it.
+ */
+export interface IconPick {
+	look: string | null;
+	color?: string;
+	sessionId?: string;
+}
+
 interface Store {
 	/** botsun-owner's: the catalog as of now, or null when it has none to offer. */
 	catalog?: () => NamingCatalog | null;
 	/** botsun-owner's: take one suggestion (it sends it as an icon line). */
 	sink?: (suggestion: IconSuggestion) => void;
+	/** botsun-owner's: take one pick (held, then sent as a plain icon line). */
+	pick?: (pick: IconPick) => void;
 }
 
 function store(): Store {
@@ -77,6 +90,26 @@ export function suggestIcon(suggestion: IconSuggestion): boolean {
 	if (!sink) return false;
 	try {
 		sink(suggestion);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** botsun-owner takes picks; the returned function unregisters it. */
+export function onIconPick(take: (pick: IconPick) => void): () => void {
+	store().pick = take;
+	return () => {
+		if (store().pick === take) delete store().pick;
+	};
+}
+
+/** Hand a pick over for Botsun. False when nothing is listening (no botsun-owner). */
+export function sendIconPick(pick: IconPick): boolean {
+	const take = store().pick;
+	if (!take) return false;
+	try {
+		take(pick);
 		return true;
 	} catch {
 		return false;

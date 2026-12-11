@@ -376,3 +376,76 @@ test("a suggestion made while Botsun is away is held, and goes once it can take 
 	assert.equal(other.iconSuggested, undefined);
 	assert.equal(sent.length, 0);
 });
+
+// /icon with Botsun away picks from its export here, shows it in the session at once, and holds it
+// for Botsun, which gets it as a plain pick (it replaces a saved look) once it's back.
+test("/icon works offline and the pick goes to Botsun once it's back", async () => {
+	const icons = join(home, "export");
+	mkdirSync(icons, { recursive: true });
+	writeFileSync(join(icons, "manifest.json"), JSON.stringify({ colors: ["pink", "mint"], looks: { heart: {}, ghost: {}, "hyrule.fairy": {} } }));
+	process.env.BOTSUN_OWNER_SOCK = join(home, "nobody-home.sock");
+	const mod = await mount();
+	const s = stubPi();
+	s.pi.getSessionName = () => undefined;
+	await mod.default(s.pi);
+	const notes = [];
+	const ctx = {
+		cwd: "/tmp/work/proj", hasUI: true, mode: "tui",
+		sessionManager: { getSessionFile: () => join(home, "off.jsonl"), getSessionId: () => "sid-off" },
+		ui: { notify: (text, level) => notes.push([level, text]), select: async () => undefined, setStatus: () => {}, setWidget: () => {} },
+	};
+	const set = [];
+	s.pi.events.on("session-icon:set", (v) => set.push(v));
+	await s.fire("session_start", { reason: "startup" }, ctx);
+	const icon = s.commands.get("icon");
+	try {
+		delete process.env.BOTSUN_ICONS_DIR;
+		process.env.BOTSUN_ICONS_DIR = join(home, "no-export");
+		await icon.handler("heart pink", ctx);
+		assert.deepEqual(notes.at(-1), ["error", "/icon needs Botsun or its icon export (~/.local/share/botsun/icons)"]);
+
+		process.env.BOTSUN_ICONS_DIR = icons;
+		assert.deepEqual(icon.getArgumentCompletions("hy").map((c) => c.value), ["hyrule.fairy"], "completes from the export");
+		await icon.handler("hyrule.fairy pink", ctx);
+		assert.deepEqual(set, [{ look: "hyrule.fairy", color: "pink", sessionId: "sid-off" }]);
+		assert.deepEqual(notes.at(-1), ["info", "icon: hyrule.fairy, pink (Botsun gets it when it's back)"]);
+		await icon.handler("nope", ctx);
+		assert.deepEqual(notes.at(-1), ["error", "unknown look"]);
+		await icon.handler("heart plaid", ctx);
+		assert.deepEqual(notes.at(-1), ["error", "unknown color"]);
+		assert.equal(set.length, 1);
+	} finally {
+		await s.fire("session_shutdown", { reason: "quit" });
+		delete process.env.BOTSUN_ICONS_DIR;
+	}
+
+	// The held pick, on the wire: sent once bound and written, not if_unset, over Botsun's saved look.
+	const sent = [];
+	const file = join(home, "pick.jsonl");
+	writeFileSync(file, "{}\n");
+	const conn = {
+		connected: false, closed: false, sessionId: "sid-p", boundId: null, sessionFile: file, cwd: "/tmp/work/proj",
+		sessionName: () => undefined, sock: { write: (l) => sent.push(JSON.parse(l)) },
+	};
+	mod.pickIconLine(conn, { look: "hyrule.fairy", color: "pink", sessionId: "sid-p" });
+	assert.equal(sent.length, 0, "away: held");
+	conn.connected = true;
+	conn.boundId = "sid-p";
+	const announced = [];
+	s.pi.events.on("botsun:icon", (v) => announced.push(v));
+	mod.serverLine(conn, JSON.stringify({ ...CATALOG, look: "ghost", color: "mint" }));
+	assert.equal(sent.length, 1);
+	assert.deepEqual([sent[0].look, sent[0].color, sent[0].if_unset], ["hyrule.fairy", "pink", undefined]);
+	assert.deepEqual(conn.icon, { look: "ghost", color: "mint" }, "Botsun's saved look, kept for a refusal");
+	mod.serverLine(conn, JSON.stringify({ v: 1, type: "icon", id: sent[0].id, ok: true, look: "hyrule.fairy", color: "pink" }));
+	assert.deepEqual(conn.icon, { look: "hyrule.fairy", color: "pink" });
+
+	// Automatic goes as a clear; a look this Botsun doesn't offer is dropped.
+	mod.pickIconLine(conn, { look: null });
+	assert.equal(sent.at(-1).clear, true);
+	mod.serverLine(conn, JSON.stringify({ v: 1, type: "icon", id: sent.at(-1).id, ok: true, look: null }));
+	const before = sent.length;
+	mod.pickIconLine(conn, { look: "nature.cactus" });
+	assert.equal(sent.length, before);
+	assert.equal(conn.iconPending, undefined);
+});

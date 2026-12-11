@@ -23,14 +23,15 @@
  * Without Botsun connected, the look comes from Botsun's export on this Mac (lib/botsun-icons.ts
  * localCatalog: its manifest, with the words Botsun last sent). Either way the pick goes out on the
  * pi event SUGGEST_EVENT, which extensions/session-icon draws in the footer when the session has
- * no look yet, and to botsun-owner, which holds it until Botsun can take it. PI_AUTO_ICON=0 names
- * without a look.
+ * no look yet, and to botsun-owner, which holds it until Botsun can take it. /auto-name run by
+ * hand re-picks the look too, and that one replaces the session's (SET_EVENT, sendIconPick).
+ * PI_AUTO_ICON=0 names without a look.
  */
 
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { localCatalog } from "../../lib/botsun-icons.ts";
-import { namingCatalog, suggestIcon, validSuggestion, type NamingCatalog } from "../../lib/icon-suggestion.ts";
+import { namingCatalog, sendIconPick, suggestIcon, validSuggestion, type NamingCatalog } from "../../lib/icon-suggestion.ts";
 import { isInboundPeerPrompt } from "../../packages/agent-link/mentions.ts";
 import { textOf } from "../../lib/text.ts";
 
@@ -421,6 +422,8 @@ export function promptForNaming(prompt: unknown, minWords = 3, minChars = 12): s
 
 /** The pi event a picked look goes out on: extensions/session-icon takes it, if the session has none. */
 export const SUGGEST_EVENT = "session-icon:suggest";
+/** A look the user asked for (here, /auto-name run by hand): it replaces the session's. */
+export const SET_EVENT = "session-icon:set";
 
 /** What the naming call may dress the session in: Botsun's live catalog, else the export on this Mac. */
 export function catalogForNaming(env: NodeJS.ProcessEnv = process.env): NamingCatalog | null {
@@ -432,6 +435,8 @@ export default function (pi: ExtensionAPI) {
   let attempted = false;
   let failures = 0;
   const namer: NamerState = {};
+  /** The look the last naming picked ("look, color"), for /auto-name's note; "" for none. */
+  let lastLook = "";
 
   async function applyGeneratedName(ctx: ExtensionContext, opts: { force: boolean; source?: string }): Promise<string> {
     const source = opts.source ?? recentContext(ctx.sessionManager.getBranch() || []);
@@ -441,6 +446,7 @@ export default function (pi: ExtensionAPI) {
     if (!naming.name) return "";
     if (!opts.force && isUserGivenName(pi.getSessionName())) return "";
     pi.setSessionName(naming.name);
+    lastLook = naming.look ? (naming.color ? `${naming.look}, ${naming.color}` : naming.look) : "";
     // Handed to botsun-owner, which sends it only when nothing is saved (and Botsun stores it only
     // then too): a suggestion never covers a pick. Nothing listening: nothing happens.
     if (naming.look) {
@@ -449,8 +455,15 @@ export default function (pi: ExtensionAPI) {
       })();
       const suggestion = { look: naming.look, ...(naming.color ? { color: naming.color } : {}), ...(sessionId ? { sessionId } : {}) };
       // The footer avatar (extensions/session-icon) first, so it shows with or without Botsun.
-      try { pi.events?.emit?.(SUGGEST_EVENT, { ...suggestion }); } catch {}
-      suggestIcon(suggestion);
+      // /auto-name run by hand re-dresses the session: the new look replaces the old, on Botsun
+      // too (now or once it's back). The automatic naming only suggests: it never covers a look.
+      if (opts.force) {
+        try { pi.events?.emit?.(SET_EVENT, { ...suggestion, color: suggestion.color ?? null }); } catch {}
+        sendIconPick(suggestion);
+      } else {
+        try { pi.events?.emit?.(SUGGEST_EVENT, { ...suggestion }); } catch {}
+        suggestIcon(suggestion);
+      }
     }
     return naming.name;
   }
@@ -531,7 +544,8 @@ export default function (pi: ExtensionAPI) {
       ctx.ui.notify("naming…", "info");
       try {
         const title = await applyGeneratedName(ctx, { force: true });
-        ctx.ui.notify(title ? `named ${title}` : "could not generate a name", title ? "info" : "warning");
+        const look = title && lastLook ? ` · icon: ${lastLook}` : "";
+        ctx.ui.notify(title ? `named ${title}${look}` : "could not generate a name", title ? "info" : "warning");
       } catch (e) {
         ctx.ui.notify(`naming failed: ${(e as Error).message}`, "error");
       }

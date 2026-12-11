@@ -5,7 +5,8 @@ Draws this session's look (its Botsun icon: a shape or a character, in a color) 
 Where the look comes from:
 
 - **auto-session-name.** When it names a fresh session it also picks a look and color that fit the name ([auto-session-name](../auto-session-name/README.md)), from Botsun's catalog when connected, else from Botsun's icon export on this Mac. The pick is taken only while the session has no look: it never covers one.
-- **Botsun** ([botsun-owner](../opt-in/botsun-owner/README.md), `botsun:icon`): the look saved there, a `/icon` pick, the phone's icon sheet, or the suggestion Botsun took. Botsun's word wins, "automatic" included. One exception: a look picked here that Botsun never had (picked with Botsun away, then pi restarted) is offered to it again when it says it has nothing, instead of being lost.
+- **You.** `/icon` with Botsun away ([botsun-owner](../opt-in/botsun-owner/README.md)), or `/auto-name` run by hand, sets the look outright (`session-icon:set`), replacing whatever it was. Botsun gets it once it's back.
+- **Botsun** ([botsun-owner](../opt-in/botsun-owner/README.md), `botsun:icon`): the look saved there, a `/icon` pick, the phone's icon sheet, or the suggestion Botsun took. Botsun's word wins, "automatic" included. One exception: a look picked here that Botsun never had (picked with Botsun away, then pi restarted) is offered to it again when it says it has nothing, instead of being lost, and a look you set that Botsun hasn't taken yet is offered whenever Botsun says otherwise. Each is offered once a run, so a refusal stands. `session-icon:query` (`{reply}`) answers the look drawn now.
 
 The look is kept in the session as a custom entry (never sent to the model), so a resumed session shows it again with no Botsun running.
 
