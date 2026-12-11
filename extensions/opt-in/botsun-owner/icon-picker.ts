@@ -6,7 +6,8 @@
 // pi's plain select, as before.
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Key, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { frameFor, iconsDir, kittyBlinking, kittyDelete, placeholderRow } from "../../../lib/botsun-icons.ts";
+import { canDrawIcons, frameFor, iconsDir, kittyBlinking, kittyDelete, placeholderRow } from "../../../lib/botsun-icons.ts";
+import { looksOf, type IconCatalog } from "./icon.ts";
 
 // The strips and the Kitty graphics live in lib/botsun-icons.ts (the footer avatar draws them too).
 export { canDrawIcons, iconsDir, kittyBlinking, kittyDelete, kittyTransmit, placeholderRow, shrink, stripFrame, stripFrames } from "../../../lib/botsun-icons.ts";
@@ -164,4 +165,44 @@ export async function pickDrawn(ctx: ExtensionContext, title: string, items: Pic
 		closed = true;
 		for (const id of sent) write(kittyDelete(id));
 	}
+}
+
+/**
+ * /icon's no-argument pick: a look (or automatic), then a color or "keep color". Drawn when the
+ * terminal can, else pi's select. Undefined when cancelled or there's nothing to pick from.
+ * Shared by botsun-owner's /icon and session-icon's (the one without Botsun).
+ */
+export async function pickIcon(ctx: ExtensionContext, catalog: IconCatalog | null | undefined, current?: { look: string | null; color: string | null }): Promise<{ kind: "clear" } | { kind: "set"; look: string; color?: string } | undefined> {
+	if (!catalog) {
+		ctx.ui.notify("Botsun hasn't sent its icons yet", "info");
+		return;
+	}
+	if (typeof ctx.ui.select !== "function") {
+		ctx.ui.notify("usage: /icon <look> [color]", "info");
+		return;
+	}
+	const looks = looksOf(catalog);
+	// Drawn when the terminal can: each look in the color it would keep, then the look in each color.
+	if (ctx.mode === "tui" && typeof ctx.ui.custom === "function" && canDrawIcons()) {
+		const sessionColor = process.env.PI_SESSION_COLOR;
+		const keep = current?.color && catalog.colors.includes(current.color) ? current.color
+			: sessionColor && catalog.colors.includes(sessionColor) ? sessionColor
+			: catalog.colors.includes("gray") ? "gray" : catalog.colors[0];
+		const lookItems: PickItem[] = [...looks.map((l) => ({ value: l, label: l, look: l, color: keep })), { value: "automatic", label: "automatic" }];
+		const look = await pickDrawn(ctx, "Session icon", lookItems, current?.look ?? undefined);
+		if (look === undefined) return;
+		if (look === "automatic") return { kind: "clear" };
+		const colorItems: PickItem[] = [...catalog.colors.map((c) => ({ value: c, label: c, look, color: c })), { value: "keep color", label: "keep color", look, color: keep }];
+		const color = await pickDrawn(ctx, `Icon color: ${look}`, colorItems, keep);
+		if (color === undefined) return;
+		if (color === "keep color") return { kind: "set", look };
+		return { kind: "set", look, color };
+	}
+	const look = await ctx.ui.select("Session icon", [...looks, "automatic"]);
+	if (look === undefined) return;
+	if (look === "automatic") return { kind: "clear" };
+	const color = await ctx.ui.select("Icon color", [...catalog.colors, "keep color"]);
+	if (color === undefined) return;
+	if (color === "keep color") return { kind: "set", look };
+	return { kind: "set", look, color };
 }

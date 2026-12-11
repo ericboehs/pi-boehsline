@@ -16,6 +16,9 @@
  *
  * "session-icon:query" ({reply}) answers the look drawn now, for /icon's picker.
  *
+ * /icon: botsun-owner's when it's enabled (it sets the look on Botsun too). Without it, this one:
+ * the same picker and arguments, from Botsun's icon export on this Mac, kept in the session.
+ *
  * The look is kept in the session (a custom entry, never sent to the model), so a resumed session
  * shows it again without Botsun. It's drawn with Kitty graphics placeholders (Ghostty, Kitty,
  * WezTerm; tmux too) from Botsun's exported strips, 2 cells wide, blinking like the phone's avatar;
@@ -24,7 +27,12 @@
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { canDrawIcons, frameFor, iconsDir, kittyBlinking, kittyDelete, placeholderRow } from "../../lib/botsun-icons.ts";
+import { canDrawIcons, frameFor, iconsDir, kittyBlinking, kittyDelete, localCatalog, placeholderRow } from "../../lib/botsun-icons.ts";
+import { enabled } from "../../lib/config.ts";
+// Pure modules (no extension is started by importing them): /icon's parsing and picker, shared
+// with botsun-owner's /icon so the two read the same.
+import { catalogOfLooks, iconCompletions, looksOf, parseIconArgs, type IconCatalog } from "../opt-in/botsun-owner/icon.ts";
+import { pickIcon } from "../opt-in/botsun-owner/icon-picker.ts";
 import { sendIconPick, suggestIcon } from "../../lib/icon-suggestion.ts";
 
 export const ENTRY_TYPE = "session-icon";
@@ -78,6 +86,21 @@ export function dotBadge(color: string | null): string {
 	if (!hex) return "●";
 	const n = Number.parseInt(hex.slice(1), 16);
 	return `\x1b[38;2;${(n >> 16) & 255};${(n >> 8) & 255};${n & 255}m●\x1b[39m`;
+}
+
+/** Said when there's nothing to pick from: no Botsun export on this Mac. */
+export const NO_EXPORT = "/icon needs Botsun's icon export (~/.local/share/botsun/icons)";
+
+/** Botsun's icon export as a catalog /icon reads, or null with none. */
+export function exportCatalog(): IconCatalog | null {
+	const local = localCatalog();
+	return local ? catalogOfLooks(local.looks.map((l) => l.id), local.colors) : null;
+}
+
+/** Whether botsun-owner registers /icon in this pi (enabled, and not a subagent's child). */
+export function botsunOwnsIcon(): boolean {
+	if (process.env.PI_SUBAGENT_CHILD === "1") return false;
+	try { return enabled("botsun-owner"); } catch { return false; }
 }
 
 const BADGE_COLS = 2;
@@ -192,6 +215,45 @@ export default function (pi: ExtensionAPI) {
 		if (typeof reply !== "function") return;
 		try { reply(current ? { look: current.look, color: current.color } : null); } catch {}
 	});
+
+	if (!botsunOwnsIcon()) {
+		pi.registerCommand("icon", {
+			description: "Set this session's icon (from Botsun's icon export)",
+			getArgumentCompletions: (prefix) => iconCompletions(prefix, exportCatalog()),
+			handler: async (args, ctx) => {
+				const parsed = parseIconArgs(args);
+				if (parsed.kind === "bad") {
+					ctx.ui.notify(parsed.error, "error");
+					return;
+				}
+				const catalog = exportCatalog();
+				if (!catalog) {
+					ctx.ui.notify(NO_EXPORT, "error");
+					return;
+				}
+				const now = current ? { look: current.look, color: current.color } : undefined;
+				const request = parsed.kind === "pick" ? await pickIcon(ctx, catalog, now) : parsed;
+				if (!request) return;
+				if (request.kind === "clear") {
+					set({ look: null, color: null, source: "pick" });
+					ctx.ui.notify("icon: none", "info");
+					return;
+				}
+				if (!looksOf(catalog).includes(request.look)) {
+					ctx.ui.notify("unknown look", "error");
+					return;
+				}
+				if (request.color && !catalog.colors.includes(request.color)) {
+					ctx.ui.notify("unknown color", "error");
+					return;
+				}
+				// Keep color: the session's, else the picker's own default (gray, else the first).
+				const color = request.color ?? now?.color ?? (catalog.colors.includes("gray") ? "gray" : catalog.colors[0]!);
+				set({ look: request.look, color, source: "pick" });
+				ctx.ui.notify(`icon: ${request.look}, ${color}`, "info");
+			},
+		});
+	}
 
 	pi.on("session_shutdown", () => {
 		drawSeq++;

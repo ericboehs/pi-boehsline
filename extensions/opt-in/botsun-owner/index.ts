@@ -42,7 +42,7 @@ import { installRemoteDialogs, originalDialogs, type DialogTool } from "../../..
 import { canonicalAnswer, canonicalAnswerV2, invalidAnswer, onPromptsChange, openPrompts, type RemotePrompt } from "../../../lib/remote-prompts.ts";
 import { messageV2, messageV3, validHost, validScope } from "../../../lib/signing-v2.ts";
 import { checkPin, isPinsError, pin, ratchet, shortFingerprint, signVersionOf, type KeyKind } from "./pins.ts";
-import { canDrawIcons, pickDrawn, type PickItem } from "./icon-picker.ts";
+import { pickIcon } from "./icon-picker.ts";
 import { catalogOfLooks, ICON_DISCONNECTED, ICON_EVENT, ICON_NO_CATALOG, iconCompletions, iconLineFields, lookOf, looksOf, parseIconArgs, takeCatalog, takeLookNotes, type IconCatalog, type IconReply } from "./icon.ts";
 import { localCatalog, saveLookNotes } from "../../../lib/botsun-icons.ts";
 import { onIconPick, onIconSuggestion, provideIconCatalog, type IconPick, type IconSuggestion, type NamingCatalog } from "../../../lib/icon-suggestion.ts";
@@ -1490,41 +1490,6 @@ export function sessionIcon(): { look: string | null; color: string | null } | n
 	const c = store[STORE];
 	if (!c || c.closed) return null;
 	return c.icon ?? null;
-}
-
-async function pickIcon(ctx: ExtensionContext, catalog: IconCatalog | undefined, current?: { look: string | null; color: string | null }): Promise<{ kind: "clear" } | { kind: "set"; look: string; color?: string } | undefined> {
-	if (!catalog) {
-		ctx.ui.notify("Botsun hasn't sent its icons yet", "info");
-		return;
-	}
-	if (typeof ctx.ui.select !== "function") {
-		ctx.ui.notify("usage: /icon <look> [color]", "info");
-		return;
-	}
-	const looks = looksOf(catalog);
-	// Drawn when the terminal can: each look in the color it would keep, then the look in each color.
-	if (ctx.mode === "tui" && typeof ctx.ui.custom === "function" && canDrawIcons()) {
-		const sessionColor = process.env.PI_SESSION_COLOR;
-		const keep = current?.color && catalog.colors.includes(current.color) ? current.color
-			: sessionColor && catalog.colors.includes(sessionColor) ? sessionColor
-			: catalog.colors.includes("gray") ? "gray" : catalog.colors[0];
-		const lookItems: PickItem[] = [...looks.map((l) => ({ value: l, label: l, look: l, color: keep })), { value: "automatic", label: "automatic" }];
-		const look = await pickDrawn(ctx, "Session icon", lookItems, current?.look ?? undefined);
-		if (look === undefined) return;
-		if (look === "automatic") return { kind: "clear" };
-		const colorItems: PickItem[] = [...catalog.colors.map((c) => ({ value: c, label: c, look, color: c })), { value: "keep color", label: "keep color", look, color: keep }];
-		const color = await pickDrawn(ctx, `Icon color: ${look}`, colorItems, keep);
-		if (color === undefined) return;
-		if (color === "keep color") return { kind: "set", look };
-		return { kind: "set", look, color };
-	}
-	const look = await ctx.ui.select("Session icon", [...looks, "automatic"]);
-	if (look === undefined) return;
-	if (look === "automatic") return { kind: "clear" };
-	const color = await ctx.ui.select("Icon color", [...catalog.colors, "keep color"]);
-	if (color === undefined) return;
-	if (color === "keep color") return { kind: "set", look };
-	return { kind: "set", look, color };
 }
 
 function sendIcon(c: Conn, req: { kind: "clear" } | { kind: "set"; look: string; color?: string }, extra: Record<string, unknown> = {}): Promise<IconReply> {

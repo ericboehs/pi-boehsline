@@ -1,5 +1,7 @@
 # session-icon
 
+**Command:** `/icon` when [botsun-owner](../opt-in/botsun-owner/README.md) isn't enabled (it has its own, which sets the look on Botsun too).
+
 Draws this session's look (its Botsun icon: a shape or a character, in a color) just left of the session name, in the editor's top border or the footer. It works with or without Botsun.
 
 Where the look comes from:
@@ -9,6 +11,8 @@ Where the look comes from:
 - **Botsun** ([botsun-owner](../opt-in/botsun-owner/README.md), `botsun:icon`): the look saved there, a `/icon` pick, the phone's icon sheet, or the suggestion Botsun took. Botsun's word wins, "automatic" included. One exception: a look picked here that Botsun never had (picked with Botsun away, then pi restarted) is offered to it again when it says it has nothing, instead of being lost, and a look you set that Botsun hasn't taken yet is offered whenever Botsun says otherwise. Each is offered once a run, so a refusal stands. `session-icon:query` (`{reply}`) answers the look drawn now.
 
 The look is kept in the session as a custom entry (never sent to the model), so a resumed session shows it again with no Botsun running.
+
+**`/icon` without Botsun.** On a machine without botsun-owner (not enabled, or a subagent's child), this extension registers `/icon` itself, with the same picker and arguments: no arguments shows the looks, then the colors (drawn where the terminal can, else a list); `/icon <look> [color]` sets one (a missing color keeps the session's, else gray); `/icon auto` or `/icon off` clears it. The looks and colors come from Botsun's icon export on this Mac (`~/.local/share/botsun/icons`, `BOTSUN_ICONS_DIR`), which can be copied over from a Mac that has Botsun; without it, `/icon needs Botsun's icon export`. The pick is kept in the session like any other, and goes to Botsun later if botsun-owner is ever enabled.
 
 **Drawing.** In Ghostty, Kitty or WezTerm (tmux too), the look's idle frame is drawn 2 cells wide from Botsun's exported strips (`~/.local/share/botsun/icons`, `BOTSUN_ICONS_DIR` to move it) with Kitty graphics placeholders, blinking like the phone's avatar. Elsewhere, or for a look the export doesn't have, it's a dot in the look's color. The badge goes through the footer's `footer:name-badge` event.
 

@@ -5,12 +5,23 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import sessionIcon, { dotBadge, ENTRY_TYPE, lookFromBranch, SUGGEST_EVENT, takeLook } from "../extensions/session-icon/index.ts";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import sessionIcon, { botsunOwnsIcon, dotBadge, ENTRY_TYPE, lookFromBranch, NO_EXPORT, SUGGEST_EVENT, takeLook } from "../extensions/session-icon/index.ts";
 import { SUGGEST_EVENT as NAMER_EVENT } from "../extensions/auto-session-name/index.ts";
 import { onIconPick, onIconSuggestion } from "../lib/icon-suggestion.ts";
 import { stubPi } from "./helpers/stub-pi.mjs";
 
 process.env.BOTSUN_ICON_IMAGES = "0";
+// A temp boehsline config (botsun-owner not enabled) and icon export: nothing real is read.
+const tmp = mkdtempSync(join(tmpdir(), "session-icon-"));
+process.on("exit", () => rmSync(tmp, { recursive: true, force: true }));
+process.env.BOEHSLINE_CONFIG = join(tmp, "boehsline.json");
+process.env.PI_CODING_AGENT_DIR = join(tmp, "agent");
+process.env.BOTSUN_ICONS_DIR = join(tmp, "icons");
+delete process.env.BOEHSLINE_ENABLE;
+delete process.env.PI_SUBAGENT_CHILD;
 delete process.env.PI_SESSION_ICON;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -145,4 +156,47 @@ test("a look the user set replaces the session's, and goes to Botsun until it ta
 	} finally {
 		stop();
 	}
+});
+
+test("without botsun-owner, /icon is this one's: picked from the export, kept in the session", async () => {
+	process.env.BOEHSLINE_ENABLE = "botsun-owner";
+	assert.equal(botsunOwnsIcon(), true);
+	assert.equal(mountWith().s.commands.has("icon"), false, "botsun-owner's /icon when it's enabled");
+	delete process.env.BOEHSLINE_ENABLE;
+
+	const { s, badges, ctx } = mountWith();
+	const icon = s.commands.get("icon");
+	assert.ok(icon, "registered when botsun-owner isn't");
+	const notes = [];
+	const picks = [];
+	const cctx = { ...ctx, mode: "tui", ui: { notify: (t, l) => notes.push([l, t]), select: async (title, options) => {
+		picks.push([title, options]);
+		return title === "Session icon" ? "ghost" : "keep color";
+	} } };
+	await s.fire("session_start", { reason: "startup" }, cctx);
+	await icon.handler("heart pink", cctx);
+	assert.deepEqual(notes.at(-1), ["error", NO_EXPORT]);
+
+	mkdirSync(join(tmp, "icons"), { recursive: true });
+	writeFileSync(join(tmp, "icons", "manifest.json"), JSON.stringify({ colors: ["pink", "gray"], looks: { heart: {}, ghost: {}, "hyrule.fairy": {} } }));
+	assert.deepEqual(icon.getArgumentCompletions("hy").map((c) => c.value), ["hyrule.fairy"]);
+	await icon.handler("hyrule.fairy pink", cctx);
+	await sleep(5);
+	assert.deepEqual(s.entries.at(-1).data, { look: "hyrule.fairy", color: "pink", source: "pick" });
+	assert.deepEqual(notes.at(-1), ["info", "icon: hyrule.fairy, pink"]);
+	assert.equal(badges.at(-1), PINK_DOT);
+
+	await icon.handler("", cctx);
+	assert.deepEqual(picks.map((p) => p[0]), ["Session icon", "Icon color"]);
+	assert.deepEqual(s.entries.at(-1).data, { look: "ghost", color: "pink", source: "pick" }, "keep color keeps the session's");
+
+	await icon.handler("nope", cctx);
+	assert.deepEqual(notes.at(-1), ["error", "unknown look"]);
+	await icon.handler("heart plaid", cctx);
+	assert.deepEqual(notes.at(-1), ["error", "unknown color"]);
+	await icon.handler("off", cctx);
+	assert.deepEqual(s.entries.at(-1).data, { look: null, color: null, source: "pick" });
+	assert.deepEqual(notes.at(-1), ["info", "icon: none"]);
+	await sleep(5);
+	assert.equal(badges.at(-1), "");
 });
