@@ -1723,6 +1723,16 @@ test("one Slack message is a single message: no divider, no count, and no broadc
   assert.equal(dm.querySelector("textarea").getAttribute("placeholder"), "Message Direct message\u2026", "a lone DM message with no ts posts to the DM");
 });
 
+test("a lone channel message with reply.direct.thread is a thread root: the broadcast box shows", () => {
+  const opts = { onDirectAction: async () => ({ ok: true }) };
+  const messages = [{ name: "Ada Lovelace", text: "a", ts: "1764878120.441900" }];
+  const spec = { type: "slack-thread", workspace: "acme", channel: "C0ENG0001", channelName: "eng-platform", messages };
+  const threaded = render.renderWidget({ ...spec, reply: { direct: { op: "slack.reply", workspace: "acme", channel: "C0ENG0001", thread: "1764878120.441900" } } }, opts);
+  assert.ok(threaded.querySelector(".cw-broadcast"), "a reply goes under its ts");
+  const top = render.renderWidget({ ...spec, reply: { direct: { op: "slack.reply", workspace: "acme", channel: "C0ENG0001" } } }, opts);
+  assert.equal(top.querySelector(".cw-broadcast"), null, "no thread in the direct send: a top-level post");
+});
+
 test("a Slack add-reaction button is a small smiley, not another count", () => {
   const opts = {};
   const sent = sends(opts);

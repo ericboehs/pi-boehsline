@@ -591,6 +591,13 @@ test("widgetPrompt writes the Slack reply, broadcast, reactions, snooze and read
   assert.equal(widgetPrompt("slack-thread", group, { kind: "reply", text: "ok" }), "Send this Slack reply via slk in Ana Diaz, Ben Ode (C0EXAMPLE1):\n\n> ok", "a group DM is not a #channel, and top-level posts have no thread_ts");
 });
 
+test("widgetPrompt: a lone channel message with reply.direct.thread replies in that thread", () => {
+  const spec = { type: "slack-thread", channel: "C0ENG0001", channelName: "eng-platform", messages: [{ name: "Ada Lovelace", text: "a", ts: "1764878120.441900" }], reply: { direct: { op: "slack.reply", workspace: "acme", channel: "C0ENG0001", thread: "1764878120.441900" } } };
+  assert.equal(widgetPrompt("slack-thread", spec, { kind: "reply", text: "ok" }), "Send this Slack reply via slk in #eng-platform (C0ENG0001) (thread_ts 1764878120.441900):\n\n> ok");
+  const noThread = { ...spec, reply: { direct: { op: "slack.reply", workspace: "acme", channel: "C0ENG0001" } } };
+  assert.equal(widgetPrompt("slack-thread", noThread, { kind: "reply", text: "ok" }), "Send this Slack reply via slk in #eng-platform (C0ENG0001):\n\n> ok", "a direct send with no thread posts at top level");
+});
+
 test("widgetPrompt names a Slack channel by name, keeps its id, and finds the thread for a lone message", () => {
   const named = { type: "slack-thread", channel: "C0ENG0001", channelName: "eng-platform", threadTs: "1764878120.441900" };
   assert.equal(widgetPrompt("slack-thread", named, { kind: "reply", text: "On it" }), "Send this Slack reply via slk in #eng-platform (C0ENG0001) (thread_ts 1764878120.441900):\n\n> On it", "the name is shown and the id kept for slk");
