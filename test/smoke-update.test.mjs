@@ -16,7 +16,7 @@ process.env.BOEHSLINE_ENABLE = "update";
 delete process.env.PI_SKIP_VERSION_CHECK;
 delete process.env.PI_OFFLINE;
 
-const { default: update, forkRoot, findCheckout, checkoutKind, upstreamRemote, upstreamStatus, isNewer } = await import("../extensions/opt-in/update/index.ts");
+const { default: update, forkRoot, findCheckout, checkoutKind, upstreamRemote, upstreamStatus, isNewer, stampState } = await import("../extensions/opt-in/update/index.ts");
 
 test("update registers /update, the banner renderer and a startup check; it silences pi's own check", () => {
 	const s = stubPi();
@@ -264,5 +264,34 @@ test("/update check on a clean clone reports origin/main", async () => {
 		assert.deepEqual(s.entries.at(-1), { type: "custom", customType: "pi-update-available", data: { version: "999.0.0" } }, "the banner is shown");
 	} finally {
 		writeFileSync(config, "{}");
+	}
+});
+
+test("stampState: only a finished check is a result; a claim holds for two minutes; old stamps are stale", () => {
+	const now = 1_800_000_000_000;
+	const min = 60 * 1000;
+	assert.equal(stampState(null, "1.5.2", now), "stale");
+	assert.equal(stampState({ at: now - min, from: "1.5.2", checked: true, to: "1.9.1" }, "1.5.2", now), "result");
+	assert.equal(stampState({ at: now - min, from: "1.5.2", checked: true }, "1.5.2", now), "result", "checked, nothing newer");
+	assert.equal(stampState({ at: now - 7 * 60 * min, from: "1.5.2", checked: true }, "1.5.2", now), "stale", "past the 6h window");
+	assert.equal(stampState({ at: now - min, from: "1.5.0", checked: true }, "1.5.2", now), "stale", "another pi version");
+	assert.equal(stampState({ at: now - min, from: "1.5.2", checked: false }, "1.5.2", now), "claimed");
+	assert.equal(stampState({ at: now - 3 * min, from: "1.5.2", checked: false }, "1.5.2", now), "stale", "a claim that never finished");
+	// The stamp a failed check left before this fix: no checked field. It must not read as up to date.
+	assert.equal(stampState({ at: now - min, from: "1.5.2" }, "1.5.2", now), "claimed");
+	assert.equal(stampState({ at: now - 60 * min, from: "1.5.2" }, "1.5.2", now), "stale");
+});
+
+test("startup: a finished check's stamp shows its banner at once, without fetching", async () => {
+	const { VERSION } = await import("@earendil-works/pi-coding-agent");
+	writeFileSync(join(home, "update-check.json"), JSON.stringify({ at: Date.now(), from: VERSION, to: "999.0.0", checked: true }));
+	try {
+		const s = stubPi();
+		update(s.pi);
+		await s.fire("session_start", {}, stubCtx().ctx);
+		for (let i = 0; i < 20 && s.entries.length === 0; i++) await new Promise((r) => setTimeout(r, 5));
+		assert.deepEqual(s.entries.at(-1), { type: "custom", customType: "pi-update-available", data: { version: "999.0.0" } });
+	} finally {
+		writeFileSync(join(home, "update-check.json"), "{}");
 	}
 });

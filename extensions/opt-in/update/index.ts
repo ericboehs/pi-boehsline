@@ -58,12 +58,32 @@ const CHANGELOG_URL = "https://pi.dev/changelog";
 // banner without fetching.
 const STARTUP_CHECK_DELAY_MS = 15_000;
 const STARTUP_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+// A pane claims the check (a stamp with checked: false) before it fetches, so
+// panes starting together don't all fetch. A claim holds off other panes for
+// this long, not the whole window: a check that dies or fails mid-way must not
+// read as "up to date" for six hours.
+const CLAIM_MS = 2 * 60 * 1000;
 const STAMP_FILE = join(process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent"), "update-check.json");
 
-interface CheckStamp {
+export interface CheckStamp {
   at: number;
   from: string;
   to?: string;
+  /** True once a check finished. A claim, or a stamp from before this field existed, is not a result. */
+  checked?: boolean;
+}
+
+/**
+ * Whether a stamp settles the startup check for this pi: `result` (announce its
+ * `to`, no fetch), `claimed` (another pane is checking right now, so wait it
+ * out) or `stale` (check).
+ */
+export function stampState(stamp: CheckStamp | null, version: string, now = Date.now()): "result" | "claimed" | "stale" {
+  if (!stamp || stamp.from !== version) return "stale";
+  const age = now - stamp.at;
+  if (age < 0) return "stale";
+  if (stamp.checked === true) return age < STARTUP_CHECK_INTERVAL_MS ? "result" : "stale";
+  return age < CLAIM_MS ? "claimed" : "stale";
 }
 
 async function readStamp(): Promise<CheckStamp | null> {
@@ -319,20 +339,22 @@ function main(pi: ExtensionAPI) {
     };
     void (async () => {
       try {
-        // A stamp from this same pi version inside the window is current enough.
+        // A finished check from this same pi version inside the window is current enough.
         const stamp = await readStamp();
-        if (stamp && stamp.from === VERSION && Date.now() - stamp.at < STARTUP_CHECK_INTERVAL_MS) {
-          announce(stamp.to);
+        if (stampState(stamp, VERSION) === "result") {
+          announce(stamp?.to);
           return;
         }
         await new Promise<void>((resolve) => setTimeout(resolve, STARTUP_CHECK_DELAY_MS).unref());
-        // Another pane may have checked while this one waited.
+        // Another pane may have checked, or be checking, while this one waited.
         const again = await readStamp();
-        if (again && again.from === VERSION && Date.now() - again.at < STARTUP_CHECK_INTERVAL_MS) {
-          announce(again.to);
+        const state = stampState(again, VERSION);
+        if (state === "result") {
+          announce(again?.to);
           return;
         }
-        await writeStamp({ at: Date.now(), from: VERSION });
+        if (state === "claimed") return;
+        await writeStamp({ at: Date.now(), from: VERSION, checked: false });
         const root = forkRoot();
         if (!root) {
           ctx.ui.notify(`pi update check: can't find the pi checkout this pi runs from. Set "update": { "dir": "…" } in ~/.pi/agent/boehsline.json`, "warning");
@@ -344,7 +366,7 @@ function main(pi: ExtensionAPI) {
           return;
         }
         const to = isNewer(status.version, VERSION) ? status.version : undefined;
-        await writeStamp({ at: Date.now(), from: VERSION, to });
+        await writeStamp({ at: Date.now(), from: VERSION, to, checked: true });
         announce(to);
       } catch {
         // A failed availability check is not worth a startup error. /update still works.
@@ -388,7 +410,7 @@ function main(pi: ExtensionAPI) {
             if (ctx.hasUI) ctx.ui.notify(`Couldn't fetch ${await upstreamRemote(root)}/main in ${root}`, "error");
             return;
           }
-          await writeStamp({ at: Date.now(), from: VERSION, to: isNewer(status.version, VERSION) ? status.version : undefined });
+          await writeStamp({ at: Date.now(), from: VERSION, to: isNewer(status.version, VERSION) ? status.version : undefined, checked: true });
           if (isNewer(status.version, VERSION)) {
             announcedFor = status.version;
             showBanner(status.version);
@@ -414,7 +436,7 @@ function main(pi: ExtensionAPI) {
         const { code, output } = kind === "fork" ? await runSync(root, syncArgs, onLine) : await runClonePull(root, onLine);
         const after = (await git(root, ["rev-parse", "HEAD"])).out;
         const moved = before !== "" && after !== "" && before !== after;
-        if (code === 0) await writeStamp({ at: Date.now(), from: VERSION });
+        if (code === 0) await writeStamp({ at: Date.now(), from: VERSION, checked: true });
 
         if (ctx.hasUI) {
           if (code !== 0) ctx.ui.notify(`${label} failed in ${root}; the tree is left as-is to inspect`, "error");
