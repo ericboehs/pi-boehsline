@@ -645,14 +645,18 @@ test("stop ends a running run's whole process tree and the run is recorded as st
   const tasksPath = join(dir, "tasks.json");
   const deadline = Date.now() + 10_000;
   let claim;
+  // The runner copies the child's output into the log as it arrives, so "started" can land after
+  // the grandchild's pid file: wait for the line too, not just the pids.
+  const logOf = (c) => join(dir, "runs", "aaaa1111", `${c.runningSince}.log`);
+  const logged = (c) => c.runningSince !== undefined && existsSync(logOf(c)) && /started/.test(readFileSync(logOf(c), "utf8"));
   while (Date.now() < deadline) {
     claim = JSON.parse(readFileSync(tasksPath, "utf8")).tasks[0];
-    if (claim.runChildPid && existsSync(grandchild)) break;
+    if (claim.runChildPid && existsSync(grandchild) && logged(claim)) break;
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   assert.ok(claim.runChildPid, "the runner recorded its child");
   assert.equal(claim.runnerHost, hostname());
-  const logPath = join(dir, "runs", "aaaa1111", `${claim.runningSince}.log`);
+  const logPath = logOf(claim);
   assert.match(readFileSync(logPath, "utf8"), /started/, "the output is on disk while it runs");
   assert.equal(statSync(logPath).mode & 0o777, 0o600);
   const sleeper = Number(readFileSync(grandchild, "utf8"));
