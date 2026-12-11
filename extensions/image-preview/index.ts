@@ -245,7 +245,8 @@ class ChafaPreview implements Component {
         // chafa missing or failed: fall back to the built-in text renderer.
         if (this.artFailed && this.fallbackFactory) {
             this.fallbackComponent ??= this.fallbackFactory();
-            return this.fallbackComponent.render(width);
+            // A copy: pi 1.6+ returns readonly (often cached) arrays from render(), and this method's string[] must be ours.
+            return [...this.fallbackComponent.render(width)];
         }
 
         return lines;

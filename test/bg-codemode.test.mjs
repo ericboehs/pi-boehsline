@@ -124,17 +124,30 @@ test("refuses without code or without executeTool", async () => {
 	assert.equal(calls.length, 0);
 });
 
+/** What pi's own codemode tool says a script reaches, for comparison across pi versions. */
+async function loadCodemodeReach() {
+	const { createCodemodeExtension } = await import("@earendil-works/pi-coding-agent");
+	let def;
+	createCodemodeExtension()({ registerTool: (d) => (def = d), on: () => {}, appendEntry: () => {}, getAllTools: () => [], getSettings: () => ({}) });
+	return (code) => def.reachesTools({ code });
+}
+const codemodeReach = await loadCodemodeReach();
+
 test("the real runner is codemode's own definition, built from the exported factory", async () => {
 	const { codemodeRunner } = await import("../extensions/bg/codemode.ts");
 	const pi = {
 		registerTool: () => assert.fail("codemode must not be registered in the session"),
+		on: () => {},
 		appendEntry: () => {},
 		getAllTools: () => [],
 		getSettings: () => ({}),
 	};
 	const runner = codemodeRunner(pi);
 	assert.equal(typeof runner.run, "function");
-	assert.deepEqual(runner.reach({ code: "await tools.mcp__docs__search({})" }).includes("mcp__docs__search"), true);
+	// The reach is codemode's own: whatever form its names take (pi 1.9 writes tools__mcp__…).
+	const code = "await tools.mcp__docs__search({})";
+	assert.deepEqual(runner.reach({ code }), codemodeReach(code));
+	assert.ok(runner.reach({ code }).some((name) => name.endsWith("mcp__docs__search")));
 });
 
 test("codemode_bg names the tools its script reaches, so pi waits for their MCP servers", () => {
@@ -149,7 +162,9 @@ test("codemode_bg names the tools its script reaches, so pi waits for their MCP 
 	};
 	registerBgCodemode(pi);
 	const reach = tools.get("codemode_bg").reachesTools;
-	assert.ok(reach({ code: "await tools.mcp__jira__get({})" }).includes("mcp__jira__get"));
+	const code = "await tools.mcp__jira__get({})";
+	assert.deepEqual(reach({ code }), codemodeReach(code), "codemode_bg reaches what codemode itself would");
+	assert.ok(reach({ code }).some((name) => name.endsWith("mcp__jira__get")));
 	assert.equal(reach({ code: "await searchTools('x')" }), "all");
 });
 
