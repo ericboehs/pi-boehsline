@@ -182,11 +182,8 @@ test("a hung fetch times out and counts as failed; the cache lock stays held, ke
   const started = Date.now();
   assert.equal(await backgroundPollOnce(ctx, grok, INTERVAL, 50, 20), "failed");
   assert.ok(Date.now() - started < 2_000);
-  const log = path.join(env.dir, "provider-usage.log");
-  // The line, not just the file: logLine's appendFile creates the file before it writes.
-  const logged = () => (existsSync(log) ? readFileSync(log, "utf8") : "");
-  for (const until = Date.now() + 2_000; !/background poll failed/.test(logged()) && Date.now() < until;) await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.match(logged(), /background poll failed: timed out/);
+  // backgroundPollOnce awaits its log line, so it is on disk once the poll returns.
+  assert.match(readFileSync(path.join(env.dir, "provider-usage.log"), "utf8"), /background poll failed: timed out/);
   assert.equal(existsSync(lock), true, "still held: the refresh is still running");
   // Kept fresh while it runs: another pi doesn't take it for a crashed fetcher.
   const old = new Date(Date.now() - 10 * MINUTE);

@@ -262,10 +262,13 @@ function isRateLimitError(err: Error): boolean {
 }
 
 /** One line to provider-usage.log in the agent dir, best effort. Not
- *  console.error: that interleaves with the footer TUI. */
-function logLine(message: string): void {
+ *  console.error: that interleaves with the footer TUI. Never rejects; callers
+ *  that report an outcome await it, so the line is on disk once they return
+ *  (appendFile creates the file before it writes, so an empty log otherwise
+ *  reads as "nothing logged"). */
+function logLine(message: string): Promise<void> {
   const line = `${new Date().toISOString()} ${message}\n`;
-  void appendFile(join(agentDirectory(), "provider-usage.log"), line).catch(() => {});
+  return appendFile(join(agentDirectory(), "provider-usage.log"), line).catch(() => {});
 }
 
 /** For the .catch of a background refresh nothing awaits: a rethrow there is an
@@ -274,7 +277,7 @@ function logLine(message: string): void {
 function dropBackgroundError(driverId: string): (err: unknown) => void {
   return (err) => {
     if (isStaleCtxError(err)) return;
-    logLine(`[${driverId}] background refresh failed: ${err instanceof Error ? err.stack ?? err.message : String(err)}`);
+    void logLine(`[${driverId}] background refresh failed: ${err instanceof Error ? err.stack ?? err.message : String(err)}`);
   };
 }
 
@@ -2757,7 +2760,7 @@ async function refreshDriver(
     }
     if (state.warned) {
       state.warned = false;
-      logLine(`[${driver.id}] usage fetch recovered`);
+      void logLine(`[${driver.id}] usage fetch recovered`);
     }
     // The footer reads stashes during renders; poke it so a new cost-slot chip
     // paints immediately instead of waiting for the next render event.
@@ -2784,7 +2787,7 @@ async function refreshDriver(
     // token doesn't spam the console on every settle.
     if (!state.warned) {
       state.warned = true;
-      logLine(`[${driver.id}] usage fetch failed: ${err instanceof Error ? err.message : err}`);
+      void logLine(`[${driver.id}] usage fetch failed: ${err instanceof Error ? err.message : err}`);
     }
     if (options.surfaceError) throw err;
     return undefined;
@@ -2950,12 +2953,12 @@ export async function backgroundPollOnce(
       clearTimeout(timer);
     }
     await writeSharedEntry(driver.id, display, Date.now());
-    if (backgroundWarned.delete(driver.id)) logLine(`[${driver.id}] background poll recovered`);
+    if (backgroundWarned.delete(driver.id)) await logLine(`[${driver.id}] background poll recovered`);
     return "fetched";
   } catch (err) {
     if (!isStaleCtxError(err) && !backgroundWarned.has(driver.id)) {
       backgroundWarned.add(driver.id);
-      logLine(`[${driver.id}] background poll failed: ${err instanceof Error ? err.message : String(err)}`);
+      await logLine(`[${driver.id}] background poll failed: ${err instanceof Error ? err.message : String(err)}`);
     }
     return "failed";
   } finally {
