@@ -338,9 +338,12 @@ extTest("as a receiver: a message queued before a run that the run never saw is 
   stub.sent.length = 0;
   const id = await inbound("rewritten away");
   assert.ok(await until(() => stub.sent.length === 1));
+  // The "delivered" receipt crosses a real socket: wait for it before counting.
+  assert.ok(await until(() => receiptsFor(fake.reader, id).length === 1), "the delivered receipt");
   // An input handler rewrote it, so its ref never came back: message_start finds nothing.
   await stub.fire("message_start", { message: { role: "user", content: [{ type: "text", text: "something else" }] } }, ctx);
-  assert.equal(receiptsFor(fake.reader, id).length, 1, "still only the first receipt");
+  await sleep(50); // a wrong in_conversation receipt would be on its way by now
+  assert.deepEqual(receiptsFor(fake.reader, id).map((f) => f.status), ["delivered"], "still only the first receipt");
   await stub.fire("agent_start", {}, ctx);
   await stub.fire("agent_settled", { aborted: true }, ctx);
   assert.ok(await until(() => receiptsFor(fake.reader, id).some((f) => f.status === "dropped")));
