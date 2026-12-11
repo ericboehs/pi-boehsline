@@ -1452,6 +1452,17 @@ test("renderWidget's slack-thread without a thread ts draws top-level posts, and
   assert.equal(render.renderWidget({ ...spec, channelName: "platform-dev" }, {}).querySelector(".cw-top-chan").textContent, "#platform-dev");
 });
 
+test("a lone DM message with a ts, or one with a direct send and no thread, posts at top level", () => {
+  const dm = { type: "slack-thread", workspace: "acme", channel: "D0DM00001", channelName: "Ana Diaz", messages: [{ name: "Ana Diaz", ts: "1796655182.924959", text: "hi" }] };
+  assert.equal(render.renderWidget(dm, {}).querySelector("textarea").getAttribute("placeholder"), "Message Ana Diaz\u2026");
+  const group = { ...dm, channel: "C0EXAMPLE1", channelName: "Ana Diaz, Ben Ode", reply: { direct: { op: "slack.reply", workspace: "acme", channel: "C0EXAMPLE1" } } };
+  const el = render.renderWidget(group, {});
+  assert.equal(el.querySelector(".cw-broadcast"), null);
+  assert.ok(text(el).includes("Sends to acme Ana Diaz, Ben Ode"), "the Sends to line has no # for a group DM either");
+  const chan = { ...dm, channel: "C0EXAMPLE2", channelName: "platform-dev", reply: { direct: { op: "slack.reply", workspace: "acme", channel: "C0EXAMPLE2" } } };
+  assert.equal(render.renderWidget(chan, {}).querySelector("textarea").getAttribute("placeholder"), "Message #platform-dev\u2026", "a direct send without a thread posts at top level, so the card says so");
+});
+
 test("renderWidget's slack-thread replies in thread, broadcasts, quick-replies and reacts", () => {
   const opts = {};
   const sent = sends(opts);
