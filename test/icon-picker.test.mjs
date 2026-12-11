@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { deflateSync } from "node:zlib";
-import { kittyBlinking, kittyDelete, kittyTransmit, placeholderRow, shrink, stripFrame, stripFrames } from "../extensions/opt-in/botsun-owner/icon-picker.ts";
+import { kittyBlinking, kittyDelete, kittyTransmit, placeholderRow, shrink, stripFrame, stripFrames } from "../lib/botsun-icons.ts";
 
 function crc32(buf) {
 	let c = ~0;

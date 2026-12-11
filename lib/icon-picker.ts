@@ -3,14 +3,13 @@
 // (~/.local/share/botsun/icons/<look>/<color>.png, `bin/botsun icons export`), shown with Kitty
 // graphics through Unicode placeholders (U=1), wrapped for tmux passthrough, so a picture sits in
 // text cells pi-tui lays out like any other. A terminal that can't draw them (or no strips) gets
-// pi's plain select, as before.
+// pi's plain select, as before. Shared by botsun-owner's /icon and session-icon's.
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Key, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { canDrawIcons, frameFor, iconsDir, kittyBlinking, kittyDelete, placeholderRow } from "../../../lib/botsun-icons.ts";
-import { looksOf, type IconCatalog } from "./icon.ts";
+import { canDrawIcons, frameFor, iconsDir, kittyBlinking, kittyDelete, placeholderRow } from "./botsun-icons.ts";
+import { looksOf, type IconCatalog } from "./icon-catalog.ts";
 
-// The strips and the Kitty graphics live in lib/botsun-icons.ts (the footer avatar draws them too).
-export { canDrawIcons, iconsDir, kittyBlinking, kittyDelete, kittyTransmit, placeholderRow, shrink, stripFrame, stripFrames } from "../../../lib/botsun-icons.ts";
+// The strips and the Kitty graphics are lib/botsun-icons.ts (the footer avatar draws them too).
 
 // ── The picker ────────────────────────────────────────────────────────────────
 

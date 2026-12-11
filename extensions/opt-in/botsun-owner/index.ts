@@ -42,8 +42,8 @@ import { installRemoteDialogs, originalDialogs, type DialogTool } from "../../..
 import { canonicalAnswer, canonicalAnswerV2, invalidAnswer, onPromptsChange, openPrompts, type RemotePrompt } from "../../../lib/remote-prompts.ts";
 import { messageV2, messageV3, validHost, validScope } from "../../../lib/signing-v2.ts";
 import { checkPin, isPinsError, pin, ratchet, shortFingerprint, signVersionOf, type KeyKind } from "./pins.ts";
-import { pickIcon } from "./icon-picker.ts";
-import { catalogOfLooks, ICON_DISCONNECTED, ICON_EVENT, ICON_NO_CATALOG, iconCompletions, iconLineFields, lookOf, looksOf, parseIconArgs, takeCatalog, takeLookNotes, type IconCatalog, type IconReply } from "./icon.ts";
+import { pickIcon } from "../../../lib/icon-picker.ts";
+import { catalogOfLooks, ICON_DISCONNECTED, ICON_EVENT, ICON_NO_CATALOG, iconCompletions, iconLineFields, lookOf, looksOf, parseIconArgs, takeCatalog, takeLookNotes, type IconCatalog, type IconReply } from "../../../lib/icon-catalog.ts";
 import { localCatalog, saveLookNotes } from "../../../lib/botsun-icons.ts";
 import { onIconPick, onIconSuggestion, provideIconCatalog, type IconPick, type IconSuggestion, type NamingCatalog } from "../../../lib/icon-suggestion.ts";
 import { markRemoteSubmit, onStashChange, pushStash, stashStack, takeStash } from "../../../lib/stash-store.ts";

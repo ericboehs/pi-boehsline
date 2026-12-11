@@ -1,6 +1,6 @@
 /**
  * Botsun's icon strips on this Mac, and the Kitty graphics that draw them in text cells: shared by
- * /icon's picker (extensions/opt-in/botsun-owner/icon-picker.ts) and the footer avatar
+ * /icon's picker (lib/icon-picker.ts) and the footer avatar
  * (extensions/session-icon). The strips are Botsun's export (~/.local/share/botsun/icons/<look>/
  * <color>.png, `bin/botsun icons export`, BOTSUN_ICONS_DIR to move it), with a manifest.json that
  * lists every look and color, so a look can be picked and drawn with no Botsun running.

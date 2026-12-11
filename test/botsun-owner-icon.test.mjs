@@ -9,7 +9,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { iconCompletions, iconLineFields, parseIconArgs, takeCatalog, takeLookNotes } from "../extensions/opt-in/botsun-owner/icon.ts";
+import { iconCompletions, iconLineFields, parseIconArgs, takeCatalog, takeLookNotes } from "../lib/icon-catalog.ts";
 import { namingCatalog, suggestIcon } from "../lib/icon-suggestion.ts";
 import { readLookNotes } from "../lib/botsun-icons.ts";
 import { stubPi } from "./helpers/stub-pi.mjs";

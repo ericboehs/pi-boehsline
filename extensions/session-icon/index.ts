@@ -29,10 +29,9 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { canDrawIcons, frameFor, iconsDir, kittyBlinking, kittyDelete, localCatalog, placeholderRow } from "../../lib/botsun-icons.ts";
 import { enabled } from "../../lib/config.ts";
-// Pure modules (no extension is started by importing them): /icon's parsing and picker, shared
-// with botsun-owner's /icon so the two read the same.
-import { catalogOfLooks, iconCompletions, looksOf, parseIconArgs, type IconCatalog } from "../opt-in/botsun-owner/icon.ts";
-import { pickIcon } from "../opt-in/botsun-owner/icon-picker.ts";
+// /icon's parsing and picker, shared with botsun-owner's /icon so the two read the same.
+import { catalogOfLooks, iconCompletions, looksOf, parseIconArgs, type IconCatalog } from "../../lib/icon-catalog.ts";
+import { pickIcon } from "../../lib/icon-picker.ts";
 import { sendIconPick, suggestIcon } from "../../lib/icon-suggestion.ts";
 
 export const ENTRY_TYPE = "session-icon";

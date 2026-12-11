@@ -1,6 +1,9 @@
 // /icon: set this session's icon on Botsun's Home. The looks and colors are whatever Botsun
 // sent (the phone's shapes, character sets and palette). Nothing here hard-codes them: a
 // Botsun that adds a set is the one /icon offers.
+//
+// Pure (no sockets, no pi): botsun-owner's /icon and session-icon's (the one without Botsun) both
+// read it, with the picker in lib/icon-picker.ts.
 
 /** Said when this pi has no live connection to Botsun. Exact: the command and its test share it. */
 export const ICON_DISCONNECTED = "/icon needs Botsun";
