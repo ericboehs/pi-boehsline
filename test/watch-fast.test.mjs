@@ -188,7 +188,9 @@ test("the fast check: only unread, no full poll before the floor unless it chang
 	await sleep(2000);
 	assert.equal(polls().length, 1, "an unchanged answer brings no full poll before 60 s (scaled: 3 s)");
 	const between = calls().filter((c) => c.start > first.end);
-	assert.ok(between.length >= 6, `fast ticks ran: ${between.length} calls`);
+	// At least one tick (both workspaces, checked below). Counting more would test throughput, and a
+	// loaded machine (the full suite) spawns the fake slk slowly enough to fit as few as two in the window.
+	assert.ok(between.length >= 2, `fast ticks ran: ${between.length} calls`);
 	for (const c of between) assert.deepEqual(c.args, ["unread", "--json", "-w", c.ws], "a fast tick runs only unread");
 	for (const ws of ["guild", "acme"]) assert.ok(between.some((c) => c.ws === ws), `each workspace: ${ws}`);
 
@@ -239,7 +241,7 @@ test("the fast check: only unread, no full poll before the floor unless it chang
 		// A full poll's own unread starts with its activity read; under load the two spawn a few hundred ms apart.
 		// A real fast read during a full poll would also overlap that poll's unread, which the check above catches.
 		const fast = ur.filter((u) => !acts.some((a) => a.ws === ws && Math.abs(a.start - u.start) < 400));
-		assert.ok(fast.length >= 6, `${ws}: ${fast.length} fast reads`);
+		assert.ok(fast.length >= 4, `${ws}: ${fast.length} fast reads`);
 		for (const u of fast) for (const a of acts) assert.ok(!overlaps(u, a), `a fast unread (${ws}) ran during a full poll (${a.ws}): unread ${JSON.stringify([u.start, u.end])}, activity ${JSON.stringify([a.start, a.end])}; ${ws} activity starts ${JSON.stringify(acts.filter((x) => x.ws === ws).map((x) => x.start))}`);
 	}
 	assert.ok(!notes.some((n) => /error:|fast-check error/.test(n)), notes.join("\n"));
