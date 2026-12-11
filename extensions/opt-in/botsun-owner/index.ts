@@ -44,6 +44,7 @@ import { messageV2, messageV3, validHost, validScope } from "../../../lib/signin
 import { checkPin, isPinsError, pin, ratchet, shortFingerprint, signVersionOf, type KeyKind } from "./pins.ts";
 import { canDrawIcons, pickDrawn, type PickItem } from "./icon-picker.ts";
 import { ICON_DISCONNECTED, ICON_EVENT, iconCompletions, iconLineFields, lookOf, looksOf, parseIconArgs, takeCatalog, takeLookNotes, type IconCatalog, type IconReply } from "./icon.ts";
+import { saveLookNotes } from "../../../lib/botsun-icons.ts";
 import { onIconSuggestion, provideIconCatalog, type IconSuggestion, type NamingCatalog } from "../../../lib/icon-suggestion.ts";
 import { markRemoteSubmit, onStashChange, pushStash, stashStack, takeStash } from "../../../lib/stash-store.ts";
 import { latestFooter, latestStatuses, onFooterChange, onStatusesChange, tapFooter, type FooterChip, type FooterStatus } from "../../../lib/footer-snapshot.ts";
@@ -236,6 +237,10 @@ interface Conn {
 	 * message): Botsun only takes an icon from a pi whose file names the session, so it goes once
 	 * the file is there. Drawn already; `before` is what a refusal puts back. */
 	iconPending?: { request: { kind: "clear" } | { kind: "set"; look: string; color?: string }; before?: { look: string | null; color: string | null } };
+	/** auto-session-name's look for this session, held until Botsun can take it (flushSuggestion). */
+	iconSuggested?: IconSuggestion;
+	/** A /icon pick is being announced (setIcon): what that announcement sets off is not a suggestion. */
+	iconPicking?: boolean;
 	/** The last claim Botsun was told or sent (JSON): a change to it is reported, one Botsun sent is not. */
 	colorSaid?: string;
 	/** Botsun's color as /color last took it, and for which session: the same color at the same time in
@@ -1232,6 +1237,7 @@ function applyIcons(c: Conn, msg: Record<string, unknown>): boolean {
 	c.icons = catalog;
 	const look = lookOf(msg, catalog);
 	if (look) setIcon(c, look);
+	flushSuggestion(c);
 	return true;
 }
 
@@ -1246,6 +1252,9 @@ function setIcon(c: Conn, look: { look: string | null; color: string | null }): 
 	if (same) return;
 	try { iconBus?.emit?.(ICON_EVENT, { ...look }); } catch {}
 }
+
+// The looks' words last written to disk (lib/botsun-icons.ts), so a reconnect's same set isn't rewritten.
+let savedNotes: Record<string, string> | undefined;
 
 /**
  * A page of the looks' words: merged into the held set, published on the last page (the first
@@ -1262,6 +1271,11 @@ function applyLookNotes(c: Conn, msg: Record<string, unknown>): boolean {
 	}
 	c.iconNotesHeld = undefined;
 	c.iconNotes = held;
+	// Kept on disk too: a session named while Botsun is away picks from the same words.
+	if (JSON.stringify(held) !== JSON.stringify(savedNotes)) {
+		savedNotes = held;
+		saveLookNotes(held);
+	}
 	return true;
 }
 
@@ -1282,6 +1296,7 @@ function applyIconReply(c: Conn, msg: Record<string, unknown>): boolean {
 	} else {
 		wait.resolve({ ok: false, error: cleanError(msg.error) });
 	}
+	flushSuggestion(c);
 	return true;
 }
 
@@ -1308,21 +1323,54 @@ function namingCatalogFor(c: Conn | undefined): NamingCatalog | null {
 }
 
 /**
- * #21's suggestion, as an icon line Botsun saves only if nothing is: a look this session has saved
- * is a choice (/icon here, or the phone's sheet) and is left alone, as a pick in flight is. No
- * answer is waited on: the suggestion is not a command, and nothing on screen says it landed.
+ * #21's suggestion: held on the connection (made or not), and sent as soon as Botsun can take it.
+ * A suggestion for another session is not this one's.
  */
-function suggestIconLine(c: Conn | undefined, suggestion: IconSuggestion): void {
-	if (!c || c.closed || !c.connected || !c.sock) return;
+export function suggestIconLine(c: Conn | undefined, suggestion: IconSuggestion): void {
+	if (!c || c.closed || c.iconPicking) return;
+	if (suggestion.sessionId && c.sessionId && suggestion.sessionId !== c.sessionId) return;
+	c.iconSuggested = { ...suggestion, sessionId: suggestion.sessionId ?? c.sessionId ?? undefined };
+	flushSuggestion(c);
+}
+
+/**
+ * The held suggestion, as an icon line Botsun saves only if nothing is: a look this session has
+ * saved is a choice (/icon here, or the phone's sheet) and is left alone, as a pick in flight is.
+ * It waits for a live connection bound to this session, the session's file (Botsun names a session
+ * by it), and the catalog, which says the look saved now; a look the catalog doesn't offer, or one
+ * already saved, drops it. Botsun's answer is the look announced (setIcon), so the footer follows.
+ */
+function flushSuggestion(c: Conn | undefined): void {
+	const s = c?.iconSuggested;
+	if (!c || !s) return;
+	if (s.sessionId && c.sessionId && s.sessionId !== c.sessionId) {
+		c.iconSuggested = undefined;
+		return;
+	}
+	if (c.closed || !c.connected || !c.sock || !c.icons) return;
 	if (!c.sessionId || c.boundId !== c.sessionId) return;
-	if (!c.icons || !looksOf(c.icons).includes(suggestion.look)) return;
-	if (c.icon?.look) return;
+	if (c.icon?.look || !looksOf(c.icons).includes(s.look)) {
+		c.iconSuggested = undefined;
+		return;
+	}
 	if (c.iconWait || c.iconPending) return;
-	const id = randomBytes(8).toString("hex");
-	const line: Record<string, unknown> = { id, look: suggestion.look, if_unset: true };
-	if (suggestion.color) line.color = suggestion.color;
-	debug(`icon suggestion: ${suggestion.look}${suggestion.color ? `, ${suggestion.color}` : ""}`);
-	write(c, "icon", line);
+	if (!c.sessionFile || !existsSync(c.sessionFile)) return;
+	c.iconSuggested = undefined;
+	const color = s.color && c.icons.colors.includes(s.color) ? s.color : undefined;
+	debug(`icon suggestion: ${s.look}${color ? `, ${color}` : ""}`);
+	void sendIcon(c, color ? { kind: "set", look: s.look, color } : { kind: "set", look: s.look }, { if_unset: true });
+}
+
+/** A /icon pick, drawn before Botsun answers. The footer's listener may offer its own look back
+ * when it hears "automatic" (extensions/session-icon); that is the pick's echo, not a suggestion. */
+function announcePick(c: Conn, request: { kind: "clear" } | { kind: "set"; look: string; color?: string }, before?: { look: string | null; color: string | null }): void {
+	c.iconPicking = true;
+	try {
+		if (request.kind === "set") setIcon(c, { look: request.look, color: request.color ?? before?.color ?? null });
+		else setIcon(c, { look: null, color: null });
+	} finally {
+		c.iconPicking = false;
+	}
 }
 
 /** What /icon says it set. */
@@ -1372,7 +1420,7 @@ async function pickIcon(ctx: ExtensionContext, catalog: IconCatalog | undefined,
 	return { kind: "set", look, color };
 }
 
-function sendIcon(c: Conn, req: { kind: "clear" } | { kind: "set"; look: string; color?: string }): Promise<IconReply> {
+function sendIcon(c: Conn, req: { kind: "clear" } | { kind: "set"; look: string; color?: string }, extra: Record<string, unknown> = {}): Promise<IconReply> {
 	if (!c.connected || !c.sock) return Promise.resolve({ ok: false, error: ICON_DISCONNECTED });
 	const id = randomBytes(8).toString("hex");
 	return new Promise((resolve) => {
@@ -1382,7 +1430,7 @@ function sendIcon(c: Conn, req: { kind: "clear" } | { kind: "set"; look: string;
 		}, ICON_WAIT_MS);
 		timer.unref();
 		c.iconWait = { id, timer, resolve };
-		write(c, "icon", { id, ...iconLineFields(req) });
+		write(c, "icon", { id, ...iconLineFields(req), ...extra });
 	});
 }
 
@@ -3286,6 +3334,8 @@ function main(pi: ExtensionAPI): void {
 			}
 			const request = parsed.kind === "pick" ? await pickIcon(ctx, conn.icons, conn.icon) : parsed;
 			if (!request) return;
+			// A pick (or automatic) of the user's own: a held suggestion doesn't go after it.
+			conn.iconSuggested = undefined;
 			if (!conn.connected) {
 				ctx.ui.notify(ICON_DISCONNECTED, "error");
 				return;
@@ -3297,15 +3347,13 @@ function main(pi: ExtensionAPI): void {
 			if (file && !existsSync(file)) {
 				// A new session: pi writes its file with the first message, and Botsun wants the file.
 				conn.iconPending = { request, before };
-				if (request.kind === "set") setIcon(conn, { look: request.look, color: request.color ?? before?.color ?? null });
-				else setIcon(conn, { look: null, color: null });
+				announcePick(conn, request, before);
 				ctx.ui.notify(`${iconSaid(request.kind === "set" ? request.look : null, request.kind === "set" ? request.color : null)} (Botsun saves it after your first message)`, "info");
 				return;
 			}
 			conn.iconPending = undefined;
 			const sentAt = Date.now();
-			if (request.kind === "set") setIcon(conn, { look: request.look, color: request.color ?? before?.color ?? null });
-			else setIcon(conn, { look: null, color: null });
+			announcePick(conn, request, before);
 			const reply = await sendIcon(conn, request);
 			debug(`icon answer in ${Date.now() - sentAt} ms`);
 			if (!reply.ok) {
@@ -3322,6 +3370,7 @@ function main(pi: ExtensionAPI): void {
 	const flushPendingIcon = async (ctx: ExtensionContext) => {
 		const c = conn;
 		const pending = c?.iconPending;
+		if (c && !pending) flushSuggestion(c); // a suggestion held for the file goes once it is written
 		if (!c || !pending || !c.connected || c.iconWait) return;
 		const file = sessionInfo(ctx).sessionFile;
 		if (!file || !existsSync(file)) return;
@@ -3549,6 +3598,7 @@ function main(pi: ExtensionAPI): void {
 				conn.sandboxToken = undefined; // it was for the session Botsun bound
 				conn.icon = undefined; // the look was the session pi left; the next icons line says this one's
 				conn.iconPending = undefined;
+				conn.iconSuggested = undefined;
 			}
 			if (!("boundId" in conn)) conn.boundId = conn.sessionId; // a connection from before boundId: its hello's
 			const rehello = helloOnSwitch(conn, info, conn.launch);

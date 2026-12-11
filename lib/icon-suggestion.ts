@@ -5,8 +5,9 @@
  * Two halves, both filled by botsun-owner and both empty unless it is loaded and talking to
  * Botsun: what Botsun offers (the icon catalog it sent down the connection, with what each look
  * draws when the host sends that too), and who takes a suggestion. auto-session-name asks for the
- * catalog and hands back one suggestion; with no catalog it names the session and says nothing
- * about an icon, so naming works with no Botsun at all.
+ * catalog and hands back one suggestion. With no live catalog it picks from Botsun's export on
+ * this Mac instead (lib/botsun-icons.ts localCatalog) and the footer draws the pick
+ * (extensions/session-icon); botsun-owner, when loaded, holds it until Botsun can take it.
  *
  * One registry per process, like lib/footer-snapshot.ts: the extensions share this module.
  */
@@ -28,6 +29,8 @@ export interface NamingCatalog {
 export interface IconSuggestion {
 	look: string;
 	color?: string;
+	/** The session it was picked for: botsun-owner holds it until Botsun can take it, and drops it on a switch. */
+	sessionId?: string;
 }
 
 const KEY = "__boehslineIconSuggestion";

@@ -19,10 +19,17 @@
  * same call also picks a look and a color for the session's Home row, from those Botsun offers:
  * the reply is JSON, the name plus the look and the color, and a bad or missing look just means a
  * name alone. Botsun keeps a suggestion only while nothing is saved there.
+ *
+ * Without Botsun connected, the look comes from Botsun's export on this Mac (lib/botsun-icons.ts
+ * localCatalog: its manifest, with the words Botsun last sent). Either way the pick goes out on the
+ * pi event SUGGEST_EVENT, which extensions/session-icon draws in the footer when the session has
+ * no look yet, and to botsun-owner, which holds it until Botsun can take it. PI_AUTO_ICON=0 names
+ * without a look.
  */
 
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { localCatalog } from "../../lib/botsun-icons.ts";
 import { namingCatalog, suggestIcon, validSuggestion, type NamingCatalog } from "../../lib/icon-suggestion.ts";
 import { isInboundPeerPrompt } from "../../packages/agent-link/mentions.ts";
 import { textOf } from "../../lib/text.ts";
@@ -412,6 +419,15 @@ export function promptForNaming(prompt: unknown, minWords = 3, minChars = 12): s
   return t.slice(0, 2000);
 }
 
+/** The pi event a picked look goes out on: extensions/session-icon takes it, if the session has none. */
+export const SUGGEST_EVENT = "session-icon:suggest";
+
+/** What the naming call may dress the session in: Botsun's live catalog, else the export on this Mac. */
+export function catalogForNaming(env: NodeJS.ProcessEnv = process.env): NamingCatalog | null {
+  if (env.PI_AUTO_ICON === "0") return null;
+  return namingCatalog() ?? localCatalog();
+}
+
 export default function (pi: ExtensionAPI) {
   let attempted = false;
   let failures = 0;
@@ -420,14 +436,22 @@ export default function (pi: ExtensionAPI) {
   async function applyGeneratedName(ctx: ExtensionContext, opts: { force: boolean; source?: string }): Promise<string> {
     const source = opts.source ?? recentContext(ctx.sessionManager.getBranch() || []);
     if (!source) return "";
-    // What Botsun offers to dress the session in: null with no Botsun, and then the name is all.
-    const naming = await generateNaming(ctx, source, namer, undefined, namingCatalog());
+    // What the session may be dressed in: Botsun's offer, else its export here; null, a name alone.
+    const naming = await generateNaming(ctx, source, namer, undefined, catalogForNaming());
     if (!naming.name) return "";
     if (!opts.force && isUserGivenName(pi.getSessionName())) return "";
     pi.setSessionName(naming.name);
     // Handed to botsun-owner, which sends it only when nothing is saved (and Botsun stores it only
     // then too): a suggestion never covers a pick. Nothing listening: nothing happens.
-    if (naming.look) suggestIcon({ look: naming.look, color: naming.color });
+    if (naming.look) {
+      const sessionId = (() => {
+        try { return ctx.sessionManager.getSessionId?.() || undefined; } catch { return undefined; }
+      })();
+      const suggestion = { look: naming.look, ...(naming.color ? { color: naming.color } : {}), ...(sessionId ? { sessionId } : {}) };
+      // The footer avatar (extensions/session-icon) first, so it shows with or without Botsun.
+      try { pi.events?.emit?.(SUGGEST_EVENT, { ...suggestion }); } catch {}
+      suggestIcon(suggestion);
+    }
     return naming.name;
   }
 

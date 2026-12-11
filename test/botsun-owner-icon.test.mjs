@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { iconCompletions, iconLineFields, parseIconArgs, takeCatalog, takeLookNotes } from "../extensions/opt-in/botsun-owner/icon.ts";
 import { namingCatalog, suggestIcon } from "../lib/icon-suggestion.ts";
+import { readLookNotes } from "../lib/botsun-icons.ts";
 import { stubPi } from "./helpers/stub-pi.mjs";
 
 const home = mkdtempSync(join(tmpdir(), "botsun-icon-"));
@@ -322,4 +323,56 @@ test("an icon answer's error is stripped of control and bidi characters, and cap
 	assert.match(stripped.error, /^\[2Jbadx+$/, "the plain text is kept, in order");
 	assert.equal(refused(`\u0000\u202e\u2066`).error, "Botsun refused the icon", "nothing left to say");
 	assert.equal(refused(undefined).error, "Botsun refused the icon");
+});
+
+// A name picked while Botsun is away (or before the session's file is written) keeps its look:
+// held on the connection and sent, if_unset, once Botsun can take it. A look saved there, or one
+// Botsun doesn't offer, drops it; so does another session's.
+test("a suggestion made while Botsun is away is held, and goes once it can take it", async () => {
+	delete process.env.PI_CODING_AGENT_DIR;
+	const mod = await mount();
+	const sent = [];
+	const file = join(home, "held.jsonl");
+	const conn = {
+		connected: false, closed: false, sessionId: "sid-h", boundId: null, sessionFile: file, cwd: "/tmp/work/proj",
+		sessionName: () => undefined, sock: { write: (l) => sent.push(JSON.parse(l)) },
+	};
+	mod.suggestIconLine(conn, { look: "heart", color: "pink", sessionId: "sid-h" });
+	mod.suggestIconLine(conn, { look: "ghost", sessionId: "sid-other" });
+	assert.deepEqual(conn.iconSuggested, { look: "heart", color: "pink", sessionId: "sid-h" }, "held, and another session's is not this one's");
+
+	conn.connected = true;
+	conn.boundId = "sid-h";
+	assert.equal(mod.serverLine(conn, JSON.stringify(CATALOG)), true);
+	assert.equal(sent.length, 0, "the session's file isn't written yet: still held");
+	writeFileSync(file, "{}\n");
+	mod.serverLine(conn, JSON.stringify(CATALOG));
+	assert.equal(sent.length, 1);
+	assert.deepEqual([sent[0].type, sent[0].look, sent[0].color, sent[0].if_unset], ["icon", "heart", "pink", true]);
+	assert.equal(conn.iconSuggested, undefined);
+	mod.serverLine(conn, JSON.stringify({ v: 1, type: "icon", id: sent[0].id, ok: true, look: "heart", color: "pink" }));
+	assert.deepEqual(conn.icon, { look: "heart", color: "pink" }, "Botsun's answer is the session's look");
+
+	// Botsun's words for its looks are kept on disk, for a name picked offline next time.
+	mod.serverLine(conn, JSON.stringify(LOOKS));
+	assert.deepEqual(readLookNotes(), { heart: "a heart", "hyrule.fairy": "a tiny winged fairy" });
+
+	// A look saved there already: the held one is dropped, never sent.
+	const saved = { ...conn, icon: undefined, iconWait: undefined, iconSuggested: undefined };
+	sent.length = 0;
+	mod.suggestIconLine({ ...saved, connected: false }, { look: "heart" });
+	const away = { ...saved, connected: false };
+	mod.suggestIconLine(away, { look: "heart" });
+	away.connected = true;
+	mod.serverLine(away, JSON.stringify({ ...CATALOG, look: "ghost", color: "mint" }));
+	assert.equal(away.iconSuggested, undefined);
+	assert.equal(sent.length, 0, "a saved look is never covered");
+
+	// A look this Botsun doesn't offer (the export here is newer, say): dropped.
+	const other = { ...saved, connected: false };
+	mod.suggestIconLine(other, { look: "nature.cactus" });
+	other.connected = true;
+	mod.serverLine(other, JSON.stringify(CATALOG));
+	assert.equal(other.iconSuggested, undefined);
+	assert.equal(sent.length, 0);
 });

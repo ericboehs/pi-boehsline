@@ -1,0 +1,106 @@
+/**
+ * session-icon: the session's look, kept in the session and drawn by the session name, with or
+ * without Botsun. The pictures need a Kitty-graphics terminal; here BOTSUN_ICON_IMAGES=0, so the
+ * badge is the dot drawn everywhere else.
+ */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import sessionIcon, { dotBadge, ENTRY_TYPE, lookFromBranch, SUGGEST_EVENT, takeLook } from "../extensions/session-icon/index.ts";
+import { SUGGEST_EVENT as NAMER_EVENT } from "../extensions/auto-session-name/index.ts";
+import { onIconSuggestion } from "../lib/icon-suggestion.ts";
+import { stubPi } from "./helpers/stub-pi.mjs";
+
+process.env.BOTSUN_ICON_IMAGES = "0";
+delete process.env.PI_SESSION_ICON;
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const PINK_DOT = "\x1b[38;2;255;92;173m●\x1b[39m";
+
+test("looks are checked, and the branch's last one is the session's", () => {
+	assert.equal(SUGGEST_EVENT, NAMER_EVENT, "auto-session-name announces on the event this listens to");
+	assert.deepEqual(takeLook({ look: "hyrule.fairy", color: "pink", source: "auto" }), { look: "hyrule.fairy", color: "pink", source: "auto" });
+	assert.deepEqual(takeLook({ look: null, color: "pink" }), { look: null, color: null }, "automatic has no color");
+	assert.equal(takeLook({ look: "../x" }), null);
+	assert.equal(takeLook({ look: "Heart" }), null);
+	assert.deepEqual(takeLook({ look: "heart", color: "\x1b[31m" }), { look: "heart", color: null });
+	const branch = [
+		{ type: "custom", customType: ENTRY_TYPE, data: { look: "heart", color: "pink" } },
+		{ type: "message", message: { role: "user", content: "hi" } },
+		{ type: "custom", customType: "other", data: { look: "ghost" } },
+		{ type: "custom", customType: ENTRY_TYPE, data: { look: "ghost", color: "mint", source: "botsun" } },
+	];
+	assert.deepEqual(lookFromBranch(branch), { look: "ghost", color: "mint", source: "botsun" });
+	assert.equal(lookFromBranch([]), null);
+	assert.equal(dotBadge("pink"), PINK_DOT);
+	assert.equal(dotBadge(null), "●");
+});
+
+function mountWith(branch = [], sessionId = "sid-1") {
+	const s = stubPi();
+	const badges = [];
+	s.pi.events.on("footer:name-badge", (v) => badges.push(v.text));
+	sessionIcon(s.pi);
+	const ctx = { hasUI: true, sessionManager: { getBranch: () => branch, getSessionId: () => sessionId } };
+	return { s, badges, ctx };
+}
+
+test("an auto-name pick is drawn and kept, and never covers a look", async () => {
+	const { s, badges, ctx } = mountWith();
+	await s.fire("session_start", { reason: "startup" }, ctx);
+	await sleep(5);
+	assert.deepEqual(badges, [""], "no look yet: no badge");
+
+	s.pi.events.emit(SUGGEST_EVENT, { look: "heart", color: "pink", sessionId: "sid-other" });
+	assert.equal(s.entries.length, 0, "another session's pick is not this one's");
+
+	s.pi.events.emit(SUGGEST_EVENT, { look: "heart", color: "pink", sessionId: "sid-1" });
+	await sleep(5);
+	assert.deepEqual(s.entries, [{ type: "custom", customType: ENTRY_TYPE, data: { look: "heart", color: "pink", source: "auto" } }]);
+	assert.equal(badges.at(-1), PINK_DOT);
+
+	s.pi.events.emit(SUGGEST_EVENT, { look: "ghost", color: "mint" });
+	assert.equal(s.entries.length, 1, "a suggestion never covers a look");
+
+	await s.fire("session_shutdown", { reason: "quit" });
+	assert.equal(badges.at(-1), "", "gone with the session");
+});
+
+test("Botsun's word wins, but a pick it never had is offered to it, not lost", async () => {
+	const offered = [];
+	const stop = onIconSuggestion((v) => offered.push(v));
+	try {
+		// Picked offline in an earlier run: the session file has it, Botsun doesn't.
+		const { s, badges, ctx } = mountWith([{ type: "custom", customType: ENTRY_TYPE, data: { look: "heart", color: "pink", source: "auto" } }]);
+		await s.fire("session_start", { reason: "resume" }, ctx);
+		await sleep(5);
+		assert.equal(badges.at(-1), PINK_DOT, "drawn from the session, no Botsun needed");
+
+		s.pi.events.emit("botsun:icon", { look: null, color: null });
+		assert.deepEqual(offered, [{ look: "heart", color: "pink", sessionId: "sid-1" }], "Botsun has nothing: offered");
+		assert.equal(s.entries.length, 0, "and kept as it was");
+
+		s.pi.events.emit("botsun:icon", { look: "heart", color: "pink" });
+		assert.deepEqual(s.entries.at(-1).data, { look: "heart", color: "pink", source: "botsun" }, "Botsun took it");
+
+		s.pi.events.emit("botsun:icon", { look: "ghost", color: "mint" });
+		await sleep(5);
+		assert.deepEqual(s.entries.at(-1).data, { look: "ghost", color: "mint", source: "botsun" }, "a pick on the phone or /icon");
+
+		s.pi.events.emit("botsun:icon", { look: null, color: null });
+		await sleep(5);
+		assert.deepEqual(s.entries.at(-1).data, { look: null, color: null, source: "botsun" }, "automatic, on Botsun's word");
+		assert.equal(badges.at(-1), "");
+		assert.equal(offered.length, 1, "nothing offered back over the user's own choice");
+	} finally {
+		stop();
+	}
+});
+
+test("no UI, or PI_SESSION_ICON=0: kept, not drawn", async () => {
+	const { s, badges, ctx } = mountWith();
+	await s.fire("session_start", { reason: "startup" }, { ...ctx, hasUI: false });
+	s.pi.events.emit(SUGGEST_EVENT, { look: "heart", color: "pink" });
+	await sleep(5);
+	assert.equal(s.entries.length, 1);
+	assert.deepEqual(badges, []);
+});

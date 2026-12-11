@@ -25,9 +25,19 @@ import {
   summarizeError,
   titleFromContent,
 } from "../extensions/auto-session-name/index.ts";
-import autoSessionName from "../extensions/auto-session-name/index.ts";
+import autoSessionName, { catalogForNaming } from "../extensions/auto-session-name/index.ts";
 import { onIconSuggestion, provideIconCatalog } from "../lib/icon-suggestion.ts";
 import { stubPi } from "./helpers/stub-pi.mjs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+// Botsun's icon export and pi's agent dir, both temp: the naming's offline catalog reads them.
+const iconHome = mkdtempSync(join(tmpdir(), "auto-name-icons-"));
+process.env.BOTSUN_ICONS_DIR = join(iconHome, "icons");
+process.env.PI_CODING_AGENT_DIR = join(iconHome, "agent");
+delete process.env.PI_AUTO_ICON;
+process.on("exit", () => rmSync(iconHome, { recursive: true, force: true }));
 
 test("empty and derived peer ids are not user-given", () => {
   assert.equal(isUserGivenName(undefined), false);
@@ -394,6 +404,9 @@ test("a named session hands Botsun's owner its look and color, and only when the
   const suggestions = [];
   const stop = onIconSuggestion((suggestion) => suggestions.push(suggestion));
   provideIconCatalog(() => CATALOG);
+  // The footer avatar's feed (extensions/session-icon): the same pick, with or without Botsun.
+  const drawn = [];
+  s.pi.events.on("session-icon:suggest", (v) => drawn.push(v));
   const ctx = (text) => ({
     hasUI: true,
     ui: { notify: () => {}, setStatus: () => {}, setWidget: () => {} },
@@ -407,6 +420,7 @@ test("a named session hands Botsun's owner its look and color, and only when the
     await settle(s, ctx('{"name":"Cactus Winter Keeper","look":"nature.cactus","color":"green"}'));
     assert.equal(name, "Cactus Winter Keeper");
     assert.deepEqual(suggestions, [{ look: "nature.cactus", color: "green" }], "handed over once, after the name");
+    assert.deepEqual(drawn, [{ look: "nature.cactus", color: "green" }], "and announced for the footer");
 
     name = undefined;
     s.handlers.get("agent_settled").length = 0;
@@ -415,7 +429,7 @@ test("a named session hands Botsun's owner its look and color, and only when the
     assert.equal(name, "Cactus Winter Keeper", "no look in the reply: the name still lands");
     assert.equal(suggestions.length, 1, "and nothing is suggested");
 
-    // No Botsun: no catalog, so no look is asked for and none is suggested.
+    // No Botsun and no export on this Mac: no catalog, so no look is asked for and none is suggested.
     name = undefined;
     provideIconCatalog(null);
     s.handlers.get("agent_settled").length = 0;
@@ -423,6 +437,22 @@ test("a named session hands Botsun's owner its look and color, and only when the
     await settle(s, ctx('{"name":"Cactus Winter Keeper","look":"nature.cactus"}'));
     assert.equal(name, "Cactus Winter Keeper");
     assert.equal(suggestions.length, 1, "nothing to check a look against, so none goes");
+
+    // No Botsun, but its export is here: the look comes from that, with the words Botsun last sent.
+    mkdirSync(join(iconHome, "icons"), { recursive: true });
+    writeFileSync(join(iconHome, "icons", "manifest.json"), JSON.stringify({
+      colors: ["green", "pink"], looks: { "nature.cactus": {}, heart: {}, "Bad.Look": {} },
+    }));
+    mkdirSync(join(iconHome, "agent", "boehsline"), { recursive: true });
+    writeFileSync(join(iconHome, "agent", "boehsline", "botsun-look-notes.json"), JSON.stringify({ "nature.cactus": "a cactus" }));
+    assert.deepEqual(catalogForNaming(), { looks: [{ id: "nature.cactus", about: "a cactus" }, { id: "heart" }], colors: ["green", "pink"] });
+    assert.equal(catalogForNaming({ PI_AUTO_ICON: "0" }), null, "PI_AUTO_ICON=0: a name alone");
+    name = undefined;
+    s.handlers.get("agent_settled").length = 0;
+    autoSessionName(s.pi);
+    await settle(s, ctx('{"name":"Cactus Winter Keeper","look":"nature.cactus","color":"green"}'));
+    assert.equal(suggestions.length, 2);
+    assert.deepEqual(drawn.at(-1), { look: "nature.cactus", color: "green" }, "picked offline, drawn in the footer");
   } finally {
     stop();
     provideIconCatalog(null);

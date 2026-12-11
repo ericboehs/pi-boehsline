@@ -1,0 +1,17 @@
+# session-icon
+
+Draws this session's look (its Botsun icon: a shape or a character, in a color) just left of the session name, in the editor's top border or the footer. It works with or without Botsun.
+
+Where the look comes from:
+
+- **auto-session-name.** When it names a fresh session it also picks a look and color that fit the name ([auto-session-name](../auto-session-name/README.md)), from Botsun's catalog when connected, else from Botsun's icon export on this Mac. The pick is taken only while the session has no look: it never covers one.
+- **Botsun** ([botsun-owner](../opt-in/botsun-owner/README.md), `botsun:icon`): the look saved there, a `/icon` pick, the phone's icon sheet, or the suggestion Botsun took. Botsun's word wins, "automatic" included. One exception: a look picked here that Botsun never had (picked with Botsun away, then pi restarted) is offered to it again when it says it has nothing, instead of being lost.
+
+The look is kept in the session as a custom entry (never sent to the model), so a resumed session shows it again with no Botsun running.
+
+**Drawing.** In Ghostty, Kitty or WezTerm (tmux too), the look's idle frame is drawn 2 cells wide from Botsun's exported strips (`~/.local/share/botsun/icons`, `BOTSUN_ICONS_DIR` to move it) with Kitty graphics placeholders, blinking like the phone's avatar. Elsewhere, or for a look the export doesn't have, it's a dot in the look's color. The badge goes through the footer's `footer:name-badge` event.
+
+| Variable | Effect |
+|---|---|
+| `PI_SESSION_ICON=0` | not drawn (the look is still kept) |
+| `BOTSUN_ICON_IMAGES=0` | the dot instead of the picture |

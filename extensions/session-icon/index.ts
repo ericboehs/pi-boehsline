@@ -1,0 +1,167 @@
+/**
+ * session-icon: this session's look (Botsun's icon: a shape or character, in a color), drawn just
+ * left of the session name in the footer, with or without Botsun.
+ *
+ * Where the look comes from, newest word wins:
+ *   - auto-session-name's pick (pi event "session-icon:suggest"), taken only while the session
+ *     has no look: a suggestion never covers one. With Botsun away it picks from Botsun's export
+ *     on this Mac (lib/botsun-icons.ts localCatalog).
+ *   - botsun-owner's "botsun:icon" ({look, color}): what Botsun says is saved, a /icon pick, or a
+ *     suggestion Botsun took. Botsun's word wins, with one exception: a look picked here that
+ *     Botsun has never had (picked offline, then pi restarted) is offered to it again when it says
+ *     "automatic", rather than lost.
+ *
+ * The look is kept in the session (a custom entry, never sent to the model), so a resumed session
+ * shows it again without Botsun. It's drawn with Kitty graphics placeholders (Ghostty, Kitty,
+ * WezTerm; tmux too) from Botsun's exported strips, 2 cells wide, blinking like the phone's avatar;
+ * elsewhere, or for a look the export doesn't have, a dot in the look's color. PI_SESSION_ICON=0
+ * turns the drawing off (the look is still kept).
+ */
+
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { canDrawIcons, frameFor, iconsDir, kittyBlinking, kittyDelete, placeholderRow } from "../../lib/botsun-icons.ts";
+import { suggestIcon } from "../../lib/icon-suggestion.ts";
+
+export const ENTRY_TYPE = "session-icon";
+export const SUGGEST_EVENT = "session-icon:suggest";
+const BOTSUN_ICON_EVENT = "botsun:icon";
+const BADGE_EVENT = "footer:name-badge";
+
+const LOOK_ID = /^[a-z0-9_-]{1,40}(\.[a-z0-9_-]{1,40})?$/;
+const COLOR_ID = /^[a-z]{1,20}$/;
+
+/** Botsun's palette as the phone fills it (botsun-owner/color.ts BOTSUN_COLORS), for the dot. */
+const COLOR_HEX: Readonly<Record<string, string>> = {
+	blue: "#3b82ff", indigo: "#6366ff", purple: "#a35bff", pink: "#ff5cad", red: "#ff4d4f", orange: "#ff8c1a",
+	yellow: "#ffd400", green: "#34d058", mint: "#3de8b5", teal: "#12b5b0", cyan: "#2ec5ff", brown: "#b5794a", gray: "#8e8e9a",
+};
+
+export interface Look {
+	look: string | null;
+	color: string | null;
+	/** Who said it: auto-session-name's pick (not on Botsun yet), or Botsun. */
+	source?: "auto" | "botsun";
+}
+
+/** A look as an event or an entry carries it, checked; null for anything else. */
+export function takeLook(raw: unknown): Look | null {
+	if (!raw || typeof raw !== "object") return null;
+	const r = raw as { look?: unknown; color?: unknown };
+	const look = r.look === null || r.look === undefined ? null : typeof r.look === "string" && LOOK_ID.test(r.look) ? r.look : undefined;
+	if (look === undefined) return null;
+	const color = typeof r.color === "string" && COLOR_ID.test(r.color) ? r.color : null;
+	const source = (raw as { source?: unknown }).source;
+	const out: Look = { look, color: look ? color : null };
+	if (source === "auto" || source === "botsun") out.source = source;
+	return out;
+}
+
+/** The look this branch last kept, or null when it never had one. */
+export function lookFromBranch(branch: unknown[]): Look | null {
+	for (let i = branch.length - 1; i >= 0; i--) {
+		const e = branch[i] as { type?: string; customType?: string; data?: unknown } | undefined;
+		if (e?.type === "custom" && e.customType === ENTRY_TYPE) return takeLook(e.data);
+	}
+	return null;
+}
+
+/** The dot drawn where a picture can't be: the look's color in truecolor, or plain. */
+export function dotBadge(color: string | null): string {
+	const hex = color ? COLOR_HEX[color] : undefined;
+	if (!hex) return "●";
+	const n = Number.parseInt(hex.slice(1), 16);
+	return `\x1b[38;2;${(n >> 16) & 255};${(n >> 8) & 255};${n & 255}m●\x1b[39m`;
+}
+
+const BADGE_COLS = 2;
+const BADGE_PX = 32;
+
+export default function (pi: ExtensionAPI) {
+	let current: Look | null = null;
+	let sessionId: string | undefined;
+	let hasUI = false;
+	let drawable: boolean | undefined; // canDrawIcons(), asked once (it may ask tmux)
+	let imageId: number | undefined;
+	let drawSeq = 0;
+
+	const write = (s: string) => {
+		try { process.stdout.write(s); } catch {}
+	};
+	const badge = (text: string) => {
+		try { pi.events?.emit?.(BADGE_EVENT, { text }); } catch {}
+	};
+	const dropImage = () => {
+		if (imageId !== undefined) write(kittyDelete(imageId));
+		imageId = undefined;
+	};
+
+	async function draw(): Promise<void> {
+		const seq = ++drawSeq;
+		if (!hasUI || process.env.PI_SESSION_ICON === "0") return;
+		const look = current?.look;
+		if (!look) {
+			dropImage();
+			badge("");
+			return;
+		}
+		const color = current?.color ?? null;
+		drawable ??= canDrawIcons();
+		const frames = drawable && color ? await frameFor(iconsDir(), look, color, BADGE_PX) : null;
+		if (seq !== drawSeq) return; // a newer look got here first
+		dropImage();
+		if (!frames) {
+			badge(dotBadge(color));
+			return;
+		}
+		const id = 0x100000 + Math.floor(Math.random() * 0xeffff);
+		imageId = id;
+		write(kittyBlinking(id, frames.w, frames.h, frames.z, frames.blinks, BADGE_COLS, 1, 3000 + Math.random() * 3000));
+		badge(placeholderRow(id, 0, BADGE_COLS));
+	}
+
+	/** Take a look as the session's: kept in the session when it changed, then drawn. */
+	function set(next: Look): void {
+		if (current?.look === next.look && current?.color === next.color && current?.source === next.source) return;
+		const had = current;
+		current = next;
+		// A first word of "automatic" for a session that never had a look is nothing to keep.
+		if (had || next.look) {
+			try { pi.appendEntry(ENTRY_TYPE, next); } catch {}
+		}
+		void draw();
+	}
+
+	pi.on("session_start", (_event, ctx: ExtensionContext) => {
+		hasUI = !!ctx.hasUI;
+		try { sessionId = ctx.sessionManager.getSessionId?.() || undefined; } catch { sessionId = undefined; }
+		try { current = lookFromBranch(ctx.sessionManager.getBranch?.() ?? []); } catch { current = null; }
+		void draw();
+	});
+
+	pi.events.on(SUGGEST_EVENT, (data: unknown) => {
+		const look = takeLook(data);
+		if (!look?.look) return;
+		const sid = (data as { sessionId?: unknown }).sessionId;
+		if (typeof sid === "string" && sessionId && sid !== sessionId) return;
+		if (current?.look) return; // a suggestion never covers a look
+		set({ ...look, source: "auto" });
+	});
+
+	pi.events.on(BOTSUN_ICON_EVENT, (data: unknown) => {
+		const look = takeLook(data);
+		if (!look) return;
+		if (!look.look && current?.look && current.source === "auto") {
+			// Botsun has nothing saved, and never had this pick: offer it (botsun-owner sends it only
+			// while nothing is saved). It stays drawn here meanwhile.
+			suggestIcon({ look: current.look, ...(current.color ? { color: current.color } : {}), ...(sessionId ? { sessionId } : {}) });
+			return;
+		}
+		set({ ...look, source: "botsun" });
+	});
+
+	pi.on("session_shutdown", () => {
+		drawSeq++;
+		dropImage();
+		badge("");
+	});
+}
