@@ -1,20 +1,30 @@
-// /update — bring the fork checkout pi runs from current with upstream.
+// /update — bring the pi checkout pi runs from current with upstream.
 //
-// pi here runs from a fork checkout (github.com/ericboehs/pi) through
-// ~/.pi/agent/bin/pi, which execs the checkout's dist/. `pi update` can't
-// update that: there is no npm install to move. The fork's own
-// scripts/sync-upstream.sh is the update: merge upstream/main, reinstall when
-// the lockfile moved, build, test, and (with --push) push main so the other
-// machines pull the same merge. This command finds the checkout and runs it.
+// pi here runs from a source checkout through ~/.pi/agent/bin/pi, which execs
+// the checkout's dist/. `pi update` can't update that: there is no npm install
+// to move. The checkout is one of two kinds:
+//
+// - a fork (it has scripts/sync-upstream.sh): that script is the update, merge
+//   upstream/main, reinstall when the lockfile moved, build, test, and (with
+//   --push) push main so the other machines pull the same merge.
+// - a clean clone of upstream (no sync script): fetch, fast-forward to
+//   <remote>/main, `npm ci --ignore-scripts` when the lockfile moved, then
+//   `npm run build`.
+//
+// The remote is `upstream` when the checkout has one, else the remote main
+// tracks, else `origin`.
 //
 // Settings (Boehsline config, ~/.pi/agent/boehsline.json):
-//   "update": { "dir": "~/Code/github.com/ericboehs/pi", "args": ["--quick-tests", "--push"] }
+//   "update": { "dir": "~/Code/github.com/earendil-works/pi", "args": ["--quick-tests", "--push"] }
 // With no "dir", the checkout is the one the running pi was started from.
+// "args" go to the fork's sync script; a clean clone ignores them.
 //
-// /update check fetches upstream and reports how far behind main is, changing
+// /update check fetches and reports how far behind the checkout is, changing
 // nothing. The startup banner says the same when upstream's version is newer
 // than the running pi. pi's own banner compares against npm and only says
 // `pi update`, which can't update this install, so this extension turns it off.
+// A startup check that can't find the checkout or can't fetch says so once,
+// rather than going quiet (which reads as "up to date").
 
 import { spawn } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
@@ -28,6 +38,7 @@ import { settingsFor } from "../../../lib/config.ts";
 import { optIn } from "../../../lib/opt-in.ts";
 
 const SYNC_SCRIPT = join("scripts", "sync-upstream.sh");
+const AGENT_PKG = join("packages", "coding-agent", "package.json");
 const UPDATE_DEFAULTS = { dir: "", args: ["--quick-tests", "--push"] as string[] };
 
 function updateSettings(): { dir: string; args: string[] } {
@@ -73,11 +84,21 @@ async function writeStamp(stamp: CheckStamp): Promise<void> {
   }
 }
 
-/** The nearest directory at or above `start` that holds the fork's sync script. */
+/** True when `dir` is a pi checkout: a git work tree with coding-agent's package.json. */
+function isCheckout(dir: string): boolean {
+  return existsSync(join(dir, AGENT_PKG)) && existsSync(join(dir, ".git"));
+}
+
+/** A fork carries its own sync script; a clean clone of upstream doesn't. */
+export function checkoutKind(root: string): "fork" | "clone" {
+  return existsSync(join(root, SYNC_SCRIPT)) ? "fork" : "clone";
+}
+
+/** The nearest pi checkout (fork or clean clone) at or above `start`. */
 export function findCheckout(start: string): string | null {
   let dir = start;
   for (;;) {
-    if (existsSync(join(dir, SYNC_SCRIPT))) return dir;
+    if (isCheckout(dir)) return dir;
     const up = dirname(dir);
     if (up === dir) return null;
     dir = up;
@@ -111,20 +132,33 @@ function git(cwd: string, args: string[]): Promise<{ code: number; out: string }
   });
 }
 
+/** `upstream` when the checkout has it, else the remote main tracks, else `origin`. */
+export async function upstreamRemote(root: string): Promise<string> {
+  const remotes = (await git(root, ["remote"])).out.split("\n").map((r) => r.trim()).filter(Boolean);
+  if (remotes.includes("upstream")) return "upstream";
+  const tracked = (await git(root, ["config", "--get", "branch.main.remote"])).out;
+  if (tracked && tracked !== "." && remotes.includes(tracked)) return tracked;
+  return "origin";
+}
+
 export interface UpstreamStatus {
-  /** Commits on upstream/main that main doesn't have. */
+  /** The remote compared against (`upstream` or `origin`, usually). */
+  remote: string;
+  /** Commits on <remote>/main that HEAD doesn't have. */
   behind: number;
-  /** coding-agent's version on upstream/main. */
+  /** coding-agent's version on <remote>/main. */
   version: string;
   sha: string;
 }
 
-/** Fetch upstream and compare. Changes no branch, only the upstream/main ref. */
+/** Fetch the remote and compare. Changes no branch, only the <remote>/main ref. */
 export async function upstreamStatus(root: string): Promise<UpstreamStatus | null> {
-  if ((await git(root, ["fetch", "--quiet", "upstream", "main"])).code !== 0) return null;
-  const behind = await git(root, ["rev-list", "--count", "main..upstream/main"]);
-  const pkg = await git(root, ["show", "upstream/main:packages/coding-agent/package.json"]);
-  const sha = await git(root, ["rev-parse", "--short", "upstream/main"]);
+  const remote = await upstreamRemote(root);
+  const ref = `${remote}/main`;
+  if ((await git(root, ["fetch", "--quiet", remote, "main"])).code !== 0) return null;
+  const behind = await git(root, ["rev-list", "--count", `HEAD..${ref}`]);
+  const pkg = await git(root, ["show", `${ref}:packages/coding-agent/package.json`]);
+  const sha = await git(root, ["rev-parse", "--short", ref]);
   if (behind.code !== 0 || pkg.code !== 0) return null;
   let version = "";
   try {
@@ -132,16 +166,48 @@ export async function upstreamStatus(root: string): Promise<UpstreamStatus | nul
   } catch {
     return null;
   }
-  return { behind: Number.parseInt(behind.out, 10) || 0, version, sha: sha.out };
+  return { remote, behind: Number.parseInt(behind.out, 10) || 0, version, sha: sha.out };
 }
 
-function runSync(
-  root: string,
-  args: string[],
-  onLine: (line: string) => void,
-): Promise<{ code: number; output: string }> {
+type OnLine = (line: string) => void;
+
+function runSync(root: string, args: string[], onLine: OnLine): Promise<{ code: number; output: string }> {
+  return runStreamed(root, "bash", [SYNC_SCRIPT, ...args], onLine);
+}
+
+/**
+ * The clean-clone update: fetch, fast-forward to <remote>/main, reinstall when
+ * the lockfile moved (or node_modules is missing), build. A fast-forward that
+ * can't happen (local commits, a dirty tree in the way) stops before any
+ * install or build. Nothing to pull means nothing to build.
+ */
+export async function runClonePull(root: string, onLine: OnLine): Promise<{ code: number; output: string }> {
+  let output = "";
+  const step = async (label: string, cmd: string, args: string[]): Promise<number> => {
+    onLine(label);
+    output += `$ ${label}\n`;
+    const r = await runStreamed(root, cmd, args, onLine);
+    output += r.output;
+    return r.code;
+  };
+  const remote = await upstreamRemote(root);
+  const ref = `${remote}/main`;
+  if ((await step(`git fetch ${remote} main`, "git", ["fetch", remote, "main"])) !== 0) return { code: 1, output };
+  const before = (await git(root, ["rev-parse", "HEAD"])).out;
+  if ((await step(`git merge --ff-only ${ref}`, "git", ["merge", "--ff-only", ref])) !== 0) return { code: 1, output };
+  const after = (await git(root, ["rev-parse", "HEAD"])).out;
+  if (before === after) return { code: 0, output };
+  const lockMoved = (await git(root, ["diff", "--quiet", before, after, "--", "package-lock.json"])).code !== 0;
+  if (lockMoved || !existsSync(join(root, "node_modules"))) {
+    if ((await step("npm ci --ignore-scripts", "npm", ["ci", "--ignore-scripts"])) !== 0) return { code: 1, output };
+  }
+  if ((await step("npm run build", "npm", ["run", "build"])) !== 0) return { code: 1, output };
+  return { code: 0, output };
+}
+
+function runStreamed(root: string, cmd: string, args: string[], onLine: OnLine): Promise<{ code: number; output: string }> {
   return new Promise((resolve) => {
-    const child = spawn("bash", [SYNC_SCRIPT, ...args], {
+    const child = spawn(cmd, args, {
       cwd: root,
       env: process.env,
       stdio: ["ignore", "pipe", "pipe"],
@@ -171,7 +237,7 @@ function runSync(
     child.stdout?.on("data", take);
     child.stderr?.on("data", take);
     child.on("error", (err) => {
-      output += `sync-upstream: failed to start: ${err.message}\n`;
+      output += `${cmd}: failed to start: ${err.message}\n`;
       finish(1);
     });
     child.on("close", (code) => finish(code ?? 1));
@@ -184,7 +250,7 @@ function bannerLines(version: string, theme: Theme): { title: string; changelog:
     "\n" +
     theme.fg("muted", `Upstream pi is at ${version}. Run `) +
     theme.fg("accent", "/update") +
-    theme.fg("muted", " to merge it into the fork and rebuild");
+    theme.fg("muted", " to pull it in and rebuild");
   const url = getCapabilities().hyperlinks
     ? hyperlink(theme.fg("accent", CHANGELOG_URL), CHANGELOG_URL)
     : theme.fg("accent", CHANGELOG_URL);
@@ -268,9 +334,15 @@ function main(pi: ExtensionAPI) {
         }
         await writeStamp({ at: Date.now(), from: VERSION });
         const root = forkRoot();
-        if (!root) return;
+        if (!root) {
+          ctx.ui.notify(`pi update check: can't find the pi checkout this pi runs from. Set "update": { "dir": "…" } in ~/.pi/agent/boehsline.json`, "warning");
+          return;
+        }
         const status = await upstreamStatus(root);
-        if (!status) return;
+        if (!status) {
+          ctx.ui.notify(`pi update check: couldn't fetch ${await upstreamRemote(root)}/main in ${root}`, "warning");
+          return;
+        }
         const to = isNewer(status.version, VERSION) ? status.version : undefined;
         await writeStamp({ at: Date.now(), from: VERSION, to });
         announce(to);
@@ -281,12 +353,12 @@ function main(pi: ExtensionAPI) {
   });
 
   pi.registerCommand("update", {
-    description: "Merge upstream pi into the fork, rebuild and test (scripts/sync-upstream.sh)",
+    description: "Update the pi checkout from upstream and rebuild (a fork runs scripts/sync-upstream.sh)",
     getArgumentCompletions: (prefix: string): AutocompleteItem[] => {
       const item: AutocompleteItem = {
         value: "check",
         label: "check",
-        description: "Fetch upstream and say how far behind the fork is, touch nothing",
+        description: "Fetch upstream and say how far behind the checkout is, touch nothing",
       };
       return item.value.startsWith(prefix) ? [item] : [];
     },
@@ -300,18 +372,20 @@ function main(pi: ExtensionAPI) {
       const root = forkRoot();
       if (!root) {
         if (ctx.hasUI) {
-          ctx.ui.notify(`Can't find the pi fork checkout (no ${SYNC_SCRIPT}). Set "update": { "dir": "…" } in ~/.pi/agent/boehsline.json`, "error");
+          ctx.ui.notify(`Can't find the pi checkout this pi runs from. Set "update": { "dir": "…" } in ~/.pi/agent/boehsline.json`, "error");
         }
         return;
       }
 
       stash.__piUpdateRunning = true;
+      const kind = checkoutKind(root);
+      const what = kind === "fork" ? "the fork" : "the checkout";
       try {
         if (args.trim() === "check") {
           if (ctx.hasUI) ctx.ui.setStatus("update", "pi update: fetching upstream…");
           const status = await upstreamStatus(root);
           if (!status) {
-            if (ctx.hasUI) ctx.ui.notify(`Couldn't fetch upstream in ${root}`, "error");
+            if (ctx.hasUI) ctx.ui.notify(`Couldn't fetch ${await upstreamRemote(root)}/main in ${root}`, "error");
             return;
           }
           await writeStamp({ at: Date.now(), from: VERSION, to: isNewer(status.version, VERSION) ? status.version : undefined });
@@ -322,8 +396,8 @@ function main(pi: ExtensionAPI) {
           if (ctx.hasUI) {
             ctx.ui.notify(
               status.behind === 0
-                ? `pi ${VERSION}: the fork has everything on upstream/main (${status.sha})`
-                : `pi ${VERSION}: ${status.behind} upstream commit${status.behind === 1 ? "" : "s"} to merge (upstream at ${status.version}, ${status.sha})`,
+                ? `pi ${VERSION}: ${what} has everything on ${status.remote}/main (${status.sha})`
+                : `pi ${VERSION}: ${status.behind} upstream commit${status.behind === 1 ? "" : "s"} to pull in (${status.remote}/main at ${status.version}, ${status.sha})`,
               status.behind === 0 ? "info" : "warning",
             );
           }
@@ -332,18 +406,20 @@ function main(pi: ExtensionAPI) {
 
         const before = (await git(root, ["rev-parse", "HEAD"])).out;
         const { args: syncArgs } = updateSettings();
-        if (ctx.hasUI) ctx.ui.setStatus("update", "pi update: running sync-upstream…");
-        const { code, output } = await runSync(root, syncArgs, (line) => {
+        const label = kind === "fork" ? "sync-upstream" : "pull and build";
+        if (ctx.hasUI) ctx.ui.setStatus("update", `pi update: running ${label}…`);
+        const onLine = (line: string) => {
           if (ctx.hasUI) ctx.ui.setStatus("update", line);
-        });
+        };
+        const { code, output } = kind === "fork" ? await runSync(root, syncArgs, onLine) : await runClonePull(root, onLine);
         const after = (await git(root, ["rev-parse", "HEAD"])).out;
         const moved = before !== "" && after !== "" && before !== after;
         if (code === 0) await writeStamp({ at: Date.now(), from: VERSION });
 
         if (ctx.hasUI) {
-          if (code !== 0) ctx.ui.notify(`sync-upstream failed in ${root}; the tree is left as-is to inspect`, "error");
-          else if (moved) ctx.ui.notify("Fork merged and rebuilt — restart pi to run the new build", "warning");
-          else ctx.ui.notify(`pi ${VERSION}: the fork already has upstream/main`, "info");
+          if (code !== 0) ctx.ui.notify(`${label} failed in ${root}; the tree is left as-is to inspect`, "error");
+          else if (moved) ctx.ui.notify(`${kind === "fork" ? "Fork merged" : "Checkout updated"} and rebuilt — restart pi to run the new build`, "warning");
+          else ctx.ui.notify(`pi ${VERSION}: ${what} is already current with upstream`, "info");
         }
 
         // The script's own output is the record: what merged, the build, the
@@ -361,4 +437,4 @@ function main(pi: ExtensionAPI) {
   });
 }
 
-export default optIn("update", "/update: merge upstream pi into the fork and rebuild", main);
+export default optIn("update", "/update: pull upstream pi into the checkout and rebuild", main);

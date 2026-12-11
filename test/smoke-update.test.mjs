@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,7 +16,7 @@ process.env.BOEHSLINE_ENABLE = "update";
 delete process.env.PI_SKIP_VERSION_CHECK;
 delete process.env.PI_OFFLINE;
 
-const { default: update, forkRoot, findCheckout, upstreamStatus, isNewer } = await import("../extensions/opt-in/update/index.ts");
+const { default: update, forkRoot, findCheckout, checkoutKind, upstreamRemote, upstreamStatus, isNewer } = await import("../extensions/opt-in/update/index.ts");
 
 test("update registers /update, the banner renderer and a startup check; it silences pi's own check", () => {
 	const s = stubPi();
@@ -113,7 +113,7 @@ test("forkRoot: the checkout the running pi was started from, or update.dir", ()
 
 test("upstreamStatus: how far behind main is, and upstream's version", async () => {
 	const { fork, release } = forkFixture("1.5.0");
-	assert.deepEqual({ ...(await upstreamStatus(fork)), sha: "" }, { behind: 0, version: "1.5.0", sha: "" });
+	assert.deepEqual({ ...(await upstreamStatus(fork)), sha: "" }, { remote: "upstream", behind: 0, version: "1.5.0", sha: "" });
 	release("1.6.0");
 	const st = await upstreamStatus(fork);
 	assert.equal(st.behind, 1);
@@ -127,4 +127,142 @@ test("no UI: the startup check does nothing", async () => {
 	update(s.pi);
 	await s.fire("session_start", {}, stubCtx({ hasUI: false }).ctx);
 	assert.equal(s.sent.length, 0);
+});
+
+/**
+ * A clean clone of upstream, the way ~/.pi/agent/bin/pi runs it now: no sync
+ * script, no `upstream` remote, only `origin`. `release` bumps the version on
+ * the remote; `lock: true` also changes package-lock.json.
+ */
+function cloneFixture(version = "1.5.0") {
+	const base = realpathSync(mkdtempSync(join(tmpdir(), "update-clone-")));
+	const up = join(base, "origin");
+	mkdirSync(join(up, "packages", "coding-agent", "dist", "bundle"), { recursive: true });
+	writeFileSync(join(up, "packages", "coding-agent", "dist", "bundle", "cli.js"), "");
+	writeFileSync(join(up, "package-lock.json"), "{}\n");
+	const pkg = (v) => writeFileSync(join(up, "packages", "coding-agent", "package.json"), JSON.stringify({ version: v }));
+	pkg(version);
+	sh(base, "init", "-q", "-b", "main", up);
+	sh(up, "-c", "user.name=t", "-c", "user.email=t@t", "add", ".");
+	sh(up, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init");
+	const clone = join(base, "clone");
+	sh(base, "clone", "-q", up, clone);
+	const release = (v, { lock = false } = {}) => {
+		pkg(v);
+		if (lock) writeFileSync(join(up, "package-lock.json"), JSON.stringify({ v }) + "\n");
+		sh(up, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", `release ${v}`);
+	};
+	return { base, clone, release };
+}
+
+/** A fake `npm` first on PATH that logs its args, so /update never runs a real install or build. */
+function fakeNpm(base) {
+	const bin = join(base, "bin");
+	const log = join(base, "npm.log");
+	mkdirSync(bin, { recursive: true });
+	writeFileSync(join(bin, "npm"), `#!/bin/sh\necho "$*" >> "${log}"\necho "npm $*"\n`);
+	chmodSync(join(bin, "npm"), 0o755);
+	const saved = process.env.PATH;
+	process.env.PATH = `${bin}:${saved}`;
+	return { calls: () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean) : []), restore: () => (process.env.PATH = saved) };
+}
+
+test("a clean clone (no sync script) is a checkout, and its remote is origin", async () => {
+	const { clone } = cloneFixture();
+	const cli = join(clone, "packages", "coding-agent", "dist", "bundle", "cli.js");
+	assert.equal(forkRoot(cli), clone);
+	assert.equal(checkoutKind(clone), "clone");
+	assert.equal(await upstreamRemote(clone), "origin");
+	const { fork } = forkFixture();
+	assert.equal(checkoutKind(fork), "fork");
+	assert.equal(await upstreamRemote(fork), "upstream", "a fork's upstream remote wins over origin");
+});
+
+test("upstreamStatus on a clean clone compares against origin/main", async () => {
+	const { clone, release } = cloneFixture("1.5.0");
+	assert.deepEqual({ ...(await upstreamStatus(clone)), sha: "" }, { remote: "origin", behind: 0, version: "1.5.0", sha: "" });
+	release("1.9.1");
+	const st = await upstreamStatus(clone);
+	assert.equal(st.remote, "origin");
+	assert.equal(st.behind, 1);
+	assert.equal(st.version, "1.9.1");
+	assert.equal(sh(clone, "rev-list", "--count", "HEAD"), "1", "HEAD itself is untouched");
+});
+
+test("/update on a clean clone fast-forwards, reinstalls only when the lockfile moved, and builds", async () => {
+	const { base, clone, release } = cloneFixture("1.5.0");
+	mkdirSync(join(clone, "node_modules"));
+	const npm = fakeNpm(base);
+	writeFileSync(config, JSON.stringify({ update: { dir: clone } }));
+	try {
+		const s = stubPi();
+		update(s.pi);
+		const run = async () => {
+			const { ctx, notes } = stubCtx();
+			await s.commands.get("update").handler("", ctx);
+			return notes.at(-1);
+		};
+
+		release("1.6.0");
+		let note = await run();
+		assert.equal(note[0], "warning");
+		assert.match(note[1], /Checkout updated and rebuilt/);
+		assert.equal(sh(clone, "rev-parse", "HEAD"), sh(clone, "rev-parse", "origin/main"));
+		assert.deepEqual(npm.calls(), ["run build"], "same lockfile: no npm ci");
+
+		release("1.7.0", { lock: true });
+		note = await run();
+		assert.equal(note[0], "warning");
+		assert.deepEqual(npm.calls(), ["run build", "ci --ignore-scripts", "run build"]);
+
+		note = await run();
+		assert.equal(note[0], "info", "nothing to pull");
+		assert.match(note[1], /already current/);
+		assert.equal(npm.calls().length, 3, "nothing pulled, nothing built");
+		assert.match(JSON.stringify(s.sent.at(-1)), /git merge --ff-only origin\/main/);
+	} finally {
+		npm.restore();
+		writeFileSync(config, "{}");
+	}
+});
+
+test("/update on a clean clone with local commits stops before any install or build", async () => {
+	const { base, clone, release } = cloneFixture("1.5.0");
+	const npm = fakeNpm(base);
+	writeFileSync(config, JSON.stringify({ update: { dir: clone } }));
+	try {
+		writeFileSync(join(clone, "local.txt"), "mine\n");
+		sh(clone, "add", "local.txt");
+		sh(clone, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "local");
+		const head = sh(clone, "rev-parse", "HEAD");
+		release("1.6.0");
+		const s = stubPi();
+		update(s.pi);
+		const { ctx, notes } = stubCtx();
+		await s.commands.get("update").handler("", ctx);
+		assert.equal(notes.at(-1)[0], "error");
+		assert.match(notes.at(-1)[1], /pull and build failed/);
+		assert.equal(sh(clone, "rev-parse", "HEAD"), head, "the tree is left as it was");
+		assert.deepEqual(npm.calls(), []);
+	} finally {
+		npm.restore();
+		writeFileSync(config, "{}");
+	}
+});
+
+test("/update check on a clean clone reports origin/main", async () => {
+	const { clone, release } = cloneFixture("0.0.1");
+	writeFileSync(config, JSON.stringify({ update: { dir: clone } }));
+	try {
+		release("999.0.0");
+		const s = stubPi();
+		update(s.pi);
+		const { ctx, notes } = stubCtx();
+		await s.commands.get("update").handler("check", ctx);
+		assert.equal(notes.at(-1)[0], "warning");
+		assert.match(notes.at(-1)[1], /1 upstream commit to pull in \(origin\/main at 999\.0\.0/);
+		assert.deepEqual(s.entries.at(-1), { type: "custom", customType: "pi-update-available", data: { version: "999.0.0" } }, "the banner is shown");
+	} finally {
+		writeFileSync(config, "{}");
+	}
 });

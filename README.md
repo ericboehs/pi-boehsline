@@ -68,7 +68,7 @@ Each extension is a folder under [`extensions/`](extensions) with its own README
 | [scheduler-tool](packages/scheduler/README.md#letting-the-agent-set-timers-schedule-tool) | Lets the agent set and manage `/once` and `/loop` timers, and mark them to wake the session | `schedule` tool (deferred) |
 | [skill-modes](extensions/opt-in/skill-modes/README.md) | Sticky skill modes: a `mode: true` skill stays on until `/mode off` | `/mode` |
 | [tmux-attention](extensions/opt-in/tmux-attention/README.md) | Highlights the tmux window when pi needs you |  |
-| [update](extensions/opt-in/update/README.md) | `/update` merges upstream pi into the fork checkout and rebuilds | `/update` |
+| [update](extensions/opt-in/update/README.md) | `/update` pulls upstream pi into the checkout (clean clone or fork) and rebuilds | `/update` |
 | [wiki-session-log](extensions/opt-in/wiki-session-log/README.md) | Runs a command with the session file after each turn |  |
 
 ### Bundled packages
