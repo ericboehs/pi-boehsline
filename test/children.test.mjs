@@ -310,7 +310,7 @@ test("a background pi child's commands come whole from the filter's sidecar, not
 	const calls = join(dir, "pi-side.calls.jsonl");
 	const long = "cd ~/Code/example/a-very-long-repository-name && git fetch -q origin && git show origin/main:pom.xml | grep -n version";
 	writeFileSync(calls, JSON.stringify({ turn: 1, calls: [{ name: "bash", arguments: { command: long } }] }) + "\n");
-	writeFileSync(log, `\xb7 turn 1 \xb7 7s (model 2s) \xb7 bash ${long.slice(0, 104)}\u2026\n\xb7 turn 2 \xb7 4s (model 1s) \xb7 bash bin/test\n`);
+	writeFileSync(log, `\xb7 turn 1 \xb7 model 2s \xb7 bash ${long.slice(0, 104)}\u2026\n\xb7 turn 2 \xb7 model 1s \xb7 bash bin/test\n`);
 	const c = trackChild({ kind: "pi", agent: "scout", task: "t", sessionId: "s", bg: { id: "side11", logPath: log, callsPath: calls } });
 	pollOnce();
 	const page = childTranscript("s", c.id);

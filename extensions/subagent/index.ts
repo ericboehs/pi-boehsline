@@ -69,8 +69,8 @@ const flush = () => {
   }
   slow.sort((a,b) => b.ms - a.ms).splice(5);
   if (fs) { try { fs.appendFileSync(callsPath, JSON.stringify(row) + "\\n", {mode: 0o600}); } catch {} }
-  const body = short(row.calls.map(label).join(" | "), 90) || short(text, 90) || "(no text)";
-  console.log("\xb7 turn " + row.turn + " \xb7 " + duration(now - start) + " (model " + duration(row.model_ms) + ") \xb7 " + body);
+  // The turn line went out when the model finished (a live log shows what runs now); this says how long it took.
+  if (row.calls.length) console.log("  turn " + row.turn + " took " + duration(now - start) + " (model " + duration(row.model_ms) + ")");
 };
 const archive = () => {
   const id = process.argv[2];
@@ -89,7 +89,7 @@ const archive = () => {
 };
 const onLine = (line) => {
   let ev; try { ev = JSON.parse(line); } catch { return; }
-  now = ev.timestamp ?? Date.now();
+  now = typeof ev.timestamp === "number" ? ev.timestamp : Date.now();
   if (ev.type === "message_start" && ev.message?.role === "assistant") {
     flush();
     modelStart = now;
@@ -137,6 +137,7 @@ const onLine = (line) => {
   const model_ms = Math.max(0, now - start);
   model += model_ms;
   pending = { row: { turn: turns, calls, model_ms }, start, text };
+  console.log("\xb7 turn " + turns + " \xb7 model " + duration(model_ms) + " \xb7 " + (short(calls.map(label).join(" | "), 100) || short(text, 100) || "(no text)"));
   if (!calls.some(c => c.id)) flush();
 };
 process.stdin.setEncoding("utf8");

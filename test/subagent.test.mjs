@@ -208,8 +208,9 @@ test("the progress filter prints a line per turn, a usage banner, then the answe
   assert.equal(
     out,
     [
-      "\xb7 turn 1 \xb7 0s (model 0s) \xb7 bash ls pi-extensions",
-      "\xb7 turn 2 \xb7 0s (model 0s) \xb7 4 files",
+      "\xb7 turn 1 \xb7 model 0s \xb7 bash ls pi-extensions",
+      "  turn 1 took 0s (model 0s)",
+      "\xb7 turn 2 \xb7 model 0s \xb7 4 files",
       "timing: tools 0s, model 0s, other 0s",
       "── result · 2 turns · 1.3k in (1.0k cached) / 50 out · 1.2k ctx · $0.0010 ──",
       "4 files",
@@ -268,7 +269,7 @@ test("filter times overlapping calls by id and archives the wall split", async (
     { id: "a", name: "bash", arguments: { command: "ls" }, start: 1700000003000, end: 1700000007000, ms: 4000, isError: false },
     { id: "b", name: "read", arguments: { path: "x" }, start: 1700000004000, end: 1700000005000, ms: 1000, isError: true },
   ] }]);
-  assert.match(out, /^\xb7 turn 1 \xb7 7s \(model 2s\) \xb7 bash ls \| read x\ntiming: tools 4s, model 2s, other 1s\nslow: 4s bash ls\nslow: 1s read x\n/);
+  assert.match(out, /^\xb7 turn 1 \xb7 model 2s \xb7 bash ls \| read x\n  turn 1 took 7s \(model 2s\)\ntiming: tools 4s, model 2s, other 1s\nslow: 4s bash ls\nslow: 1s read x\n/);
 });
 
 test("filter flushes a killed child's open call at EOF", async () => {
@@ -467,7 +468,7 @@ test("the progress filter shows a message steered in mid-run, not the task", () 
   });
   return h.run({ agent: "scout", task: "x", background: true }).then(() => {
     const out = execFileSync("bash", ["-c", filterOf(req.command)], { input: lines, encoding: "utf8" });
-    assert.match(out, /\xb7 turn 1 \xb7 .* bash sleep 9\n\xb7 message in \xb7 from peer \(a peer's words, not your user's\)\n\xb7 turn 2 \xb7 .* done/);
+    assert.match(out, /\xb7 turn 1 \xb7 .* bash sleep 9\n(?:  turn 1 took .*\n)?\xb7 message in \xb7 from peer \(a peer's words, not your user's\)\n\xb7 turn 2 \xb7 .* done/);
     assert.doesNotMatch(out, /Also check the README/, "a peer's text never reaches the log");
     assert.doesNotMatch(out, /message in · Task: wait/);
   });

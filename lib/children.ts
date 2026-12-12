@@ -1060,7 +1060,7 @@ function piLogLine(rec: Rec, line: string): void {
 	const turn = /^· turn (\d+) · (.*)$/.exec(line);
 	if (!turn) return;
 	rec.turns = Number(turn[1]);
-	const body = (turn[2] ?? "").replace(/^\d+s \(model \d+s\) \xb7 /, "");
+	const body = (turn[2] ?? "").replace(/^model \d+s \xb7 /, "");
 	const calls = body.split(" | ");
 	const first = body.split(" ")[0] ?? "";
 	// A new turn: the last one's calls are done (the filter writes no results).
