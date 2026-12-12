@@ -4,7 +4,15 @@ import test from "node:test";
 const { registerBgCodemode, codemodeRunner, withTimeout, CUSTOM_TYPE, DEFAULT_TIMEOUT_MS, RESULT_MAX_CHARS } = await import(
 	"../extensions/bg/codemode.ts"
 );
+const { createCodemodeExtension } = await import("@earendil-works/pi-coding-agent");
 const TIMEOUT_LINE = `// @options: {"timeout_ms":${DEFAULT_TIMEOUT_MS}}\n`;
+
+/** What pi's own codemode tool says a script reaches, for comparison across pi versions. */
+function codemodeReach() {
+	let def;
+	createCodemodeExtension()({ registerTool: (d) => (def = d), on: () => {}, appendEntry: () => {}, getAllTools: () => [], getSettings: () => ({}) });
+	return (code) => def.reachesTools({ code });
+}
 
 /** A codemode runner whose scripts settle only when the test says so. */
 function deferredRunner() {
@@ -134,10 +142,12 @@ test("the real runner is codemode's own definition, built from the exported fact
 	};
 	const runner = codemodeRunner(pi);
 	assert.equal(typeof runner.run, "function");
-	assert.deepEqual(Object.keys(runner), ["run"], "no reach: codemode waits for MCP servers itself");
+	// The reach, when this pi's codemode has one, is codemode's own: whatever form its names take.
+	const code = "await tools.mcp__docs__search({})";
+	assert.deepEqual(runner.reach({ code }), codemodeReach()(code));
 });
 
-test("codemode_bg declares no reachesTools", () => {
+test("codemode_bg forwards codemode's own reachesTools, so pi waits for the MCP servers a script names", () => {
 	const tools = new Map();
 	const pi = {
 		registerTool: (d) => tools.set(d.name, d),
@@ -148,7 +158,10 @@ test("codemode_bg declares no reachesTools", () => {
 		getSettings: () => ({}),
 	};
 	registerBgCodemode(pi);
-	assert.equal(tools.get("codemode_bg").reachesTools, undefined);
+	const reach = tools.get("codemode_bg").reachesTools;
+	const code = "await tools.mcp__jira__get({})";
+	assert.equal(typeof reach, "function", "codemode declares one: codemode_bg forwards it");
+	assert.deepEqual(reach({ code }), codemodeReach()(code), "codemode_bg reaches what codemode itself would");
 });
 
 test("the captured definition's session writes (store()) are dropped", async () => {

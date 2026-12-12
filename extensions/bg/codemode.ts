@@ -41,6 +41,7 @@ type Content = Array<{ type: string; text?: string }>;
 type Outcome = { content?: Content; result?: { content?: Content }; isError?: boolean };
 type ToolCtx = { executeTool?: unknown };
 type Runner = (code: string, toolCallId: string, signal: AbortSignal, ctx: unknown) => Promise<Outcome>;
+type Reach = (input: Record<string, unknown>) => "all" | readonly string[];
 
 /** The script with a timeout_ms in its options line, unless it sets one. */
 export function withTimeout(code: string, timeoutMs = DEFAULT_TIMEOUT_MS): string {
@@ -59,16 +60,15 @@ export function withTimeout(code: string, timeoutMs = DEFAULT_TIMEOUT_MS): strin
 
 /**
  * codemode's own tool definition, captured from the exported factory: its execute() runs a
- * script with the ctx it is given. pi's settings reach it through the real ExtensionAPI.
- * codemode_bg declares no reachesTools: from the pi release after 1.9.1, codemode waits for an
- * MCP server a script calls while it connects (pending namespaces). On 1.9.1 and older, a
- * script that calls an MCP tool before its server connects fails instead of waiting. registerTool is caught, and appendEntry dropped: a script's store() would be
- * written whenever it ends, into whatever session or branch is current then.
+ * script with the ctx it is given, and its reachesTools, when this pi's definition has one, names
+ * the tools a script may call (so pi waits for MCP servers a script uses). pi's settings reach it
+ * through the real ExtensionAPI. registerTool is caught, and appendEntry dropped: a script's
+ * store() would be written whenever it ends, into whatever session or branch is current then.
  */
 export function codemodeRunner(
 	pi: ExtensionAPI,
 	factory: (pi: ExtensionAPI) => unknown = createCodemodeExtension(),
-): { run: Runner } | undefined {
+): { run: Runner; reach?: Reach } | undefined {
 	let definition: ToolDefinition | undefined;
 	const capture = new Proxy(pi, {
 		get(target, key, receiver) {
@@ -88,6 +88,10 @@ export function codemodeRunner(
 		run: (code, toolCallId, signal, ctx) =>
 			// biome-ignore lint/suspicious/noExplicitAny: codemode's execute takes the tool ctx pi gave this call
 			def.execute(toolCallId, { code } as any, signal, undefined, ctx as any) as Promise<Outcome>,
+		// Only when this pi's codemode has one: through 1.9.1 it reads the servers a script names, so
+		// pi waits for them before the call; from 1.10 it is [] (codemode waits for pending namespaces
+		// itself) and codemode_bg forwards that unchanged.
+		...(def.reachesTools ? { reach: def.reachesTools as Reach } : {}),
 	};
 }
 
@@ -114,6 +118,7 @@ export function registerBgCodemode(
 	const now = options.now ?? Date.now;
 	const codemode = options.runner ? { run: options.runner } : codemodeRunner(pi);
 	const runner = codemode?.run;
+	const reach = codemode && "reach" in codemode ? codemode.reach : undefined;
 	const runs = new Map<string, Run>();
 	let disposed = false;
 
@@ -157,6 +162,10 @@ export function registerBgCodemode(
 			name: Type.Optional(Type.String({ description: "A short label for the completion message" })),
 			stop: Type.Optional(Type.String({ description: "A run id to cancel instead of starting one" })),
 		}),
+		// codemode's own reach, when it has one: pi waits for the MCP servers a script names, as it does
+		// for a foreground script. Without one (a newer codemode waits for pending namespaces itself, or
+		// an older pi's definition never had one), codemode_bg declares none.
+		...(reach ? { reachesTools: (input: Record<string, unknown>) => reach(input) } : {}),
 		async execute(toolCallId, params, _signal, _onUpdate, ctx) {
 			const input = params as { code?: string; name?: string; stop?: string };
 			if (input.stop !== undefined) {
