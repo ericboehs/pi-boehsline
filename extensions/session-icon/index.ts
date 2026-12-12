@@ -7,7 +7,8 @@
  *     has no look: a suggestion never covers one. With Botsun away it picks from Botsun's export
  *     on this Mac (lib/botsun-icons.ts localCatalog).
  *   - a look the user set ("session-icon:set"): an /icon made with Botsun away, or /auto-name run
- *     by hand. It replaces whatever the session had.
+ *     by hand. It replaces whatever the session had. botsun-owner holds such a pick itself and says
+ *     so (held: true), which counts as offered, so a refusal's own look isn't sent back as it.
  *   - botsun-owner's "botsun:icon" ({look, color}): what Botsun says is saved, a /icon pick, or a
  *     suggestion Botsun took. Botsun's word wins, with one exception: a look picked here that
  *     Botsun has never had (picked offline, then pi restarted) is offered to it again when it says
@@ -184,6 +185,9 @@ export default function (pi: ExtensionAPI) {
 		if (!look) return;
 		const same = current?.look === look.look && (!look.look || current?.color === look.color);
 		const key = current ? `${current.look}/${current.color}/${current.source}` : "";
+		// A look of its own that Botsun doesn't have yet goes over once (a refusal stands), and only if
+		// botsun-owner takes it: one that can't now (its own /icon in flight, another session) leaves
+		// Botsun's word to be drawn below.
 		if (!same && current && current.source !== "botsun" && !offered.has(key)) {
 			const offer = { look: current.look, ...(current.color ? { color: current.color } : {}), ...(sessionId ? { sessionId } : {}) };
 			if (current.source === "pick") {
@@ -205,7 +209,12 @@ export default function (pi: ExtensionAPI) {
 		if (!look) return;
 		const sid = (data as { sessionId?: unknown }).sessionId;
 		if (typeof sid === "string" && sessionId && sid !== sessionId) return;
-		offered.delete(`${look.look}/${look.color}/pick`);
+		const key = `${look.look}/${look.color}/pick`;
+		// botsun-owner holds an offline /icon's pick itself (it sent this), so it is offered already:
+		// a refusal puts back its own look, and that must not send this same pick again. A pick it
+		// doesn't hold is offered once Botsun says otherwise.
+		if ((data as { held?: unknown }).held === true) offered.add(key);
+		else offered.delete(key);
 		set({ ...look, source: "pick" });
 	});
 

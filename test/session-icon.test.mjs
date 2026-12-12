@@ -158,6 +158,48 @@ test("a look the user set replaces the session's, and goes to Botsun until it ta
 	}
 });
 
+test("a live /icon pick follows, even when the footer has a look of its own to offer", async () => {
+	const picks = [];
+	// botsun-owner announcing its own /icon's pick takes no pick back (its pickIconLine says false).
+	const stop = onIconPick((v) => {
+		picks.push(v);
+		return false;
+	});
+	try {
+		const { s, badges, ctx } = mountWith([{ type: "custom", customType: ENTRY_TYPE, data: { look: "ghost", color: "mint", source: "pick" } }]);
+		await s.fire("session_start", { reason: "resume" }, ctx);
+
+		s.pi.events.emit("botsun:icon", { look: "heart", color: "pink" });
+		assert.deepEqual(picks, [{ look: "ghost", color: "mint", sessionId: "sid-1" }], "the old look is offered first");
+		assert.deepEqual(s.entries.at(-1).data, { look: "heart", color: "pink", source: "botsun" }, "and the footer follows the pick");
+		await sleep(5);
+		assert.equal(badges.at(-1), PINK_DOT);
+	} finally {
+		stop();
+	}
+});
+
+test("a refused offline pick is not sent to Botsun a second time", async () => {
+	const picks = [];
+	const stop = onIconPick((v) => {
+		picks.push(v);
+		return true;
+	});
+	try {
+		const { s, ctx } = mountWith();
+		await s.fire("session_start", { reason: "startup" }, ctx);
+		// botsun-owner's offline /icon holds the pick itself and says so.
+		s.pi.events.emit("session-icon:set", { look: "heart", color: "pink", sessionId: "sid-1", held: true });
+		assert.deepEqual(s.entries.at(-1).data, { look: "heart", color: "pink", source: "pick" });
+		// Botsun refused it, and its own look comes back: the same pick is not offered again.
+		s.pi.events.emit("botsun:icon", { look: "ghost", color: "mint" });
+		assert.deepEqual(picks, [], "held already: nothing to offer");
+		assert.deepEqual(s.entries.at(-1).data, { look: "ghost", color: "mint", source: "botsun" }, "Botsun's word stands");
+	} finally {
+		stop();
+	}
+});
+
 test("without botsun-owner, /icon is this one's: picked from the export, kept in the session", async () => {
 	process.env.BOEHSLINE_ENABLE = "botsun-owner";
 	assert.equal(botsunOwnsIcon(), true);

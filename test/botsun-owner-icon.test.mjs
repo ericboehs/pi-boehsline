@@ -376,6 +376,26 @@ test("a suggestion made while Botsun is away is held, and goes once it can take 
 	assert.equal(sent.length, 0);
 });
 
+// What botsun-owner can't take now (its own /icon in flight, another session, a look its catalog
+// doesn't offer) says so, so the footer falls back to Botsun's word instead of keeping a look
+// nothing holds.
+test("a pick or suggestion botsun-owner can't take now is refused, not silently held", async () => {
+	const mod = await mount();
+	const conn = { connected: true, closed: false, sessionId: "sid-r", boundId: "sid-r", sock: { write: () => {} }, sessionName: () => undefined };
+	conn.iconPicking = true;
+	assert.equal(mod.pickIconLine(conn, { look: "heart" }), false, "its own /icon in flight");
+	assert.equal(mod.suggestIconLine(conn, { look: "heart" }), false);
+	assert.equal(conn.iconPending, undefined);
+	delete conn.iconPicking;
+	assert.equal(mod.pickIconLine({ ...conn, closed: true }, { look: "heart" }), false, "closed");
+	assert.equal(mod.pickIconLine(undefined, { look: "heart" }), false, "no connection");
+	assert.equal(mod.pickIconLine(conn, { look: "heart", sessionId: "sid-other" }), false, "another session's");
+	conn.icons = takeCatalog(CATALOG);
+	assert.equal(mod.pickIconLine(conn, { look: "nature.cactus" }), false, "a look the catalog doesn't offer");
+	assert.equal(mod.pickIconLine(conn, { look: "ghost", color: "mint" }), true, "held for Botsun");
+	assert.deepEqual(conn.iconPending, { request: { kind: "set", look: "ghost", color: "mint" }, before: undefined });
+});
+
 // /icon with Botsun away picks from its export here, shows it in the session at once, and holds it
 // for Botsun, which gets it as a plain pick (it replaces a saved look) once it's back.
 test("/icon works offline and the pick goes to Botsun once it's back", async () => {
@@ -406,7 +426,7 @@ test("/icon works offline and the pick goes to Botsun once it's back", async () 
 		process.env.BOTSUN_ICONS_DIR = icons;
 		assert.deepEqual(icon.getArgumentCompletions("hy").map((c) => c.value), ["hyrule.fairy"], "completes from the export");
 		await icon.handler("hyrule.fairy pink", ctx);
-		assert.deepEqual(set, [{ look: "hyrule.fairy", color: "pink", sessionId: "sid-off" }]);
+		assert.deepEqual(set, [{ look: "hyrule.fairy", color: "pink", held: true, sessionId: "sid-off" }], "held here, and said so");
 		assert.deepEqual(notes.at(-1), ["info", "icon: hyrule.fairy, pink (Botsun gets it when it's back)"]);
 		await icon.handler("nope", ctx);
 		assert.deepEqual(notes.at(-1), ["error", "unknown look"]);

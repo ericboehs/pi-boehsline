@@ -1335,33 +1335,38 @@ function namingCatalogFor(c: Conn | undefined): NamingCatalog | null {
 
 /**
  * #21's suggestion: held on the connection (made or not), and sent as soon as Botsun can take it.
- * A suggestion for another session is not this one's.
+ * False when this connection can't take it now: none, closed, a /icon of its own in flight, or
+ * another session's. The caller then keeps drawing its own look.
  */
-export function suggestIconLine(c: Conn | undefined, suggestion: IconSuggestion): void {
-	if (!c || c.closed || c.iconPicking) return;
-	if (suggestion.sessionId && c.sessionId && suggestion.sessionId !== c.sessionId) return;
+export function suggestIconLine(c: Conn | undefined, suggestion: IconSuggestion): boolean {
+	if (!c || c.closed || c.iconPicking) return false;
+	if (suggestion.sessionId && c.sessionId && suggestion.sessionId !== c.sessionId) return false;
 	c.iconSuggested = { ...suggestion, sessionId: suggestion.sessionId ?? c.sessionId ?? undefined };
 	flushSuggestion(c);
+	return true;
 }
 
 /**
  * A look the user chose away from the keyboard's live /icon (an offline /icon here, or /auto-name
  * run by hand), held as the pending pick and sent, as a plain icon line, once Botsun can take it.
- * A look a known catalog doesn't offer is dropped; a color it doesn't have is left out.
+ * A look a known catalog doesn't offer is dropped. False when it isn't taken: none, closed, a /icon
+ * of its own in flight, another session's, or a look the catalog doesn't offer. The caller keeps
+ * drawing its own look then.
  */
-export function pickIconLine(c: Conn | undefined, pick: IconPick): void {
-	if (!c || c.closed || c.iconPicking) return;
-	if (pick.sessionId && c.sessionId && pick.sessionId !== c.sessionId) return;
+export function pickIconLine(c: Conn | undefined, pick: IconPick): boolean {
+	if (!c || c.closed || c.iconPicking) return false;
+	if (pick.sessionId && c.sessionId && pick.sessionId !== c.sessionId) return false;
 	let request: { kind: "clear" } | { kind: "set"; look: string; color?: string };
 	if (!pick.look) request = { kind: "clear" };
 	else {
-		if (c.icons && !looksOf(c.icons).includes(pick.look)) return;
+		if (c.icons && !looksOf(c.icons).includes(pick.look)) return false;
 		const color = pick.color && (!c.icons || c.icons.colors.includes(pick.color)) ? pick.color : undefined;
 		request = color ? { kind: "set", look: pick.look, color } : { kind: "set", look: pick.look };
 	}
 	c.iconSuggested = undefined;
 	c.iconPending = { request, before: c.iconPending ? c.iconPending.before : c.icon };
 	flushPending(c);
+	return true;
 }
 
 /**
@@ -1448,7 +1453,8 @@ function sessionLook(pi: ExtensionAPI, c: Conn): { look: string | null; color: s
 /**
  * /icon with Botsun away: picked from what it last sent (or its export here), drawn and kept in
  * the session at once (extensions/session-icon), and held as the pending pick for Botsun, which
- * gets it once it is back (flushPending).
+ * gets it once it is back (flushPending). `held` tells the footer the pick is held here already, so
+ * a refusal's own look isn't sent back as that same pick a second time.
  */
 async function iconOffline(pi: ExtensionAPI, ctx: ExtensionContext, c: Conn, parsed: { kind: "pick" } | { kind: "clear" } | { kind: "set"; look: string; color?: string }): Promise<void> {
 	const catalog = offlineIconCatalog(c);
@@ -1476,7 +1482,7 @@ async function iconOffline(pi: ExtensionAPI, ctx: ExtensionContext, c: Conn, par
 	const color = request.kind === "set" ? request.color ?? current?.color ?? null : null;
 	c.iconSuggested = undefined;
 	c.iconPending = { request, before: c.iconPending ? c.iconPending.before : c.icon };
-	try { pi.events?.emit?.(SESSION_ICON_SET, { look, color, ...(c.sessionId ? { sessionId: c.sessionId } : {}) }); } catch {}
+	try { pi.events?.emit?.(SESSION_ICON_SET, { look, color, held: true, ...(c.sessionId ? { sessionId: c.sessionId } : {}) }); } catch {}
 	ctx.ui.notify(`${iconSaid(look, color)} (Botsun gets it when it's back)`, "info");
 }
 

@@ -49,10 +49,10 @@ export interface IconPick {
 interface Store {
 	/** botsun-owner's: the catalog as of now, or null when it has none to offer. */
 	catalog?: () => NamingCatalog | null;
-	/** botsun-owner's: take one suggestion (it sends it as an icon line). */
-	sink?: (suggestion: IconSuggestion) => void;
-	/** botsun-owner's: take one pick (held, then sent as a plain icon line). */
-	pick?: (pick: IconPick) => void;
+	/** botsun-owner's: take one suggestion (it sends it as an icon line); false when it can't now. */
+	sink?: (suggestion: IconSuggestion) => boolean | void;
+	/** botsun-owner's: take one pick (held, then sent as a plain icon line); false when it can't now. */
+	pick?: (pick: IconPick) => boolean | void;
 }
 
 function store(): Store {
@@ -77,40 +77,44 @@ export function namingCatalog(): NamingCatalog | null {
 }
 
 /** botsun-owner takes suggestions; the returned function unregisters it. */
-export function onIconSuggestion(take: (suggestion: IconSuggestion) => void): () => void {
+export function onIconSuggestion(take: (suggestion: IconSuggestion) => boolean | void): () => void {
 	store().sink = take;
 	return () => {
 		if (store().sink === take) delete store().sink;
 	};
 }
 
-/** Hand a suggestion over. False when nothing is listening (no botsun-owner): nothing happens. */
+/**
+ * Hand a suggestion over. False when nothing takes it: no botsun-owner, or one that can't take it
+ * now (its own /icon is in flight, or it is another session's). The caller keeps its look then.
+ */
 export function suggestIcon(suggestion: IconSuggestion): boolean {
 	const sink = store().sink;
 	if (!sink) return false;
 	try {
-		sink(suggestion);
-		return true;
+		return sink(suggestion) !== false;
 	} catch {
 		return false;
 	}
 }
 
 /** botsun-owner takes picks; the returned function unregisters it. */
-export function onIconPick(take: (pick: IconPick) => void): () => void {
+export function onIconPick(take: (pick: IconPick) => boolean | void): () => void {
 	store().pick = take;
 	return () => {
 		if (store().pick === take) delete store().pick;
 	};
 }
 
-/** Hand a pick over for Botsun. False when nothing is listening (no botsun-owner). */
+/**
+ * Hand a pick over for Botsun. False when nothing takes it: no botsun-owner, or one that can't take
+ * it now (its own /icon is in flight, or it is another session's). The caller keeps its look then.
+ */
 export function sendIconPick(pick: IconPick): boolean {
 	const take = store().pick;
 	if (!take) return false;
 	try {
-		take(pick);
-		return true;
+		return take(pick) !== false;
 	} catch {
 		return false;
 	}
