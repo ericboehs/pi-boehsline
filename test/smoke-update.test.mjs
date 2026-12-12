@@ -4,12 +4,15 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { VERSION } from "@earendil-works/pi-coding-agent";
 import { stubCtx, stubPi } from "./helpers/stub-pi.mjs";
 
 // A temp HOME and agent dir (update-check.json), so nothing real is read or written.
 const home = mkdtempSync(join(tmpdir(), "update-home-"));
 process.env.HOME = home;
 process.env.PI_CODING_AGENT_DIR = home;
+// The startup check's wait before it fetches is a test knob: here it is 5 ms.
+process.env.PI_UPDATE_CHECK_DELAY_MS = "5";
 const config = join(home, "boehsline.json");
 process.env.BOEHSLINE_CONFIG = config;
 process.env.BOEHSLINE_ENABLE = "update";
@@ -17,6 +20,12 @@ delete process.env.PI_SKIP_VERSION_CHECK;
 delete process.env.PI_OFFLINE;
 
 const { default: update, forkRoot, findCheckout, checkoutKind, upstreamRemote, upstreamStatus, isNewer, stampState } = await import("../extensions/opt-in/update/index.ts");
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (check, ms = 2000) => {
+	for (const end = Date.now() + ms; Date.now() < end; await sleep(5)) if (check()) return;
+	assert.fail("timed out waiting");
+};
 
 test("update registers /update, the banner renderer and a startup check; it silences pi's own check", () => {
 	const s = stubPi();
@@ -250,6 +259,36 @@ test("/update on a clean clone with local commits stops before any install or bu
 	}
 });
 
+test("/update on a clean clone refuses to move a branch other than main", async () => {
+	const { base, clone, release } = cloneFixture("1.5.0");
+	const npm = fakeNpm(base);
+	writeFileSync(config, JSON.stringify({ update: { dir: clone } }));
+	try {
+		sh(clone, "checkout", "-q", "-b", "feature");
+		const head = sh(clone, "rev-parse", "HEAD");
+		release("1.6.0");
+		const s = stubPi();
+		update(s.pi);
+		const { ctx, notes } = stubCtx();
+		await s.commands.get("update").handler("", ctx);
+		assert.equal(notes.at(-1)[0], "error");
+		assert.match(notes.at(-1)[1], /pull and build failed/);
+		assert.equal(sh(clone, "rev-parse", "HEAD"), head, "the feature branch is where it was");
+		assert.equal(sh(clone, "symbolic-ref", "--short", "HEAD"), "feature", "and still checked out");
+		assert.deepEqual(npm.calls(), [], "nothing was built or installed");
+		assert.match(JSON.stringify(s.sent.at(-1)), /not on main \(on feature\)/, "it says why");
+
+		sh(clone, "checkout", "-q", "--detach");
+		await s.commands.get("update").handler("", ctx);
+		assert.equal(notes.at(-1)[0], "error");
+		assert.equal(sh(clone, "rev-parse", "HEAD"), head, "a detached HEAD is left where it was");
+		assert.match(JSON.stringify(s.sent.at(-1)), /not on main \(on a detached HEAD\)/);
+	} finally {
+		npm.restore();
+		writeFileSync(config, "{}");
+	}
+});
+
 test("/update check on a clean clone reports origin/main", async () => {
 	const { clone, release } = cloneFixture("0.0.1");
 	writeFileSync(config, JSON.stringify({ update: { dir: clone } }));
@@ -282,8 +321,55 @@ test("stampState: only a finished check is a result; a claim holds for two minut
 	assert.equal(stampState({ at: now - 60 * min, from: "1.5.2" }, "1.5.2", now), "stale");
 });
 
+test("stampState: only a finished check is a result; a claim holds for two minutes; old stamps are stale", () => {
+	const now = 1_800_000_000_000;
+	const min = 60 * 1000;
+	assert.equal(stampState(null, "1.5.2", now), "stale");
+	assert.equal(stampState({ at: now - min, from: "1.5.2", checked: true, to: "1.9.1" }, "1.5.2", now), "result");
+	assert.equal(stampState({ at: now - min, from: "1.5.2", checked: true }, "1.5.2", now), "result", "checked, nothing newer");
+	assert.equal(stampState({ at: now - 7 * 60 * min, from: "1.5.2", checked: true }, "1.5.2", now), "stale", "past the 6h window");
+	assert.equal(stampState({ at: now - min, from: "1.5.0", checked: true }, "1.5.2", now), "stale", "another pi version");
+	assert.equal(stampState({ at: now - min, from: "1.5.2", checked: false }, "1.5.2", now), "claimed");
+	assert.equal(stampState({ at: now - 3 * min, from: "1.5.2", checked: false }, "1.5.2", now), "stale", "a claim that never finished");
+	// A failed check settles it for an hour: its warning was said once, not in every new pane.
+	assert.equal(stampState({ at: now - 3 * min, from: "1.5.2", checked: true, failed: true }, "1.5.2", now), "result");
+	assert.equal(stampState({ at: now - 2 * 60 * min, from: "1.5.2", checked: true, failed: true }, "1.5.2", now), "stale");
+	assert.equal(stampState({ at: now - 2 * 60 * min, from: "1.5.2", checked: true }, "1.5.2", now), "result", "a real result still holds for six hours");
+	// The stamp a failed check left before this fix: no checked field. It must not read as up to date.
+	assert.equal(stampState({ at: now - min, from: "1.5.2" }, "1.5.2", now), "claimed");
+	assert.equal(stampState({ at: now - 60 * min, from: "1.5.2" }, "1.5.2", now), "stale");
+});
+
+test("startup: a failed check says so once, then stays quiet for an hour", async () => {
+	const stamp = join(home, "update-check.json");
+	const saved = process.argv[1];
+	process.argv[1] = join(home, "nowhere", "cli.js"); // no checkout: the check fails
+	try {
+		writeFileSync(stamp, "{}");
+		const s = stubPi();
+		update(s.pi);
+		const first = stubCtx();
+		await s.fire("session_start", {}, first.ctx);
+		await until(() => first.notes.length > 0);
+		assert.equal(first.notes.at(-1)[0], "warning");
+		assert.match(first.notes.at(-1)[1], /can't find the pi checkout/);
+		const written = JSON.parse(readFileSync(stamp, "utf8"));
+		assert.deepEqual({ ...written, at: 0 }, { at: 0, from: VERSION, checked: true, failed: true });
+
+		// The next pane, inside the hour: nothing fetches, and nothing warns again.
+		const second = stubPi();
+		update(second.pi);
+		const next = stubCtx();
+		await second.fire("session_start", {}, next.ctx);
+		await sleep(50);
+		assert.deepEqual(next.notes, []);
+	} finally {
+		process.argv[1] = saved;
+		writeFileSync(stamp, "{}");
+	}
+});
+
 test("startup: a finished check's stamp shows its banner at once, without fetching", async () => {
-	const { VERSION } = await import("@earendil-works/pi-coding-agent");
 	writeFileSync(join(home, "update-check.json"), JSON.stringify({ at: Date.now(), from: VERSION, to: "999.0.0", checked: true }));
 	try {
 		const s = stubPi();

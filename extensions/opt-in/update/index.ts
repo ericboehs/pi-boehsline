@@ -8,8 +8,9 @@
 //   upstream/main, reinstall when the lockfile moved, build, test, and (with
 //   --push) push main so the other machines pull the same merge.
 // - a clean clone of upstream (no sync script): fetch, fast-forward to
-//   <remote>/main, `npm ci --ignore-scripts` when the lockfile moved, then
-//   `npm run build`.
+//   <remote>/main while main is checked out, `npm ci --ignore-scripts` when the
+//   lockfile moved, then `npm run build`. Any other branch, or a detached HEAD,
+//   is refused rather than moved to main.
 //
 // The remote is `upstream` when the checkout has one, else the remote main
 // tracks, else `origin`.
@@ -56,13 +57,17 @@ const CHANGELOG_URL = "https://pi.dev/changelog";
 // until boot is done and runs at most once per window across every pane, with
 // the result in a stamp file. A launch inside the window shows the cached
 // banner without fetching.
-const STARTUP_CHECK_DELAY_MS = 15_000;
+const STARTUP_CHECK_DELAY_MS = Number(process.env.PI_UPDATE_CHECK_DELAY_MS) || 15_000; // the env var is a test knob
 const STARTUP_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 // A pane claims the check (a stamp with checked: false) before it fetches, so
 // panes starting together don't all fetch. A claim holds off other panes for
 // this long, not the whole window: a check that dies or fails mid-way must not
 // read as "up to date" for six hours.
 const CLAIM_MS = 2 * 60 * 1000;
+// A check that couldn't run (no checkout found, the fetch failed) leaves a
+// failed stamp instead of a bare claim, so its warning is said once an hour
+// rather than again in every pane that starts after the claim expires.
+const FAILED_MS = 60 * 60 * 1000;
 const STAMP_FILE = join(process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent"), "update-check.json");
 
 export interface CheckStamp {
@@ -71,18 +76,21 @@ export interface CheckStamp {
   to?: string;
   /** True once a check finished. A claim, or a stamp from before this field existed, is not a result. */
   checked?: boolean;
+  /** The check ran but couldn't say (no checkout, a failed fetch): settles it for an hour, not six. */
+  failed?: boolean;
 }
 
 /**
  * Whether a stamp settles the startup check for this pi: `result` (announce its
  * `to`, no fetch), `claimed` (another pane is checking right now, so wait it
- * out) or `stale` (check).
+ * out) or `stale` (check). A failed check is a result for its own shorter
+ * window: it has nothing to announce, and its warning was said once already.
  */
 export function stampState(stamp: CheckStamp | null, version: string, now = Date.now()): "result" | "claimed" | "stale" {
   if (!stamp || stamp.from !== version) return "stale";
   const age = now - stamp.at;
   if (age < 0) return "stale";
-  if (stamp.checked === true) return age < STARTUP_CHECK_INTERVAL_MS ? "result" : "stale";
+  if (stamp.checked === true) return age < (stamp.failed === true ? FAILED_MS : STARTUP_CHECK_INTERVAL_MS) ? "result" : "stale";
   return age < CLAIM_MS ? "claimed" : "stale";
 }
 
@@ -212,6 +220,15 @@ export async function runClonePull(root: string, onLine: OnLine): Promise<{ code
   };
   const remote = await upstreamRemote(root);
   const ref = `${remote}/main`;
+  // A fast-forward moves whatever branch is checked out. Only main is this
+  // checkout's: a feature branch or a detached HEAD is left alone.
+  const branch = (await git(root, ["symbolic-ref", "--short", "HEAD"])).out;
+  if (branch !== "main") {
+    const said = `not on main (on ${branch || "a detached HEAD"}): leaving it alone`;
+    onLine(said);
+    output += `${said}\n`;
+    return { code: 1, output };
+  }
   if ((await step(`git fetch ${remote} main`, "git", ["fetch", remote, "main"])) !== 0) return { code: 1, output };
   const before = (await git(root, ["rev-parse", "HEAD"])).out;
   if ((await step(`git merge --ff-only ${ref}`, "git", ["merge", "--ff-only", ref])) !== 0) return { code: 1, output };
@@ -355,13 +372,17 @@ function main(pi: ExtensionAPI) {
         }
         if (state === "claimed") return;
         await writeStamp({ at: Date.now(), from: VERSION, checked: false });
+        // A check that couldn't run leaves a failed stamp, which settles it for an hour: the warning
+        // is said once, not again in every pane that starts after the claim expires.
         const root = forkRoot();
         if (!root) {
+          await writeStamp({ at: Date.now(), from: VERSION, checked: true, failed: true });
           ctx.ui.notify(`pi update check: can't find the pi checkout this pi runs from. Set "update": { "dir": "…" } in ~/.pi/agent/boehsline.json`, "warning");
           return;
         }
         const status = await upstreamStatus(root);
         if (!status) {
+          await writeStamp({ at: Date.now(), from: VERSION, checked: true, failed: true });
           ctx.ui.notify(`pi update check: couldn't fetch ${await upstreamRemote(root)}/main in ${root}`, "warning");
           return;
         }
