@@ -12,7 +12,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -64,7 +64,7 @@ function mount({ active = ["read", "bash"], registered = ["read", "bash", "tool_
 function filterOf(command) {
   const at = command.indexOf(` | '${process.execPath}' -e `);
   assert.ok(at > 0, "the command pipes into the filter");
-  return command.slice(at + 3);
+  return `HOME='${process.env.PI_CODING_AGENT_DIR}' ` + command.slice(at + 3);
 }
 
 const textOf = (result) => result.content.map((part) => part.text ?? "").join("\n");
@@ -208,13 +208,72 @@ test("the progress filter prints a line per turn, a usage banner, then the answe
   assert.equal(
     out,
     [
-      "· turn 1 · bash ls pi-extensions",
-      "· turn 2 · 4 files",
+      "\xb7 turn 1 \xb7 0s (model 0s) \xb7 bash ls pi-extensions",
+      "\xb7 turn 2 \xb7 0s (model 0s) \xb7 4 files",
+      "timing: tools 0s, model 0s, other 0s",
       "── result · 2 turns · 1.3k in (1.0k cached) / 50 out · 1.2k ctx · $0.0010 ──",
       "4 files",
       "",
     ].join("\n"),
   );
+});
+
+async function timedFilter(events) {
+  const h = mount();
+  let command;
+  h.onBgStart((r) => {
+    r.accepted = true;
+    command = r.command;
+    r.reply({ id: "timed", logPath: "/tmp/timed.log" });
+  });
+  await h.run({ agent: "scout", task: "time", background: true });
+  const home = mkdtempSync(path.join(tmpdir(), "timed-"));
+  const dir = path.join(home, ".pi/agent/subagent-calls");
+  mkdirSync(dir, { recursive: true });
+  const old = path.join(dir, "old.jsonl");
+  writeFileSync(old, "");
+  utimesSync(old, 1, 1);
+  const filter = filterOf(command).replace(process.env.PI_CODING_AGENT_DIR, home)
+    .replace(" -e '", " -e 'Date.now = () => 10000; ");
+  const input = events.map(e => JSON.stringify(e)).join("\n");
+  const out = execFileSync("bash", ["-c", filter], { input, encoding: "utf8" });
+  const tmp = command.match(/'([^']+pi-subagent-calls-[^']+\.jsonl)'/)[1];
+  const raw = readFileSync(tmp, "utf8");
+  assert.ok(!existsSync(old));
+  const [file] = readdirSync(dir);
+  assert.match(file, /^p-[a-f0-9]+\.jsonl$/);
+  assert.equal(statSync(dir).mode & 0o777, 0o700);
+  assert.equal(statSync(path.join(dir, file)).mode & 0o777, 0o600);
+  assert.equal(readFileSync(path.join(dir, file), "utf8"), raw);
+  return { out, rows: raw.trim().split("\n").map(JSON.parse) };
+}
+
+const timedTurn = [
+  { type: "message_start", timestamp: 10000, message: { role: "assistant" } },
+  { type: "message_end", timestamp: 12000, message: { role: "assistant", content: [
+    { type: "text", text: "working" },
+    { type: "toolCall", id: "a", name: "bash", arguments: { command: "ls" } },
+    { type: "toolCall", id: "b", name: "read", arguments: { path: "x" } },
+  ] } },
+  { type: "tool_execution_start", timestamp: 13000, toolCallId: "a" },
+];
+
+test("filter times overlapping calls by id and archives the wall split", async () => {
+  const { out, rows } = await timedFilter([...timedTurn,
+    { type: "tool_execution_start", timestamp: 14000, toolCallId: "b" },
+    { type: "tool_execution_end", timestamp: 15000, toolCallId: "b", isError: true },
+    { type: "tool_execution_end", timestamp: 17000, toolCallId: "a", isError: false },
+  ]);
+  assert.deepEqual(rows, [{ turn: 1, model_ms: 2000, calls: [
+    { id: "a", name: "bash", arguments: { command: "ls" }, start: 13000, end: 17000, ms: 4000, isError: false },
+    { id: "b", name: "read", arguments: { path: "x" }, start: 14000, end: 15000, ms: 1000, isError: true },
+  ] }]);
+  assert.match(out, /^\xb7 turn 1 \xb7 7s \(model 2s\) \xb7 bash ls \| read x\ntiming: tools 4s, model 2s, other 1s\nslow: 4s bash ls\nslow: 1s read x\n/);
+});
+
+test("filter flushes a killed child's open call at EOF", async () => {
+  const { rows } = await timedFilter(timedTurn);
+  assert.deepEqual(rows[0].calls[0], { id: "a", name: "bash", arguments: { command: "ls" }, start: 13000, end: null, ms: null, isError: null });
 });
 
 test("the progress filter exits non-zero when the child produced no answer", async () => {
@@ -408,7 +467,7 @@ test("the progress filter shows a message steered in mid-run, not the task", () 
   });
   return h.run({ agent: "scout", task: "x", background: true }).then(() => {
     const out = execFileSync("bash", ["-c", filterOf(req.command)], { input: lines, encoding: "utf8" });
-    assert.match(out, /· turn 1 · bash sleep 9\n· message in · from peer \(a peer's words, not your user's\)\n· turn 2 · done/);
+    assert.match(out, /\xb7 turn 1 \xb7 .* bash sleep 9\n\xb7 message in \xb7 from peer \(a peer's words, not your user's\)\n\xb7 turn 2 \xb7 .* done/);
     assert.doesNotMatch(out, /Also check the README/, "a peer's text never reaches the log");
     assert.doesNotMatch(out, /message in · Task: wait/);
   });
