@@ -11,6 +11,20 @@ A minimal subagent tool: runs a separate `pi` process for a focused task and ret
 - `background: true` hands each child to the [bg extension](../bg/README.md) and returns at once; each result arrives as a message when its child finishes.
 - Every child, foreground or background, goes on its session's subagents list (`lib/children.ts`): its agent, task, state, turns, what it is doing now, its last text and work lines, emitted as `subagents:update` on `pi.events`. [botsun-owner](../opt-in/botsun-owner/README.md) shows the list on Eric's phone, which can stop one child (a foreground one by its own abort, the call's other children keep running; a background one by its bg job's kill). A finished child stays on the list for 10 minutes. Each child also keeps its conversation (its task, text, tool calls and short results, then its final reply; at most 400 entries or 512 KB, the oldest work dropped first), which the phone opens as a read-only chat (`child_transcript`). A foreground child's comes from its JSON events; a background one's is read back from its log, as far as the log shows it.
 
+## Background timing
+
+Each turn appears in the background log when its tools finish. The line shows
+elapsed time and model time. Just before the result banner, the log splits wall
+time into tools (overlapping calls counted once), model and other, then lists
+the five slowest completed calls.
+
+The filter saves `~/.pi/agent/subagent-calls/<child-id>.jsonl` (directory 0700,
+file 0600) at EOF. Each line has `turn`, `model_ms` and `calls`, including tool
+names, capped arguments, IDs, epoch milliseconds (`start`, `end`), elapsed
+`ms` and `isError`. Missing execution data is null, including unfinished calls
+when the child exits. Arguments can contain sensitive data. The filter prunes
+traces older than 14 days when archiving a run.
+
 ## The sandbox
 
 `sandbox: true` (on the call or a task, or in an agent file's frontmatter) runs the task in Botsun's workers VM instead of this Mac (Botsun's `docs/plans/sandbox-workers.md`, Part 1 Phase 2). The child is still a host process — `bin/botsun worker exec` — so the subagents list, the bg log and "stop from the phone" are unchanged: Botsun copies the repo in as one tar, starts pi in the VM as the unprivileged `botsun-worker` user inside a transient systemd unit, and relays its JSONL stdout back on that process's stdout.
