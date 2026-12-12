@@ -234,8 +234,8 @@ async function timedFilter(events) {
   writeFileSync(old, "");
   utimesSync(old, 1, 1);
   const filter = filterOf(command).replace(process.env.PI_CODING_AGENT_DIR, home)
-    .replace(" -e '", " -e 'Date.now = () => 10000; ");
-  const input = events.map(e => JSON.stringify(e)).join("\n");
+    .replace(" -e '", " -e 'Date.now = () => 1700000000000; ");
+  const input = events.map(e => JSON.stringify({ ...e, timestamp: 1700000000000 + (e.timestamp - 10000) })).join("\n");
   const out = execFileSync("bash", ["-c", filter], { input, encoding: "utf8" });
   const tmp = command.match(/'([^']+pi-subagent-calls-[^']+\.jsonl)'/)[1];
   const raw = readFileSync(tmp, "utf8");
@@ -265,15 +265,15 @@ test("filter times overlapping calls by id and archives the wall split", async (
     { type: "tool_execution_end", timestamp: 17000, toolCallId: "a", isError: false },
   ]);
   assert.deepEqual(rows, [{ turn: 1, model_ms: 2000, calls: [
-    { id: "a", name: "bash", arguments: { command: "ls" }, start: 13000, end: 17000, ms: 4000, isError: false },
-    { id: "b", name: "read", arguments: { path: "x" }, start: 14000, end: 15000, ms: 1000, isError: true },
+    { id: "a", name: "bash", arguments: { command: "ls" }, start: 1700000003000, end: 1700000007000, ms: 4000, isError: false },
+    { id: "b", name: "read", arguments: { path: "x" }, start: 1700000004000, end: 1700000005000, ms: 1000, isError: true },
   ] }]);
   assert.match(out, /^\xb7 turn 1 \xb7 7s \(model 2s\) \xb7 bash ls \| read x\ntiming: tools 4s, model 2s, other 1s\nslow: 4s bash ls\nslow: 1s read x\n/);
 });
 
 test("filter flushes a killed child's open call at EOF", async () => {
   const { rows } = await timedFilter(timedTurn);
-  assert.deepEqual(rows[0].calls[0], { id: "a", name: "bash", arguments: { command: "ls" }, start: 13000, end: null, ms: null, isError: null });
+  assert.deepEqual(rows[0].calls[0], { id: "a", name: "bash", arguments: { command: "ls" }, start: 1700000003000, end: null, ms: null, isError: null });
 });
 
 test("the progress filter exits non-zero when the child produced no answer", async () => {

@@ -51,8 +51,61 @@ const u = { input: 0, cached: 0, output: 0, cost: 0 };
 // One line, and no control or format characters (an ANSI escape, a bidi override, a zero-width one):
 // a peer's frame names the sender, and that name is the peer's text.
 const short = (s, n) => { s = String(s ?? "").replace(/[\\p{Cc}\\p{Cf}]+/gu, " ").replace(/\\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
+const started = Date.now(), slow = [];
+let now = started, modelStart, pending, model = 0, tools = 0;
+const duration = ms => Math.round(ms / 1000) + "s";
+const label = ({name, arguments: a}) => name + " " + (a.command ?? a.path ?? a.pattern ?? a.url ?? "");
+const flush = () => {
+  if (!pending) return;
+  const { row, start, text } = pending;
+  pending = undefined;
+  // Merge parallel execution intervals for the wall split, not for the ranking.
+  let through = start;
+  for (const c of row.calls.filter(c => c.start !== null).sort((a,b) => a.start - b.start)) {
+    const end = c.end ?? now;
+    tools += Math.max(0, end - Math.max(through, c.start));
+    through = Math.max(through, end);
+    if (c.ms !== null) slow.push({ ms: c.ms, label: short(label(c), 90) });
+  }
+  slow.sort((a,b) => b.ms - a.ms).splice(5);
+  if (fs) { try { fs.appendFileSync(callsPath, JSON.stringify(row) + "\\n", {mode: 0o600}); } catch {} }
+  const body = short(row.calls.map(label).join(" | "), 90) || short(text, 90) || "(no text)";
+  console.log("\xb7 turn " + row.turn + " \xb7 " + duration(now - start) + " (model " + duration(row.model_ms) + ") \xb7 " + body);
+};
+const archive = () => {
+  const id = process.argv[2];
+  if (!fs || !id) return;
+  const path = require("node:path");
+  const dir = path.join(require("node:os").homedir(), ".pi/agent/subagent-calls");
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(dir, 0o700);
+  const cutoff = Date.now() - 14 * 86400000;
+  for (const name of fs.readdirSync(dir)) {
+    if (!name.endsWith(".jsonl")) continue;
+    const file = path.join(dir, name);
+    try { if (fs.statSync(file).mtimeMs < cutoff) fs.unlinkSync(file); } catch {}
+  }
+  if (turns) fs.copyFileSync(callsPath, path.join(dir, id + ".jsonl"), fs.constants.COPYFILE_EXCL);
+};
 const onLine = (line) => {
   let ev; try { ev = JSON.parse(line); } catch { return; }
+  now = ev.timestamp ?? Date.now();
+  if (ev.type === "message_start" && ev.message?.role === "assistant") {
+    flush();
+    modelStart = now;
+  }
+  if (pending && (ev.type === "tool_execution_start" || ev.type === "tool_execution_end")) {
+    const c = pending.row.calls.find(c => c.id === ev.toolCallId);
+    if (!c) return;
+    if (ev.type === "tool_execution_start") c.start = now;
+    else {
+      c.end = now;
+      c.ms = c.start === null ? null : Math.max(0, now - c.start);
+      c.isError = ev.isError ?? false;
+      if (pending.row.calls.every(c => c.end !== null)) flush();
+    }
+    return;
+  }
   const m = ev.type === "message_end" ? ev.message : undefined;
   // A user message after the task is one steered in mid-run (an agent-link message, say): show it.
   // A framed peer message is somebody else's words, not your user's: only who it was from, never the text.
@@ -67,24 +120,34 @@ const onLine = (line) => {
     }
   }
   if (!m || m.role !== "assistant") return;
+  flush();
   turns++;
   const mu = m.usage ?? {};
   u.input += (mu.input ?? 0) + (mu.cacheRead ?? 0) + (mu.cacheWrite ?? 0); u.cached += mu.cacheRead ?? 0;
   u.output += mu.output ?? 0; u.cost += mu.cost?.total ?? 0;
   // What the conversation holds after this turn: the last one's, not the run's total.
   last = (mu.input ?? 0) + (mu.cacheRead ?? 0) + (mu.cacheWrite ?? 0) + (mu.output ?? 0);
-  const calls = [], full = []; let text = "";
+  const calls = []; let text = "";
   for (const p of m.content ?? []) {
     if (p.type === "text" && p.text) { text = p.text; final = p.text; }
-    if (p.type === "toolCall") { const a = p.arguments ?? {}; calls.push(p.name + " " + (a.command ?? a.path ?? a.pattern ?? a.url ?? "")); full.push({ name: p.name, arguments: capArgs(a) }); }
+    if (p.type === "toolCall") calls.push({ id: p.id ?? null, name: p.name, arguments: capArgs(p.arguments ?? {}), start: null, end: null, ms: null, isError: null });
   }
-  if (fs && full.length > 0) { try { fs.appendFileSync(callsPath, JSON.stringify({ turn: turns, calls: full }) + "\\n"); } catch {} }
-  console.log("· turn " + turns + " · " + (short(calls.join(" | "), 110) || short(text, 110) || "(no text)"));
+  const start = modelStart ?? now;
+  modelStart = undefined;
+  const model_ms = Math.max(0, now - start);
+  model += model_ms;
+  pending = { row: { turn: turns, calls, model_ms }, start, text };
+  if (!calls.some(c => c.id)) flush();
 };
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (d) => { buf += d; const ls = buf.split("\\n"); buf = ls.pop(); for (const l of ls) if (l.trim()) onLine(l); });
 process.stdin.on("end", () => {
   if (buf.trim()) onLine(buf);
+  now = Math.max(now, Date.now());
+  flush();
+  try { archive(); } catch { console.error("Could not archive subagent calls"); }
+  console.log("timing: tools " + duration(tools) + ", model " + duration(model) + ", other " + duration(Math.max(0, now - started - tools - model)));
+  for (const c of slow) console.log("slow: " + duration(c.ms) + " " + c.label);
   const k = (n) => n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n);
   console.log("── result · " + turns + " turns · " + k(u.input) + " in (" + k(u.cached) + " cached) / " + k(u.output) + " out" + (last ? " · " + k(last) + " ctx" : "") + (u.cost ? " · $" + u.cost.toFixed(4) : "") + " ──");
   console.log(final || "(no output)");
@@ -447,7 +510,7 @@ function register(pi: ExtensionAPI, description: string) {
 					}
 					// The filter's sidecar of each turn's calls in full (kids' callsPath): its argument.
 					const callsPath = path.join(os.tmpdir(), `pi-subagent-calls-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.jsonl`);
-					const command = `PI_SUBAGENT_CHILD=1 ${envPrefix}${[inv.cmd, ...inv.args].map(q).join(" ")} | ${q(process.execPath)} -e ${q(PROGRESS_FILTER)} ${q(callsPath)}`;
+					const command = `PI_SUBAGENT_CHILD=1 ${envPrefix}${[inv.cmd, ...inv.args].map(q).join(" ")} | ${q(process.execPath)} -e ${q(PROGRESS_FILTER)} ${q(callsPath)} ${q(childId)}`;
 					const reply = await new Promise<{ id: string; logPath: string } | { error: string } | null>((resolve) => {
 						const req = {
 							command,
