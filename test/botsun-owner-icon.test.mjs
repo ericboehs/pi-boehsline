@@ -360,7 +360,6 @@ test("a suggestion made while Botsun is away is held, and goes once it can take 
 	// A look saved there already: the held one is dropped, never sent.
 	const saved = { ...conn, icon: undefined, iconWait: undefined, iconSuggested: undefined };
 	sent.length = 0;
-	mod.suggestIconLine({ ...saved, connected: false }, { look: "heart" });
 	const away = { ...saved, connected: false };
 	mod.suggestIconLine(away, { look: "heart" });
 	away.connected = true;
