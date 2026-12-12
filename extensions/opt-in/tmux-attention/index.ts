@@ -137,16 +137,22 @@ function main(pi: ExtensionAPI): void {
   // (b) detect a harsh kill via kill -0 without ever spawning ps.
   // A second after boot: spawning tmux is ~5ms of main-thread work, and
   // nothing reads the marker that early.
+  // A short pi -p run can end before this fires; pi.exec then throws
+  // synchronously (stale ctx), so the try matters as much as the catch.
   setTimeout(() => {
-    void pi
-      .exec(
-        "tmux",
-        ["set-option", "-p", "-t", TMUX_PANE, "@agent_pane", String(process.pid)],
-        { timeout: 1000 },
-      )
-      .catch(() => {
-        // Cosmetic only; status-daemon's tty check covers unmarked sessions.
-      });
+    try {
+      void pi
+        .exec(
+          "tmux",
+          ["set-option", "-p", "-t", TMUX_PANE, "@agent_pane", String(process.pid)],
+          { timeout: 1000 },
+        )
+        .catch(() => {
+          // Cosmetic only; status-daemon's tty check covers unmarked sessions.
+        });
+    } catch {
+      // The session is gone; nothing to mark.
+    }
   }, 1_000).unref();
 
   const setAttention = async (on: boolean): Promise<void> => {
