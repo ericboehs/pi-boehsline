@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -56,6 +56,24 @@ test("fresh preserves the exact projection through multiple compactions, edits a
   assert.deepEqual(readFileSync(sm.getSessionFile()), before);
   assert.notEqual(next.getSessionId(), sm.getSessionId());
   assert.equal(continuityId(reopen(next)), sm.getSessionId());
+});
+
+test("continuity requires a complete, matching and acyclic parent chain", t => {
+  const sm = fixture(t);
+  sm.appendCompaction("summary", sm.appendMessage(user("keep")), 200);
+  const parent = reopen(sm);
+  const child = reopen(parent);
+  const root = sm.getSessionId();
+  assert.equal(continuityId(child), root);
+  const rewrite = changes => writeFileSync(parent.getSessionFile(), JSON.stringify({ ...parent.getHeader(), ...changes }) + "\n");
+  rewrite({ freshRoot: "unrelated" });
+  assert.equal(continuityId(child), child.getSessionId());
+  rewrite({ parentSession: child.getSessionFile() });
+  assert.equal(continuityId(child), child.getSessionId());
+  rewrite({});
+  rmSync(sm.getSessionFile());
+  assert.equal(continuityId(child), child.getSessionId());
+  assert.equal(continuityId(parent), parent.getSessionId());
 });
 
 test("an older compaction can be the kept boundary", t => {
