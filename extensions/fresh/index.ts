@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { closeSync, existsSync, mkdirSync, openSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { buildSessionContext, SessionManager, type ExtensionAPI, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { listChildren } from "../../lib/children.ts";
 import { continuityId } from "../../lib/fresh.ts";
@@ -7,6 +7,14 @@ import { stashChanged, stashStack } from "../../lib/stash-store.ts";
 
 type Source = ExtensionContext["sessionManager"];
 const snapshots = new Set(["session-icon", "skill-mode", "meeting-watch", "pi-update-available"]);
+
+function cleanup(path: string) {
+  try {
+    rmSync(path, { force: true });
+  } catch (err) {
+    console.warn(`/fresh could not remove ${path}:`, err);
+  }
+}
 
 function liveBranch(branch: SessionEntry[]): SessionEntry[] {
   const checkpoint = branch.findLast(e => e.type === "compaction");
@@ -76,7 +84,7 @@ export function prepareFresh(sm: Source): string {
     }
     return path;
   } catch (err) {
-    unlinkSync(path);
+    cleanup(path);
     throw err;
   }
 }
@@ -129,7 +137,7 @@ export default function fresh(pi: ExtensionAPI) {
           next.ui.notify(`/fresh: ${before} -> ${stats(next.sessionManager)}`, "info");
         },
       });
-      if (result.cancelled) unlinkSync(path);
+      if (result.cancelled) cleanup(path);
     },
   });
 }
