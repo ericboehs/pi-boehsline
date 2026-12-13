@@ -646,7 +646,8 @@ test("meeting tool: transcript filters, markers, live lines, and the cut header"
 
 test("meeting tool: status and slides (OCR, image, revisits, a missing OCR, a huge image)", async (t) => {
 	const w = world(t);
-	w.capture();
+	const startedAt = Date.now() - 16 * 60_000;
+	w.capture({}, { startedAt });
 	const reader = w.session("reader");
 
 	assert.equal(
@@ -654,7 +655,7 @@ test("meeting tool: status and slides (OCR, image, revisits, a missing OCR, a hu
 		[
 			"Meeting: Weekly Sync (Microsoft Teams)",
 			"State: live",
-			`Started: ${clockOf(Date.now() - 16 * 60_000)}`,
+			`Started: ${clockOf(startedAt)}`,
 			"Elapsed: 16 min",
 			"People: 3: Ada Lovelace, Smith, Amy (ORG), Alan Turing",
 			"Slides: 3, slide 2 on screen",
