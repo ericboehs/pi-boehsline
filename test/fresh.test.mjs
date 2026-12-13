@@ -125,19 +125,23 @@ test("a staging failure exposes no jsonl and leaves no temporary file", t => {
   assert.deepEqual(files(), before);
 });
 
-test("verification mismatch removes the file before switching", async t => {
+test("verification mismatch never publishes a jsonl and removes the staged file", async t => {
   const sm = fixture(t);
   sm.appendCompaction("summary", sm.appendMessage(user("keep")), 200);
-  let file, notice;
+  const before = readdirSync(sm.getSessionDir());
+  let file, notice, visible;
   t.mock.method(SessionManager, "open", path => {
     file = path;
+    visible = readdirSync(sm.getSessionDir()).filter(f => f.endsWith(".jsonl"));
     assert.ok(existsSync(file));
     return { buildSessionContext: () => ({ ...sm.buildSessionContext(), thinkingLevel: "corrupt" }) };
   });
   await command()({ sessionManager: sm, async waitForIdle() {}, switchSession: assert.fail,
     ui: { notify(text) { notice = text; } } });
   assert.match(notice, /context verification failed/);
-  assert.ok(file && !existsSync(file));
+  assert.deepEqual(visible, before);
+  assert.match(file, /\.tmp$/);
+  assert.deepEqual(readdirSync(sm.getSessionDir()), before);
 });
 
 test("no summary refuses; retain-none preserves the last assistant's model and name", t => {

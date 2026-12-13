@@ -77,16 +77,22 @@ export function prepareFresh(sm: Source): string {
     } finally {
       closeSync(fd);
     }
-    renameSync(tmp, path);
-    published = true;
     // The read-only extension API omits SessionManager.buildSessionContext.
     const expected = buildSessionContext(sm.getEntries(), sm.getLeafId());
-    const actual = SessionManager.open(path, sm.getSessionDir()).buildSessionContext();
+    const actual = SessionManager.open(tmp, sm.getSessionDir()).buildSessionContext();
     try {
       // Live messages and rebuilt context can each add undefined optional fields.
       assert.deepEqual(JSON.parse(JSON.stringify(actual)), JSON.parse(JSON.stringify(expected)));
     } catch {
       throw new Error("/fresh context verification failed; refusing to switch.");
+    }
+    renameSync(tmp, path);
+    published = true;
+    const dir = openSync(sm.getSessionDir(), "r");
+    try {
+      fsyncSync(dir);
+    } finally {
+      closeSync(dir);
     }
     return path;
   } catch (err) {
