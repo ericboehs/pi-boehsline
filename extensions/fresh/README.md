@@ -14,7 +14,15 @@ before `switchSession` so pi restores the model and tools during startup, not
 after runtime creation. Other branches, old usage totals and summarized history
 stay in the original. No model call is needed.
 
+Before switching, `/fresh` reopens the new file and checks that its messages,
+model and thinking level match. Entries other extensions append during
+`session_before_switch` or `session_shutdown` stay only in the old file.
+
 ## Continuity
+
+Keep the parent files in place. Canvas and todo follow `freshRoot` only when
+readable parent headers lead back to that ID. If the chain breaks, they use
+the current session ID instead. This assumes trusted local session files.
 
 | Component | On `/fresh` |
 | --- | --- |
