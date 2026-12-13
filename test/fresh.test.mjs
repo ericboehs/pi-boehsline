@@ -153,9 +153,9 @@ test("no summary refuses; retain-none preserves the last assistant's model and n
   assert.equal(next.getSessionName(), "Saved");
 });
 
-function command(emit = () => {}) {
+function command(emit = () => {}, on = () => {}) {
   let handler;
-  fresh({ registerCommand(name, options) { assert.equal(name, "fresh"); handler = options.handler; }, events: { emit } });
+  fresh({ registerCommand(name, options) { assert.equal(name, "fresh"); handler = options.handler; }, events: { emit }, on });
   return ctx => handler("", ctx);
 }
 
@@ -179,6 +179,23 @@ test("idle check precedes refusal for jobs, subagents, timers and live extension
   }
   for (const term of ["worker", "subagent", "reviewer", "/loop cancel xyz", "active goal"]) assert.ok(warning.includes(term));
   assert.ok(!warning.includes("finished"));
+});
+
+test("a rebind failure after teardown keeps the replacement before withSession runs", async t => {
+  const sm = fixture(t);
+  sm.appendCompaction("summary", sm.appendMessage(user("keep")), 200);
+  let file, shutdown;
+  const run = command(undefined, (event, handler) => {
+    if (event === "session_shutdown") shutdown = handler;
+  });
+  await assert.rejects(run({ sessionManager: sm, async waitForIdle() {},
+    async switchSession(path) {
+      file = path;
+      await shutdown?.({ type: "session_shutdown", reason: "resume", targetSessionFile: path });
+      throw new Error("rebind failed");
+    } }), /rebind failed/);
+  assert.ok(existsSync(file));
+  assert.equal(SessionManager.open(file, sm.getSessionDir()).getHeader().parentSession, sm.getSessionFile());
 });
 
 test("switch errors only remove a session before handoff", async t => {

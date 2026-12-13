@@ -115,6 +115,11 @@ function stats(sm: Source): string {
 }
 
 export default function fresh(pi: ExtensionAPI) {
+  // Ownership passes at teardown, before runtime creation, rebind and withSession.
+  const pending = new Set<string>();
+  pi.on("session_shutdown", event => {
+    if (event.targetSessionFile) pending.delete(event.targetSessionFile);
+  });
   pi.registerCommand("fresh", {
     description: "Continue the current compacted context in a smaller session file",
     async handler(_args, ctx) {
@@ -132,11 +137,11 @@ export default function fresh(pi: ExtensionAPI) {
       } catch (err) {
         return ctx.ui.notify(String(err), "error");
       }
-      let switched = false;
+      pending.add(path);
       try {
         const result = await ctx.switchSession(path, {
           async withSession(next) {
-            switched = true;
+            pending.delete(path);
             const id = next.sessionManager.getSessionId();
             const drafts = stashStack(oldId);
             if (drafts.length) {
@@ -146,10 +151,9 @@ export default function fresh(pi: ExtensionAPI) {
             next.ui.notify(`/fresh: ${before} -> ${stats(next.sessionManager)}`, "info");
           },
         });
-        if (result.cancelled && !switched) cleanup(path);
-      } catch (err) {
-        if (!switched) cleanup(path);
-        throw err;
+        if (!result.cancelled) pending.delete(path);
+      } finally {
+        if (pending.delete(path)) cleanup(path);
       }
     },
   });
