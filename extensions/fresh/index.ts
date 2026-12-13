@@ -131,18 +131,25 @@ export default function fresh(pi: ExtensionAPI) {
       } catch (err) {
         return ctx.ui.notify(String(err), "error");
       }
-      const result = await ctx.switchSession(path, {
-        async withSession(next) {
-          const id = next.sessionManager.getSessionId();
-          const drafts = stashStack(oldId);
-          if (drafts.length) {
-            stashStack(id).push(...drafts.map(d => ({ ...d })));
-            stashChanged(id);
-          }
-          next.ui.notify(`/fresh: ${before} -> ${stats(next.sessionManager)}`, "info");
-        },
-      });
-      if (result.cancelled) cleanup(path);
+      let switched = false;
+      try {
+        const result = await ctx.switchSession(path, {
+          async withSession(next) {
+            switched = true;
+            const id = next.sessionManager.getSessionId();
+            const drafts = stashStack(oldId);
+            if (drafts.length) {
+              stashStack(id).push(...drafts.map(d => ({ ...d })));
+              stashChanged(id);
+            }
+            next.ui.notify(`/fresh: ${before} -> ${stats(next.sessionManager)}`, "info");
+          },
+        });
+        if (result.cancelled && !switched) cleanup(path);
+      } catch (err) {
+        if (!switched) cleanup(path);
+        throw err;
+      }
     },
   });
 }

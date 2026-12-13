@@ -153,6 +153,23 @@ test("idle check precedes refusal for jobs, subagents, timers and live extension
   assert.ok(!warning.includes("finished"));
 });
 
+test("switch errors only remove a session before handoff", async t => {
+  const sm = fixture(t);
+  sm.appendCompaction("summary", sm.appendMessage(user("keep")), 200);
+  for (const switched of [false, true]) {
+    let file;
+    await assert.rejects(command()({ sessionManager: sm, async waitForIdle() {},
+      async switchSession(path, options) {
+        file = path;
+        if (switched) await options.withSession({
+          sessionManager: SessionManager.open(path, sm.getSessionDir()), ui: { notify() {} },
+        });
+        throw new Error("switch failed");
+      } }), /switch failed/);
+    assert.equal(existsSync(file), switched);
+  }
+});
+
 test("cancellation cleans up; success uses only the replacement context and copies drafts", async t => {
   const sm = fixture(t);
   const id = sm.appendMessage(user("keep"));
