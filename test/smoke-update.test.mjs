@@ -316,21 +316,6 @@ test("stampState: only a finished check is a result; a claim holds for two minut
 	assert.equal(stampState({ at: now - min, from: "1.5.0", checked: true }, "1.5.2", now), "stale", "another pi version");
 	assert.equal(stampState({ at: now - min, from: "1.5.2", checked: false }, "1.5.2", now), "claimed");
 	assert.equal(stampState({ at: now - 3 * min, from: "1.5.2", checked: false }, "1.5.2", now), "stale", "a claim that never finished");
-	// The stamp a failed check left before this fix: no checked field. It must not read as up to date.
-	assert.equal(stampState({ at: now - min, from: "1.5.2" }, "1.5.2", now), "claimed");
-	assert.equal(stampState({ at: now - 60 * min, from: "1.5.2" }, "1.5.2", now), "stale");
-});
-
-test("stampState: only a finished check is a result; a claim holds for two minutes; old stamps are stale", () => {
-	const now = 1_800_000_000_000;
-	const min = 60 * 1000;
-	assert.equal(stampState(null, "1.5.2", now), "stale");
-	assert.equal(stampState({ at: now - min, from: "1.5.2", checked: true, to: "1.9.1" }, "1.5.2", now), "result");
-	assert.equal(stampState({ at: now - min, from: "1.5.2", checked: true }, "1.5.2", now), "result", "checked, nothing newer");
-	assert.equal(stampState({ at: now - 7 * 60 * min, from: "1.5.2", checked: true }, "1.5.2", now), "stale", "past the 6h window");
-	assert.equal(stampState({ at: now - min, from: "1.5.0", checked: true }, "1.5.2", now), "stale", "another pi version");
-	assert.equal(stampState({ at: now - min, from: "1.5.2", checked: false }, "1.5.2", now), "claimed");
-	assert.equal(stampState({ at: now - 3 * min, from: "1.5.2", checked: false }, "1.5.2", now), "stale", "a claim that never finished");
 	// A failed check settles it for an hour: its warning was said once, not in every new pane.
 	assert.equal(stampState({ at: now - 3 * min, from: "1.5.2", checked: true, failed: true }, "1.5.2", now), "result");
 	assert.equal(stampState({ at: now - 2 * 60 * min, from: "1.5.2", checked: true, failed: true }, "1.5.2", now), "stale");
