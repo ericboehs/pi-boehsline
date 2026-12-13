@@ -64,7 +64,7 @@ function mount({ active = ["read", "bash"], registered = ["read", "bash", "tool_
 function filterOf(command) {
   const at = command.indexOf(` | '${process.execPath}' -e `);
   assert.ok(at > 0, "the command pipes into the filter");
-  return `HOME='${process.env.PI_CODING_AGENT_DIR}' ` + command.slice(at + 3);
+  return command.slice(at + 3);
 }
 
 const textOf = (result) => result.content.map((part) => part.text ?? "").join("\n");
@@ -219,7 +219,7 @@ test("the progress filter prints a line per turn, a usage banner, then the answe
   );
 });
 
-async function timedFilter(events) {
+async function timedFilter(events, step = 0) {
   const h = mount();
   let command;
   h.onBgStart((r) => {
@@ -229,15 +229,22 @@ async function timedFilter(events) {
   });
   await h.run({ agent: "scout", task: "time", background: true });
   const home = mkdtempSync(path.join(tmpdir(), "timed-"));
-  const dir = path.join(home, ".pi/agent/subagent-calls");
+  const dir = path.join(home, "subagent-calls");
   mkdirSync(dir, { recursive: true });
   const old = path.join(dir, "old.jsonl");
   writeFileSync(old, "");
   utimesSync(old, 1, 1);
-  const filter = filterOf(command).replace(process.env.PI_CODING_AGENT_DIR, home)
-    .replace(" -e '", " -e 'Date.now = () => 1700000000000; ");
-  const input = events.map(e => JSON.stringify({ ...e, timestamp: 1700000000000 + (e.timestamp - 10000) })).join("\n");
-  const out = execFileSync("bash", ["-c", filter], { input, encoding: "utf8" });
+  const filter = filterOf(command).replace(" -e '", ` -e 'let tick = 0; Date.now = () => 1700000000000 + tick++ * ${step};
+    const log = console.log;
+    console.log = (...args) => {
+      if (args[0].startsWith("\\xb7 turn ")) {
+        const rows = require("node:fs").readFileSync(process.argv[1], "utf8").trim().split("\\n");
+        require("node:assert/strict").equal(JSON.parse(rows.at(-1)).turn, Number(args[0].split(" ")[2]));
+      }
+      log(...args);
+    }; `);
+  const input = events.map(e => JSON.stringify(e.timestamp === undefined ? e : { ...e, timestamp: 1700000000000 + (e.timestamp - 10000) })).join("\n");
+  const out = execFileSync("bash", ["-c", filter], { input, encoding: "utf8", env: { ...process.env, PI_CODING_AGENT_DIR: home } });
   const tmp = command.match(/'([^']+pi-subagent-calls-[^']+\.jsonl)'/)[1];
   const raw = readFileSync(tmp, "utf8");
   assert.ok(!existsSync(old));
@@ -245,8 +252,11 @@ async function timedFilter(events) {
   assert.match(file, /^p-[a-f0-9]+\.jsonl$/);
   assert.equal(statSync(dir).mode & 0o777, 0o700);
   assert.equal(statSync(path.join(dir, file)).mode & 0o777, 0o600);
-  assert.equal(readFileSync(path.join(dir, file), "utf8"), raw);
-  return { out, rows: raw.trim().split("\n").map(JSON.parse) };
+  const rows = readFileSync(path.join(dir, file), "utf8").trim().split("\n").map(JSON.parse);
+  assert.deepEqual(raw.trim().split("\n").map(JSON.parse), rows.map(({ turn, calls }) => ({
+    turn, calls: calls.map(({ name, arguments: args }) => ({ name, arguments: args })),
+  })));
+  return { out, rows };
 }
 
 const timedTurn = [
@@ -270,6 +280,16 @@ test("filter times overlapping calls by id and archives the wall split", async (
     { id: "b", name: "read", arguments: { path: "x" }, start: 1700000004000, end: 1700000005000, ms: 1000, isError: true },
   ] }]);
   assert.match(out, /^\xb7 turn 1 \xb7 model 2s \xb7 bash ls \| read x\n  turn 1 took 7s \(model 2s\)\ntiming: tools 4s, model 2s, other 1s\nslow: 4s bash ls\nslow: 1s read x\n/);
+});
+
+test("filter uses arrival times when events lack timestamps", async () => {
+  const { out, rows } = await timedFilter([
+    ...timedTurn.map(({ timestamp, ...event }) => event),
+    { type: "tool_execution_end", toolCallId: "a" },
+  ], 1000);
+  assert.equal(rows[0].model_ms, 1000);
+  assert.equal(rows[0].calls[0].ms, 1000);
+  assert.match(out, /timing: tools 1s, model 1s, other 3s/);
 });
 
 test("filter flushes a killed child's open call at EOF", async () => {

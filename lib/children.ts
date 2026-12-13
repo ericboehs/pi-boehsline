@@ -164,7 +164,7 @@ interface BgSource {
 	carry: string;
 	/** A pi child's sidecar of each turn's calls in full (the progress filter's argument):
 	 * read up to the turn its log line names, so a command is shown whole, not cut to 110. */
-	calls?: { path: string; offset: number; carry: string; turns: Map<number, { name: string; arguments: Record<string, unknown> }[]> };
+	calls?: { path: string; offset: number; carry: string; pending: Map<number, number>; turns: Map<number, { name: string; arguments: Record<string, unknown> }[]> };
 	/** In the result block (pi: after the banner; cursor: the answer under its banner). */
 	result: boolean;
 	resultLines: string[];
@@ -451,8 +451,9 @@ function trimLog(rec: Rec): void {
 }
 
 /** Adds one entry, fitted to ENTRY_BYTES (its long strings cut), then the cap. */
-function addEntry(rec: Rec, message: ChildMessage): void {
-	let entry: ChildEntry = { seq: rec.seq, type: "message", id: String(rec.seq), timestamp: new Date().toISOString(), message };
+function addEntry(rec: Rec, message: ChildMessage, replace?: LogSlot): void {
+	const seq = replace?.entry.seq ?? rec.seq;
+	let entry: ChildEntry = { seq, type: "message", id: String(seq), timestamp: replace?.entry.timestamp ?? new Date().toISOString(), message };
 	let bytes = jsonBytes(entry);
 	for (let i = 0; bytes > ENTRY_BYTES && i < 8; i++) {
 		entry = { ...entry, message: shrink(entry.message, (ENTRY_BYTES / bytes) * 0.9) as ChildMessage };
@@ -463,8 +464,13 @@ function addEntry(rec: Rec, message: ChildMessage): void {
 		entry = { ...entry, message: message.role === "toolResult" ? { ...message, content: text } : { role: message.role, content: text } as ChildMessage };
 		bytes = jsonBytes(entry);
 	}
-	rec.seq++;
-	rec.log.push({ entry, bytes });
+	if (replace) {
+		rec.logBytes -= replace.bytes;
+		Object.assign(replace, { entry, bytes });
+	} else {
+		rec.seq++;
+		rec.log.push({ entry, bytes });
+	}
 	rec.logBytes += bytes;
 	trimLog(rec);
 }
@@ -773,7 +779,7 @@ export function trackChild(start: ChildStart): ChildHandle {
 	addEntry(rec, { role: "user", content: [{ type: "text", text: cleanText(start.task, TASK_TEXT) }] });
 	if (start.bg) {
 		rec.bg = { id: start.bg.id, logPath: start.bg.logPath, offset: 0, carry: "", result: false, resultLines: [], full: false, keep: false };
-		if (start.bg.callsPath) rec.bg.calls = { path: start.bg.callsPath, offset: 0, carry: "", turns: new Map() };
+		if (start.bg.callsPath) rec.bg.calls = { path: start.bg.callsPath, offset: 0, carry: "", pending: new Map(), turns: new Map() };
 	}
 	s.children.set(rec.id, rec);
 	notify(true);
@@ -1071,6 +1077,7 @@ function piLogLine(rec: Rec, line: string): void {
 		// The sidecar's calls in full when it has this turn (the log line is cut, and splits on a " | "
 		// inside a command too); the log line's otherwise.
 		const whole = fullCalls(rec, rec.turns);
+		if (!whole) rec.bg?.calls?.pending.set(rec.turns, rec.seq);
 		const parsed = whole?.length
 			? whole
 			: calls.map((call) => {
@@ -1175,13 +1182,11 @@ function cursorLogLine(rec: Rec, line: string): void {
 
 const CALLS_MAX = 2 * 1024 * 1024;
 
-/** Turn `turn`'s calls in full from the child's sidecar, read on as far as it goes (its turns are
- * written before their log lines, so a line's turn is there); undefined without one. Turns before
- * it are dropped as read. */
-function fullCalls(rec: Rec, turn: number): { name: string; arguments: Record<string, unknown> }[] | undefined {
+/** Read ahead without discarding late rows for earlier turns. */
+function fullCalls(rec: Rec, turn?: number): { name: string; arguments: Record<string, unknown> }[] | undefined {
 	const side = rec.bg?.calls;
 	if (!side) return undefined;
-	if (!side.turns.has(turn) && side.offset < CALLS_MAX) {
+	if ((turn === undefined || !side.turns.has(turn)) && side.offset < CALLS_MAX) {
 		let fd: number | undefined;
 		try {
 			fd = openSync(side.path, "r");
@@ -1201,7 +1206,7 @@ function fullCalls(rec: Rec, turn: number): { name: string; arguments: Record<st
 								(c): c is { name: string; arguments: Record<string, unknown> } =>
 									!!c && typeof c === "object" && typeof (c as { name?: unknown }).name === "string" && !!(c as { arguments?: unknown }).arguments && typeof (c as { arguments?: unknown }).arguments === "object",
 							);
-							side.turns.set(v.turn, calls);
+							if (calls.length) side.turns.set(v.turn, calls);
 						}
 					} catch {
 						// A bad line: that turn keeps its log line's form.
@@ -1215,15 +1220,43 @@ function fullCalls(rec: Rec, turn: number): { name: string; arguments: Record<st
 			if (fd !== undefined) closeSync(fd);
 		}
 	}
+	if (turn === undefined) return;
 	const calls = side.turns.get(turn);
-	for (const k of side.turns.keys()) if (k <= turn) side.turns.delete(k);
+	side.turns.delete(turn);
 	return calls;
+}
+
+/** Repair fallback entries even on a poll with no new log lines. */
+function retryCalls(rec: Rec): void {
+	const side = rec.bg?.calls;
+	if (!side?.pending.size) return;
+	fullCalls(rec);
+	for (const [turn, seq] of side.pending) {
+		const slot = rec.log.find(s => s.entry.seq === seq);
+		const calls = side.turns.get(turn);
+		if (slot && !calls) continue;
+		side.pending.delete(turn);
+		side.turns.delete(turn);
+		if (!slot || !calls) continue;
+		const prefix = `bg-${seq}-`;
+		const active = rec.open.has(prefix + "0");
+		for (const id of rec.open.keys()) if (id.startsWith(prefix)) rec.open.delete(id);
+		const content = calls.slice(0, BLOCKS_MAX).map(({ name, arguments: args }, k) => {
+			const id = prefix + k;
+			const block = callBlock(rec, id, name, args, toolLabel(name, args));
+			if (!active) rec.open.delete(id);
+			return block;
+		});
+		addEntry(rec, { role: "assistant", content }, slot);
+		notify(false);
+	}
 }
 
 /** What's new in a background child's log, parsed. */
 function readLog(rec: Rec): void {
 	const bg = rec.bg;
 	if (!bg) return;
+	retryCalls(rec);
 	let fd: number | undefined;
 	try {
 		fd = openSync(bg.logPath, "r");

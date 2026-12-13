@@ -51,13 +51,13 @@ const u = { input: 0, cached: 0, output: 0, cost: 0 };
 // One line, and no control or format characters (an ANSI escape, a bidi override, a zero-width one):
 // a peer's frame names the sender, and that name is the peer's text.
 const short = (s, n) => { s = String(s ?? "").replace(/[\\p{Cc}\\p{Cf}]+/gu, " ").replace(/\\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
-const started = Date.now(), slow = [];
+const started = Date.now(), slow = [], timed = [];
 let now = started, modelStart, pending, model = 0, tools = 0;
 const duration = ms => Math.round(ms / 1000) + "s";
 const label = ({name, arguments: a}) => name + " " + (a.command ?? a.path ?? a.pattern ?? a.url ?? "");
 const flush = () => {
   if (!pending) return;
-  const { row, start, text } = pending;
+  const { row, start } = pending;
   pending = undefined;
   // Merge parallel execution intervals for the wall split, not for the ranking.
   let through = start;
@@ -68,7 +68,7 @@ const flush = () => {
     if (c.ms !== null) slow.push({ ms: c.ms, label: short(label(c), 90) });
   }
   slow.sort((a,b) => b.ms - a.ms).splice(5);
-  if (fs) { try { fs.appendFileSync(callsPath, JSON.stringify(row) + "\\n", {mode: 0o600}); } catch {} }
+  if (fs && process.argv[2]) timed.push(JSON.stringify(row) + "\\n");
   // The turn line went out when the model finished (a live log shows what runs now); this says how long it took.
   if (row.calls.length) console.log("  turn " + row.turn + " took " + duration(now - start) + " (model " + duration(row.model_ms) + ")");
 };
@@ -76,7 +76,8 @@ const archive = () => {
   const id = process.argv[2];
   if (!fs || !id) return;
   const path = require("node:path");
-  const dir = path.join(require("node:os").homedir(), ".pi/agent/subagent-calls");
+  const agent = process.env.PI_CODING_AGENT_DIR || path.join(require("node:os").homedir(), ".pi/agent");
+  const dir = path.join(agent, "subagent-calls");
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   fs.chmodSync(dir, 0o700);
   const cutoff = Date.now() - 14 * 86400000;
@@ -85,7 +86,7 @@ const archive = () => {
     const file = path.join(dir, name);
     try { if (fs.statSync(file).mtimeMs < cutoff) fs.unlinkSync(file); } catch {}
   }
-  if (turns) fs.copyFileSync(callsPath, path.join(dir, id + ".jsonl"), fs.constants.COPYFILE_EXCL);
+  if (turns) fs.writeFileSync(path.join(dir, id + ".jsonl"), timed.join(""), {flag: "wx", mode: 0o600});
 };
 const onLine = (line) => {
   let ev; try { ev = JSON.parse(line); } catch { return; }
@@ -136,7 +137,11 @@ const onLine = (line) => {
   modelStart = undefined;
   const model_ms = Math.max(0, now - start);
   model += model_ms;
-  pending = { row: { turn: turns, calls, model_ms }, start, text };
+  pending = { row: { turn: turns, calls, model_ms }, start };
+  if (fs) {
+    const live = { turn: turns, calls: calls.map(c => ({ name: c.name, arguments: c.arguments })) };
+    try { fs.appendFileSync(callsPath, JSON.stringify(live) + "\\n", {mode: 0o600}); } catch {}
+  }
   console.log("\xb7 turn " + turns + " \xb7 model " + duration(model_ms) + " \xb7 " + (short(calls.map(label).join(" | "), 100) || short(text, 100) || "(no text)"));
   if (!calls.some(c => c.id)) flush();
 };
