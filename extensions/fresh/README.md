@@ -1,0 +1,35 @@
+# fresh
+
+`/fresh` waits for idle and resumes a smaller saved session with the same live
+conversation. Run `/compact` first if there is no summary: otherwise no history
+can be trimmed. The notification compares file bytes and entry counts. The
+original stays available via `/resume`; the new header points back to it via
+`parentSession`. Both have the same display name, so check paths in `/session`.
+
+Pi projects the latest summary **before** the messages it kept, even though
+those messages precede the checkpoint on disk. Fresh preserves that disk order,
+IDs, timestamps, system snapshot, edits, tool pairs, custom entries, model and
+thinking settings, and labels for surviving entries. It prepares the JSONL
+before `switchSession` so pi restores the model and tools during startup, not
+after runtime creation. Other branches, old usage totals and summarized history
+stay in the original. No model call is needed.
+
+## Continuity
+
+| Component | On `/fresh` |
+| --- | --- |
+| bg and subagent | Refuses and lists running jobs, including quiet jobs and background subagents. Foreground work settles first. |
+| Scheduler | Refuses with IDs and `/loop cancel <id>` for session timers, including paused ones. Durable host schedules keep their original creator ID. |
+| Canvas | Keeps the original `/s/<id>` page, sections, image signatures and inbox via `freshRoot` in the header, including repeated refreshes. Links guessed from the new ID are not aliases. |
+| todo | Same file and claim owner via the original ID or `PI_TODO_AGENT`. Do not run both sessions concurrently: they share the page and owner. |
+| auto-session-name, agent-link | Restores pi's display name before startup. Agent-link stops and re-registers under that name with the new ID. Unnamed fallback names and in-flight deliveries are not guaranteed. |
+| botsun-owner | Normal resume handoff reuses the live connection and announces the new session file and ID. |
+| stash | Copies live drafts in memory only; the original keeps its own stack. |
+| goal, watch, meeting | Refuses while active. Meeting arming and skill-mode snapshots carry over. |
+| pr-tracker, tmux-attention | Not session-ID keyed; restart for the branch and pane. |
+| memory | Durable store unchanged; frozen prompt block rebuilt, new writes attributed to new ID. |
+| session-icon | Carries the last branch look even before the cut; Botsun can update it. |
+| turn-timer, failover | Runtime counters and fallback attempts reset; current model persists. |
+| compaction | Native checkpoint and details retained. Idle timer and cached request payload restart. |
+| watchers, quiet, prompt-history | Watchers restart with fresh session wake counts. Quiet runtime resets. Shared history remains; new records use the new ID. |
+| Other extensions | Normal resume lifecycle. Unknown pre-cut custom state and process-local UI state are not generally migrated. |

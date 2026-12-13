@@ -36,6 +36,7 @@ import { Type } from "typebox";
 // registry path, validator and schedule wording for the Scheduled group.
 import { describeSchedule, taskLabel, TASK_LABEL_MAX } from "../../packages/scheduler/extensions/lib/schedule-core.ts";
 import { isClaimStale, isDurableTask, registryPath } from "../../packages/scheduler/extensions/lib/task-registry.ts";
+import { continuityId } from "../../lib/fresh.ts";
 import { ActivityTracker } from "../../lib/program-status.ts";
 import { writeAtomic } from "../../lib/fs-util.ts";
 import { oneLine, textOf as joinText } from "../../lib/text.ts";
@@ -3580,7 +3581,7 @@ export default function canvas(pi: ExtensionAPI) {
   }
 
   pi.on("session_start", (event, ctx) => {
-    sessionId = ctx.sessionManager.getSessionId();
+    sessionId = continuityId(ctx.sessionManager);
     if (existsSync(dir())) {
       ensureDir(ctx);
       // A reload keeps the session and whatever state it was in; any other
@@ -3863,7 +3864,7 @@ export default function canvas(pi: ExtensionAPI) {
     executionMode: "sequential",
     async execute(_id, params, _signal, _onUpdate, ctx) {
       return serial(async () => {
-        if (!sessionId) sessionId = ctx.sessionManager.getSessionId();
+        if (!sessionId) sessionId = continuityId(ctx.sessionManager);
         const d = ensureDir(ctx);
         const url = pageUrl(sessionId);
         void ensureDaemon();

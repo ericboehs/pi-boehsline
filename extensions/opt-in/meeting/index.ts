@@ -682,6 +682,9 @@ function main(pi: ExtensionAPI) {
 		ctxRef = undefined;
 	});
 	// watch.ts holds its digests during a live meeting; it asks when it starts.
+	pi.events.on("fresh:check", (data) => {
+		if (st) (data as { block(reason: string): void }).block("End the active meeting first.");
+	});
 	pi.events.on("meeting:query", () => {
 		if (st && !st.replay && st.phase === "live") pi.events.emit("meeting:state", { active: true, title: st.title });
 	});

@@ -17,6 +17,7 @@ import { matchesKey, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { userInfo } from "node:os";
 import { relative, resolve } from "node:path";
+import { continuityId } from "../../lib/fresh.ts";
 import { publishTodo } from "../../lib/todo-snapshot.ts";
 import { applyOp, fmt, isOpen, type Item, items, type Op, TodoStore } from "./store.ts";
 
@@ -82,7 +83,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	pi.on("session_start", (_e, ctx) => {
-		const sid = ctx.sessionManager.getSessionId().replace(/[^a-z0-9]/gi, "");
+		const sid = continuityId(ctx.sessionManager).replace(/[^a-z0-9]/gi, "");
 		agent = slug(process.env.PI_TODO_AGENT) ?? `pi-${sid.slice(-4) || "anon"}`;
 		const path = resolve(ctx.cwd, process.env.PI_TODO_FILE || ".pi/TODO.md");
 		if (store?.path !== path) {

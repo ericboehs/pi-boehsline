@@ -1,0 +1,119 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import fresh, { prepareFresh } from "../extensions/fresh/index.ts";
+import { trackChild } from "../lib/children.ts";
+import { continuityId } from "../lib/fresh.ts";
+import { pushStash, stashStack } from "../lib/stash-store.ts";
+
+function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), "pi-fresh-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return SessionManager.create(dir, dir);
+}
+
+const user = content => ({ role: "user", content, timestamp: 1 });
+const assistant = content => ({ role: "assistant", provider: "test", model: "m", content, timestamp: 2 });
+const reopen = sm => SessionManager.open(prepareFresh(sm), sm.getSessionDir());
+
+test("fresh preserves the exact projection through multiple compactions, edits and a fork", t => {
+  const sm = fixture(t);
+  sm.appendSessionInfo("Botsun Builder");
+  sm.appendCustomEntry("session-icon", { look: "star" });
+  sm.appendThinkingLevelChange("high");
+  sm.appendModelChange("test", "old");
+  sm.appendMessage(user("discard".repeat(1000)));
+  const initial = sm.appendMessage(user("first boundary"));
+  sm.appendCompaction("old summary", initial, 9000);
+  sm.appendMessage({ role: "system", content: "system snapshot", timestamp: 3 });
+  const kept = sm.appendMessage(user("inspect this"));
+  sm.appendMessage(assistant([{ type: "toolCall", id: "call", name: "read", arguments: { path: "a" } }]));
+  sm.appendMessage({ role: "toolResult", toolCallId: "call", toolName: "read", isError: false,
+    content: [{ type: "text", text: "result" }], timestamp: 4 });
+  sm.appendCustomEntry("example", { retained: true });
+  sm.appendCustomMessageEntry("note", "from extension", true);
+  const checkpoint = sm.appendCompaction("latest summary", kept, 12000, { readFiles: ["a"] });
+  sm.appendMessage(user("not this branch"));
+  sm.appendLabelChange(kept, "important");
+  sm.branch(checkpoint);
+  sm.appendContextEdit?.(kept, { content: "inspect a" });
+  sm.appendModelChange("test", "next");
+  sm.appendMessage(user("after"));
+  const before = readFileSync(sm.getSessionFile());
+  const next = reopen(sm);
+  assert.deepEqual(next.buildSessionContext().messages, sm.buildSessionContext().messages);
+  assert.deepEqual(next.buildSessionContext(), sm.buildSessionContext());
+  assert.equal(next.getHeader().parentSession, sm.getSessionFile());
+  assert.equal(next.getSessionName(), "Botsun Builder");
+  assert.equal(next.getLabel(kept), "important");
+  assert.equal(next.getEntry(checkpoint).firstKeptEntryId, kept);
+  assert.deepEqual(next.getBranch().filter(e => e.type === "custom").map(e => e.customType), ["session-icon", "example"]);
+  assert.equal(next.getEntry(initial), undefined);
+  assert.ok(statSync(next.getSessionFile()).size < before.length);
+  assert.deepEqual(readFileSync(sm.getSessionFile()), before);
+  assert.notEqual(next.getSessionId(), sm.getSessionId());
+  assert.equal(continuityId(reopen(next)), sm.getSessionId());
+});
+
+test("no summary refuses; retain-none preserves the last assistant's model and name", t => {
+  const sm = fixture(t);
+  sm.appendSessionInfo("Saved");
+  sm.appendMessage(user("old"));
+  sm.appendMessage(assistant([]));
+  assert.throws(() => prepareFresh(sm), /\/compact/);
+  const id = sm.appendCompaction("summary only", null, 100);
+  if (sm.getEntry(id).firstKeptEntryId !== id) return; // older pi lacks retain-none
+  const next = reopen(sm);
+  assert.deepEqual(next.buildSessionContext(), sm.buildSessionContext());
+  assert.equal(next.getSessionName(), "Saved");
+});
+
+function command(emit = () => {}) {
+  let handler;
+  fresh({ registerCommand(name, options) { assert.equal(name, "fresh"); handler = options.handler; }, events: { emit } });
+  return ctx => handler("", ctx);
+}
+
+test("idle check precedes refusal for jobs, subagents, timers and live extension state", async () => {
+  let idle = false, warning;
+  const run = command((event, req) => {
+    assert.ok(idle);
+    if (event === "bg:list") {
+      assert.ok(req.includeQuiet);
+      req.reply([{ id: 1, name: "worker" }, { id: 2, name: "subagent" }, { id: 3, name: "finished", endedAt: 2 }]);
+    }
+    if (event === "scheduler:list") req.reply([{ id: "xyz", name: "check" }]);
+    if (event === "fresh:check") req.block("active goal");
+  });
+  const child = trackChild({ kind: "pi", agent: "test", title: "reviewer", task: "review", sessionId: "fixture" });
+  try {
+    await run({ sessionManager: { getSessionId: () => "fixture" },
+      async waitForIdle() { idle = true; }, ui: { notify(text) { warning = text; } } });
+  } finally {
+    child.finish("done");
+  }
+  for (const term of ["worker", "subagent", "reviewer", "/loop cancel xyz", "active goal"]) assert.ok(warning.includes(term));
+  assert.ok(!warning.includes("finished"));
+});
+
+test("cancellation cleans up; success uses only the replacement context and copies drafts", async t => {
+  const sm = fixture(t);
+  const id = sm.appendMessage(user("keep"));
+  sm.appendCompaction("summary", id, 200);
+  pushStash(sm.getSessionId(), "draft");
+  const run = command();
+  const ctx = { sessionManager: sm, async waitForIdle() {} };
+  let file, notice;
+  await run({ ...ctx, async switchSession(path) { file = path; return { cancelled: true }; } });
+  assert.ok(!existsSync(file));
+  await run({ ...ctx, async switchSession(path, options) {
+    const next = SessionManager.open(path, sm.getSessionDir());
+    await options.withSession({ sessionManager: next, ui: { notify(text) { notice = text; } } });
+    assert.equal(stashStack(next.getSessionId())[0].text, "draft");
+    return { cancelled: false };
+  } });
+  assert.match(notice, /bytes, 2 entries -> .* bytes, 2 entries/);
+});

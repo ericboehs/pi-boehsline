@@ -1393,9 +1393,9 @@ export default function (pi: ExtensionAPI) {
 	/** Jobs the widget surfaces (quiet foreground-race jobs are invisible until adopted). */
 	const visible = () => running().filter((job) => !job.quiet);
 	/** What other extensions see (`bg:jobs`, `bg:list`): every job past the foreground race, running or finished. */
-	const snapshot = () =>
+	const snapshot = (includeQuiet = false) =>
 		[...jobs.values()]
-			.filter((job) => !job.quiet)
+			.filter((job) => includeQuiet || !job.quiet)
 			.map(({ id, name, title, command, cwd, logPath, startedAt, endedAt, exitCode, signal, killedByUser }) => ({
 				id, name, ...(title ? { title } : {}), command, cwd, logPath, startedAt, endedAt, exitCode, signal, killedByUser,
 			}));
@@ -2279,7 +2279,10 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	// ---- event bus: other extensions start jobs through bg.ts ---------------
-	pi.events.on("bg:list", (data) => (data as { reply?: (jobs: unknown) => void } | undefined)?.reply?.(snapshot()));
+	pi.events.on("bg:list", (data) => {
+		const req = data as { includeQuiet?: boolean; reply?: (jobs: unknown) => void } | undefined;
+		req?.reply?.(snapshot(req.includeQuiet));
+	});
 	pi.events.on("bg:kill", (data) => {
 		const req = data as { id?: unknown; wake?: unknown; accepted?: boolean; reply?: (r: { killed: boolean }) => void } | undefined;
 		if (!req || typeof req.id !== "string" || req.accepted) return;

@@ -440,6 +440,10 @@ export default function (pi: ExtensionAPI) {
     return { entries: [{ type: "custom_message", customType: "goal", content, display: true }], continue: true };
   });
 
+  pi.events?.on?.("fresh:check", (data) => {
+    if (goal) (data as { block(reason: string): void }).block("Active goal: finish it or use /goal stop.");
+  });
+
   pi.on("session_shutdown", async () => {
     if (goal?.timer) clearInterval(goal.timer);
     goal = undefined;

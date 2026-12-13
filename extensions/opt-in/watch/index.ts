@@ -1696,6 +1696,9 @@ function main(pi: ExtensionAPI) {
 	});
 	// canvas.ts asks when it (re)starts; answered only while watching.
 	pi.events.on("watch:query", () => render());
+	pi.events.on("fresh:check", (data) => {
+		if (s) (data as { block(reason: string): void }).block("Stop the active watch first.");
+	});
 	pi.on("session_shutdown", () => {
 		if (s) stop("session ended", true);
 		ctxRef = undefined;
