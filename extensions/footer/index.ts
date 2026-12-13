@@ -2698,10 +2698,32 @@ export default function footerExtension(pi: ExtensionAPI): void {
       const unsubscribe = footerData.onBranchChange(requestRender);
       repaint = requestRender;
 
+      // Like pi's footer, count committed entries (including compactions), not stream deltas.
+      // The runtime manager exposes getEntryCount, but the readonly API omits it.
+      const statsKey = () => {
+        const manager = ctx.sessionManager as typeof ctx.sessionManager & { getEntryCount?(): number };
+        const model = ctx.model;
+        return [manager.getSessionId(), manager.getLeafId(), manager.getEntryCount?.(),
+          model?.provider, model?.id, model?.contextWindow];
+      };
+      let stats: {
+        key: ReturnType<typeof statsKey>;
+        usage: ReturnType<typeof ctx.getContextUsage>;
+        cost?: number;
+      } | undefined;
+      const sessionStats = () => {
+        const key = statsKey();
+        const cached = stats;
+        if (cached && key.every((value, i) => value === cached.key[i])) return cached;
+        stats = { key, usage: ctx.getContextUsage() };
+        return stats;
+      };
+
       /** The chips as painted, in /footer order, with what render needs around them. */
       const collect = () => {
         const provider = ctx.model?.provider;
-        const usage = ctx.getContextUsage();
+        const current = sessionStats();
+        const { usage } = current;
         const gitState = git.read(ctx.cwd, requestRender);
         const branch = footerData.getGitBranch();
         // Git "branch" mode drops the dirty marker and the arrows (and their clicks);
@@ -2790,7 +2812,7 @@ export default function footerExtension(pi: ExtensionAPI): void {
               ? renderBudgetUsage(usageValue, budgetResetMs(provider), compactCostUsage)
               : view !== "full" && hideSessionCost(provider, ctx)
                 ? ""
-                : color(GREEN, formatCost(sessionCost(ctx.sessionManager.getBranch()))),
+                : color(GREEN, formatCost(current.cost ??= sessionCost(ctx.sessionManager.getBranch()))),
           ],
           [
             "cursor",

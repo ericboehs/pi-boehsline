@@ -122,6 +122,9 @@ async function mount(overrides = {}) {
       isUsingOAuth: () => overrides.usingOAuth ?? false,
     },
     sessionManager: {
+      getSessionId: () => "session",
+      getLeafId: () => "leaf",
+      getEntryCount: () => costs.length,
       getBranch: () => costs.map((total) => ({ message: { role: "assistant", usage: { cost: { total } } } })),
     },
     ui: {
@@ -2311,6 +2314,48 @@ test("bypass stays visible when the border can't draw the name", async () => {
     assert.doesNotMatch(ui.plain()[0], /bypass|⚠/);
   });
 });
+
+for (const placement of ["footer", "top border"]) {
+  test(`session stats are shared across renders: ${placement}`, async () => {
+    await withAgentDir(async (dir) => {
+      writeFileSync(path.join(dir, "footer.json"), JSON.stringify({ placement }));
+      const ui = await mount({ mode: "tui", editorFactory: fakeEditor, model: { provider: "custom", id: "test" } });
+      const editor = ui.editorFactory()();
+      const { ctx, component } = ui;
+      const manager = ctx.sessionManager;
+      const calls = { usage: 0, branch: 0 };
+      const { getContextUsage } = ctx;
+      const { getBranch } = manager;
+      ctx.getContextUsage = () => {
+        calls.usage++;
+        return getContextUsage();
+      };
+      manager.getBranch = () => {
+        calls.branch++;
+        return getBranch();
+      };
+      const render = (expected, frames = 2) => {
+        for (let i = 0; i < frames; i++) {
+          if (placement === "top border") editor.renderTopBorder(200, 0);
+          component.render(200);
+        }
+        assert.deepEqual(calls, { usage: expected, branch: expected });
+      };
+      render(1, 100);
+      manager.getLeafId = () => "next";
+      render(2);
+      manager.getEntryCount = () => 3;
+      render(3);
+      ctx.model = { ...ctx.model, id: "other" };
+      render(4);
+      ctx.model.contextWindow = 1024;
+      render(5);
+      manager.getSessionId = () => "other";
+      render(6);
+      component.dispose();
+    });
+  });
+}
 
 test("a throw while collecting border chips leaves the editor working and warns once", async () => {
   await withAgentDir(async (dir) => {
