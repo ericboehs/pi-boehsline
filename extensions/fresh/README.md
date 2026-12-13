@@ -17,6 +17,9 @@ stay in the original. No model call is needed.
 Before switching, `/fresh` reopens the new file and checks that its messages,
 model and thinking level match. Entries other extensions append during
 `session_before_switch` or `session_shutdown` stay only in the old file.
+After the idle check and verification, pi waits for `session_before_switch`
+handlers. If a queued follow-up starts a turn during that wait, teardown
+aborts it and only the old file retains what was saved.
 
 ## Continuity
 
@@ -26,7 +29,7 @@ the current session ID instead. This assumes trusted local session files.
 
 | Component | On `/fresh` |
 | --- | --- |
-| bg and subagent | Refuses and lists running jobs, including quiet jobs and background subagents. Foreground work settles first. |
+| bg and subagent | Refuses and lists running jobs, including quiet jobs, `codemode_bg` scripts and background subagents. Foreground work settles first. |
 | Scheduler | Refuses with IDs and `/loop cancel <id>` for session timers, including paused ones. Durable host schedules keep their original creator ID. |
 | Canvas | Keeps the original `/s/<id>` page, sections, image signatures and inbox via `freshRoot` in the header, including repeated refreshes. Links guessed from the new ID are not aliases. |
 | todo | Same file and claim owner via the original ID or `PI_TODO_AGENT`. Do not run both sessions concurrently: they share the page and owner. |

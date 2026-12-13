@@ -120,6 +120,10 @@ export function registerBgCodemode(
 	const runner = codemode?.run;
 	const reach = codemode && "reach" in codemode ? codemode.reach : undefined;
 	const runs = new Map<string, Run>();
+	pi.events?.on?.("fresh:check", (data) => {
+		const { block } = data as { block: (reason: string) => void };
+		for (const run of runs.values()) block(`codemode_bg ${run.id}: ${run.name} (stop: ${run.id})`);
+	});
 	let disposed = false;
 
 	function deliver(run: Run, outcome: Outcome | undefined, thrown?: unknown): void {

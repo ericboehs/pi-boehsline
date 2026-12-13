@@ -31,6 +31,7 @@ function mount() {
 	const pi = {
 		registerTool: (definition) => tools.set(definition.name, definition),
 		on: (name, handler) => handlers.set(name, handler),
+		events: { on: (name, handler) => handlers.set(name, handler) },
 		sendMessage: (message, options) => sent.push({ message, options }),
 	};
 	let clock = 1_000_000;
@@ -42,6 +43,23 @@ function mount() {
 
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+test("fresh:check blocks each running codemode_bg script until it settles", async () => {
+	const { tool, handlers, calls, ctx } = mount();
+	const check = () => {
+		const reasons = [];
+		handlers.get("fresh:check")?.({ block: reason => reasons.push(reason) });
+		return reasons;
+	};
+	for (const name of ["first", "second"]) {
+		const result = await tool.execute(name, { code: "return 1", name }, undefined, undefined, ctx);
+		const [, id] = result.content[0].text.match(/^codemode_bg ([0-9a-f]{6}) started/);
+		assert.deepEqual(check(), [`codemode_bg ${id}: ${name} (stop: ${id})`]);
+		calls.at(-1).resolve({ content: [] });
+		await flush();
+		assert.deepEqual(check(), []);
+	}
+});
 
 test("returns before the script ends, then delivers its result as one waking message", async () => {
 	const { tool, sent, api, tick, ctx, calls } = mount();
