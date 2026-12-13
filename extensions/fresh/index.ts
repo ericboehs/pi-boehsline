@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { closeSync, existsSync, mkdirSync, openSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { buildSessionContext, SessionManager, type ExtensionAPI, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { listChildren } from "../../lib/children.ts";
 import { continuityId } from "../../lib/fresh.ts";
@@ -52,7 +52,9 @@ export function prepareFresh(sm: Source): string {
   const path = dest.getSessionFile()!;
   const header = { ...dest.getHeader(), parentSession, freshRoot: continuityId(sm) };
   mkdirSync(sm.getSessionDir(), { recursive: true });
-  const fd = openSync(path, "wx", 0o600);
+  const tmp = path + ".tmp";
+  const fd = openSync(tmp, "wx", 0o600);
+  let published = false;
   try {
     try {
       writeFileSync(fd, JSON.stringify(header) + "\n");
@@ -61,19 +63,22 @@ export function prepareFresh(sm: Source): string {
         writeFileSync(fd, JSON.stringify({ ...entry, parentId }) + "\n");
         parentId = entry.id;
       }
+      // Stage file-wide names and labels before making the session discoverable.
+      dest.setSessionFile(tmp);
+      const name = sm.getSessionName();
+      if (dest.getSessionName() !== name) dest.appendSessionInfo(name ?? "");
+      for (const e of entries) {
+        // A synthetic model change is not the discarded assistant's bookmark.
+        if (e.type === "model_change" && sm.getEntry(e.id)?.type === "message") continue;
+        const label = sm.getLabel(e.id);
+        if (dest.getLabel(e.id) !== label) dest.appendLabelChange(e.id, label);
+      }
+      fsyncSync(fd);
     } finally {
       closeSync(fd);
     }
-    dest.setSessionFile(path);
-    // Names and labels are file-wide, including changes on other branches.
-    const name = sm.getSessionName();
-    if (dest.getSessionName() !== name) dest.appendSessionInfo(name ?? "");
-    for (const e of entries) {
-      // A synthetic model change is not the discarded assistant's bookmark.
-      if (e.type === "model_change" && sm.getEntry(e.id)?.type === "message") continue;
-      const label = sm.getLabel(e.id);
-      if (dest.getLabel(e.id) !== label) dest.appendLabelChange(e.id, label);
-    }
+    renameSync(tmp, path);
+    published = true;
     // The read-only extension API omits SessionManager.buildSessionContext.
     const expected = buildSessionContext(sm.getEntries(), sm.getLeafId());
     const actual = SessionManager.open(path, sm.getSessionDir()).buildSessionContext();
@@ -84,7 +89,7 @@ export function prepareFresh(sm: Source): string {
     }
     return path;
   } catch (err) {
-    cleanup(path);
+    cleanup(published ? path : tmp);
     throw err;
   }
 }

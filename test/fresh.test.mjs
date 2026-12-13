@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -81,6 +81,20 @@ test("keeps a branch summary but not a bookmark on a discarded assistant", t => 
   assert.deepEqual(next.buildSessionContext(), sm.buildSessionContext());
   assert.ok(next.getBranch().some(e => e.type === "branch_summary"));
   assert.equal(next.getLabel(old), undefined);
+});
+
+test("a staging failure exposes no jsonl and leaves no temporary file", t => {
+  const sm = fixture(t);
+  sm.appendCompaction("summary", sm.appendMessage(user("keep")), 200);
+  const files = () => readdirSync(sm.getSessionDir());
+  const before = files();
+  sm.getSessionName = () => {
+    assert.deepEqual(files().filter(f => f.endsWith(".jsonl")), before);
+    assert.ok(files().some(f => f.endsWith(".tmp")));
+    throw new Error("staging failed");
+  };
+  assert.throws(() => prepareFresh(sm), /staging failed/);
+  assert.deepEqual(files(), before);
 });
 
 test("verification mismatch removes the file before switching", async t => {
