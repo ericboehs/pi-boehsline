@@ -83,7 +83,8 @@ export function prepareFresh(sm: Source): string {
     const expected = buildSessionContext(sm.getEntries(), sm.getLeafId());
     const actual = SessionManager.open(path, sm.getSessionDir()).buildSessionContext();
     try {
-      assert.deepEqual(actual, expected);
+      // Live messages and rebuilt context can each add undefined optional fields.
+      assert.deepEqual(JSON.parse(JSON.stringify(actual)), JSON.parse(JSON.stringify(expected)));
     } catch {
       throw new Error("/fresh context verification failed; refusing to switch.");
     }

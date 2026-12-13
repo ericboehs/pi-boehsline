@@ -58,6 +58,16 @@ test("fresh preserves the exact projection through multiple compactions, edits a
   assert.equal(continuityId(reopen(next)), sm.getSessionId());
 });
 
+test("verification accepts undefined optional fields in live tool calls and results", t => {
+  const sm = fixture(t);
+  const kept = sm.appendMessage(user("list files"));
+  sm.appendMessage({ ...assistant([{ type: "toolCall", id: "call", name: "ls", arguments: {} }]), errorMessage: undefined });
+  sm.appendMessage({ role: "toolResult", toolCallId: "call", toolName: "ls", isError: false,
+    content: [{ type: "text", text: "a" }], details: undefined, timestamp: 3 });
+  sm.appendCompaction("summary", kept, 200);
+  assert.deepEqual(reopen(sm).buildSessionContext(), JSON.parse(JSON.stringify(sm.buildSessionContext())));
+});
+
 test("continuity requires a complete, matching and acyclic parent chain", t => {
   const sm = fixture(t);
   sm.appendCompaction("summary", sm.appendMessage(user("keep")), 200);
