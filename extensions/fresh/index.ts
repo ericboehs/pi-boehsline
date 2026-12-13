@@ -1,5 +1,6 @@
+import assert from "node:assert/strict";
 import { closeSync, existsSync, mkdirSync, openSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { SessionManager, type ExtensionAPI, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import { buildSessionContext, SessionManager, type ExtensionAPI, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { listChildren } from "../../lib/children.ts";
 import { continuityId } from "../../lib/fresh.ts";
 import { stashChanged, stashStack } from "../../lib/stash-store.ts";
@@ -25,7 +26,8 @@ function liveBranch(branch: SessionEntry[]): SessionEntry[] {
     }
     if (e.type === "custom" && snapshots.has(e.customType)) prefix.set(e.customType, e);
   }
-  const kept = branch.slice(cut).filter(e => e.type !== "compaction" || e === checkpoint);
+  // An older compaction can itself be the first kept entry.
+  const kept = branch.slice(cut);
   const ids = new Set(kept.map(e => e.id));
   return [...prefix.values(), ...kept.filter(e => e.type !== "label" || ids.has(e.targetId))];
 }
@@ -59,8 +61,18 @@ export function prepareFresh(sm: Source): string {
     const name = sm.getSessionName();
     if (dest.getSessionName() !== name) dest.appendSessionInfo(name ?? "");
     for (const e of entries) {
+      // A synthetic model change is not the discarded assistant's bookmark.
+      if (e.type === "model_change" && sm.getEntry(e.id)?.type === "message") continue;
       const label = sm.getLabel(e.id);
       if (dest.getLabel(e.id) !== label) dest.appendLabelChange(e.id, label);
+    }
+    // The read-only extension API omits SessionManager.buildSessionContext.
+    const expected = buildSessionContext(sm.getEntries(), sm.getLeafId());
+    const actual = SessionManager.open(path, sm.getSessionDir()).buildSessionContext();
+    try {
+      assert.deepEqual(actual, expected);
+    } catch {
+      throw new Error("/fresh context verification failed; refusing to switch.");
     }
     return path;
   } catch (err) {

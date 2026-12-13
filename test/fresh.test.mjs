@@ -58,6 +58,46 @@ test("fresh preserves the exact projection through multiple compactions, edits a
   assert.equal(continuityId(reopen(next)), sm.getSessionId());
 });
 
+test("an older compaction can be the kept boundary", t => {
+  const sm = fixture(t);
+  const a = sm.appendMessage(user("a"));
+  const c1 = sm.appendCompaction("s1", a, 100);
+  sm.appendMessage(user("b"));
+  sm.appendCompaction("s2", c1, 200);
+  sm.appendMessage(user("c"));
+  const next = reopen(sm);
+  assert.deepEqual(next.buildSessionContext(), sm.buildSessionContext());
+  assert.ok(next.getEntry(c1));
+});
+
+test("keeps a branch summary but not a bookmark on a discarded assistant", t => {
+  const sm = fixture(t);
+  const old = sm.appendMessage(assistant([]));
+  const kept = sm.appendMessage(user("keep"));
+  sm.branchWithSummary(kept, "side branch");
+  sm.appendLabelChange(old, "discard");
+  sm.appendCompaction("summary", kept, 200);
+  const next = reopen(sm);
+  assert.deepEqual(next.buildSessionContext(), sm.buildSessionContext());
+  assert.ok(next.getBranch().some(e => e.type === "branch_summary"));
+  assert.equal(next.getLabel(old), undefined);
+});
+
+test("verification mismatch removes the file before switching", async t => {
+  const sm = fixture(t);
+  sm.appendCompaction("summary", sm.appendMessage(user("keep")), 200);
+  let file, notice;
+  t.mock.method(SessionManager, "open", path => {
+    file = path;
+    assert.ok(existsSync(file));
+    return { buildSessionContext: () => ({ ...sm.buildSessionContext(), thinkingLevel: "corrupt" }) };
+  });
+  await command()({ sessionManager: sm, async waitForIdle() {}, switchSession: assert.fail,
+    ui: { notify(text) { notice = text; } } });
+  assert.match(notice, /context verification failed/);
+  assert.ok(file && !existsSync(file));
+});
+
 test("no summary refuses; retain-none preserves the last assistant's model and name", t => {
   const sm = fixture(t);
   sm.appendSessionInfo("Saved");
