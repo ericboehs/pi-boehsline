@@ -1467,6 +1467,29 @@ test("hello carries the nonce reply's features (no nonce minted); a reload sends
 	assert.ok(srv.lines.find((l) => l.type === "features").features.includes("stash"));
 });
 
+test("resident hello waits for host support and pages the catalogue once", async (t) => {
+	const srv = await server();
+	process.env.BOTSUN_OWNER_SOCK = srv.path;
+	const prior = process.env.PI_BOTSUN_PARENT;
+	t.after(() => {
+		if (prior === undefined) delete process.env.PI_BOTSUN_PARENT;
+		else process.env.PI_BOTSUN_PARENT = prior;
+	});
+	process.env.PI_BOTSUN_PARENT = "Earl@e14";
+	const m = await mount({ ctx: { modelRegistry: { getAvailable: () => [{ provider: "test", id: "one", name: "One" }] } } });
+	await m.fire("session_start", { reason: "startup" });
+	await until(() => srv.types().includes("hello"));
+	assert.equal("parent" in srv.lines[0], false);
+	const features = { v: 1, type: "features", features: ["model_pages", "resident_children"] };
+	down(srv, features);
+	await until(() => srv.lines.some((line) => line.parent));
+	assert.deepEqual(srv.lines[1].parent, { name: "Earl", host: "e14" });
+	down(srv, features);
+	await until(() => srv.types().includes("models"));
+	await sleep(100);
+	assert.deepEqual(srv.types(), ["hello", "hello", "models"]);
+});
+
 test("hello carries the model id and the first page of the models the phone's picker offers", async () => {
 	const srv = await server();
 	process.env.BOTSUN_OWNER_SOCK = srv.path;
