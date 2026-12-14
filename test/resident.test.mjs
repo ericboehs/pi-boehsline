@@ -14,6 +14,7 @@ test('resident parent normalizes and trims invalid hostname runs', () => {
 });
 test('resident parent can name another host', () => {
   assert.deepEqual(owner.residentParent(features, 'Earl@e14', 'gfew'), {name: 'Earl', host: 'e14'});
+  assert.deepEqual(owner.residentParent(features, 'Earl@E14.local', 'gfew'), {name: 'Earl', host: 'e14'});
 });
 test('older hosts get no resident parent', () => {
   assert.equal(owner.residentParent(new Set(['model_pages']), 'Earl'), undefined);
