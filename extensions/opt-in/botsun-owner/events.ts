@@ -1,4 +1,13 @@
 import { randomBytes } from "node:crypto";
+import { hostname } from "node:os";
+
+export function residentParent(features?: Set<string>, raw = process.env.PI_BOTSUN_PARENT, local = hostname()) {
+	if (!raw || !features?.has("resident_children")) return undefined;
+	const at = raw.lastIndexOf("@");
+	const name = at < 0 ? raw : raw.slice(0, at);
+	const host = at < 0 ? local.split(".")[0].toLowerCase() : raw.slice(at + 1);
+	return { name, host };
+}
 
 // This file is copied into Botsun (pi-extension/botsun-core/events.ts), so it imports
 // only node: builtins: no relative import to take with it. The two text classes below
