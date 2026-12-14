@@ -452,8 +452,9 @@ function trimLog(rec: Rec): void {
 
 /** Adds one entry, fitted to ENTRY_BYTES (its long strings cut), then the cap. */
 function addEntry(rec: Rec, message: ChildMessage, replace?: LogSlot): void {
-	const seq = replace?.entry.seq ?? rec.seq;
-	let entry: ChildEntry = { seq, type: "message", id: String(seq), timestamp: replace?.entry.timestamp ?? new Date().toISOString(), message };
+	// Keep the logical message id, but publish repairs past readers' current cursors.
+	const seq = rec.seq;
+	let entry: ChildEntry = { seq, type: "message", id: replace?.entry.id ?? String(seq), timestamp: replace?.entry.timestamp ?? new Date().toISOString(), message };
 	let bytes = jsonBytes(entry);
 	for (let i = 0; bytes > ENTRY_BYTES && i < 8; i++) {
 		entry = { ...entry, message: shrink(entry.message, (ENTRY_BYTES / bytes) * 0.9) as ChildMessage };
@@ -466,11 +467,10 @@ function addEntry(rec: Rec, message: ChildMessage, replace?: LogSlot): void {
 	}
 	if (replace) {
 		rec.logBytes -= replace.bytes;
-		Object.assign(replace, { entry, bytes });
-	} else {
-		rec.seq++;
-		rec.log.push({ entry, bytes });
+		rec.log.splice(rec.log.indexOf(replace), 1);
 	}
+	rec.seq++;
+	rec.log.push({ entry, bytes });
 	rec.logBytes += bytes;
 	trimLog(rec);
 }

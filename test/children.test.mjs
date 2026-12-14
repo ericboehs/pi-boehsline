@@ -316,9 +316,15 @@ test("a background pi child's commands come whole from the filter's sidecar, not
 	const page = childTranscript("s", c.id);
 	const commands = page.entries.flatMap((e) => (e.message.role === "assistant" ? e.message.content : [])).filter((b) => b.type === "toolCall").map((b) => b.arguments.command);
 	assert.deepEqual(commands, [long, "bin/test"], "turn 2 has no sidecar line: the log line's form");
+	assert.deepEqual(childTranscript("s", c.id, page.last).entries, []);
 	const late = "bin/test | grep passed";
 	writeFileSync(calls, JSON.stringify({ turn: 2, calls: [{ name: "bash", arguments: { command: late } }] }) + "\n", { flag: "a" });
 	pollOnce();
+	const delta = childTranscript("s", c.id, page.last);
+	assert.equal(delta.entries.length, 1);
+	assert.equal(delta.entries[0].message.content[0].arguments.command, late);
+	assert.ok(delta.entries[0].seq > page.last);
+	assert.deepEqual(childTranscript("s", c.id, delta.last).entries, []);
 	const updated = childTranscript("s", c.id).entries.flatMap(e => e.message.content).filter(b => b.type === "toolCall");
 	assert.deepEqual(updated.map(b => b.arguments.command), [long, late]);
 	events.handlers.get("bg:jobs")([{ id: "side11", endedAt: Date.now(), exitCode: 0 }]);
