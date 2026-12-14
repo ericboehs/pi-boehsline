@@ -5,7 +5,8 @@ export function residentParent(features?: Set<string>, raw = process.env.PI_BOTS
 	if (!raw || !features?.has("resident_children")) return undefined;
 	const at = raw.lastIndexOf("@");
 	const name = at < 0 ? raw : raw.slice(0, at);
-	const host = at < 0 ? local.split(".")[0].toLowerCase() : raw.slice(at + 1);
+	const short = local.toLowerCase().split(".")[0].replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32);
+	const host = at < 0 ? short || "localhost" : raw.slice(at + 1);
 	return { name, host };
 }
 
