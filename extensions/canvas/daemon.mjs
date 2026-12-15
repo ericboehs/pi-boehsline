@@ -1241,7 +1241,15 @@ export async function runClaimedReply(claim, run) {
   return r;
 }
 
-function claimReply(id, sendId) {
+const SENT_RECORD_MAX = 128;
+
+function replyFingerprint(op, { argv, ...args }, section, itemId) {
+  // Hash validated arguments, not the derived command line or client key order.
+  const sorted = Object.keys(args).sort().map((key) => [key, args[key]]);
+  return createHash("sha256").update(JSON.stringify([op, sorted, section, itemId])).digest("hex");
+}
+
+function claimReply(id, sendId, fingerprint) {
   const dir = join(ROOT, id, "sent");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   if (!lstatSync(dir).isDirectory()) throw new Error("invalid sent directory");
@@ -1250,24 +1258,26 @@ function claimReply(id, sendId) {
     if (!SEND_ID.test(name)) continue;
     const file = join(dir, name);
     const stat = lstatSync(file);
-    if (stat.mtimeMs > cutoff || !stat.isFile() || stat.size > 32) continue;
-    if (readFileSync(file, "utf8") !== "sending") rmSync(file);
+    if (stat.mtimeMs > cutoff || !stat.isFile() || stat.size > SENT_RECORD_MAX) continue;
+    if (readFileSync(file, "utf8").split(" ")[0] !== "sending") rmSync(file);
   }
   const path = join(dir, sendId);
   try {
-    writeFileSync(path, "sending", { flag: "wx", mode: 0o600 });
+    writeFileSync(path, `sending ${fingerprint}`, { flag: "wx", mode: 0o600 });
   } catch (err) {
     if (err.code !== "EEXIST") throw err;
     const stat = lstatSync(path);
-    if (!stat.isFile() || stat.size > 32) throw new Error("invalid sent record");
-    const prior = readFileSync(path, "utf8");
+    if (!stat.isFile() || stat.size > SENT_RECORD_MAX) throw new Error("invalid sent record");
+    // Legacy records contain only the state; keep their original retry behavior.
+    const [prior, stored] = readFileSync(path, "utf8").split(" ");
+    if (stored !== undefined && stored !== fingerprint) return { mismatch: true };
     if (prior === "sending" && Date.now() - stat.mtimeMs > SENDING_STALE_MS) return { prior: "may-have-sent" };
     return { prior };
   }
   return {
     finish(r) {
       if (!r.ok && r.error !== MAY_HAVE_SENT) return rmSync(path);
-      writeFileSync(path, r.ok ? "ok" : "may-have-sent", { flag: constants.O_WRONLY | constants.O_TRUNC | constants.O_NOFOLLOW });
+      writeFileSync(path, `${r.ok ? "ok" : "may-have-sent"} ${fingerprint}`, { flag: constants.O_WRONLY | constants.O_TRUNC | constants.O_NOFOLLOW });
     },
   };
 }
@@ -1319,7 +1329,8 @@ async function directAction(req, res, id) {
     const values = argvFor(op, args);
     if (values.error) return send(res, 400, values.error);
     if (!allowed(op, values)) return send(res, 403, "that action is not on this card");
-    claim = claimReply(id, body.sendId);
+    claim = claimReply(id, body.sendId, replyFingerprint(op, values, section, item));
+    if (claim.mismatch) return send(res, 409, "this send id was already used for a different reply");
     if (claim.prior === "ok") return json(res, { ok: true });
     if (claim.prior === "may-have-sent") return send(res, 504, MAY_HAVE_SENT);
     if (!claim.finish) return send(res, 409, "already sending");

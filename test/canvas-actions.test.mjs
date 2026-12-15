@@ -1499,6 +1499,7 @@ test("reply guard: duplicate sendId runs slk and queues a note once", async (t) 
   const first = h.post();
   assert.ok(await waitFor(() => h.count() === 1));
   assert.deepEqual(await h.post(), { status: 409, body: "already sending" });
+  assert.deepEqual(await h.post({ direct: { ...h.body.direct, text: "Changed" } }), { status: 409, body: "this send id was already used for a different reply" });
   const ok = await first;
   assert.equal(ok.status, 200);
   assert.deepEqual(await h.post(), ok);
@@ -1506,6 +1507,21 @@ test("reply guard: duplicate sendId runs slk and queues a note once", async (t) 
   assert.equal(h.count(), 1);
   assert.equal(readdirSync(join(h.session, "inbox")).length, 1);
 });
+
+for (const restart of [false, true]) {
+  test(`reply guard: sendId rejects different text${restart ? " after restart" : ""}`, async (t) => {
+    const h = await replyHarness(t, { mail: restart });
+    const ok = await h.post();
+    assert.equal(ok.status, 200);
+    if (restart) await h.restart();
+    const changed = await h.post({ direct: { ...h.body.direct, text: "Not today" } });
+    assert.deepEqual(changed, { status: 409, body: "this send id was already used for a different reply" });
+    const direct = Object.fromEntries(Object.entries(h.body.direct).reverse());
+    assert.deepEqual(await h.post({ direct }), ok);
+    assert.equal(h.count(), 1);
+    assert.equal(readdirSync(join(h.session, "inbox")).length, 1);
+  });
+}
 
 test("reply guard: restart retains a successful sendId", async (t) => {
   const h = await replyHarness(t);
@@ -1540,7 +1556,8 @@ for (const mail of [false, true]) {
     const h = await replyHarness(t, { mail, script: "exit 1" });
     const result = await h.post();
     assert.deepEqual(result, { status: 504, body: "the reply may have been sent; check before sending again" });
-    assert.equal(readFileSync(h.key, "utf8"), "may-have-sent");
+    assert.match(readFileSync(h.key, "utf8"), /^may-have-sent [a-f0-9]{64}$/);
+    assert.deepEqual(await h.post({ direct: { ...h.body.direct, text: "Changed" } }), { status: 409, body: "this send id was already used for a different reply" });
     assert.deepEqual(await h.post(), result);
     assert.equal(h.count(), 1);
   });
@@ -1558,7 +1575,7 @@ for (const mail of [false, true]) {
     const h = await replyHarness(t, { mail, script: "exec sleep 30" });
     const result = await h.post();
     assert.deepEqual(result, { status: 504, body: "the reply may have been sent; check before sending again" });
-    assert.equal(readFileSync(h.key, "utf8"), "may-have-sent");
+    assert.match(readFileSync(h.key, "utf8"), /^may-have-sent [a-f0-9]{64}$/);
     assert.deepEqual(await h.post(), result);
     assert.equal(h.count(), 1);
   });
