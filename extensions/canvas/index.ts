@@ -2644,7 +2644,7 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
         const who = line(name, `users.${id}`, 80);
         if (who) userMap[id] = who;
       }
-      if (s.theme !== undefined && (!s.theme || typeof s.theme !== "object" || Array.isArray(s.theme))) throw new Error("theme must be an object");
+      if (s.theme != null && (typeof s.theme !== "object" || Array.isArray(s.theme))) throw new Error("theme must be an object");
       const theme: Record<string, string> = {};
       for (const key of ["bar", "barText", "accent"]) {
         const color = s.theme?.[key];
@@ -2913,7 +2913,30 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
     };
   }
 
-  const json = JSON.stringify(out);
+  let json = JSON.stringify(out);
+  // A theme's emoji (up to 160 KB) and icon (64 KB) can leave too little of the 256 KB budget
+  // for the messages themselves; rather than throw away a whole valid thread, drop the extras
+  // — emoji, then the workspace icon, then each message's cached avatar, oldest first — until it
+  // fits, and only throw if it still doesn't.
+  if (type === "slack-thread" && Buffer.byteLength(json) > WIDGET_MAX_BYTES) {
+    const o = out as Record<string, unknown>;
+    if (o.emoji !== undefined) {
+      delete o.emoji;
+      json = JSON.stringify(out);
+    }
+    if (Buffer.byteLength(json) > WIDGET_MAX_BYTES && o.workspaceIcon !== undefined) {
+      delete o.workspaceIcon;
+      json = JSON.stringify(out);
+    }
+    if (Buffer.byteLength(json) > WIDGET_MAX_BYTES && Array.isArray(o.messages)) {
+      for (const m of o.messages as Record<string, unknown>[]) {
+        if (Buffer.byteLength(json) <= WIDGET_MAX_BYTES) break;
+        if (m.avatarData === undefined) continue;
+        delete m.avatarData;
+        json = JSON.stringify(out);
+      }
+    }
+  }
   if (Buffer.byteLength(json) > WIDGET_MAX_BYTES) throw new Error(`a widget spec is at most ${WIDGET_MAX_BYTES / 1024} KB`);
   return json;
 }
