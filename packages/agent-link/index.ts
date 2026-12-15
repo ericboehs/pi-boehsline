@@ -715,13 +715,17 @@ export default function piMeshExtension(pi: ExtensionAPI) {
     return originTag(selfName, "config" in loaded ? loaded.config.self : defaultSelfName());
   };
 
-  async function remoteAction(action: "send" | "ask", target: RemoteTarget, message: string, signal?: AbortSignal) {
+  async function remoteAction(action: "send" | "ask", target: RemoteTarget, message: string, exact: boolean, signal?: AbortSignal) {
     const found = remoteHost(target.host);
     if (!found.host) return text(`Error: ${found.error}.`, true);
     const label = remoteLabel(target.name, target.host);
-    const res = await callHost(found.host, action, { to: target.name, message, from: senderOrigin() },
+    // A distinct verb makes older relays fail closed instead of silently matching a prefix.
+    const res = await callHost(found.host, exact ? "send-exact" : action, { to: target.name, message, from: senderOrigin() },
       action === "send" ? SEND_TIMEOUT_MS : ASK_CALL_TIMEOUT_MS, { signal });
-    if (!res.ok) return text(`Error: ${label}: ${res.error}.`, true);
+    if (!res.ok) {
+      if (exact && res.error === `no session named ${target.name}.`) return text(`Error: no session named ${label}.`, true);
+      return text(`Error: ${label}: ${res.error}.`, true);
+    }
     if (action === "send") {
       const described = describeRemoteSend(label, res.data);
       return text(described.text, described.isError);
@@ -802,7 +806,9 @@ export default function piMeshExtension(pi: ExtensionAPI) {
         });
         return text(`Pending asks (${lines.length}):\n${lines.join("\n")}`);
       }
-      const to = String(params.to || "").trim();
+      const exact = process.env.PI_AGENT_LINK_EXACT === "1" && (params.action === "send" || params.action === "reply");
+      const rawTo = String(params.to || "");
+      const to = exact ? rawTo : rawTo.trim();
       if (params.action === "reload") {
         const force = params.force === true;
         if (!to) {
@@ -821,12 +827,13 @@ export default function piMeshExtension(pi: ExtensionAPI) {
         const remote = to ? splitRemote(to) : undefined;
         if (remote) {
           const wanted = remoteLabel(remote.name, remote.host);
-          targetEntry = [...pendingReplies.entries()].find(([, p]) => p.who === to || p.who === wanted);
+          targetEntry = [...pendingReplies.entries()].find(([, p]) => p.who === to || (!exact && p.who === wanted));
+          if (exact && !targetEntry) return text(`Error: no session named ${to}.`, true);
           if (!targetEntry) {
             return text(`Error: no pending ask from "${wanted}" (a cross-host ask can be answered while its relay still waits).`, true);
           }
         } else if (to) {
-          const res = await resolveTarget(to, { excludeSock });
+          const res = await resolveTarget(to, { excludeSock, exact });
           if (res.error) {
             const hint = res.candidates?.length ? ` Available: ${res.candidates.join(", ")}.` : "";
             return text(`Error: ${res.error}.${hint}`, true);
@@ -858,8 +865,11 @@ export default function piMeshExtension(pi: ExtensionAPI) {
       if (!to) return text("Error: 'to' is required.", true);
       const elsewhere = splitRemote(to);
       const remote = elsewhere && unhostSelf(elsewhere);
-      if (remote) return remoteAction(params.action, remote, message, signal);
-      const res = await resolveTarget(to, { excludeSock });
+      if (remote) {
+        if (exact && remoteLabel(remote.name, remote.host) !== to) return text(`Error: no session named ${to}.`, true);
+        return remoteAction(params.action, remote, message, exact, signal);
+      }
+      const res = await resolveTarget(to, { excludeSock, exact });
       if (res.error) {
         const hint = res.candidates?.length ? ` Available: ${res.candidates.join(", ")}.` : "";
         return text(`Error: ${res.error}.${hint}`, true);

@@ -210,6 +210,24 @@ extTest("send to name@host goes over ssh, and the receiver sees the origin", asy
   assert.equal(env.fromName, "sender@alpha", "the sender's host is part of who it is");
 });
 
+extTest("exact sender refuses remote prefixes and case changes", async () => {
+  const prior = process.env.PI_AGENT_LINK_EXACT;
+  process.env.PI_AGENT_LINK_EXACT = "1";
+  try {
+    for (const to of ["work@devbox", "Worker@devbox", "at@nota"]) {
+      const r = await run({ action: "send", to, message: "not delivered" });
+      assert.ok(textOf(r).includes(`no session named ${to}`), textOf(r));
+    }
+    const r = await run({ action: "send", to: "worker@devbox", message: "exact" });
+    assert.match(textOf(r), /^Delivered into "worker@devbox"/);
+    const miss = await run({ action: "reply", to: "help@devbox", message: "no" });
+    assert.match(textOf(miss), /no session named help@devbox/);
+  } finally {
+    if (prior === undefined) delete process.env.PI_AGENT_LINK_EXACT;
+    else process.env.PI_AGENT_LINK_EXACT = prior;
+  }
+});
+
 extTest("ask name@host returns the answer over the same call", async () => {
   const r = await run({ action: "ask", to: "worker@devbox", message: "status?" });
   assert.match(textOf(r), /^Reply from "worker@devbox":\nPONG-42$/);

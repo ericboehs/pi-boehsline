@@ -209,22 +209,22 @@ export function renamePeer(sock: string, name: string): Promise<string> {
 }
 
 /** Resolve a target by exact name, name prefix, pid, or sessionId. */
-export async function resolveTarget(nameOrId: string, opts: { excludeSock?: string } = {}): Promise<ResolveResult> {
-  const stripped = nameOrId.replace(SUBAGENT_LABEL, "");
+export async function resolveTarget(nameOrId: string, opts: { excludeSock?: string; exact?: boolean } = {}): Promise<ResolveResult> {
+  const stripped = opts.exact ? nameOrId : nameOrId.replace(SUBAGENT_LABEL, "");
   // A label copied from a list ends " (subagent of …)", but a real name may end that way too: the
   // exact name as written is tried first, then what is left once the suffix is dropped.
   const keys = stripped === nameOrId ? [nameOrId] : [nameOrId, stripped];
   nameOrId = stripped;
   const rows = await listClaudeSessions(opts);
   const ambiguous = (matches: ClaudePeer[]): ResolveResult => ({
-    error: `"${nameOrId}" matches ${matches.length} live sessions — address one by pid`,
+    error: `"${nameOrId}" matches ${matches.length} live sessions — address one by ${opts.exact ? "session ID" : "pid"}`,
     candidates: matches.map((r) => peerLabel(r, rows)),
   });
 
   const byId = rows.filter((r) => r.sessionId === nameOrId);
   if (byId.length === 1) return { target: byId[0] };
   // A pid is unique by construction, so it is always an unambiguous handle.
-  const byPid = /^\d+$/.test(nameOrId) ? rows.filter((r) => String(r.pid) === nameOrId) : [];
+  const byPid = !opts.exact && /^\d+$/.test(nameOrId) ? rows.filter((r) => String(r.pid) === nameOrId) : [];
   if (byPid.length === 1) return { target: byPid[0] };
 
   for (const key of keys) {
@@ -234,6 +234,7 @@ export async function resolveTarget(nameOrId: string, opts: { excludeSock?: stri
     if (exact.length > 1) return ambiguous(exact);
   }
 
+  if (opts.exact) return { error: `no session named ${nameOrId}` };
   const pfx = rows.filter((r) => r.name && r.name.startsWith(nameOrId));
   if (pfx.length === 1) return { target: pfx[0] };
   if (pfx.length > 1) return ambiguous(pfx);

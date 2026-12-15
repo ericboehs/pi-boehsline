@@ -99,6 +99,16 @@ test("spaced names resolve by their hyphenated handle and its prefixes", async (
   assert.match((await resolveTarget("chicken")).error, /matches 2 live sessions/, "a shared first word stays ambiguous");
 });
 
+test("exact targeting accepts only literal names or session IDs", async () => {
+  await peer({ pid: 900012, name: "Exact Peer", startedAt: 12 });
+  for (const key of ["Exact Peer", "session-900012"]) {
+    assert.equal((await resolveTarget(key, { exact: true })).target.pid, 900012);
+  }
+  for (const key of ["Exact", "exact-peer", "exact peer", "900012", "Exact Peer (subagent of parent)"]) {
+    assert.equal((await resolveTarget(key, { exact: true })).error, `no session named ${key}`);
+  }
+});
+
 test("dedupe moves the newer duplicates and leaves everything else alone", () => {
   const rows = [
     { pid: 1, name: "pi-work", startedAt: 10, entrypoint: "pi", nameSource: "derived", sock: "a", cwd: "/w", status: "idle" },

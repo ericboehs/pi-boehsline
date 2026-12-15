@@ -28,7 +28,7 @@ import { defaultSelfName, loadHosts } from "./hosts.ts";
 /** What the relay registers as on the host it runs on, so reload requests are recognised. */
 export const RELAY_NAME = "agent-link-relay";
 
-export const RELAY_VERBS = ["ping", "version", "list", "send", "ask", "reload"] as const;
+export const RELAY_VERBS = ["ping", "version", "list", "send", "send-exact", "ask", "reload"] as const;
 
 export function relayVersion(): string {
   try {
@@ -159,9 +159,9 @@ function originName(args: RelayArgs): string {
 }
 
 /** The target, or the same "no match" error the local tool gives. */
-async function resolveOrError(to?: string): Promise<{ target?: ClaudePeer; error?: string }> {
+async function resolveOrError(to?: string, exact = false): Promise<{ target?: ClaudePeer; error?: string }> {
   if (!to) return { error: "no target" };
-  const res = await resolveTarget(to);
+  const res = await resolveTarget(to, { exact });
   if (res.target) return { target: res.target };
   const hint = res.candidates?.length ? ` Available: ${res.candidates.join(", ")}.` : "";
   return { error: `${res.error}.${hint}` };
@@ -171,11 +171,11 @@ function errorText(name: string, outcome: Outcome): string {
   return describeSend(name, outcome).text.replace(/^Error: /, "");
 }
 
-async function sendVerb(args: RelayArgs): Promise<RelayReply> {
+async function sendVerb(args: RelayArgs, exact: boolean): Promise<RelayReply> {
   if (!args.message) return { ok: false, error: "no message" };
   const fromError = validateFrom(args.from);
   if (fromError) return { ok: false, error: fromError };
-  const { target, error } = await resolveOrError(args.to);
+  const { target, error } = await resolveOrError(args.to, exact);
   if (!target) return { ok: false, error };
   const conn = await openRelaySocket();
   try {
@@ -301,7 +301,7 @@ export async function runRelay(verb: string, args: RelayArgs = {}): Promise<Rela
     };
   }
   if (verb === "list") return { ok: true, sessions: (await listClaudeSessions()).map(sessionRow) };
-  if (verb === "send") return sendVerb(args);
+  if (verb === "send" || verb === "send-exact") return sendVerb(args, verb === "send-exact");
   if (verb === "ask") return askVerb(args);
   if (verb === "reload") return reloadVerb(args);
   return { ok: false, error: `unknown verb "${verb}" (want ${RELAY_VERBS.join(", ")})` };
