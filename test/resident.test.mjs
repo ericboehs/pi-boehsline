@@ -1,24 +1,22 @@
-import test from 'node:test';
-import assert from 'node:assert/strict';
-import * as owner from '../extensions/opt-in/botsun-owner/events.ts';
+import test from "node:test";
+import assert from "node:assert/strict";
+import { residentParent } from "../extensions/opt-in/botsun-owner/events.ts";
 
-const features = new Set(['resident_children']);
-test('resident parent defaults to the local host', () => {
-  assert.deepEqual(owner.residentParent(features, 'Earl', 'Devbox.local'), {name: 'Earl', host: 'devbox'});
+const features = new Set(["resident_children"]);
+for (const raw of ["", "Earl", "@devbox", "Earl@", "Earl@---", " Earl@devbox", "A/B@devbox", `${"a".repeat(65)}@devbox`]) {
+	test(`invalid resident parent ${JSON.stringify(raw)} sends nothing`, () => {
+		assert.equal(residentParent(features, raw), undefined);
+	});
+}
+
+test("resident parent normalizes explicit hostnames", () => {
+	for (const [raw, host] of [["devbox", "devbox"], ["Devbox.local", "devbox"], ["Buildbox-2.lan", "buildbox-2"], ["_Dev__Box_.lan", "dev-box"]]) {
+		assert.deepEqual(residentParent(features, `Earl@${raw}`), { name: "Earl", host });
+	}
+	const name = `A B.-_${"x".repeat(58)}`;
+	assert.deepEqual(residentParent(features, `${name}@buildbox`), { name, host: "buildbox" });
 });
-test('resident parent shortens a LAN hostname', () => {
-  assert.deepEqual(owner.residentParent(features, 'Earl', 'MacBook-Pro-2.lan'), {name: 'Earl', host: 'macbook-pro-2'});
-});
-test('resident parent normalizes and trims invalid hostname runs', () => {
-  assert.deepEqual(owner.residentParent(features, 'Earl', '_Dev__Box_.lan'), {name: 'Earl', host: 'dev-box'});
-});
-test('resident parent can name another host', () => {
-  assert.deepEqual(owner.residentParent(features, 'Earl@e14', 'gfew'), {name: 'Earl', host: 'e14'});
-  assert.deepEqual(owner.residentParent(features, 'Earl@E14.local', 'gfew'), {name: 'Earl', host: 'e14'});
-});
-test('older hosts get no resident parent', () => {
-  assert.equal(owner.residentParent(new Set(['model_pages']), 'Earl'), undefined);
-});
-test('unset parent sends nothing', () => {
-  assert.equal(owner.residentParent(features, ''), undefined);
+
+test("older hosts get no resident parent", () => {
+	assert.equal(residentParent(new Set(["model_pages"]), "Earl@devbox"), undefined);
 });

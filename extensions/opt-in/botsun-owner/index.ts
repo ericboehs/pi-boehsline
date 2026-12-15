@@ -54,10 +54,12 @@ import { bindChildren, type ChildInfo, childTranscript, listChildren, onChildren
 import { claimOf, colorPush, type ColorClaim } from "./color.ts";
 import {
 	deliverEvent, EVENT_FEATURE, EVENT_LINE_MAX, failRequests, isReplyType, newEventState, NO_SUBSCRIPTIONS, NOT_CONNECTED, registerEventTools,
-	sendRequest, takeReply, type EventSink, type EventState,
+	residentParent, sendRequest, takeReply, type EventSink, type EventState,
 } from "./events.ts";
-import { residentParent } from "./events.ts";
 import { activateToolSearch } from "../../../lib/tool-search.ts";
+
+const parentAddress = process.env.PI_BOTSUN_PARENT;
+delete process.env.PI_BOTSUN_PARENT;
 
 type PromptKind = "select" | "confirm" | "input" | "editor" | "custom";
 interface Prompt { kind: PromptKind; title: string }
@@ -1206,9 +1208,9 @@ export function eventsReady(c: Conn | undefined): string | null {
 function applyHostFeatures(c: Conn, msg: Record<string, unknown>): boolean {
 	if (!Array.isArray(msg.features)) return false;
 	const names = msg.features.filter((name): name is string => typeof name === "string" && /^[a-z0-9_]{1,40}$/.test(name));
-	const declared = residentParent(c.hostFeatures);
+	const declared = residentParent(c.hostFeatures, parentAddress);
 	c.hostFeatures = new Set(names.slice(0, HOST_FEATURES_MAX));
-	if (!declared && residentParent(c.hostFeatures)) {
+	if (!declared && residentParent(c.hostFeatures, parentAddress)) {
 		sendHello(c);
 		return true;
 	}
@@ -2896,7 +2898,7 @@ function sendHello(c: Conn): void {
 	const features = featureList(c);
 	c.featuresSent = JSON.stringify(features);
 	write(c, "hello", {
-		parent: residentParent(c.hostFeatures),
+		parent: residentParent(c.hostFeatures, parentAddress),
 		features,
 		cwd: c.cwd,
 		session_file: c.sessionFile,

@@ -1,12 +1,15 @@
 import { randomBytes } from "node:crypto";
-import { hostname } from "node:os";
 
-export function residentParent(features?: Set<string>, raw = process.env.PI_BOTSUN_PARENT, local = hostname()) {
+// Botsun supplies name@host; the OS hostname need not match the configured agent-link host.
+export function residentParent(features?: Set<string>, raw?: string) {
 	if (!raw || !features?.has("resident_children")) return undefined;
 	const at = raw.lastIndexOf("@");
-	const name = at < 0 ? raw : raw.slice(0, at);
-	const norm = (h: string) => h.toLowerCase().split(".")[0].replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32);
-	const host = (at < 0 ? norm(local) : norm(raw.slice(at + 1))) || "localhost";
+	if (at < 1) return undefined;
+	const name = raw.slice(0, at);
+	if (!/^[\w.-][\w. -]{0,63}$/.test(name)) return undefined;
+	const host = raw.slice(at + 1).toLowerCase().replace(/\..*$/s, "")
+		.replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32);
+	if (!host) return undefined;
 	return { name, host };
 }
 
