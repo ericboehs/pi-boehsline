@@ -2875,28 +2875,32 @@ export function cwReactionRow(reactions, build, opts) {
   return row;
 }
 
-function cwReplyAttempt(btn, ta, draft) {
+function cwReplyAttempt(btn, ta, draft, now = () => performance.now()) {
   const label = btn.textContent;
   const original = draft.replace(/\r\n?/g, "\n").trim();
-  let timer, until = 0, previous, sendId;
+  let timer, firstTap, previous, sendId;
   const reset = () => {
-    if (!until) return;
+    if (firstTap == null) return;
     clearTimeout(timer);
-    until = 0;
+    firstTap = undefined;
     btn.textContent = label;
   };
   ta.addEventListener("input", reset);
   return (text) => {
-    if (!text || text.length > 4000 || text.startsWith("-") || text.includes("<#") || text.includes("\0")) {
-      cwShowErr(btn, "Use 1–4000 characters, no leading -, <# or NUL.");
+    if (!text || text.length > 4000 || text.startsWith("-") || text.includes("<#") || text.includes("<!") || text.includes("\0")) {
+      cwShowErr(btn, "Use 1–4000 characters, no leading -, <#, <! or NUL.");
       return null;
     }
-    if (text === original && Date.now() >= until) {
-      reset();
-      until = Date.now() + 5000;
-      btn.textContent = "Send the draft as written?";
-      timer = setTimeout(reset, 5000);
-      return null;
+    if (text === original) {
+      const at = now();
+      if (firstTap == null || at - firstTap >= 5000) {
+        reset();
+        firstTap = at;
+        btn.textContent = "Send the draft as written?";
+        timer = setTimeout(reset, 5000);
+        return null;
+      }
+      if (at - firstTap < 600) return null;
     }
     reset();
     if (previous !== text) {
@@ -2919,7 +2923,7 @@ function cwComposer(opts, { placeholder, label, send, draft = null, cls = "", fi
   const ta = h("textarea", { class: "cw-input", rows: 3, placeholder, maxlength: "4000" });
   ta.value = fill;
   const btn = h("button", { class: `cw-btn${cls ? ` ${cls}` : ""}`, type: "button", disabled: true }, label);
-  const attempt = cwReplyAttempt(btn, ta, fill);
+  const attempt = cwReplyAttempt(btn, ta, fill, opts?.replyNow);
   const canDirect = () => Boolean(direct) && !off?.() && typeof opts?.onDirectAction === "function";
   if (!cwSendable(opts) && !canDirect()) btn.title = "This canvas can't send to pi";
   const refresh = () => {
@@ -4978,7 +4982,7 @@ function cwMailParts(spec, opts, cfg = {}) {
     function refresh() {
       sendBtn.disabled = !(cwSendable(opts) || canDirect) || !st.body.trim();
     }
-    const attempt = cwReplyAttempt(sendBtn, ta, cwText(draft.body));
+    const attempt = cwReplyAttempt(sendBtn, ta, cwText(draft.body), opts?.replyNow);
     const sendDirect = async (text) => {
       if (ta.disabled) return;
       cwClearErr(sendBtn);

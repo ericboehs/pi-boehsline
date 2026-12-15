@@ -800,19 +800,23 @@ dropped and its `sendPrompt` stays. A card with no `workspace` cannot send a
 Slack reply either: a channel name like `general` exists in every workspace, so
 both names must be there to compare.
 
-**Direct replies.** Sending an unchanged draft takes two taps within five
-seconds. Edited replies take one. Slack Broadcast still asks pi instead.
+**Direct replies.** Sending an unchanged draft takes two taps at least 600 ms
+apart and less than five seconds apart. Edited replies take one. Replies reject
+`<#`, `<!`, NUL and a leading `-`. Slack Broadcast still asks pi instead.
 The composer sends `composer: true` and a random `sendId` with its section.
 Retries of the same text reuse the id. The daemon keeps the result under
 `<session>/sent/<sendId>` for ten minutes, even across restarts. A definite
-failure frees the id. If the reply may have been sent, check before retrying.
+pre-send failure frees the id. A failed send or a send still pending after a
+minute may have been sent; check before retrying.
 
 **A move or a read names the message it means.** `mail.archive`, `mail.trash`
 and `mail.read` take an optional `messageId`: the card's own Message-ID, which
 the daemon compares with the one the INBOX uid answers with today. A mismatch
 is a 409 ("the message changed"), and so is a hint it cannot read ("the message
 could not be read"); neither runs the move or the flag. `mail.reply` requires
-it and refuses a template whose In-Reply-To is another message. A card whose
+it and refuses a template whose In-Reply-To is another message. The email card
+or deck item supplies `account`, `id` and `messageId`; a `reply.direct` that
+names different values is rejected. A card whose
 `folder` is set and is not INBOX keeps its prompt button instead: those ops act
 on INBOX by uid, so the direct control is dropped rather than acting on a
 stranger with the same uid.

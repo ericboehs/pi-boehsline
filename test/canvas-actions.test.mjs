@@ -16,7 +16,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { argvFor, himalayaBin, noteFor, resetBodyLocks, resetFolderCache, resetHimalayaBin, resetSlkBin, resetTeemsBin, resetUndoStore, run, slkBin, teemsBin, BODY_BUDGET_MS, BODY_MAX_HTML, BODY_MAX_TEXT, CLEAR_SEEN_TIMEOUT_MS, FOLDER_TTL_MS, UNDO_TTL_MS } from "../extensions/canvas/actions.mjs";
-import { recordDone } from "../extensions/canvas/daemon.mjs";
+import { recordDone, runClaimedReply } from "../extensions/canvas/daemon.mjs";
 import { postDirectAction, postUndone } from "../extensions/canvas/nav.mjs";
 import { checkImagePath } from "../extensions/canvas/image-proxy.mjs";
 
@@ -1369,7 +1369,7 @@ test("the daemon runs only a direct its own card stores: a foreign Slack channel
 
 const REPLY_ID = "abcdef0123456789_-abcd";
 
-async function replyHarness(t, { mail = false, script = "exit 0" } = {}) {
+async function replyHarness(t, { mail = false, script = "exit 0", failFirstTemplate = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "canvas-replies-"));
   const session = join(root, "s-replies");
   const calls = join(root, "calls");
@@ -1381,7 +1381,9 @@ async function replyHarness(t, { mail = false, script = "exit 0" } = {}) {
   writeFileSync(join(session, "sections.json"), JSON.stringify([{ id: "card", kind: "widget", file: "card.widget" }]));
   writeFileSync(join(session, "card.widget"), JSON.stringify({ type: mail ? "email" : "slack-thread", reply: { direct } }));
   writeFileSync(bin, `#!/bin/sh
-if [ "$2" = reply ]; then printf 'In-Reply-To: <a@example.com>\\n\\nOn it\\n'; exit 0; fi
+if [ "$2" = reply ]; then
+  if [ "${failFirstTemplate}" = true ] && [ ! -f '${calls}' ]; then printf x >> '${calls}'; exit 1; fi
+  printf 'In-Reply-To: <a@example.com>\\n\\nOn it\\n'; exit 0; fi
 printf x >> '${calls}'
 ${script}\n`, { mode: 0o700 });
   let daemon;
@@ -1401,6 +1403,51 @@ ${script}\n`, { mode: 0o700 });
     post: (overrides) => postJson(daemon.port, "/s/s-replies/action", { ...body, ...overrides }),
   };
 }
+
+for (const scenario of ["button only", "wrong workspace", "wrong thread", "deck wrong itemId", "deck missing itemId", "wrong messageId"]) {
+  test(`reply binding: ${scenario} is forbidden`, async (t) => {
+    const deck = scenario.startsWith("deck");
+    const mail = deck || scenario === "wrong messageId";
+    const h = await replyHarness(t, { mail });
+    const { text, ...stored } = h.body.direct;
+    const direct = { ...stored, text };
+    const spec = { type: mail ? "email" : "slack-thread", reply: { direct: stored } };
+    if (scenario === "button only") {
+      delete spec.reply;
+      spec.actions = [{ direct: stored }];
+    }
+    if (scenario === "wrong workspace") direct.workspace = "beta";
+    if (scenario === "wrong thread") {
+      stored.thread = "1764878120.441900";
+      direct.thread = "1764878120.441901";
+    }
+    if (scenario === "wrong messageId") direct.messageId = "other@example.com";
+    const card = deck ? { type: "triage-deck", items: [{ id: "42", reply: spec.reply }] } : spec;
+    writeFileSync(join(h.session, "card.widget"), JSON.stringify(card));
+    const itemId = scenario === "deck wrong itemId" ? "43" : undefined;
+    assert.deepEqual(await h.post({ direct, itemId }), { status: 403, body: "that action is not on this card" });
+    assert.equal(h.count(), 0);
+    assert.equal(existsSync(h.key), false);
+  });
+}
+
+test("reply guard: stale sending claim warns without resending", async (t) => {
+  const h = await replyHarness(t);
+  mkdirSync(join(h.session, "sent"));
+  writeFileSync(h.key, "sending");
+  const then = Date.now() / 1000 - 61;
+  utimesSync(h.key, then, then);
+  assert.deepEqual(await h.post(), { status: 504, body: "the reply may have been sent; check before sending again" });
+  assert.equal(existsSync(h.key), true);
+  assert.equal(h.count(), 0);
+});
+
+test("reply guard: thrown send settles claim as may-have-sent", async () => {
+  const settled = [];
+  const result = await runClaimedReply({ finish: (r) => settled.push(r) }, async () => { throw new Error("send interrupted"); });
+  assert.deepEqual(result, { status: 504, error: "the reply may have been sent; check before sending again" });
+  assert.deepEqual(settled, [result]);
+});
 
 test("reply guard: missing section is refused", async (t) => {
   const h = await replyHarness(t);
@@ -1456,7 +1503,7 @@ test("reply guard: sendId expires after ten minutes", async (t) => {
 });
 
 test("reply guard: definite failure releases the key", async (t) => {
-  const h = await replyHarness(t, { script: 'if [ ! -f "$0.failed" ]; then touch "$0.failed"; exit 1; fi' });
+  const h = await replyHarness(t, { mail: true, failFirstTemplate: true });
   assert.equal((await h.post()).status, 502);
   assert.equal(existsSync(h.key), false);
   assert.equal((await h.post()).status, 200);
@@ -1464,6 +1511,24 @@ test("reply guard: definite failure releases the key", async (t) => {
 });
 
 for (const mail of [false, true]) {
+  test(`reply guard: ${mail ? "mail" : "slack"} nonzero send exit retains may-have-sent`, async (t) => {
+    const h = await replyHarness(t, { mail, script: "exit 1" });
+    const result = await h.post();
+    assert.deepEqual(result, { status: 504, body: "the reply may have been sent; check before sending again" });
+    assert.equal(readFileSync(h.key, "utf8"), "may-have-sent");
+    assert.deepEqual(await h.post(), result);
+    assert.equal(h.count(), 1);
+  });
+
+  test(`reply guard: ${mail ? "mail" : "slack"} blocks broadcast mentions`, async (t) => {
+    const h = await replyHarness(t, { mail });
+    for (const text of ["hey <!channel>", "<!here>", "<!everyone>", "<!subteam^S123>"]) {
+      assert.deepEqual(await h.post({ direct: { ...h.body.direct, text } }), { status: 400, body: "text must not contain <!" });
+    }
+    assert.equal(h.count(), 0);
+    assert.equal(existsSync(h.key), false);
+  });
+
   test(`reply guard: ${mail ? "mail" : "slack"} send timeout retains may-have-sent`, async (t) => {
     const h = await replyHarness(t, { mail, script: "exec sleep 30" });
     const result = await h.post();

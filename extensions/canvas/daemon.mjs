@@ -27,7 +27,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { systemTheme, themeDefault } from "./theme.mjs";
-import { argvFor, run as runDirectAction, noteFor, MAY_HAVE_SENT } from "./actions.mjs";
+import { argvFor, run as runDirectAction, noteFor, MAY_HAVE_SENT, ACTION_TIMEOUT_MS } from "./actions.mjs";
 import { IMG_HEADERS, createImageProxy, readImageSecret, signBodyHtml } from "./image-proxy.mjs";
 import { BODY_HTML_MAX } from "./nav.mjs";
 
@@ -1224,6 +1224,18 @@ function directAllowed(id, section, itemId, op, values) {
 
 const SEND_ID = /^[A-Za-z0-9_-]{22}$/;
 const SENT_TTL = 10 * 60_000;
+const SENDING_STALE_MS = Math.max(60_000, ACTION_TIMEOUT_MS + 15_000);
+
+export async function runClaimedReply(claim, run) {
+  let r;
+  try {
+    r = await run();
+  } catch {
+    r = { status: 504, error: MAY_HAVE_SENT };
+  }
+  claim.finish(r);
+  return r;
+}
 
 function claimReply(id, sendId) {
   const dir = join(ROOT, id, "sent");
@@ -1242,7 +1254,9 @@ function claimReply(id, sendId) {
     if (err.code !== "EEXIST") throw err;
     const stat = lstatSync(path);
     if (!stat.isFile() || stat.size > 32) throw new Error("invalid sent record");
-    return { prior: readFileSync(path, "utf8") };
+    const prior = readFileSync(path, "utf8");
+    if (prior === "sending" && Date.now() - stat.mtimeMs > SENDING_STALE_MS) return { prior: "may-have-sent" };
+    return { prior };
   }
   return {
     finish(r) {
@@ -1304,8 +1318,8 @@ async function directAction(req, res, id) {
     if (claim.prior === "may-have-sent") return send(res, 504, MAY_HAVE_SENT);
     if (!claim.finish) return send(res, 409, "already sending");
   }
-  const r = await runDirectAction(op, args, { session: id, root: ROOT, allowed: claim ? undefined : allowed });
-  claim?.finish(r);
+  const run = () => runDirectAction(op, args, { session: id, root: ROOT, allowed: claim ? undefined : allowed });
+  const r = claim ? await runClaimedReply(claim, run) : await run();
   logAction(op, args, r.ok ? "ok" : `error ${r.status || 502}`, r.detail);
   const readOnly = READ_ONLY_OPS.has(op);
   try {

@@ -953,6 +953,20 @@ test("prune keeps a fresh empty session folder", () => {
   }
 });
 
+test("prune removes sent records with the session canvas", () => {
+  const { root, mk } = tempRoot();
+  try {
+    mk("old-dead", { pid: 999999 });
+    const sent = join(root, "old-dead", "sent");
+    mkdirSync(sent);
+    writeFileSync(join(sent, "abcdef0123456789_-abcd"), "ok");
+    assert.deepEqual(prune(root, 30, Date.now() + 40 * 86_400_000, { sessionFiles: new Map() }), ["old-dead"]);
+    assert.equal(existsSync(sent), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("prune deletes only old sessions whose pi is gone", () => {
   const { root, mk } = tempRoot();
   try {
@@ -2170,19 +2184,38 @@ test("normalizeWidget signs an email's remote images for its session and keeps a
   assert.ok(!deck.items[0].bodyHtml.includes("example.com/a.png"), "its tracking pixel is gone too");
 });
 
+for (const kind of ["email", "deck"]) {
+  const identity = { account: "acme", id: "42", messageId: "abc123@example.com" };
+  const build = (fields) => {
+    const card = { ...identity, reply: { direct: { op: "mail.reply", ...fields } } };
+    const spec = kind === "email" ? { type: "email", subject: "Subject", ...card }
+      : { type: "triage-deck", items: [{ source: "email", title: "Title", ...card }] };
+    const normalized = JSON.parse(normalizeWidget(spec));
+    return (kind === "email" ? normalized : normalized.items[0]).reply.direct;
+  };
+  for (const [field, value] of Object.entries({ account: "other", id: "43", messageId: "other@example.com" })) {
+    test(`mail binding ${kind}: refuses mismatched ${field}`, () => {
+      assert.throws(() => build({ ...identity, [field]: value }), new RegExp(`direct[.]${field} must be the card's own ${field}`));
+    });
+  }
+  test(`mail binding ${kind}: fills all identity fields`, () => {
+    assert.deepEqual(build({}), { op: "mail.reply", ...identity });
+  });
+}
+
 test("normalizeWidget carries a reply's direct op for the composer's Send", () => {
   const slack = JSON.parse(normalizeWidget({ type: "slack-thread", workspace: "acme", channel: "platform-dev", reply: { direct: { op: "slack.reply", workspace: "acme", channel: "#platform-dev", thread: "1764878120.441900" } }, messages: [{ name: "Alex Rivera", text: "did the CR get drafted?" }] }));
   assert.deepEqual(slack.reply, { direct: { op: "slack.reply", workspace: "acme", channel: "#platform-dev", thread: "1764878120.441900" } });
-  const mail = JSON.parse(normalizeWidget({ type: "email", subject: "Release 4.16", from: { name: "Dana Park", addr: "dana.park@example.com" }, body: "Two items.", messageId: "abc123@example.com", reply: { direct: { op: "mail.reply", account: "acme", id: "42" } } }));
+  const mail = JSON.parse(normalizeWidget({ type: "email", subject: "Release 4.16", from: { name: "Dana Park", addr: "dana.park@example.com" }, body: "Two items.", account: "acme", id: "42", messageId: "abc123@example.com", reply: { direct: { op: "mail.reply", account: "acme", id: "42" } } }));
   assert.deepEqual(mail.reply, { direct: { op: "mail.reply", account: "acme", id: "42", messageId: "abc123@example.com" } }, "a mail reply carries the card's messageId, required");
   assert.throws(() => normalizeWidget({ type: "email", subject: "S", reply: { direct: { op: "mail.reply", account: "acme", id: "42" } } }), /needs a messageId/, "a card with no Message-ID cannot build a mail reply");
   assert.throws(() => normalizeWidget({ type: "email", subject: "S", messageId: "abc123@example.com", reply: { direct: { op: "mail.reply", account: "acme", id: "42", messageId: "not a message id" } } }), /messageId must be a Message-ID/, "and one it cannot read is refused too");
-  const deckMail = JSON.parse(normalizeWidget({ type: "triage-deck", items: [{ id: "ev-1", source: "email", title: "T", messageId: "abc123@example.com", reply: { sendPrompt: "Reply: {text}", direct: { op: "mail.reply", account: "acme", id: "42" } } }] }));
+  const deckMail = JSON.parse(normalizeWidget({ type: "triage-deck", items: [{ id: "42", account: "acme", source: "email", title: "T", messageId: "abc123@example.com", reply: { sendPrompt: "Reply: {text}", direct: { op: "mail.reply", account: "acme", id: "42" } } }] }));
   assert.deepEqual(deckMail.items[0].reply, { sendPrompt: "Reply: {text}", direct: { op: "mail.reply", account: "acme", id: "42", messageId: "abc123@example.com" } }, "a deck item's reply keeps its fallback prompt and its mail direct");
-  const mailWithId = JSON.parse(normalizeWidget({ type: "email", subject: "S", messageId: "abc123@example.com", reply: { direct: { op: "mail.reply", account: "acme", id: "42" } } }));
+  const mailWithId = JSON.parse(normalizeWidget({ type: "email", subject: "S", account: "acme", id: "42", messageId: "abc123@example.com", reply: { direct: { op: "mail.reply", account: "acme", id: "42" } } }));
   assert.equal(mailWithId.reply.direct.messageId, "abc123@example.com", "the email card's reply is pinned to its own message too");
-  const own = JSON.parse(normalizeWidget({ type: "email", subject: "S", messageId: "abc123@example.com", reply: { direct: { op: "mail.reply", account: "acme", id: "42", messageId: "given@example.com" } } }));
-  assert.equal(own.reply.direct.messageId, "given@example.com", "a messageId the spec states wins");
+  const own = JSON.parse(normalizeWidget({ type: "email", subject: "S", account: "acme", id: "42", messageId: "given@example.com", reply: { direct: { op: "mail.reply", account: "acme", id: "42", messageId: "given@example.com" } } }));
+  assert.equal(own.reply.direct.messageId, "given@example.com", "a matching explicit messageId is retained");
   assert.equal(JSON.parse(normalizeWidget({ type: "email", subject: "S", reply: { direct: null } })).reply, undefined, "no direct, no reply block");
   assert.throws(() => normalizeWidget({ type: "email", subject: "S", reply: { direct: { op: "Mail Reply" } } }), /reply\.direct\.op/);
   assert.throws(() => normalizeWidget({ type: "email", subject: "S", reply: "mail.reply" }), /reply must be an object/);
@@ -2205,7 +2238,7 @@ test("a typed reply uses only the op its card can send", () => {
     /a slack-thread card replies with slack\.reply, not mail\.reply/,
     "and a slack-thread card never sends mail",
   );
-  const mail = JSON.parse(normalizeWidget({ type: "email", subject: "S", messageId: "abc123@example.com", reply: { direct: mailReply } }));
+  const mail = JSON.parse(normalizeWidget({ type: "email", subject: "S", account: "acme", id: "42", messageId: "abc123@example.com", reply: { direct: mailReply } }));
   assert.deepEqual(mail.reply.direct, { ...mailReply, messageId: "abc123@example.com" }, "the mail card's own mail.reply still works");
 });
 

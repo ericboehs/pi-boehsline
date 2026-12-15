@@ -133,6 +133,7 @@ const checkArg = (key, value) => {
   if (!text) return { error: "text is empty" };
   if (text.startsWith("-")) return { error: "text must not start with -" };
   if (text.includes("<#")) return { error: "text must not contain <#" };
+  if (text.includes("<!")) return { error: "text must not contain <!" };
   if (text.includes("\0")) return { error: "text must not contain NUL" };
   return text.length > ACTION_MAX_TEXT ? { error: `text is over ${ACTION_MAX_TEXT} characters` } : { ok: text };
 };
@@ -307,6 +308,7 @@ function once(exec, path, argv, { tool, stdin = null, maxBuffer = ACTION_MAX_OUT
         // A maxBuffer overflow also kills the child, so it is checked first.
         if (e.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return ok({ ...FAILED.output(tool), kind: "output", detail });
         if (e.killed) return ok({ ...FAILED.timeout(tool), kind: "timeout", detail });
+        if (e.code === "ENOENT") return ok({ status: 503, error: `${tool === "slack" ? "slk" : signIn ? "teems" : "himalaya"} not found`, kind: "notfound", detail });
         const code = Number.isInteger(e.code) ? e.code : null;
         if (signIn && code === SIGN_IN_EXIT) return ok({ status: 502, error: signIn, kind: "signin", detail });
         return ok({ status: 502, error: code === null ? `the ${tool} command failed` : `the ${tool} command failed (exit ${code})`, kind: "exit", detail });
@@ -370,7 +372,7 @@ function dispatch(op, v, ctx, tool, outlook) {
 }
 
 export const MAY_HAVE_SENT = "the reply may have been sent; check before sending again";
-const mayHaveSent = (r) => (r.kind === "timeout" ? { ...r, error: MAY_HAVE_SENT } : r);
+const mayHaveSent = (r) => (r.kind === "notfound" || r.status === 400 ? r : { ...r, status: 504, error: MAY_HAVE_SENT });
 
 const BODY_LOCKS = new Map();
 

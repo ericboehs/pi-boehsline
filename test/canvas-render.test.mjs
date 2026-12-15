@@ -4479,13 +4479,14 @@ function replyMeta(seen) {
   return { composer: true, sendId };
 }
 
-function replyCard(id, { mail = false, broadcast = false, ok = false } = {}) {
+function replyCard(id, { mail = false, broadcast = false, ok = false, replyNow = Date.now } = {}) {
   const calls = [], prompts = [];
   const spec = mail
     ? MAIL_DIRECT(id, { draft: { body: "  Draft  " }, reply: { direct: { op: "mail.reply", account: "acme", id: "42", messageId: "a@example.com" } } })
     : { ...SLACK_SPEC, id, draft: "  Draft  ", broadcastDefault: broadcast, reply: { direct: { op: "slack.reply", workspace: "acme", channel: "#platform-dev", thread: SLACK_SPEC.threadTs } } };
   const el = render.renderWidget(spec, {
     sectionId: id,
+    replyNow,
     onSend: (p) => prompts.push(p),
     onDirectAction: async (direct, meta) => {
       calls.push([direct, meta]);
@@ -4498,6 +4499,33 @@ function replyCard(id, { mail = false, broadcast = false, ok = false } = {}) {
 
 for (const mail of [false, true]) {
   const kind = mail ? "mail" : "slack";
+  test(`direct composer ${kind}: ignores tap bounce until 600 ms`, () => {
+    let now = 0;
+    const { calls, btn, prompts } = replyCard(`bounce-${kind}`, { mail, replyNow: () => now });
+    click(btn);
+    now = 599;
+    click(btn);
+    assert.equal(calls.length, 0);
+    assert.equal(btn.textContent, "Send the draft as written?");
+    now = 600;
+    click(btn);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0][0].text, "Draft");
+    assert.deepEqual(prompts, []);
+  });
+
+  test(`direct composer ${kind}: blocks broadcast mentions`, () => {
+    const { calls, ta, btn, prompts, el } = replyCard(`mentions-${kind}`, { mail });
+    for (const bad of ["hi <!channel>", "<!here>", "<!everyone>", "<!subteam^S123>"]) {
+      typeInto(ta, bad);
+      click(btn);
+      assert.equal(calls.length, 0);
+      assert.equal(ta.value, bad);
+      assert.match(text(el.querySelector(".cw-direct-err")), /<!/);
+    }
+    assert.deepEqual(prompts, []);
+  });
+
   test(`direct composer ${kind}: draft confirmation expires and needs two taps`, (t) => {
     t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
     const { calls, btn, prompts } = replyCard(`confirm-${kind}`, { mail });

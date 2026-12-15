@@ -2433,8 +2433,7 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
   const replyDirect = (
     v: unknown,
     where: string,
-    mailId = "",
-    card: { channel?: string; workspace?: string } = {},
+    card: { channel?: string; workspace?: string; account?: string; id?: string; messageId?: string },
     dropSlack = false,
   ): Record<string, unknown> | undefined => {
     if (v == null) return undefined;
@@ -2444,9 +2443,13 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
     const out = direct(d, `${where}.direct`) as Record<string, unknown>;
     if (out.op === "mail.reply") {
       if (card.channel) throw new Error(`${where}.direct: a slack-thread card replies with slack.reply, not mail.reply`);
-      const given = out.messageId == null || out.messageId === "" ? mailId : messageId(out.messageId, `${where}.direct.messageId`);
-      if (!given) throw new Error(`${where}.direct: mail.reply needs a messageId`);
-      return { ...out, messageId: given };
+      if (!card.messageId) throw new Error(`${where}.direct: mail.reply needs a messageId`);
+      for (const key of ["messageId", "account", "id"] as const) {
+        const given = key === "messageId" ? messageId(out[key], `${where}.direct.messageId`) : out[key];
+        if (!card[key] || (given != null && given !== card[key])) throw new Error(`${where}.direct.${key} must be the card's own ${key}`);
+        out[key] = card[key];
+      }
+      return out;
     }
     if (out.op === "slack.reply") {
       if (!card.channel) {
@@ -2626,7 +2629,7 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
     if (!messages.length) throw new Error("messages needs at least one message");
     if (type === "slack-thread") {
       const where = need(s.channel, "channel", 80);
-      const reply = replyDirect(s.reply, "reply", "", {
+      const reply = replyDirect(s.reply, "reply", {
         channel: where,
         workspace: line(s.workspace, "workspace", 80),
       });
@@ -2697,7 +2700,8 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
     const look = openHref(s.url, "url");
     const msgId = messageId(s.messageId, "messageId");
     const isUnread = unread(s.unread, "unread");
-    const reply = replyDirect(s.reply, "reply", msgId ?? "");
+    const account = line(s.account, "account", 200);
+    const reply = replyDirect(s.reply, "reply", { account, id: common.id, messageId: msgId });
     out = {
       ...common,
       ...(external ? { external: true } : {}),
@@ -2706,7 +2710,7 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
       ...(msgId ? { messageId: msgId } : {}),
       ...(isUnread === undefined ? {} : { unread: isUnread }),
       ...(reply ? { reply: { direct: reply } } : {}),
-      ...(line(s.account, "account", 200) ? { account: oneLine(s.account, 200) } : {}),
+      ...(account ? { account } : {}),
       ...(line(s.mailbox, "mailbox", 120) ? { mailbox: oneLine(s.mailbox, 120) } : {}),
       ...(line(s.folder, "folder", 120) ? { folder: oneLine(s.folder, 120) } : {}),
       subject: need(s.subject, "subject", 300),
@@ -2758,16 +2762,18 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
       const reply = it.reply && typeof it.reply === "object" && !Array.isArray(it.reply) ? it.reply : undefined;
       const draftPrompt = reply ? body(reply.draftPrompt, `items[${i}].reply.draftPrompt`) : "";
       const sendPrompt = reply ? body(reply.sendPrompt, `items[${i}].reply.sendPrompt`) : "";
-      const replyAct = replyDirect(reply, `items[${i}].reply`, messageId(it.messageId, `items[${i}].messageId`) ?? "", {}, true);
+      const id = need(it.id, `items[${i}].id`, 40);
+      const account = line(it.account, `items[${i}].account`, 200);
       const itemMsgId = messageId(it.messageId, `items[${i}].messageId`);
+      const replyAct = replyDirect(reply, `items[${i}].reply`, { account, id, messageId: itemMsgId }, true);
       const itemUnread = unread(it.unread, `items[${i}].unread`);
       const itemHtml = body(it.bodyHtml, `items[${i}].bodyHtml`, WIDGET_MAX_EMAIL_BODY);
       return {
-        id: need(it.id, `items[${i}].id`, 40),
+        id,
         source,
         ...(line(it.host, `items[${i}].host`, 80) ? { host: oneLine(it.host, 80) } : {}),
         ...(workspace ? { workspace } : {}),
-        ...(line(it.account, `items[${i}].account`, 200) ? { account: oneLine(it.account, 200) } : {}),
+        ...(account ? { account } : {}),
         ...(line(it.mailbox, `items[${i}].mailbox`, 120) ? { mailbox: oneLine(it.mailbox, 120) } : {}),
         ...(line(it.folder, `items[${i}].folder`, 120) ? { folder: oneLine(it.folder, 120) } : {}),
         ...(line(it.to, `items[${i}].to`, 200) ? { to: oneLine(it.to, 200) } : {}),
