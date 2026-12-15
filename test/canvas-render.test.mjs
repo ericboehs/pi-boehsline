@@ -1463,6 +1463,58 @@ test("a lone DM message with a ts, or one with a direct send and no thread, post
   assert.equal(render.renderWidget(chan, {}).querySelector("textarea").getAttribute("placeholder"), "Message #platform-dev\u2026", "a direct send without a thread posts at top level, so the card says so");
 });
 
+const slackImage = "data:image/png;base64,YQ==";
+const slackTheme = { bar: "#123456", barText: "#FFFFFF", accent: "#ff0000" };
+const slackMedia = { theme: slackTheme, workspaceIcon: slackImage, emoji: { party: slackImage } };
+const slackCard = (text, extra = {}) => ({ type: "slack-thread", channel: "general", messages: [{ name: "Alex", text }], ...extra });
+
+test("Slack media normalization filters colors and untrusted image sources", () => {
+  const norm = (extra) => JSON.parse(normalizeWidget(slackCard("hello", extra)));
+  const valid = norm(slackMedia);
+  for (const key of Object.keys(slackMedia)) assert.deepEqual(valid[key], slackMedia[key]);
+  const filtered = norm({ theme: { bar: "#123abc", accent: "red", other: "#ffffff" }, workspaceIcon: "https://example.org", emoji: { party: slackImage, BAD: slackImage, remote: "http://example.org" } });
+  assert.deepEqual(filtered.theme, { bar: "#123abc" });
+  assert.equal(filtered.workspaceIcon, undefined);
+  assert.deepEqual(filtered.emoji, slackMedia.emoji);
+  assert.equal(norm({ theme: { accent: "#ffffff" } }).theme, undefined);
+  assert.throws(() => norm({ theme: "red" }), /theme/);
+});
+
+test("Slack media normalization bounds emoji count and cumulative bytes", () => {
+  const count = (size, image) => Object.keys(JSON.parse(normalizeWidget(slackCard("hello", { emoji: Object.fromEntries(Array.from({ length: size }, (_, i) => [`e${i}`, image])) }))).emoji).length;
+  assert.equal(count(41, slackImage), 40);
+  assert.equal(count(4, slackImage.padEnd(42000, "A")), 3);
+});
+
+test("Slack bare links trim punctuation, preserve balanced parentheses and skip code", () => {
+  const el = render.renderWidget(slackCard("(https://example.org/a(b)). http://example.org/! <https://example.org|See here> javascript:bad `https://code.org`\n```https://code.org```"), {});
+  const links = [...el.querySelectorAll(".cw-msg a")];
+  assert.deepEqual(links.map(a => a.textContent), ["https://example.org/a(b)", "http://example.org/", "See here"]);
+  assert.equal(links[0].getAttribute("href"), links[0].textContent);
+  assert.equal(links[0].target, "_blank");
+  assert.equal(links[0].rel, "noopener noreferrer");
+});
+
+test("Slack media applies readable header colors and a local icon", () => {
+  const el = render.renderWidget(slackCard("hi", slackMedia), {});
+  for (const [key, color] of Object.entries({ "slack-bar": slackTheme.bar, "slack-bar-text": slackTheme.barText, accent: slackTheme.accent })) assert.equal(el.style.getPropertyValue(`--cw-${key}`), color);
+  assert.equal(el.querySelector(".cw-ws-icon").src, slackImage);
+  assert.equal(el.querySelector(".cw-ws-dot"), null);
+  const low = render.renderWidget(slackCard("hi", { theme: { bar: "#eeeeee", barText: "#ffffff" } }), {});
+  assert.equal(low.style.getPropertyValue("--cw-slack-bar"), "");
+});
+
+test("Slack media draws emoji in text and reactions but not code or entities", () => {
+  const messages = [{ name: "Alex", text: ":party: :unknown: `:party:` <https://example.org|:party:>\n```:party:```", reactions: [{ e: ":party:", n: 2 }] }, { name: "Sam", text: ":party: :party:" }];
+  const el = render.renderWidget(slackCard("", { ...slackMedia, messages }), {});
+  const para = el.querySelector(".cw-slack-para");
+  assert.equal(para.querySelector("img.cw-emoji").src, slackImage);
+  assert.equal(para.textContent, " :unknown: :party: :party:");
+  assert.equal(el.querySelector("code img"), null);
+  assert.equal(el.querySelectorAll(".cw-jumbo .cw-emoji").length, 2);
+  assert.equal(el.querySelector(".cw-rx img").src, slackImage);
+});
+
 test("renderWidget's slack-thread replies in thread, broadcasts, quick-replies and reacts", () => {
   const opts = {};
   const sent = sends(opts);

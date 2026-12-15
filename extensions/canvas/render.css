@@ -556,7 +556,10 @@ button.cw-pill.cw-armed, button.cw-tap.cw-armed { outline: 2px solid var(--cw-ac
 /* slack */
 .cw-slack { --cw-bg: #fff; --cw-soft: #f8f8f8; --cw-line: #ddd; --cw-ink: #1d1c1d; --cw-dim: #616061; --cw-accent: #1264a3; --cw-ok: #007a5a; --cw-send: #007a5a; --cw-mention-bg: #fcf4dd; --cw-mention-ink: #7a5200; }
 @media (prefers-color-scheme: dark) { .cw-slack { --cw-bg: #1a1d21; --cw-soft: #222529; --cw-line: #35373b; --cw-ink: #d1d2d3; --cw-dim: #ababad; --cw-accent: #1d9bd1; --cw-ok: #007a5a; --cw-mention-bg: rgba(232, 145, 45, .22); --cw-mention-ink: #f2c744; } }
-.cw-slack .cw-top { background: #4a154b; color: #fff; }
+.cw-slack .cw-top { background: var(--cw-slack-bar, #4a154b); color: var(--cw-slack-bar-text, #fff); }
+.cw-ws-icon { width: 20px; height: 20px; border-radius: 5px; flex: none; }
+.cw-slack .cw-emoji { width: 1.25em; height: 1.25em; vertical-align: -0.25em; object-fit: contain; }
+.cw-slack .cw-jumbo .cw-emoji { width: 32px; height: 32px; }
 .cw-slack .cw-mention { background: var(--cw-mention-bg); color: var(--cw-mention-ink); }
 .cw-slack .cw-av.cw-square { border-radius: 7px; font-weight: 800; font-size: 12.5px; }
 .cw-slack .cw-slack-para { white-space: pre-wrap; }

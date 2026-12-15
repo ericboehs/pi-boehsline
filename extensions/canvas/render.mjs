@@ -2857,19 +2857,22 @@ function cwPillAction(label, cls, prompt, opts, onSent) {
 }
 
 /** A row of reaction pills; a tap asks the host to add or remove it. */
-export function cwReactionRow(reactions, build, opts) {
+export function cwReactionRow(reactions, build, opts, emoji) {
   const row = h("div", { class: "cw-rx-row" });
   for (const r of (Array.isArray(reactions) ? reactions : []).slice(0, 12)) {
     const item = { e: cwLine(r?.e, 50), n: Number(r?.n) || 0, on: r?.on === true };
     const face = () => `${item.e}${item.n ? ` ${item.n}` : ""}`;
+    const icon = emoji && cwSlackEmoji(item.e, emoji);
+    const refresh = () => pill.replaceChildren(icon || item.e, item.n ? ` ${item.n}` : "");
     const pill = reactionNameOk(item.e)
       ? cwPillAction(face(), `cw-pill cw-rx${item.on ? " on" : ""}`, () => build(item, !item.on), opts, () => {
           item.on = !item.on;
           item.n = Math.max(0, item.n + (item.on ? 1 : -1));
-          pill.textContent = face();
+          refresh();
           pill.classList.toggle("on", item.on);
         })
       : h("span", { class: `cw-pill cw-rx${item.on ? " on" : ""}` }, face());
+    if (icon) refresh();
     row.append(pill);
   }
   return row;
@@ -3426,7 +3429,48 @@ const CW_SLACK_QUOTE = /^\s{0,3}(?:>|&gt;)\s?/;
 const CW_SLACK_DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 const CW_SLACK_FENCE = /^\s{0,3}```(.*)$/;
 const CW_SLACK_FENCE_END = /```\s*$/;
-const CW_SLACK_BARE_URL = /https?:\/\/[^\s<>]+/g;
+const CW_SLACK_BARE_URL = /\bhttps?:\/\/[^\s<>`|]+/gi;
+const cwSlackImage = (src, kb) => typeof src === "string" && src.length <= kb * 1024 && CW_AVATAR_DATA.test(src);
+
+function cwSlackEmoji(token, emoji) {
+  const name = /^:([a-z0-9_+'-]{1,100}):$/.exec(token)?.[1];
+  const src = name && emoji?.[name];
+  return cwSlackImage(src, 48) ? h("img", { class: "cw-emoji", src, alt: token, title: token }) : null;
+}
+
+function cwSlackUrl(raw) {
+  let open = 0, balancedEnd = 0;
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] === "(") open++;
+    if (raw[i] === ")" && open) {
+      open--;
+      balancedEnd = i + 1;
+    }
+  }
+  let end = raw.length;
+  while (end > balancedEnd && /[.,;:!?)\]}'"]/.test(raw[end - 1])) end--;
+  return raw.slice(0, end);
+}
+
+function cwSlackTheme(root, theme) {
+  const bar = cwHex(theme?.bar);
+  if (!bar) return;
+  const text = cwHex(theme.barText) || "#ffffff";
+  const luminance = (hex) => {
+    const [r, g, b] = hex.slice(1).match(/../g).map(pair => {
+      const c = parseInt(pair, 16) / 255;
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const a = luminance(bar), b = luminance(text);
+  if ((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) >= 3) {
+    root.style.setProperty("--cw-slack-bar", bar);
+    root.style.setProperty("--cw-slack-bar-text", text);
+  }
+  const accent = cwHex(theme.accent);
+  if (accent) root.style.setProperty("--cw-accent", accent);
+}
 
 function cwSlackName(spec) {
   const raw = (cwLine(spec?.channelName, 80) || cwLine(spec?.channel, 80) || "channel").replace(/^#/, "");
@@ -3533,8 +3577,7 @@ function cwSlackRun(str) {
 function cwSlackInline(src, ctx, depth = 0) {
   const s = cwText(src);
   const out = [];
-  const urls = [...s.matchAll(CW_SLACK_BARE_URL)].map((u) => [u.index, u.index + u[0].length]);
-  const inUrl = (i) => urls.some(([a, b]) => i >= a && i < b);
+  const urls = new Map([...s.matchAll(CW_SLACK_BARE_URL)].map(u => [u.index, cwSlackUrl(u[0])]));
   const loose = (c) => !/[A-Za-z0-9]/.test(c ?? "");
   let plain = "";
   const flush = () => {
@@ -3545,7 +3588,16 @@ function cwSlackInline(src, ctx, depth = 0) {
   let i = 0;
   while (i < s.length) {
     const ch = s[i];
-    const mark = depth < 3 && (ch === "*" || ch === "_" || ch === "~") && loose(s[i - 1]) && !inUrl(i);
+    const url = urls.get(i);
+    const token = ch === ":" && ctx.emoji && /^:[a-z0-9_+'-]{1,100}:/.exec(s.slice(i, i + 102))?.[0];
+    const media = url ? cwSlackEntity(url, ctx) : token && cwSlackEmoji(token, ctx.emoji);
+    if (media) {
+      flush();
+      out.push(media);
+      i += (url || token).length;
+      continue;
+    }
+    const mark = depth < 3 && (ch === "*" || ch === "_" || ch === "~") && loose(s[i - 1]);
     if (ch === "`" || ch === "<" || mark) {
       const rest = s.slice(i, i + 2100);
       let m;
@@ -3556,13 +3608,10 @@ function cwSlackInline(src, ctx, depth = 0) {
         continue;
       }
       if (ch === "<" && (m = /^<([^<>\n]{0,2000})>/.exec(rest))) {
-        const node = cwSlackEntity(m[1], ctx);
-        if (node) {
-          flush();
-          out.push(node);
-          i += m[0].length;
-          continue;
-        }
+        flush();
+        out.push(cwSlackEntity(m[1], ctx) ?? cwSlackPlain(m[0]));
+        i += m[0].length;
+        continue;
       }
       if (mark && ch === "*" && (m = /^\*\*([^\n]+?)\*\*/.exec(rest) || /^\*([^\s*](?:[^*\n]*[^\s*])?)\*/.exec(rest)) && loose(s[i + m[0].length])) {
         flush();
@@ -3644,6 +3693,10 @@ function cwSlackBlocks(text, ctx) {
     run.push(lines[i]);
   }
   flushRun();
+  if (out.length === 1 && out[0].classList.contains("cw-slack-para")) {
+    const nodes = [...out[0].childNodes].filter(n => n.nodeType !== 3 || n.textContent.trim());
+    if (nodes.length && nodes.length <= 3 && nodes.every(n => n.classList?.contains("cw-emoji"))) out[0].classList.add("cw-jumbo");
+  }
   return out;
 }
 
@@ -3669,6 +3722,7 @@ function cwAddReaction(prompt, opts) {
 function cwSlack(spec, opts) {
   const messages = Array.isArray(spec.messages) ? spec.messages : [];
   const root = h("div", { class: "cw cw-slack" });
+  cwSlackTheme(root, spec.theme);
   const chan = cwSlackChan(spec);
   const ws = cwLine(spec.workspace, 80) || "Slack";
   const now = opts?.now instanceof Date ? opts.now : new Date();
@@ -3677,6 +3731,7 @@ function cwSlack(spec, opts) {
     users: spec.users && typeof spec.users === "object" ? spec.users : {},
     channelId: CW_SLACK_ID.test(cwLine(spec.channel, 80)) ? cwLine(spec.channel, 80) : "",
     channelName: cwSlackName(spec),
+    emoji: spec.emoji,
   };
   // Only a thread ts makes it a thread: several messages without one are a run of top-level
   // posts, drawn in order with no "N replies" and a composer that posts to the conversation.
@@ -3727,7 +3782,7 @@ function cwSlack(spec, opts) {
       h(
         "span",
         { class: "cw-ws" },
-        h("span", { class: "cw-ws-dot" }),
+        cwSlackImage(spec.workspaceIcon, 64) ? h("img", { class: "cw-ws-icon", src: spec.workspaceIcon, alt: "" }) : h("span", { class: "cw-ws-dot" }),
         h("span", { class: "cw-top-chan" }, chan),
         h("span", { class: "cw-top-ws" }, ws),
       ),
@@ -3739,7 +3794,7 @@ function cwSlack(spec, opts) {
   const list = h("div", { class: "cw-msgs" });
   messages.forEach((m, i) => {
     const name = cwLine(m.name, 80) || "someone";
-    const rx = cwReactionRow(m.reactions, (item, on) => widgetPrompt("slack-thread", spec, { kind: "reaction", emoji: item.e, on, author: name, ts: m.ts }), opts);
+    const rx = cwReactionRow(m.reactions, (item, on) => widgetPrompt("slack-thread", spec, { kind: "reaction", emoji: item.e, on, author: name, ts: m.ts }), opts, ctx.emoji);
     const add = cwAddReaction(() => widgetPrompt("slack-thread", spec, { kind: "reaction", emoji: "\u2705", on: true, author: name, ts: m.ts }), opts);
     if (add) rx.append(add);
     list.append(
