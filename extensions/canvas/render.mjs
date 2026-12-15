@@ -2875,11 +2875,51 @@ export function cwReactionRow(reactions, build, opts) {
   return row;
 }
 
+function cwReplyAttempt(btn, ta, draft) {
+  const label = btn.textContent;
+  const original = draft.replace(/\r\n?/g, "\n").trim();
+  let timer, until = 0, previous, sendId;
+  const reset = () => {
+    if (!until) return;
+    clearTimeout(timer);
+    until = 0;
+    btn.textContent = label;
+  };
+  ta.addEventListener("input", reset);
+  return (text) => {
+    if (!text || text.length > 4000 || text.startsWith("-") || text.includes("<#") || text.includes("\0")) {
+      cwShowErr(btn, "Use 1–4000 characters, no leading -, <# or NUL.");
+      return null;
+    }
+    if (text === original && Date.now() >= until) {
+      reset();
+      until = Date.now() + 5000;
+      btn.textContent = "Send the draft as written?";
+      timer = setTimeout(reset, 5000);
+      return null;
+    }
+    reset();
+    if (previous !== text) {
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      sendId = btoa(String.fromCharCode(...bytes)).slice(0, 22).replace(/\+/g, "-").replace(/\//g, "_");
+      previous = text;
+    }
+    return {
+      meta: { composer: true, sendId },
+      sent() {
+        previous = undefined;
+        btn.classList.add("cw-done");
+      },
+    };
+  };
+}
+
 /** A composer: a textarea, an optional row of extras, and one send button (or "Draft for me" while empty). */
 function cwComposer(opts, { placeholder, label, send, draft = null, cls = "", fill = "", extras = null, onSent = null, direct = null, itemId = "", to = "", off = null }) {
   const ta = h("textarea", { class: "cw-input", rows: 3, placeholder, maxlength: "4000" });
   ta.value = fill;
   const btn = h("button", { class: `cw-btn${cls ? ` ${cls}` : ""}`, type: "button", disabled: true }, label);
+  const attempt = cwReplyAttempt(btn, ta, fill);
   const canDirect = () => Boolean(direct) && !off?.() && typeof opts?.onDirectAction === "function";
   if (!cwSendable(opts) && !canDirect()) btn.title = "This canvas can't send to pi";
   const refresh = () => {
@@ -2887,12 +2927,13 @@ function cwComposer(opts, { placeholder, label, send, draft = null, cls = "", fi
     const drafting = empty && typeof draft === "function";
     btn.textContent = drafting ? "Draft for me" : label;
     btn.className = `cw-btn${drafting ? " cw-draft-btn" : cls ? ` ${cls}` : ""}`;
-    btn.disabled = !(cwSendable(opts) || canDirect()) || (empty && !drafting);
+    btn.disabled = ta.disabled || !(cwSendable(opts) || canDirect()) || (empty && !drafting);
   };
   ta.addEventListener("input", refresh);
   btn.addEventListener("click", async (e) => {
     e.preventDefault();
     e.stopPropagation();
+    if (ta.disabled) return;
     const text = ta.value.trim();
     if (!text) {
       if (typeof draft !== "function" || !cwSendable(opts)) return;
@@ -2910,14 +2951,17 @@ function cwComposer(opts, { placeholder, label, send, draft = null, cls = "", fi
       return;
     }
     cwClearErr(btn);
+    const reply = attempt(text);
+    if (!reply) return;
     btn.classList.add("cw-busy");
-    btn.disabled = true;
+    ta.disabled = btn.disabled = true;
     let r;
     try {
-      r = await opts.onDirectAction({ ...direct, text }, { itemId: cwLine(itemId, 40), label: cwLine(label, 40) });
+      r = await opts.onDirectAction({ ...direct, text }, { itemId: cwLine(itemId, 40), label: cwLine(label, 40), section: cwSectionOf(opts), ...reply.meta });
     } catch (err) {
       r = { ok: false, message: err?.message };
     }
+    ta.disabled = false;
     btn.classList.remove("cw-busy");
     if (r && r.ok === false) {
       if (cwMayHaveSent(r)) ta.value = "";
@@ -2925,7 +2969,7 @@ function cwComposer(opts, { placeholder, label, send, draft = null, cls = "", fi
       cwShowErr(btn, r.message);
       return;
     }
-    btn.classList.add("cw-done");
+    reply.sent();
     ta.value = "";
     refresh();
     onSent?.(text, e, { direct: true });
@@ -4934,16 +4978,21 @@ function cwMailParts(spec, opts, cfg = {}) {
     function refresh() {
       sendBtn.disabled = !(cwSendable(opts) || canDirect) || !st.body.trim();
     }
-    const sendDirect = async (text, e) => {
+    const attempt = cwReplyAttempt(sendBtn, ta, cwText(draft.body));
+    const sendDirect = async (text) => {
+      if (ta.disabled) return;
       cwClearErr(sendBtn);
+      const reply = attempt(text);
+      if (!reply) return;
       sendBtn.classList.add("cw-busy");
-      sendBtn.disabled = true;
+      ta.disabled = sendBtn.disabled = true;
       let r;
       try {
-        r = await opts.onDirectAction({ ...replyDirect, text }, { itemId: cwMailItemId(spec), label: "Send reply", section: cwSectionOf(opts) });
+        r = await opts.onDirectAction({ ...replyDirect, text }, { itemId: cwMailItemId(spec), label: "Send reply", section: cwSectionOf(opts), ...reply.meta });
       } catch (err) {
         r = { ok: false, message: err?.message };
       }
+      ta.disabled = false;
       sendBtn.classList.remove("cw-busy");
       if (r && r.ok === false) {
         if (cwMayHaveSent(r)) {
@@ -4954,7 +5003,7 @@ function cwMailParts(spec, opts, cfg = {}) {
         cwShowErr(sendBtn, r.message);
         return;
       }
-      sendBtn.classList.add("cw-done");
+      reply.sent();
       memo.sent = text;
       showSent(text);
       st.body = "";
@@ -4966,7 +5015,7 @@ function cwMailParts(spec, opts, cfg = {}) {
       e.preventDefault();
       e.stopPropagation();
       if (!st.body.trim()) return;
-      if (canDirect && st.mode === "reply") return void sendDirect(st.body.trim(), e);
+      if (canDirect && st.mode === "reply") return void sendDirect(st.body.trim());
       if (!cwSendable(opts)) return;
       const p = payload("send")();
       if (!p) return;

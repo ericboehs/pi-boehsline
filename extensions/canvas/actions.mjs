@@ -133,6 +133,7 @@ const checkArg = (key, value) => {
   if (!text) return { error: "text is empty" };
   if (text.startsWith("-")) return { error: "text must not start with -" };
   if (text.includes("<#")) return { error: "text must not contain <#" };
+  if (text.includes("\0")) return { error: "text must not contain NUL" };
   return text.length > ACTION_MAX_TEXT ? { error: `text is over ${ACTION_MAX_TEXT} characters` } : { ok: text };
 };
 
@@ -368,7 +369,8 @@ function dispatch(op, v, ctx, tool, outlook) {
   });
 }
 
-const mayHaveSent = (r) => (r.kind === "timeout" ? { ...r, error: "the reply may have been sent; check before sending again" } : r);
+export const MAY_HAVE_SENT = "the reply may have been sent; check before sending again";
+const mayHaveSent = (r) => (r.kind === "timeout" ? { ...r, error: MAY_HAVE_SENT } : r);
 
 const BODY_LOCKS = new Map();
 

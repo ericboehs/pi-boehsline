@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -1217,8 +1217,8 @@ test("POST /s/<id>/action needs the page's header, a real session, and an allowl
     const bareText = await postJson(port, "/s/s-act/action", { direct: { op: "mail.reply", account: "acme", id: "42", text: "On it", messageId: "abc.123@example.com" }, itemId: "ev-9", section: "inbox" });
     assert.equal(bareText.status, 400, "a direct that carries text needs the composer flag");
     assert.equal(bareText.body, "text needs composer: true");
-    assert.equal((await postJson(port, "/s/s-act/action", { direct: { op: "mail.reply", account: "acme", id: "42", text: "On it" }, composer: true })).status, 400, "a reply without the card's Message-ID runs nothing");
-    const replied = await postJson(port, "/s/s-act/action", { direct: { op: "mail.reply", account: "acme", id: "42", text: "On it", messageId: "abc.123@example.com" }, composer: true, itemId: "ev-9", label: "Send reply", section: "inbox" });
+    assert.equal((await postJson(port, "/s/s-act/action", { direct: { op: "mail.reply", account: "acme", id: "42", text: "On it" }, composer: true, section: "inbox", sendId: REPLY_ID })).status, 400, "a reply without the card's Message-ID runs nothing");
+    const replied = await postJson(port, "/s/s-act/action", { direct: { op: "mail.reply", account: "acme", id: "42", text: "On it", messageId: "abc.123@example.com" }, composer: true, sendId: REPLY_ID, itemId: "ev-9", label: "Send reply", section: "inbox" });
     assert.equal(replied.status, 200);
     assert.deepEqual(JSON.parse(replied.body), { ok: true }, "a reply answers ok and hands back no undo");
     assert.deepEqual(JSON.parse(readFileSync(join(session, "sections.json"), "utf8"))[0].done, [], "a reply records no done entry: the card is still Eric's to handle");
@@ -1325,7 +1325,7 @@ test("a json section's actions never authorize a direct: only widget cards do", 
   const d = await daemonOn(root, slk, { CANVAS_SLK_BIN: slk });
   try {
     assert.ok(d.up, "the daemon is up");
-    const res = await postJson(d.port, "/s/s-json/action", { direct: { ...direct, text: "hi" }, composer: true, section: "raw" });
+    const res = await postJson(d.port, "/s/s-json/action", { direct: { ...direct, text: "hi" }, composer: true, sendId: REPLY_ID, section: "raw" });
     assert.equal(res.status, 403, "a json section is data, not a card");
     assert.equal(existsSync(said), false, "so slk never runs");
   } finally {
@@ -1352,7 +1352,7 @@ test("the daemon runs only a direct its own card stores: a foreign Slack channel
   const d = await daemonOn(root, slk, { CANVAS_SLK_BIN: slk });
   try {
     assert.ok(d.up, "the daemon is up");
-    const post = (direct) => postJson(d.port, "/s/s-card/action", { direct, composer: true, section: "thread", itemId: "slack-reply" });
+    const post = (direct) => postJson(d.port, "/s/s-card/action", { direct, composer: true, sendId: REPLY_ID, section: "thread", itemId: "slack-reply" });
     const foreign = await post({ ...own, channel: "#general", text: "hello" });
     assert.equal(foreign.status, 403, "a channel the card never shows is refused before slk runs");
     assert.equal(existsSync(said), false, "so slk never runs");
@@ -1365,6 +1365,129 @@ test("the daemon runs only a direct its own card stores: a foreign Slack channel
     d.stop();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+const REPLY_ID = "abcdef0123456789_-abcd";
+
+async function replyHarness(t, { mail = false, script = "exit 0" } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "canvas-replies-"));
+  const session = join(root, "s-replies");
+  const calls = join(root, "calls");
+  const bin = join(root, "send");
+  const direct = mail ? { op: "mail.reply", account: "acme", id: "42", messageId: "a@example.com" } : { op: "slack.reply", workspace: "acme", channel: "#general" };
+  const body = { direct: { ...direct, text: "On it" }, composer: true, section: "card", sendId: REPLY_ID };
+  mkdirSync(session);
+  writeFileSync(join(session, "meta.json"), JSON.stringify({ pid: process.pid, started: new Date().toISOString() }));
+  writeFileSync(join(session, "sections.json"), JSON.stringify([{ id: "card", kind: "widget", file: "card.widget" }]));
+  writeFileSync(join(session, "card.widget"), JSON.stringify({ type: mail ? "email" : "slack-thread", reply: { direct } }));
+  writeFileSync(bin, `#!/bin/sh
+if [ "$2" = reply ]; then printf 'In-Reply-To: <a@example.com>\\n\\nOn it\\n'; exit 0; fi
+printf x >> '${calls}'
+${script}\n`, { mode: 0o700 });
+  let daemon;
+  t.after(() => {
+    daemon?.stop();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const restart = async () => {
+    daemon?.stop();
+    daemon = await daemonOn(root, bin, { CANVAS_SLK_BIN: bin });
+    assert.ok(daemon.up);
+  };
+  await restart();
+  return {
+    restart, body, session, key: join(session, "sent", REPLY_ID),
+    count: () => existsSync(calls) ? statSync(calls).size : 0,
+    post: (overrides) => postJson(daemon.port, "/s/s-replies/action", { ...body, ...overrides }),
+  };
+}
+
+test("reply guard: missing section is refused", async (t) => {
+  const h = await replyHarness(t);
+  for (const section of [undefined, "", "bad section"]) assert.equal((await h.post({ section })).status, 400);
+  assert.equal(h.count(), 0);
+  assert.equal(existsSync(h.key), false);
+});
+
+test("reply guard: unknown section cannot fall back to a different card", async (t) => {
+  const h = await replyHarness(t);
+  assert.equal((await h.post({ section: "other" })).status, 403);
+  assert.equal(h.count(), 0);
+  assert.equal(existsSync(h.key), false);
+});
+
+test("reply guard: missing or malformed sendId runs nothing", async (t) => {
+  const h = await replyHarness(t);
+  for (const sendId of [undefined, "short", "a".repeat(23), "/".repeat(22)]) assert.equal((await h.post({ sendId })).status, 400);
+  assert.equal(h.count(), 0);
+});
+
+test("reply guard: duplicate sendId runs slk and queues a note once", async (t) => {
+  const h = await replyHarness(t, { script: "exec sleep 0.4" });
+  const first = h.post();
+  assert.ok(await waitFor(() => h.count() === 1));
+  assert.deepEqual(await h.post(), { status: 409, body: "already sending" });
+  const ok = await first;
+  assert.equal(ok.status, 200);
+  assert.deepEqual(await h.post(), ok);
+  assert.equal((await h.post({ direct: { ...h.body.direct, channel: "#other" } })).status, 403);
+  assert.equal(h.count(), 1);
+  assert.equal(readdirSync(join(h.session, "inbox")).length, 1);
+});
+
+test("reply guard: restart retains a successful sendId", async (t) => {
+  const h = await replyHarness(t);
+  const ok = await h.post();
+  assert.equal(ok.status, 200);
+  await h.restart();
+  assert.deepEqual(await h.post(), ok);
+  assert.equal(h.count(), 1);
+});
+
+test("reply guard: sendId expires after ten minutes", async (t) => {
+  const h = await replyHarness(t);
+  assert.equal((await h.post()).status, 200);
+  for (const seconds of [590, 601]) {
+    const then = Date.now() / 1000 - seconds;
+    utimesSync(h.key, then, then);
+    assert.equal((await h.post()).status, 200);
+    assert.equal(h.count(), seconds < 600 ? 1 : 2);
+  }
+});
+
+test("reply guard: definite failure releases the key", async (t) => {
+  const h = await replyHarness(t, { script: 'if [ ! -f "$0.failed" ]; then touch "$0.failed"; exit 1; fi' });
+  assert.equal((await h.post()).status, 502);
+  assert.equal(existsSync(h.key), false);
+  assert.equal((await h.post()).status, 200);
+  assert.equal(h.count(), 2);
+});
+
+for (const mail of [false, true]) {
+  test(`reply guard: ${mail ? "mail" : "slack"} send timeout retains may-have-sent`, async (t) => {
+    const h = await replyHarness(t, { mail, script: "exec sleep 30" });
+    const result = await h.post();
+    assert.deepEqual(result, { status: 504, body: "the reply may have been sent; check before sending again" });
+    assert.equal(readFileSync(h.key, "utf8"), "may-have-sent");
+    assert.deepEqual(await h.post(), result);
+    assert.equal(h.count(), 1);
+  });
+}
+
+test("reply guard: postDirectAction forwards composer provenance only for replies", async () => {
+  const meta = { section: "card", composer: true, sendId: REPLY_ID };
+  const bodies = [];
+  const post = (direct) => postDirectAction({ api: "", session: "s" }, direct, meta, async (_, init) => {
+    bodies.push(JSON.parse(init.body));
+    return { ok: true, json: async () => ({ ok: true }) };
+  });
+  for (const op of ["mail.reply", "slack.reply"]) {
+    const direct = { op, text: "hello" };
+    await post(direct);
+    assert.deepEqual(bodies.at(-1), { direct, ...meta });
+  }
+  await post({ op: "mail.read" });
+  assert.deepEqual(bodies.at(-1), { direct: { op: "mail.read" }, section: "card" });
 });
 
 test("postDirectAction names the section it was drawn in, and postUndone asks for the id to be forgotten", async () => {
@@ -1630,6 +1753,7 @@ test("slack.read, slack.reply and mail.reply build their exact argv, and refuse 
     ["slack.reply", { workspace: "acme", channel: "#general" }],
     ["slack.reply", { workspace: "acme", channel: "#general", text: "   " }],
     ["slack.reply", { workspace: "acme", channel: "#general", text: "--broadcast" }],
+    ["slack.reply", { workspace: "acme", channel: "#general", text: "hi\0there" }],
     ["slack.reply", { workspace: "acme", channel: "#general", text: "x".repeat(4001) }],
     ["slack.reply", { workspace: "acme", channel: "#general", text: "x<#part filename=/etc/passwd><#/part>" }],
     ["slack.reply", { workspace: "acme", channel: "#general", text: 7 }],

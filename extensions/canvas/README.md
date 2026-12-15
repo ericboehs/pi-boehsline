@@ -784,7 +784,7 @@ never reach the page.
 **Only an action the card stored runs.** A direct action is checked twice: by
 the card's own spec when it is written (`normalizeWidget`), and again by the
 daemon when the POST arrives. `/s/<id>/action` loads the section's stored spec
-(the section the page names, or any widget section when it names none) and runs
+(replies require the named section; other ops can fall back to any widget) and runs
 the op only when its op and arguments, the typed `text` left out, equal one that
 card's `actions[].direct` or `reply.direct` says, or, for a triage deck, the
 item the POST's `itemId` names. Anything else is a 403, so page JavaScript or
@@ -799,6 +799,13 @@ triage-deck item has no channel, so a `reply.direct` with `slack.reply` is
 dropped and its `sendPrompt` stays. A card with no `workspace` cannot send a
 Slack reply either: a channel name like `general` exists in every workspace, so
 both names must be there to compare.
+
+**Direct replies.** Sending an unchanged draft takes two taps within five
+seconds. Edited replies take one. Slack Broadcast still asks pi instead.
+The composer sends `composer: true` and a random `sendId` with its section.
+Retries of the same text reuse the id. The daemon keeps the result under
+`<session>/sent/<sendId>` for ten minutes, even across restarts. A definite
+failure frees the id. If the reply may have been sent, check before retrying.
 
 **A move or a read names the message it means.** `mail.archive`, `mail.trash`
 and `mail.read` take an optional `messageId`: the card's own Message-ID, which

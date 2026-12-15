@@ -4473,6 +4473,100 @@ test("a direct action names the section it was drawn in, and Undo asks for the i
   assert.deepEqual(calls, [{ itemId: "ev-1", label: "Mark read", section: "s-w2b-undo" }], "the committed action carries its section too");
 });
 
+function replyMeta(seen) {
+  const { sendId } = seen[0][1];
+  assert.match(sendId, /^[A-Za-z0-9_-]{22}$/);
+  return { composer: true, sendId };
+}
+
+function replyCard(id, { mail = false, broadcast = false, ok = false } = {}) {
+  const calls = [], prompts = [];
+  const spec = mail
+    ? MAIL_DIRECT(id, { draft: { body: "  Draft  " }, reply: { direct: { op: "mail.reply", account: "acme", id: "42", messageId: "a@example.com" } } })
+    : { ...SLACK_SPEC, id, draft: "  Draft  ", broadcastDefault: broadcast, reply: { direct: { op: "slack.reply", workspace: "acme", channel: "#platform-dev", thread: SLACK_SPEC.threadTs } } };
+  const el = render.renderWidget(spec, {
+    sectionId: id,
+    onSend: (p) => prompts.push(p),
+    onDirectAction: async (direct, meta) => {
+      calls.push([direct, meta]);
+      return { ok, message: "retry" };
+    },
+  });
+  if (mail) click(el.querySelector(".cw-mail-reply"));
+  return { el, calls, prompts, ta: el.querySelector("textarea"), btn: buttonWith(el, mail ? "Send" : "Send reply") };
+}
+
+for (const mail of [false, true]) {
+  const kind = mail ? "mail" : "slack";
+  test(`direct composer ${kind}: draft confirmation expires and needs two taps`, (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
+    const { calls, btn, prompts } = replyCard(`confirm-${kind}`, { mail });
+    click(btn);
+    assert.equal(btn.textContent, "Send the draft as written?");
+    assert.equal(calls.length, 0);
+    t.mock.timers.tick(5000);
+    assert.equal(btn.textContent, mail ? "Send" : "Send reply");
+    click(btn);
+    assert.equal(calls.length, 0);
+    t.mock.timers.tick(4999);
+    click(btn);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0][0].text, "Draft");
+    assert.deepEqual(prompts, []);
+  });
+
+  test(`direct composer ${kind}: edited text sends once with retry metadata`, async () => {
+    const section = `edit-${kind}`;
+    const { calls, ta, btn, prompts } = replyCard(section, { mail });
+    typeInto(ta, "  edited  ");
+    click(btn);
+    await tick();
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0][0].text, "edited");
+    assert.deepEqual(calls[0][1], { ...replyMeta(calls), itemId: section, label: "Send reply", section });
+    click(btn);
+    await tick();
+    assert.deepEqual(calls[1], calls[0]);
+    typeInto(ta, "changed");
+    click(btn);
+    assert.notEqual(calls[2][1].sendId, calls[0][1].sendId);
+    assert.deepEqual(prompts, []);
+  });
+
+  test(`direct composer ${kind}: invalid text never leaves the card`, () => {
+    const { calls, ta, btn, prompts, el } = replyCard(`invalid-${kind}`, { mail });
+    for (const bad of ["  -x", "x<#", "x\0", "😀".repeat(2000) + "x"]) {
+      typeInto(ta, bad);
+      click(btn);
+      assert.equal(calls.length, 0);
+      assert.equal(ta.value, bad);
+      assert.match(text(el.querySelector(".cw-direct-err")), /4000/);
+    }
+    assert.deepEqual(prompts, []);
+  });
+}
+
+test("direct composer starts a new send after success even for identical text", async () => {
+  const { calls, ta, btn } = replyCard("again", { ok: true });
+  for (let i = 0; i < 2; i++) {
+    typeInto(ta, "thanks");
+    click(btn);
+    await tick();
+    assert.equal(ta.value, "");
+  }
+  assert.equal(calls.length, 2);
+  assert.notEqual(calls[0][1].sendId, calls[1][1].sendId);
+});
+
+test("direct composer Broadcast keeps a prefilled draft on the prompt path", () => {
+  const { calls, btn, prompts } = replyCard("checked-draft", { broadcast: true });
+  click(btn);
+  assert.deepEqual(calls, []);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /Draft/);
+  assert.match(prompts[0], /broadcast/i);
+});
+
 test("a slack composer's Send runs reply.direct with the typed text, and falls back to the prompt without one", async () => {
   const seen = [];
   const opts = {
@@ -4490,7 +4584,7 @@ test("a slack composer's Send runs reply.direct with the typed text, and falls b
   typeInto(ta, "On it, rolling back now");
   click(buttonWith(el, "Send reply"));
   await tick();
-  assert.deepEqual(seen, [[{ op: "slack.reply", workspace: "acme", channel: "#platform-dev", thread: "1764878120.441900", text: "On it, rolling back now" }, { itemId: "slack-reply", label: "Send reply" }]]);
+  assert.deepEqual(seen, [[{ op: "slack.reply", workspace: "acme", channel: "#platform-dev", thread: "1764878120.441900", text: "On it, rolling back now" }, { itemId: "slack-reply", label: "Send reply", section: "", ...replyMeta(seen) }]]);
   assert.equal(ta.value, "", "sending clears the composer");
   assert.equal(el.querySelector(".cw-sent-badge").textContent, "Sent", "a direct send says Sent, never Sent to pi");
   assert.match(text(el.querySelector(".cw-msg.cw-sent")), /rolling back now/, "and shows what went");
@@ -4564,7 +4658,7 @@ test("a mail card's Send runs mail.reply, shows the sent text under the card, an
   typeInto(ta, "Thanks, both items are fine.");
   click(buttonWith(el, "Send"));
   await tick();
-  assert.deepEqual(seen, [[{ op: "mail.reply", account: "acme", id: "42", text: "Thanks, both items are fine." }, { itemId: "w2c-reply", label: "Send reply", section: "w2c-mail-reply" }]]);
+  assert.deepEqual(seen, [[{ op: "mail.reply", account: "acme", id: "42", text: "Thanks, both items are fine." }, { itemId: "w2c-reply", label: "Send reply", section: "w2c-mail-reply", ...replyMeta(seen) }]]);
   const sent = el.querySelector(".cw-mail-sent");
   assert.equal(sent.hidden, false);
   assert.equal(text(sent.querySelector("b")), "Sent");
@@ -4607,7 +4701,7 @@ test("a deck item's reply.direct reaches its open mail card's composer", async (
   typeInto(el.querySelector(".cw-mail-cmp textarea"), "Confirmed.");
   click(buttonWith(el.querySelector(".cw-deck-item.open"), "Send"));
   await tick();
-  assert.deepEqual(seen, [[{ op: "mail.reply", account: "acme", id: "42", text: "Confirmed." }, { itemId: "ev-42", label: "Send reply", section: "w2c-deck-reply" }]]);
+  assert.deepEqual(seen, [[{ op: "mail.reply", account: "acme", id: "42", text: "Confirmed." }, { itemId: "ev-42", label: "Send reply", section: "w2c-deck-reply", ...replyMeta(seen) }]]);
   assert.equal(text(el.querySelector(".cw-mail-sent blockquote")), "Confirmed.");
 });
 
@@ -4623,7 +4717,7 @@ test("a mail card's direct Send is pinned to Reply to the sender: no mode button
   typeInto(el.querySelector(".cw-mail-cmp textarea"), "Only for Dana.");
   click(buttonWith(el, "Send"));
   await tick();
-  assert.deepEqual(seen, [[{ op: "mail.reply", account: "acme", id: "42", text: "Only for Dana." }, { itemId: "w2c-pinned", label: "Send reply", section: "" }]], "no mode, To, Cc or Subject rides along: the op replies to the sender only");
+  assert.deepEqual(seen, [[{ op: "mail.reply", account: "acme", id: "42", text: "Only for Dana." }, { itemId: "w2c-pinned", label: "Send reply", section: "", ...replyMeta(seen) }]], "no mode, To, Cc or Subject rides along: the op replies to the sender only");
   assert.equal(el.querySelector(".cw-mail-sent").hidden, false);
   assert.equal(text(el.querySelector(".cw-mail-sent blockquote")), "Only for Dana.");
 });

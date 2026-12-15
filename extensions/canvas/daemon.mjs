@@ -27,7 +27,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { systemTheme, themeDefault } from "./theme.mjs";
-import { run as runDirectAction, noteFor } from "./actions.mjs";
+import { argvFor, run as runDirectAction, noteFor, MAY_HAVE_SENT } from "./actions.mjs";
 import { IMG_HEADERS, createImageProxy, readImageSecret, signBodyHtml } from "./image-proxy.mjs";
 import { BODY_HTML_MAX } from "./nav.mjs";
 
@@ -1144,16 +1144,16 @@ function readSectionSpec(id, file) {
  * The direct actions a session's own card specs store, with the Message-ID the
  * page may add to each (the card's own): { direct, messageId }[]. `section` and
  * `itemId` narrow it to the card the page names; a section it does not have
- * (or does not name) falls back to every widget section, so an action drawn
+ * (or does not name) falls back for non-replies only, so an action drawn
  * before the section write still finds its card. A triage-deck item is matched
  * by `itemId`, and a deck's own `actions[]` always count. A card's own
  * account/id is kept as an identity so `mail.body` can read the message the
  * card shows even when the spec stores no such direct (the page builds it).
  */
-function storedDirects(id, section, itemId) {
+function storedDirects(id, section, itemId, reply) {
   const list = readSessionSections(id);
   const named = section ? list.filter((s) => s?.id === section) : [];
-  const sections = named.length ? named : list;
+  const sections = reply || named.length ? named : list;
   const directs = [];
   const identities = [];
   for (const sec of sections) {
@@ -1167,13 +1167,14 @@ function storedDirects(id, section, itemId) {
     };
     const account = typeof spec.account === "string" ? spec.account : typeof spec.mailbox === "string" ? spec.mailbox : "";
     if (account && typeof spec.id === "string") identities.push(`${account.trim()}\n${spec.id.trim()}`);
-    if (Array.isArray(spec.actions)) for (const a of spec.actions) take(a?.direct, own);
-    take(spec.reply?.direct, own);
+    if (!reply && Array.isArray(spec.actions)) for (const a of spec.actions) take(a?.direct, own);
+    if (!reply || spec.type !== "triage-deck") take(spec.reply?.direct, own);
+    if (reply && (!itemId || spec.type !== "triage-deck")) continue;
     for (const it of Array.isArray(spec.items) ? spec.items : []) {
       if (!it || typeof it !== "object") continue;
       if (itemId && it.id !== itemId) continue;
       const mid = bareMessageId(it.messageId) || own;
-      if (Array.isArray(it.actions)) for (const a of it.actions) take(a?.direct, mid);
+      if (!reply && Array.isArray(it.actions)) for (const a of it.actions) take(a?.direct, mid);
       take(it.reply?.direct, mid);
       if (typeof it.account === "string" && typeof it.id === "string") identities.push(`${it.account.trim()}\n${it.id.trim()}`);
     }
@@ -1191,7 +1192,7 @@ function storedDirects(id, section, itemId) {
  */
 function directAllowed(id, section, itemId, op, values) {
   if (op === "mail.undo") return true;
-  const { directs, identities } = storedDirects(id, section, itemId);
+  const { directs, identities } = storedDirects(id, section, itemId, op === "slack.reply" || op === "mail.reply");
   const wanted = { ...values };
   delete wanted.argv;
   delete wanted.undo;
@@ -1221,7 +1222,37 @@ function directAllowed(id, section, itemId, op, values) {
   return false;
 }
 
-/** POST /s/<id>/action { direct, itemId?, label?, section?, undone? }: one allowlisted action, never a shell and never free text. */
+const SEND_ID = /^[A-Za-z0-9_-]{22}$/;
+const SENT_TTL = 10 * 60_000;
+
+function claimReply(id, sendId) {
+  const dir = join(ROOT, id, "sent");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (!lstatSync(dir).isDirectory()) throw new Error("invalid sent directory");
+  const cutoff = Date.now() - SENT_TTL;
+  for (const name of readdirSync(dir)) {
+    if (!SEND_ID.test(name)) continue;
+    const file = join(dir, name);
+    if (lstatSync(file).mtimeMs <= cutoff) rmSync(file);
+  }
+  const path = join(dir, sendId);
+  try {
+    writeFileSync(path, "sending", { flag: "wx", mode: 0o600 });
+  } catch (err) {
+    if (err.code !== "EEXIST") throw err;
+    const stat = lstatSync(path);
+    if (!stat.isFile() || stat.size > 32) throw new Error("invalid sent record");
+    return { prior: readFileSync(path, "utf8") };
+  }
+  return {
+    finish(r) {
+      if (!r.ok && r.error !== MAY_HAVE_SENT) return rmSync(path);
+      writeFileSync(path, r.ok ? "ok" : "may-have-sent", { flag: constants.O_WRONLY | constants.O_TRUNC | constants.O_NOFOLLOW });
+    },
+  };
+}
+
+/** POST /s/<id>/action: one allowlisted action, with text only from a section's composer. */
 async function directAction(req, res, id) {
   const body = await readBody(req, 24 * 1024);
   if (!body) return;
@@ -1260,7 +1291,21 @@ async function directAction(req, res, id) {
     logAction(op, args, "error 400 text needs composer");
     return send(res, 400, "text needs composer: true");
   }
-  const r = await runDirectAction(op, args, { session: id, root: ROOT, allowed: (name, values) => directAllowed(id, section, item, name, values) });
+  if ("text" in args && !section) return send(res, 400, "text needs a section");
+  const allowed = (name, values) => directAllowed(id, section, item, name, values);
+  let claim;
+  if (op === "slack.reply" || op === "mail.reply") {
+    if (typeof body.sendId !== "string" || !SEND_ID.test(body.sendId)) return send(res, 400, "reply needs a valid sendId");
+    const values = argvFor(op, args);
+    if (values.error) return send(res, 400, values.error);
+    if (!allowed(op, values)) return send(res, 403, "that action is not on this card");
+    claim = claimReply(id, body.sendId);
+    if (claim.prior === "ok") return json(res, { ok: true });
+    if (claim.prior === "may-have-sent") return send(res, 504, MAY_HAVE_SENT);
+    if (!claim.finish) return send(res, 409, "already sending");
+  }
+  const r = await runDirectAction(op, args, { session: id, root: ROOT, allowed: claim ? undefined : allowed });
+  claim?.finish(r);
   logAction(op, args, r.ok ? "ok" : `error ${r.status || 502}`, r.detail);
   const readOnly = READ_ONLY_OPS.has(op);
   try {

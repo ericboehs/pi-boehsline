@@ -884,7 +884,8 @@ const actionMeta = (meta) => ({
 export async function postDirectAction(cfg, direct, meta = {}, doFetch = globalThis.fetch) {
   const session = String(cfg?.session ?? "");
   if (!session || !direct || typeof direct !== "object" || typeof doFetch !== "function") return { ok: false, message: "Nothing to run" };
-  return postActionBody(cfg, { direct, ...actionMeta(meta) }, doFetch);
+  const reply = meta?.composer === true && (direct.op === "slack.reply" || direct.op === "mail.reply");
+  return postActionBody(cfg, { direct, ...actionMeta(meta), ...(reply ? { composer: true, sendId: meta.sendId } : {}) }, doFetch);
 }
 
 export async function postUndone(cfg, meta = {}, doFetch = globalThis.fetch) {
