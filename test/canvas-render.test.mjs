@@ -1486,6 +1486,96 @@ test("Slack media normalization bounds emoji count and cumulative bytes", () => 
   assert.equal(count(4, slackImage.padEnd(42000, "A")), 3);
 });
 
+test("Slack media normalization caps a single emoji entry at 48 KB, keeping one right at the cap", () => {
+  const big = slackImage.padEnd(48 * 1024 + 1, "A");
+  const ok = slackImage.padEnd(48 * 1024, "A");
+  const out = JSON.parse(normalizeWidget(slackCard("hello", { emoji: { big, ok } })));
+  assert.deepEqual(Object.keys(out.emoji), ["ok"], "an entry one byte over the per-entry cap is dropped, one at the cap is kept");
+});
+
+test("Slack media normalization caps the workspace icon at 64 KB", () => {
+  const big = slackImage.padEnd(64 * 1024 + 1, "A");
+  const ok = slackImage.padEnd(64 * 1024, "A");
+  assert.equal(JSON.parse(normalizeWidget(slackCard("hello", { workspaceIcon: big }))).workspaceIcon, undefined, "one byte over the icon cap is dropped");
+  assert.equal(JSON.parse(normalizeWidget(slackCard("hello", { workspaceIcon: ok }))).workspaceIcon, ok, "right at the cap is kept");
+});
+
+test("a data:image/svg+xml source is rejected for emoji and icons, in normalize and in the raw renderer", () => {
+  const svg = "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=";
+  const normalized = JSON.parse(normalizeWidget(slackCard("hi", { workspaceIcon: svg, emoji: { party: svg } })));
+  assert.equal(normalized.workspaceIcon, undefined);
+  assert.equal(normalized.emoji, undefined, "no entries survive an svg source, so the whole key is left out");
+  // The raw (unnormalized) path the Botsun/iOS renderer takes checks its own sources again.
+  const el = render.renderWidget({ type: "slack-thread", channel: "general", workspaceIcon: svg, emoji: { party: svg }, messages: [{ name: "Alex", text: ":party:" }] }, {});
+  assert.equal(el.querySelector(".cw-ws-icon"), null);
+  assert.ok(el.querySelector(".cw-ws-dot"), "falls back to the plain dot");
+  assert.equal(el.querySelector("img.cw-emoji"), null, "the token is left as text");
+  assert.ok(text(el.querySelector(".cw-text")).includes(":party:"));
+});
+
+test("the raw renderer drops an http(s) or otherwise invalid icon and emoji (the Botsun/iOS path)", () => {
+  const spec = {
+    type: "slack-thread",
+    channel: "general",
+    workspaceIcon: "https://example.org/icon.png",
+    emoji: { party: "http://example.org/party.png", broken: "not a data uri at all" },
+    messages: [{ name: "Alex", text: ":party: :broken:" }],
+  };
+  const el = render.renderWidget(spec, {});
+  assert.equal(el.querySelector(".cw-ws-icon"), null);
+  assert.ok(el.querySelector(".cw-ws-dot"));
+  assert.equal(el.querySelector("img.cw-emoji"), null);
+  const body = text(el.querySelector(".cw-text"));
+  assert.ok(body.includes(":party:") && body.includes(":broken:"), "an unnormalized spec's bad sources are rejected, not just skipped silently");
+});
+
+test("an emoji name that only resolves via a polluted Object.prototype stays text (own-key lookup)", () => {
+  const data = "data:image/png;base64,YQ==";
+  // Object.prototype.leaked is a *string*, unlike the inherited functions/objects at "constructor"
+  // or "__proto__": the plain typeof-string check that already guards those two can't catch this.
+  Object.prototype.leaked = data;
+  try {
+    const el = render.renderWidget({ type: "slack-thread", channel: "general", emoji: {}, messages: [{ name: "Alex", text: ":leaked: :constructor:" }] }, {});
+    assert.equal(el.querySelector("img.cw-emoji"), null, "nothing is drawn from the prototype chain, only own keys");
+    const body = text(el.querySelector(".cw-text"));
+    assert.ok(body.includes(":leaked:") && body.includes(":constructor:"));
+  } finally {
+    delete Object.prototype.leaked;
+  }
+});
+
+test("normalizeWidget drops a slack-thread's emoji, then its icon, then the oldest avatars before throwing on size", () => {
+  const big = (n) => `data:image/png;base64,${"A".repeat(n)}`;
+  const icon = big(64 * 1024 - 23); // right at the 64 KB icon cap
+  const emojiVal = big(48 * 1024 - 23); // right at the 48 KB per-entry cap
+  const emoji = { e0: emojiVal, e1: emojiVal, e2: emojiVal }; // ~144 KB, under the 160 KB total cap
+  const avatar = big(32 * 1024 - 23); // right at the 32 KB avatarData cap
+  const msgs = (n) => Array.from({ length: n }, (_, i) => ({ name: `User ${i}`, text: `message ${i}`, avatarData: avatar }));
+  const spec = (n) => ({ type: "slack-thread", channel: "general", workspaceIcon: icon, emoji, messages: msgs(n) });
+
+  const fine = JSON.parse(normalizeWidget(spec(1)));
+  assert.ok(fine.emoji && fine.workspaceIcon, "under budget: nothing is dropped");
+
+  const emojiDropped = JSON.parse(normalizeWidget(spec(2)));
+  assert.equal(emojiDropped.emoji, undefined, "over budget: emoji goes first");
+  assert.ok(emojiDropped.workspaceIcon, "the icon survives while dropping emoji alone frees enough room");
+  assert.ok(emojiDropped.messages.every((m) => m.avatarData), "and so do all the avatars");
+
+  const iconDropped = JSON.parse(normalizeWidget(spec(6)));
+  assert.equal(iconDropped.emoji, undefined);
+  assert.equal(iconDropped.workspaceIcon, undefined, "still over budget: the icon goes next");
+  assert.ok(iconDropped.messages.every((m) => m.avatarData), "avatars are the last resort");
+
+  const avatarsThinned = JSON.parse(normalizeWidget(spec(20)));
+  assert.equal(avatarsThinned.emoji, undefined);
+  assert.equal(avatarsThinned.workspaceIcon, undefined);
+  const kept = avatarsThinned.messages.map((m) => Boolean(m.avatarData));
+  assert.ok(kept.some((k) => !k) && kept.some((k) => k), "some avatars had to go");
+  const firstKept = kept.indexOf(true);
+  assert.ok(kept.slice(0, firstKept).every((k) => !k) && kept.slice(firstKept).every((k) => k), "the oldest (earliest) messages lose their avatar first");
+  assert.ok(Buffer.byteLength(JSON.stringify(avatarsThinned)) <= 256 * 1024);
+});
+
 test("Slack bare links trim punctuation, preserve balanced parentheses and skip code", () => {
   const el = render.renderWidget(slackCard("(https://example.org/a(b)). http://example.org/! <https://example.org|See here> javascript:bad `https://code.org`\n```https://code.org```"), {});
   const links = [...el.querySelectorAll(".cw-msg a")];
@@ -1493,6 +1583,40 @@ test("Slack bare links trim punctuation, preserve balanced parentheses and skip 
   assert.equal(links[0].getAttribute("href"), links[0].textContent);
   assert.equal(links[0].target, "_blank");
   assert.equal(links[0].rel, "noopener noreferrer");
+});
+
+test("a bare URL past 2000 chars is left as text, and a long one under the cap keeps a readable label", () => {
+  const near = `https://example.org/${"a".repeat(490)}`; // well under 2000, but the label is over 80
+  const over = `https://example.org/${"b".repeat(2000)}`; // the match itself is over 2000 chars
+  const el = render.renderWidget(slackCard(`${near} then ${over} end`), {});
+  const body = el.querySelector(".cw-text");
+  const links = [...body.querySelectorAll("a")];
+  assert.equal(links.length, 1, "only the url under the cap is linked");
+  assert.equal(links[0].getAttribute("href"), near, "the href is kept whole");
+  assert.equal(links[0].textContent, near.slice(0, 80), "the visible label is cut to a readable length");
+  assert.ok(text(body).includes(over), "the oversized url is never turned into a truncated, broken href");
+});
+
+test("a Slack bare URL stops at an escaped &lt;/&gt; and still decodes &amp; inside its own href", () => {
+  const el = render.renderWidget(slackCard("see &lt;https://example.org&gt; and https://example.org/a?x=1&amp;y=2 end"), {});
+  const body = el.querySelector(".cw-text");
+  const links = [...body.querySelectorAll("a")];
+  assert.deepEqual(links.map((a) => a.getAttribute("href")), ["https://example.org", "https://example.org/a?x=1&y=2"]);
+  assert.ok(text(body).includes("see <https://example.org> and "), "the escaped angle brackets stay as literal text around the link, not part of the href");
+});
+
+test("a bare URL inside a fenced code block is never linked", () => {
+  const el = render.renderWidget(slackCard("```see https://code.org here```"), {});
+  const pre = el.querySelector("pre.cw-slack-pre");
+  assert.equal(pre.querySelector("a"), null, "a fence holds text, not a live link");
+  assert.equal(pre.textContent, "see https://code.org here");
+});
+
+test("an unparseable <...> entity falls through: only the < is literal, the rest is parsed as usual", () => {
+  const el = render.renderWidget(slackCard("<a *loud* day>"), {});
+  const body = el.querySelector(".cw-text");
+  assert.equal(body.querySelector("b").textContent, "loud", "the mark inside the angle brackets still renders");
+  assert.ok(text(body).includes("<a ") && text(body).includes(" day>"), "the brackets themselves stay as plain text, not swallowed with their contents");
 });
 
 test("Slack media applies readable header colors and a local icon", () => {
@@ -1504,6 +1628,23 @@ test("Slack media applies readable header colors and a local icon", () => {
   assert.equal(low.style.getPropertyValue("--cw-slack-bar"), "");
 });
 
+test("Slack media's low-contrast theme sets neither bar color, and an unreadable accent is left unset too", () => {
+  const low = render.renderWidget(slackCard("hi", { theme: { bar: "#eeeeee", barText: "#ffffff" } }), {});
+  assert.equal(low.style.getPropertyValue("--cw-slack-bar"), "");
+  assert.equal(low.style.getPropertyValue("--cw-slack-bar-text"), "", "a failing bar/text pair sets neither custom property");
+  // An inline --cw-accent beats the dark-mode default no matter which scheme is active, so it is
+  // only set when it reads against both the light and the dark --cw-bg.
+  const whiteAccent = render.renderWidget(slackCard("hi", { theme: { bar: "#123456", accent: "#ffffff" } }), {});
+  assert.equal(whiteAccent.style.getPropertyValue("--cw-accent"), "", "white has no contrast against the light --cw-bg");
+  const okAccent = render.renderWidget(slackCard("hi", { theme: { bar: "#123456", accent: "#ff0000" } }), {});
+  assert.equal(okAccent.style.getPropertyValue("--cw-accent"), "#ff0000", "an accent readable in both schemes is still applied");
+});
+
+test("no theme at all sets no inline custom properties, so the default look stays", () => {
+  const el = render.renderWidget(slackCard("hi"), {});
+  assert.equal(el.getAttribute("style"), null);
+});
+
 test("Slack media draws emoji in text and reactions but not code or entities", () => {
   const messages = [{ name: "Alex", text: ":party: :unknown: `:party:` <https://example.org|:party:>\n```:party:```", reactions: [{ e: ":party:", n: 2 }] }, { name: "Sam", text: ":party: :party:" }];
   const el = render.renderWidget(slackCard("", { ...slackMedia, messages }), {});
@@ -1513,6 +1654,34 @@ test("Slack media draws emoji in text and reactions but not code or entities", (
   assert.equal(el.querySelector("code img"), null);
   assert.equal(el.querySelectorAll(".cw-jumbo .cw-emoji").length, 2);
   assert.equal(el.querySelector(".cw-rx img").src, slackImage);
+});
+
+test("a reaction pill keeps its emoji image after a tap toggles it", () => {
+  const opts = {};
+  sends(opts);
+  const messages = [{ name: "Alex", text: "hi", reactions: [{ e: ":party:", n: 1 }] }];
+  const el = render.renderWidget(slackCard("", { ...slackMedia, messages }), opts);
+  const pill = el.querySelector(".cw-rx");
+  assert.equal(pill.querySelector("img.cw-emoji").src, slackImage, "the pill starts with the emoji image");
+  click(pill);
+  click(el.querySelector(".cw-confirm"));
+  assert.equal(pill.querySelector("img.cw-emoji")?.src, slackImage, "and keeps it after the tap toggles the reaction");
+});
+
+test("a message with more than 3 custom emoji is not drawn jumbo", () => {
+  const messages = [{ name: "Alex", text: ":party: :party: :party: :party:" }];
+  const el = render.renderWidget(slackCard("", { ...slackMedia, messages }), {});
+  assert.equal(el.querySelector(".cw-jumbo"), null);
+  assert.equal(el.querySelectorAll("img.cw-emoji").length, 4, "all four still render, just not large");
+});
+
+test("native pictographs count toward jumbo too, not just custom :tokens:", () => {
+  const messages = [{ name: "Alex", text: "\u{1F600} :party:" }];
+  const el = render.renderWidget(slackCard("", { ...slackMedia, messages }), {});
+  assert.ok(el.querySelector(".cw-jumbo"), "one native emoji plus one custom emoji is 2 in all, still jumbo");
+  assert.equal(el.querySelector(".cw-jumbo").querySelectorAll("img.cw-emoji").length, 1);
+  const four = render.renderWidget(slackCard("", { ...slackMedia, messages: [{ name: "Alex", text: "\u{1F600}\u{1F600}\u{1F600}\u{1F600}" }] }), {});
+  assert.equal(four.querySelector(".cw-jumbo"), null, "4 native pictographs in one run is over the cap too");
 });
 
 test("renderWidget's slack-thread replies in thread, broadcasts, quick-replies and reacts", () => {
