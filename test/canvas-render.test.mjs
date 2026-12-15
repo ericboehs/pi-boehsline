@@ -4514,8 +4514,15 @@ for (const mail of [false, true]) {
     assert.deepEqual(prompts, []);
   });
 
-  test(`direct composer ${kind}: blocks broadcast mentions`, () => {
+  test(`direct composer ${kind}: ${mail ? "allows comments" : "blocks broadcasts"}`, () => {
     const { calls, ta, btn, prompts, el } = replyCard(`mentions-${kind}`, { mail });
+    if (mail) {
+      typeInto(ta, "<!-- draft --> <!here>");
+      click(btn);
+      assert.equal(calls[0][0].text, "<!-- draft --> <!here>");
+      assert.deepEqual(prompts, []);
+      return;
+    }
     for (const bad of ["hi <!channel>", "<!here>", "<!everyone>", "<!subteam^S123>"]) {
       typeInto(ta, bad);
       click(btn);

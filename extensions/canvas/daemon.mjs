@@ -1224,7 +1224,7 @@ function directAllowed(id, section, itemId, op, values) {
 
 const SEND_ID = /^[A-Za-z0-9_-]{22}$/;
 const SENT_TTL = 10 * 60_000;
-const SENDING_STALE_MS = Math.max(60_000, ACTION_TIMEOUT_MS + 15_000);
+const SENDING_STALE_MS = 2 * ACTION_TIMEOUT_MS + 15_000;
 
 export async function runClaimedReply(claim, run) {
   let r;
@@ -1329,7 +1329,11 @@ async function directAction(req, res, id) {
     const values = argvFor(op, args);
     if (values.error) return send(res, 400, values.error);
     if (!allowed(op, values)) return send(res, 403, "that action is not on this card");
-    claim = claimReply(id, body.sendId, replyFingerprint(op, values, section, item));
+    try {
+      claim = claimReply(id, body.sendId, replyFingerprint(op, values, section, item));
+    } catch {
+      return send(res, 503, "reply guard unavailable");
+    }
     if (claim.mismatch) return send(res, 409, "this send id was already used for a different reply");
     if (claim.prior === "ok") return json(res, { ok: true });
     if (claim.prior === "may-have-sent") return send(res, 504, MAY_HAVE_SENT);

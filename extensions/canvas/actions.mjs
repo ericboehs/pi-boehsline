@@ -102,7 +102,7 @@ const checkGraphId = (value) => {
   return { ok: id };
 };
 
-const checkArg = (key, value) => {
+const checkArg = (key, value, op) => {
   if (key === "id") return checkId(value);
   if (key === "account") {
     return typeof value === "string" && ACCOUNT_RE.test(value) ? { ok: value } : { error: "account must be 1-32 letters, digits, _ or -, starting with a letter or digit" };
@@ -133,7 +133,7 @@ const checkArg = (key, value) => {
   if (!text) return { error: "text is empty" };
   if (text.startsWith("-")) return { error: "text must not start with -" };
   if (text.includes("<#")) return { error: "text must not contain <#" };
-  if (text.includes("<!")) return { error: "text must not contain <!" };
+  if (op === "slack.reply" && text.includes("<!")) return { error: "text must not contain <!" };
   if (text.includes("\0")) return { error: "text must not contain NUL" };
   return text.length > ACTION_MAX_TEXT ? { error: `text is over ${ACTION_MAX_TEXT} characters` } : { ok: text };
 };
@@ -156,7 +156,7 @@ export function argvFor(op, args) {
   const vals = {};
   for (const k of keys) {
     if (!NEEDED.has(k) && (args[k] === undefined || args[k] === null || args[k] === "")) continue;
-    const got = k === "id" && op.startsWith("outlook.") ? checkGraphId(args[k]) : checkArg(k, args[k]);
+    const got = k === "id" && op.startsWith("outlook.") ? checkGraphId(args[k]) : checkArg(k, args[k], op);
     if (got.error) return { status: 400, error: got.error };
     vals[k] = got.ok;
   }

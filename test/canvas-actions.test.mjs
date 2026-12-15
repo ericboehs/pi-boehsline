@@ -1369,7 +1369,7 @@ test("the daemon runs only a direct its own card stores: a foreign Slack channel
 
 const REPLY_ID = "abcdef0123456789_-abcd";
 
-async function replyHarness(t, { mail = false, script = "exit 0", failFirstTemplate = false } = {}) {
+async function replyHarness(t, { mail = false, script = "exit 0", failFirstTemplate = false, failFirstSpawn = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "canvas-replies-"));
   const session = join(root, "s-replies");
   const calls = join(root, "calls");
@@ -1393,7 +1393,25 @@ ${script}\n`, { mode: 0o700 });
   });
   const restart = async () => {
     daemon?.stop();
-    daemon = await daemonOn(root, bin, { CANVAS_SLK_BIN: bin });
+    const env = { CANVAS_SLK_BIN: bin };
+    if (failFirstSpawn) {
+      const preload = join(root, "fail-spawn.cjs");
+      writeFileSync(preload, `
+        const cp = require("node:child_process");
+        const exec = cp.execFile;
+        let first = true;
+        cp.execFile = function (file, ...args) {
+          if (first && file === process.env.CANVAS_SLK_BIN) {
+            first = false;
+            throw new Error("spawn failed");
+          }
+          return exec(file, ...args);
+        };
+        require("node:module").syncBuiltinESMExports();
+      `);
+      env.NODE_OPTIONS = '--require "' + preload + '"';
+    }
+    daemon = await daemonOn(root, bin, env);
     assert.ok(daemon.up);
   };
   await restart();
@@ -1437,6 +1455,34 @@ test("reply guard: synchronous spawn failure allows retry", async () => {
   assert.equal(r.status, 502);
   assert.equal(r.kind, "spawn");
   assert.equal(r.error, "the slack command failed");
+});
+
+test("reply guard: daemon releases a failed spawn for retry", async (t) => {
+  const h = await replyHarness(t, { failFirstSpawn: true });
+  assert.deepEqual(await h.post(), { status: 502, body: "the slack command failed" });
+  assert.equal(existsSync(h.key), false);
+  assert.equal(h.count(), 0);
+  assert.equal((await h.post()).status, 200);
+  assert.equal(h.count(), 1);
+});
+
+test("reply guard: daemon reports an unavailable claim before sending", async (t) => {
+  const h = await replyHarness(t);
+  writeFileSync(join(h.session, "sent"), "blocked");
+  assert.deepEqual(await h.post(), { status: 503, body: "reply guard unavailable" });
+  assert.equal(h.count(), 0);
+});
+
+test("reply guard: another sendId cannot sweep stale sending records", async (t) => {
+  const h = await replyHarness(t);
+  mkdirSync(join(h.session, "sent"));
+  writeFileSync(h.key, "sending");
+  const then = Date.now() / 1000 - 11 * 60;
+  utimesSync(h.key, then, then);
+  assert.equal((await h.post({ sendId: "z".repeat(22) })).status, 200);
+  assert.equal(readFileSync(h.key, "utf8"), "sending");
+  assert.equal((await h.post()).status, 504);
+  assert.equal(h.count(), 1);
 });
 
 test("reply guard: finish failure preserves send result", async () => {
@@ -1562,8 +1608,14 @@ for (const mail of [false, true]) {
     assert.equal(h.count(), 1);
   });
 
-  test(`reply guard: ${mail ? "mail" : "slack"} blocks broadcast mentions`, async (t) => {
+  test(`reply guard: ${mail ? "mail allows comments" : "slack blocks broadcasts"}`, async (t) => {
     const h = await replyHarness(t, { mail });
+    if (mail) {
+      const direct = { ...h.body.direct, text: "<!-- draft --> <!here>" };
+      assert.equal((await h.post({ direct })).status, 200);
+      assert.equal(h.count(), 1);
+      return;
+    }
     for (const text of ["hey <!channel>", "<!here>", "<!everyone>", "<!subteam^S123>"]) {
       assert.deepEqual(await h.post({ direct: { ...h.body.direct, text } }), { status: 400, body: "text must not contain <!" });
     }

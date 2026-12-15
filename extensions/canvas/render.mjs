@@ -2875,7 +2875,7 @@ export function cwReactionRow(reactions, build, opts) {
   return row;
 }
 
-function cwReplyAttempt(btn, ta, draft, now = () => performance.now()) {
+function cwReplyAttempt(btn, ta, draft, op, now = () => performance.now()) {
   const label = btn.textContent;
   const original = draft.replace(/\r\n?/g, "\n").trim();
   let timer, firstTap, previous, sendId;
@@ -2887,8 +2887,8 @@ function cwReplyAttempt(btn, ta, draft, now = () => performance.now()) {
   };
   ta.addEventListener("input", reset);
   return (text) => {
-    if (!text || text.length > 4000 || text.startsWith("-") || text.includes("<#") || text.includes("<!") || text.includes("\0")) {
-      cwShowErr(btn, "Use 1–4000 characters, no leading -, <#, <! or NUL.");
+    if (!text || text.length > 4000 || text.startsWith("-") || text.includes("<#") || (op === "slack.reply" && text.includes("<!")) || text.includes("\0")) {
+      cwShowErr(btn, `Use 1–4000 characters, no leading -, <#${op === "slack.reply" ? ", <!" : ""} or NUL.`);
       return null;
     }
     if (text === original) {
@@ -2923,7 +2923,7 @@ function cwComposer(opts, { placeholder, label, send, draft = null, cls = "", fi
   const ta = h("textarea", { class: "cw-input", rows: 3, placeholder, maxlength: "4000" });
   ta.value = fill;
   const btn = h("button", { class: `cw-btn${cls ? ` ${cls}` : ""}`, type: "button", disabled: true }, label);
-  const attempt = cwReplyAttempt(btn, ta, fill, opts?.replyNow);
+  const attempt = cwReplyAttempt(btn, ta, fill, direct?.op, opts?.replyNow);
   const canDirect = () => Boolean(direct) && !off?.() && typeof opts?.onDirectAction === "function";
   if (!cwSendable(opts) && !canDirect()) btn.title = "This canvas can't send to pi";
   const refresh = () => {
@@ -4982,7 +4982,7 @@ function cwMailParts(spec, opts, cfg = {}) {
     function refresh() {
       sendBtn.disabled = !(cwSendable(opts) || canDirect) || !st.body.trim();
     }
-    const attempt = cwReplyAttempt(sendBtn, ta, cwText(draft.body), opts?.replyNow);
+    const attempt = cwReplyAttempt(sendBtn, ta, cwText(draft.body), replyDirect?.op, opts?.replyNow);
     const sendDirect = async (text) => {
       if (ta.disabled) return;
       cwClearErr(sendBtn);
