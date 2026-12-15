@@ -1233,7 +1233,11 @@ export async function runClaimedReply(claim, run) {
   } catch {
     r = { status: 504, error: MAY_HAVE_SENT };
   }
-  claim.finish(r);
+  try {
+    claim.finish(r);
+  } catch {
+    // A failed record update must not obscure the send result.
+  }
   return r;
 }
 
@@ -1245,7 +1249,9 @@ function claimReply(id, sendId) {
   for (const name of readdirSync(dir)) {
     if (!SEND_ID.test(name)) continue;
     const file = join(dir, name);
-    if (lstatSync(file).mtimeMs <= cutoff) rmSync(file);
+    const stat = lstatSync(file);
+    if (stat.mtimeMs > cutoff || !stat.isFile() || stat.size > 32) continue;
+    if (readFileSync(file, "utf8") !== "sending") rmSync(file);
   }
   const path = join(dir, sendId);
   try {

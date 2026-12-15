@@ -2446,7 +2446,7 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
       if (!card.messageId) throw new Error(`${where}.direct: mail.reply needs a messageId`);
       for (const key of ["messageId", "account", "id"] as const) {
         const given = key === "messageId" ? messageId(out[key], `${where}.direct.messageId`) : out[key];
-        if (!card[key] || (given != null && given !== card[key])) throw new Error(`${where}.direct.${key} must be the card's own ${key}`);
+        if (!card[key] || (given != null && String(given) !== String(card[key]))) throw new Error(`${where}.direct.${key} must be the card's own ${key}`);
         out[key] = card[key];
       }
       return out;

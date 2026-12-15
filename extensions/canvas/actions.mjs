@@ -314,7 +314,7 @@ function once(exec, path, argv, { tool, stdin = null, maxBuffer = ACTION_MAX_OUT
         return ok({ status: 502, error: code === null ? `the ${tool} command failed` : `the ${tool} command failed (exit ${code})`, kind: "exit", detail });
       });
     } catch (e) {
-      return ok({ status: 502, error: `the ${tool} command failed`, kind: "exit", detail: detailOf(e?.message) });
+      return ok({ status: 502, error: `the ${tool} command failed`, kind: "spawn", detail: detailOf(e?.message) });
     }
     child?.stdin?.on?.("error", () => {});
     if (stdin != null) child?.stdin?.end(stdin);
@@ -372,7 +372,7 @@ function dispatch(op, v, ctx, tool, outlook) {
 }
 
 export const MAY_HAVE_SENT = "the reply may have been sent; check before sending again";
-const mayHaveSent = (r) => (r.kind === "notfound" || r.status === 400 ? r : { ...r, status: 504, error: MAY_HAVE_SENT });
+const mayHaveSent = (r) => (r.kind === "notfound" || r.kind === "spawn" || r.status === 400 ? r : { ...r, status: 504, error: MAY_HAVE_SENT });
 
 const BODY_LOCKS = new Map();
 

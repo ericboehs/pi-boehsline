@@ -2198,6 +2198,9 @@ for (const kind of ["email", "deck"]) {
       assert.throws(() => build({ ...identity, [field]: value }), new RegExp(`direct[.]${field} must be the card's own ${field}`));
     });
   }
+  test(`mail binding ${kind}: accepts matching numeric id`, () => {
+    assert.deepEqual(build({ id: 42 }), { op: "mail.reply", ...identity });
+  });
   test(`mail binding ${kind}: fills all identity fields`, () => {
     assert.deepEqual(build({}), { op: "mail.reply", ...identity });
   });

@@ -1431,6 +1431,31 @@ for (const scenario of ["button only", "wrong workspace", "wrong thread", "deck 
   });
 }
 
+test("reply guard: synchronous spawn failure allows retry", async () => {
+  const execFile = () => { throw new Error("spawn failed"); };
+  const r = await run("slack.reply", { workspace: "acme", channel: "#general", text: "Hello" }, { execFile, bin: "/bin/slk" });
+  assert.equal(r.status, 502);
+  assert.equal(r.kind, "spawn");
+  assert.equal(r.error, "the slack command failed");
+});
+
+test("reply guard: finish failure preserves send result", async () => {
+  const result = { ok: true };
+  const claim = { finish() { throw new Error("write failed"); } };
+  assert.equal(await runClaimedReply(claim, async () => result), result);
+});
+
+test("reply guard: sending survives ten-minute sweep", async (t) => {
+  const h = await replyHarness(t);
+  mkdirSync(join(h.session, "sent"));
+  writeFileSync(h.key, "sending");
+  const then = Date.now() / 1000 - 11 * 60;
+  utimesSync(h.key, then, then);
+  assert.deepEqual(await h.post(), { status: 504, body: "the reply may have been sent; check before sending again" });
+  assert.equal(readFileSync(h.key, "utf8"), "sending");
+  assert.equal(h.count(), 0);
+});
+
 test("reply guard: stale sending claim warns without resending", async (t) => {
   const h = await replyHarness(t);
   mkdirSync(join(h.session, "sent"));
