@@ -3429,12 +3429,14 @@ const CW_SLACK_QUOTE = /^\s{0,3}(?:>|&gt;)\s?/;
 const CW_SLACK_DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 const CW_SLACK_FENCE = /^\s{0,3}```(.*)$/;
 const CW_SLACK_FENCE_END = /```\s*$/;
-const CW_SLACK_BARE_URL = /\bhttps?:\/\/[^\s<>`|]+/gi;
+// Stops before a &lt;/&gt; entity so an escaped angle bracket around a URL ("&lt;https://x&gt;")
+// never bleeds into the href.
+const CW_SLACK_BARE_URL = /\bhttps?:\/\/(?:(?!&(?:lt|gt);)[^\s<>`|])+/gi;
 const cwSlackImage = (src, kb) => typeof src === "string" && src.length <= kb * 1024 && CW_AVATAR_DATA.test(src);
 
 function cwSlackEmoji(token, emoji) {
   const name = /^:([a-z0-9_+'-]{1,100}):$/.exec(token)?.[1];
-  const src = name && emoji?.[name];
+  const src = name && emoji && Object.hasOwn(emoji, name) && emoji[name];
   return cwSlackImage(src, 48) ? h("img", { class: "cw-emoji", src, alt: token, title: token }) : null;
 }
 
@@ -3463,13 +3465,18 @@ function cwSlackTheme(root, theme) {
     });
     return 0.2126 * r + 0.7152 * g + 0.0722 * b;
   };
-  const a = luminance(bar), b = luminance(text);
-  if ((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) >= 3) {
+  const contrast = (x, y) => {
+    const a = luminance(x), b = luminance(y);
+    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+  };
+  if (contrast(bar, text) >= 3) {
     root.style.setProperty("--cw-slack-bar", bar);
     root.style.setProperty("--cw-slack-bar-text", text);
   }
+  // An inline --cw-accent beats the dark-mode CSS default no matter which scheme is active, so a
+  // theme's accent is only set when it reads against both the light and dark --cw-bg.
   const accent = cwHex(theme.accent);
-  if (accent) root.style.setProperty("--cw-accent", accent);
+  if (accent && contrast(accent, "#ffffff") >= 3 && contrast(accent, "#1a1d21") >= 3) root.style.setProperty("--cw-accent", accent);
 }
 
 function cwSlackName(spec) {
@@ -3549,7 +3556,7 @@ export function cwSlackEntity(body, ctx) {
     if (!/^(?:https?:\/\/\S+|mailto:\S+)$/i.test(href)) return null;
     // Slack labels are words, not the mail card's host-like lines: only a label that names
     // a host goes through the mail link check (and its 80-char cut); any other stays whole.
-    const shown = !label ? href : cwMailUrlish(label) ? cwMailLabelText(label, href) : label;
+    const shown = !label ? cwMailLabelText(href, href) : cwMailUrlish(label) ? cwMailLabelText(label, href) : label;
     return h("a", { href, target: "_blank", rel: "noopener noreferrer" }, shown);
   }
   if (left[0] === "@" && CW_SLACK_USER.test(left.slice(1))) return h("span", { class: "cw-mention" }, `@${label || cwLine(ctx.users?.[left.slice(1)], 80) || left.slice(1)}`);
@@ -3577,7 +3584,8 @@ function cwSlackRun(str) {
 function cwSlackInline(src, ctx, depth = 0) {
   const s = cwText(src);
   const out = [];
-  const urls = new Map([...s.matchAll(CW_SLACK_BARE_URL)].map(u => [u.index, cwSlackUrl(u[0])]));
+  // A match over 2000 chars is left as plain text rather than linked to a truncated, broken href.
+  const urls = new Map([...s.matchAll(CW_SLACK_BARE_URL)].map(u => [u.index, cwSlackUrl(u[0])]).filter(([, u]) => u.length <= 2000));
   const loose = (c) => !/[A-Za-z0-9]/.test(c ?? "");
   let plain = "";
   const flush = () => {
@@ -3608,10 +3616,15 @@ function cwSlackInline(src, ctx, depth = 0) {
         continue;
       }
       if (ch === "<" && (m = /^<([^<>\n]{0,2000})>/.exec(rest))) {
-        flush();
-        out.push(cwSlackEntity(m[1], ctx) ?? cwSlackPlain(m[0]));
-        i += m[0].length;
-        continue;
+        const entity = cwSlackEntity(m[1], ctx);
+        // A null entity falls through: only the "<" is consumed here, so the rest of the match
+        // (marks, emoji, urls) is re-parsed as ordinary text instead of swallowed verbatim.
+        if (entity) {
+          flush();
+          out.push(entity);
+          i += m[0].length;
+          continue;
+        }
       }
       if (mark && ch === "*" && (m = /^\*\*([^\n]+?)\*\*/.exec(rest) || /^\*([^\s*](?:[^*\n]*[^\s*])?)\*/.exec(rest)) && loose(s[i + m[0].length])) {
         flush();
@@ -3693,11 +3706,29 @@ function cwSlackBlocks(text, ctx) {
     run.push(lines[i]);
   }
   flushRun();
-  if (out.length === 1 && out[0].classList.contains("cw-slack-para")) {
-    const nodes = [...out[0].childNodes].filter(n => n.nodeType !== 3 || n.textContent.trim());
-    if (nodes.length && nodes.length <= 3 && nodes.every(n => n.classList?.contains("cw-emoji"))) out[0].classList.add("cw-jumbo");
-  }
+  if (out.length === 1 && out[0].classList.contains("cw-slack-para") && cwSlackJumbo(out[0])) out[0].classList.add("cw-jumbo");
   return out;
+}
+
+// A message is jumbo when it is only emoji (custom :tokens: as <img>, or native pictographs as
+// plain text) and whitespace, at most 3 of them in all — "😀 :party:" counts as 2, not as 1 node.
+const CW_SLACK_PICTO_ONLY = /^[\p{Extended_Pictographic}\s]+$/u;
+const CW_SLACK_PICTO_EACH = /\p{Extended_Pictographic}/gu;
+function cwSlackJumbo(para) {
+  const nodes = [...para.childNodes].filter(n => n.nodeType !== 3 || n.textContent.trim());
+  if (!nodes.length) return false;
+  let count = 0;
+  for (const n of nodes) {
+    if (n.nodeType === 3) {
+      if (!CW_SLACK_PICTO_ONLY.test(n.textContent)) return false;
+      count += n.textContent.match(CW_SLACK_PICTO_EACH)?.length ?? 0;
+    } else if (n.classList?.contains("cw-emoji")) {
+      count += 1;
+    } else {
+      return false;
+    }
+  }
+  return count > 0 && count <= 3;
 }
 
 function cwAddReaction(prompt, opts) {
