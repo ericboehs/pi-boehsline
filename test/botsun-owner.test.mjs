@@ -1477,7 +1477,7 @@ test("resident hello waits for host support and pages the catalogue once", async
 	});
 	process.env.PI_BOTSUN_PARENT = "Earl@devbox";
 	const m = await mount({ ctx: { modelRegistry: { getAvailable: () => [{ provider: "test", id: "one", name: "One" }] } } });
-	assert.equal(process.env.PI_BOTSUN_PARENT, undefined);
+	assert.equal(process.env.PI_BOTSUN_PARENT, "Earl@devbox");
 	process.env.PI_BOTSUN_PARENT = "Other@buildbox";
 	await m.fire("session_start", { reason: "startup" });
 	await until(() => srv.types().includes("hello"));

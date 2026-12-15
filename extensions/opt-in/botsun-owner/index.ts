@@ -58,8 +58,8 @@ import {
 } from "./events.ts";
 import { activateToolSearch } from "../../../lib/tool-search.ts";
 
+// Read once at load; left in the environment because Botsun's resident guard reads it too.
 const parentAddress = process.env.PI_BOTSUN_PARENT;
-delete process.env.PI_BOTSUN_PARENT;
 
 type PromptKind = "select" | "confirm" | "input" | "editor" | "custom";
 interface Prompt { kind: PromptKind; title: string }
