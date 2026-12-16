@@ -12,10 +12,12 @@ import { test } from "node:test";
 import { iconCompletions, iconLineFields, parseIconArgs, takeCatalog, takeLookNotes } from "../lib/icon-catalog.ts";
 import { namingCatalog, suggestIcon } from "../lib/icon-suggestion.ts";
 import { readLookNotes } from "../lib/botsun-icons.ts";
-import { stubPi } from "./helpers/stub-pi.mjs";
+import { createInterface } from "node:readline";
+import { stubCtx, stubPi } from "./helpers/stub-pi.mjs";
 
 const home = mkdtempSync(join(tmpdir(), "botsun-icon-"));
 process.env.HOME = home;
+process.env.PI_OWNER_NAME = "Sam";
 process.env.BOEHSLINE_CONFIG = join(home, "boehsline.json");
 process.env.XDG_STATE_HOME = join(home, "state");
 process.env.BOTSUN_OWNER_RETRY_MS = "50";
@@ -284,6 +286,104 @@ async function mount() {
 	process.env.BOEHSLINE_ENABLE = "botsun-owner";
 	return import(`../extensions/opt-in/botsun-owner/index.ts?t=${Math.random()}`);
 }
+
+test("/icon-new sends the configured owner's preview prompt and stays available on the phone", async () => {
+	const mod = await mount();
+	const s = stubPi();
+	await mod.default(s.pi);
+	const command = s.commands.get("icon-new");
+	assert.ok(command);
+	assert.equal(mod.PHONE_HIDDEN_COMMANDS.has("icon-new"), false);
+	const { ctx, notes } = stubCtx();
+	await command.handler("  ", ctx);
+	assert.deepEqual(notes, [["warning", "Usage: /icon-new <description>"]]);
+	assert.equal(s.sent.length, 0);
+	await command.handler(" a sleepy cloud ", ctx);
+	const [{ content, options }] = s.sent;
+	assert.deepEqual(options, { deliverAs: "followUp", expandPromptTemplates: false });
+	assert.match(content, /^Draw a session icon for Sam: a sleepy cloud\nCall draw_icon/);
+	assert.doesNotMatch(content, /Eric/i);
+	for (const limit of ["16384 bytes", "1-32 layers", "400 commands", "4000 points", "8 expressions", "240 chars"]) assert.ok(content.includes(limit));
+});
+
+test("draw_icon bounds the encoded line, routes answers by req and clears waits on timeout, disconnect and handoff", async (t) => {
+	const path = join(home, "draft.sock");
+	process.env.BOTSUN_OWNER_SOCK = path;
+	const lines = [];
+	let sock;
+	const server = createServer((peer) => {
+		sock = peer;
+		createInterface({ input: peer }).on("line", (line) => lines.push(JSON.parse(line)));
+	});
+	await new Promise((r) => server.listen(path, r));
+	const mod = await mount();
+	const s = stubPi();
+	s.pi.getSessionName = () => undefined;
+	await mod.default(s.pi);
+	t.after(async () => {
+		await s.fire("session_shutdown", { reason: "quit" });
+		sock?.destroy();
+		server.close();
+	});
+	const tool = s.tools.find((t) => t.name === "draw_icon");
+	assert.ok(tool);
+	const draw = (json) => tool.execute("call", { json });
+	assert.deepEqual((await draw("{}")).details, { ok: false, error: "Botsun not connected" });
+	const { ctx } = stubCtx({ mode: "tui", sessionManager: { getSessionFile: () => join(home, "draft.jsonl"), getSessionId: () => "draft" } });
+	await s.fire("session_start", { reason: "startup" }, ctx);
+	await until(() => lines.some((l) => l.type === "hello"));
+	const conn = globalThis[Symbol.for("botsun-owner.v1")];
+	const drafts = () => lines.filter((l) => l.type === "icon_draft");
+	const first = draw("{}\n"), second = draw("bad");
+	await until(() => drafts().length === 2);
+	const [a, b] = drafts();
+	assert.match(a.req, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+	assert.notEqual(a.req, b.req);
+	assert.deepEqual(a, { v: 1, type: "icon_draft", pid: process.pid, at: new Date(a.at).toISOString(), name: mod.currentName(conn), req: a.req, json: "{}\n" });
+	const reply = (req, fields) => mod.serverLine(conn, JSON.stringify({ v: 1, type: "icon_draft", req, ...fields }));
+	const success = { ok: true, slug: "dot" }, failure = { ok: false, error: "required", path: "format" };
+	assert.equal(reply("unknown", success), false);
+	for (const bad of [{ ok: 1 }, { ok: true }, { ok: true, slug: "../bad" }, { ok: false, error: 42 }, { ...failure, path: [] }, { ...failure, error: "é".repeat(2048) }]) {
+		assert.equal(reply(a.req, bad), false);
+	}
+	assert.equal(reply(b.req, failure), true);
+	assert.equal(reply(b.req, success), false);
+	assert.deepEqual(JSON.parse((await second).content[0].text), failure);
+	assert.equal(conn.drafts.size, 1);
+	sock.write(JSON.stringify({ v: 1, type: "icon_draft", req: a.req, ...success }) + "\n");
+	assert.deepEqual((await first).details, success);
+
+	const room = 65536 - Buffer.byteLength(JSON.stringify({ ...a, json: "" }) + "\n");
+	const exact = "é".repeat(Math.floor(room / 2)) + "x".repeat(room % 2);
+	assert.match((await draw(exact + "x")).details.error, /too large/);
+	assert.equal(conn.drafts.size, 0);
+	const full = draw(exact);
+	await until(() => drafts().length === 3);
+	assert.equal(drafts()[2].json, exact);
+	const disabled = { ok: false, error: "custom icons disabled" };
+	assert.equal(reply(drafts()[2].req, disabled), true);
+	assert.deepEqual((await full).details, disabled);
+
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const timeout = draw("{}");
+	t.mock.timers.tick(14999);
+	assert.equal(conn.drafts.size, 1);
+	t.mock.timers.tick(1);
+	assert.equal(conn.drafts.size, 0);
+	t.mock.timers.reset();
+	assert.equal((await timeout).details.error, "No draft response from Botsun");
+	const lost = [draw("{}"), draw("{}")];
+	await until(() => drafts().length === 6);
+	sock.destroy();
+	await until(() => conn.drafts.size === 0);
+	for (const result of await Promise.all(lost)) assert.match(result.details.error, /disconnected/);
+	await until(() => lines.filter((l) => l.type === "hello").length === 2);
+	const detached = draw("{}");
+	await s.fire("session_shutdown", { reason: "reload" });
+	assert.equal(conn.drafts.size, 0);
+	assert.match((await detached).details.error, /disconnected/);
+	await s.fire("session_start", { reason: "reload" }, ctx);
+});
 
 // Another connection's answer, or a replay, says nothing about this command: only the id it sent
 // is taken. What an answer says the look is is checked against the catalog, as the icons line is.

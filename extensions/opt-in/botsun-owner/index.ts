@@ -53,6 +53,7 @@ import { latestTodo, onTodoChange, type TodoSnapshot } from "../../../lib/todo-s
 import { latestUsage, onUsageChange, type ProviderUsageSnapshot } from "../../../lib/usage-snapshot.ts";
 import { bindChildren, type ChildInfo, childTranscript, listChildren, onChildrenChange, stopChild } from "../../../lib/children.ts";
 import { claimOf, colorPush, type ColorClaim } from "./color.ts";
+import { draftAnswer, draw, failDrafts, registerIconDraw, type Drafts } from "./icon-draw.ts";
 import {
 	deliverEvent, EVENT_FEATURE, EVENT_LINE_MAX, failRequests, isReplyType, newEventState, NO_SUBSCRIPTIONS, NOT_CONNECTED, registerEventTools,
 	residentParent, sendRequest, takeReply, type EventSink, type EventState,
@@ -236,6 +237,7 @@ interface Conn {
 	 * of a set still arriving: a set is published only on its last page, so it never reads half. */
 	iconNotes?: Record<string, string>;
 	iconNotesHeld?: Record<string, string>;
+	drafts?: Drafts;
 	iconWait?: { id: string; timer: ReturnType<typeof setTimeout>; resolve: (reply: IconReply) => void };
 	/** A /icon pick made before pi wrote the session file (a new session, before its first
 	 * message): Botsun only takes an icon from a pi whose file names the session, so it goes once
@@ -1175,6 +1177,7 @@ export function serverLine(c: Conn, line: string): boolean {
 	if (v === 1 && type === "icons") return applyIcons(c, msg as Record<string, unknown>);
 	if (v === 1 && type === "looks") return applyLookNotes(c, msg as Record<string, unknown>);
 	if (v === 1 && type === "icon") return applyIconReply(c, msg as Record<string, unknown>);
+	if (v === 1 && type === "icon_draft") return Buffer.byteLength(line) < 4096 && draftAnswer(c.drafts, msg as Record<string, unknown>);
 	if (v === 1 && type === "features") return applyHostFeatures(c, msg as Record<string, unknown>);
 	if (v === 1 && type === "returned_ack") return applyReturnedAck(c, msg as Record<string, unknown>);
 	if (v === 1 && type === "event") return applyEvent(c, msg as Record<string, unknown>);
@@ -1193,7 +1196,7 @@ export const HOST_FEATURES_MAX = 32;
 function applyEvent(c: Conn, msg: Record<string, unknown>): boolean {
 	const send = c.sendMessage;
 	if (!send) return false;
-	return deliverEvent(c.events ??= newEventState(), { sendMessage: send, write: (type, fields) => writeSent(c, type, fields) }, msg);
+	return deliverEvent(c.events ??= newEventState(), { sendMessage: send, write: (type, fields) => write(c, type, fields) }, msg);
 }
 
 export function eventsReady(c: Conn | undefined): string | null {
@@ -2696,15 +2699,11 @@ export function currentName(c: Conn): string {
 	return (link || pi || basename(c.cwd) || c.cwd).slice(0, NAME_MAX);
 }
 
-function write(c: Conn, type: string, extra: Record<string, unknown> = {}): void {
-	if (!c.connected || !c.sock) return;
-	const line = JSON.stringify({ v: 1, type, pid: process.pid, at: new Date().toISOString(), name: currentName(c), ...extra });
-	try { c.sock.write(`${line}\n`); } catch {}
-}
-
-function writeSent(c: Conn, type: string, extra: Record<string, unknown>): boolean {
+function write(c: Conn, type: string, extra: Record<string, unknown> = {}): boolean {
 	if (!c.connected || !c.sock) return false;
-	write(c, type, extra);
+	const line = JSON.stringify({ v: 1, type, pid: process.pid, at: new Date().toISOString(), name: currentName(c), ...extra }) + "\n";
+	if (type === "icon_draft" && Buffer.byteLength(line) > 64 * 1024) return false;
+	try { c.sock.write(line); } catch { return false; }
 	return true;
 }
 
@@ -3021,6 +3020,7 @@ function connect(c: Conn): void {
 		c.sandboxToken = undefined; // Botsun revoked it with the connection: the next hello gets a new one
 		c.hostFeatures = undefined;
 		failIconWait(c, ICON_DISCONNECTED);
+		failDrafts(c.drafts);
 		if (c.events) failRequests(c.events);
 		scheduleRetry(c);
 	});
@@ -3031,6 +3031,7 @@ function close(c: Conn): void {
 	if (c.closed) return;
 	write(c, "bye");
 	failIconWait(c, ICON_DISCONNECTED);
+	failDrafts(c.drafts);
 	if (c.events) failRequests(c.events);
 	c.closed = true;
 	clearTimeout(c.retryTimer);
@@ -3327,12 +3328,17 @@ function main(pi: ExtensionAPI): void {
 
 	let conn: Conn | undefined;
 	activateToolSearch(pi);
+	registerIconDraw(pi, (json) => {
+		const c = conn;
+		if (!c?.connected || c.closed || !c.sock) return undefined;
+		return draw(c.drafts ??= new Map(), (req) => write(c, "icon_draft", { req, json }));
+	});
 	registerEventTools(pi, {
 		ready: () => eventsReady(conn),
 		request: (type, fields) => {
 			const c = conn;
 			if (!c) return Promise.resolve({ ok: false, error: NOT_CONNECTED });
-			return sendRequest(c.events ??= newEventState(), (t, f) => writeSent(c, t, f), type, fields);
+			return sendRequest(c.events ??= newEventState(), (t, f) => write(c, t, f), type, fields);
 		},
 	});
 	// When pi's agent_end last ran (0: none since the last idle): the phone's idle says how long the
@@ -4218,6 +4224,7 @@ function main(pi: ExtensionAPI): void {
 		if (!c || c.closed) return;
 		const reason = (event as { reason?: string }).reason;
 		if (reason === "new" || reason === "resume" || reason === "fork" || reason === "reload") {
+			failDrafts(c.drafts);
 			// The next instance picks this up in session_start; if none does
 			// (e.g. the opt-in was turned off), say bye after a grace period.
 			c.sendMessage = undefined;
