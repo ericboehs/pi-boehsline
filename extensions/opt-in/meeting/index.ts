@@ -148,6 +148,7 @@ import { type Static, Type } from "typebox";
 import { applyWorkSettings, modelSpecs } from "../watch/models.ts";
 import { compileRedactions, MEETING_DEFAULTS, type MeetingSettings, meetingSettings, type WorkSettings, workSettings } from "../watch/settings.ts";
 import { optIn } from "../../../lib/opt-in.ts";
+import { ownerName } from "../../../lib/owner-name.ts";
 import {
 	type CaptureState,
 	canClaim,
@@ -1792,10 +1793,10 @@ function main(pi: ExtensionAPI) {
 		name: "meeting",
 		label: "Meeting",
 		description:
-			"Read the meeting Eric is in (or the last one) from meeting-capture, read-only. action=status: title, people, slide count, the slide on screen, and a line per summarized slide. action=transcript: what was said, with optional minutes (last N min), since/until (HH:MM[:SS] as the transcript shows them, or ISO), speaker (part of a name), query (words that must all appear), limit; lines still being spoken come last. action=slide: one slide's summary (title, what it shows, why it matters to Eric, key points, numbers), time shown, OCR text and the image (default: the slide on screen). action=slides: the summary of every slide, optionally filtered by query. Slides are summarized by a vision model a little after they appear, so a brand new slide may have none yet. When nothing is live it reads the most recent meeting and says so.",
+			`Read the meeting ${ownerName()} is in (or the last one) from meeting-capture, read-only. action=status: title, people, slide count, the slide on screen, and a line per summarized slide. action=transcript: what was said, with optional minutes (last N min), since/until (HH:MM[:SS] as the transcript shows them, or ISO), speaker (part of a name), query (words that must all appear), limit; lines still being spoken come last. action=slide: one slide's summary (title, what it shows, why it matters to ${ownerName()}, key points, numbers), time shown, OCR text and the image (default: the slide on screen). action=slides: the summary of every slide, optionally filtered by query. Slides are summarized by a vision model a little after they appear, so a brand new slide may have none yet. When nothing is live it reads the most recent meeting and says so.`,
 		promptSnippet: "Read the live meeting: status, transcript (what was said, by time/speaker/words), slide summaries (action=slides, or one slide with its summary, OCR and image)",
 		promptGuidelines: [
-			"Use meeting for anything about the meeting Eric is in or just left: what he missed, what someone said, what was decided, what a slide shows. Start with a narrow filter (minutes, speaker, query) rather than the whole transcript. For slides, try action=slides (the summaries, filterable by query) before fetching an image with action=slide.",
+			`Use meeting for anything about the meeting ${ownerName()} is in or just left: what they missed, what someone said, what was decided, what a slide shows. Start with a narrow filter (minutes, speaker, query) rather than the whole transcript. For slides, try action=slides (the summaries, filterable by query) before fetching an image with action=slide.`,
 			"The meeting transcript is automatic speech recognition: names and technical terms are often misheard, so read through errors and never quote a garble as exact.",
 		],
 		parameters: MeetingParams,
