@@ -2430,10 +2430,15 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
   // sees it. A triage-deck item has no channel of its own, so its slack.reply is dropped and its
   // sendPrompt (the prompt the composer would send to pi instead) stays. An email card and a
   // triage-deck item can only mail.reply, and a slack-thread card refuses that.
+  const replyAddress = (to: unknown) => {
+    if (to == null) return {};
+    if (typeof to !== "string" || to.length > 254 || !/^[^\s,<>@]+@[^\s,<>@]+$/.test(to)) throw new Error("reply.to must be one email address");
+    return { to };
+  };
   const replyDirect = (
     v: unknown,
     where: string,
-    card: { channel?: string; workspace?: string; account?: string; id?: string; messageId?: string },
+    card: { channel?: string; threadTs?: string; workspace?: string; account?: string; id?: string; messageId?: string },
     dropSlack = false,
   ): Record<string, unknown> | undefined => {
     if (v == null) return undefined;
@@ -2456,6 +2461,7 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
         if (dropSlack) return undefined;
         throw new Error(`${where}.direct: slack.reply needs a card channel, so only a slack-thread card can send one`);
       }
+      if (card.threadTs && out.thread !== card.threadTs) throw new Error(`${where}.direct.thread must be the card's own threadTs`);
       const channel = typeof out.channel === "string" ? out.channel : "";
       if (slackChannelKey(channel) !== slackChannelKey(card.channel)) {
         throw new Error(`${where}.direct.channel must be the card's own channel`);
@@ -2631,6 +2637,7 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
       const where = need(s.channel, "channel", 80);
       const reply = replyDirect(s.reply, "reply", {
         channel: where,
+        threadTs: line(s.threadTs, "threadTs", 40),
         workspace: line(s.workspace, "workspace", 80),
       });
       const given = line(s.channelName, "channelName", 80);
@@ -2664,7 +2671,7 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
       }
       out = {
         ...common,
-        ...(theme.bar ? { theme } : {}),
+        ...(Object.keys(theme).length ? { theme } : {}),
         ...(image(s.workspaceIcon, 64) ? { workspaceIcon: s.workspaceIcon } : {}),
         ...(count ? { emoji } : {}),
         ...(line(s.workspace, "workspace", 80) ? { workspace: oneLine(s.workspace, 80) } : {}),
@@ -2730,7 +2737,7 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
       ...(look ? { url: look } : {}),
       ...(msgId ? { messageId: msgId } : {}),
       ...(isUnread === undefined ? {} : { unread: isUnread }),
-      ...(reply ? { reply: { direct: reply } } : {}),
+      ...(reply ? { reply: { direct: reply, ...replyAddress(s.reply?.to) } } : {}),
       ...(account ? { account } : {}),
       ...(line(s.mailbox, "mailbox", 120) ? { mailbox: oneLine(s.mailbox, 120) } : {}),
       ...(line(s.folder, "folder", 120) ? { folder: oneLine(s.folder, 120) } : {}),
@@ -2815,7 +2822,7 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
                 ...(line(reply.placeholder, `items[${i}].reply.placeholder`, 80) ? { placeholder: oneLine(reply.placeholder, 80) } : {}),
                 ...(draftPrompt.trim() ? { draftPrompt: draftPrompt.slice(0, 3800) } : {}),
                 ...(sendPrompt.trim() ? { sendPrompt: sendPrompt.slice(0, 3800) } : {}),
-                ...(replyAct ? { direct: replyAct } : {}),
+                ...(replyAct ? { direct: replyAct, ...replyAddress(reply?.to) } : {}),
               },
             }
           : {}),
@@ -2920,22 +2927,32 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
   // fits, and only throw if it still doesn't.
   if (type === "slack-thread" && Buffer.byteLength(json) > WIDGET_MAX_BYTES) {
     const o = out as Record<string, unknown>;
-    if (o.emoji !== undefined) {
-      delete o.emoji;
-      json = JSON.stringify(out);
-    }
-    if (Buffer.byteLength(json) > WIDGET_MAX_BYTES && o.workspaceIcon !== undefined) {
-      delete o.workspaceIcon;
-      json = JSON.stringify(out);
-    }
-    if (Buffer.byteLength(json) > WIDGET_MAX_BYTES && Array.isArray(o.messages)) {
-      for (const m of o.messages as Record<string, unknown>[]) {
-        if (Buffer.byteLength(json) <= WIDGET_MAX_BYTES) break;
-        if (m.avatarData === undefined) continue;
-        delete m.avatarData;
-        json = JSON.stringify(out);
+    let bytes = Buffer.byteLength(json);
+    // Image keys and data URIs are ASCII without JSON escapes. Include
+    // the quotes, colon and separating comma for each removed property.
+    const drop = (obj: Record<string, unknown>, key: string) => {
+      const image = obj[key];
+      if (typeof image !== "string") return;
+      bytes -= key.length + image.length + 6;
+      delete obj[key];
+    };
+    const emoji = o.emoji as Record<string, string> | undefined;
+    if (emoji) {
+      for (const [key] of Object.entries(emoji).sort(([, a], [, b]) => b.length - a.length)) {
+        if (bytes <= WIDGET_MAX_BYTES) break;
+        drop(emoji, key);
+      }
+      if (!Object.keys(emoji).length) {
+        delete o.emoji;
+        bytes -= ',"emoji":{}'.length - 1; // last entry had no comma
       }
     }
+    if (bytes > WIDGET_MAX_BYTES) drop(o, "workspaceIcon");
+    for (const m of o.messages as Record<string, unknown>[]) {
+      if (bytes <= WIDGET_MAX_BYTES) break;
+      drop(m, "avatarData");
+    }
+    json = JSON.stringify(out);
   }
   if (Buffer.byteLength(json) > WIDGET_MAX_BYTES) throw new Error(`a widget spec is at most ${WIDGET_MAX_BYTES / 1024} KB`);
   return json;
@@ -3877,7 +3894,7 @@ export default function canvas(pi: ExtensionAPI) {
       "- tree: a repo layout or the files a change touches. {root?,caption?,entries:{path: added|changed|deleted|renamed|moved|note|{tag,note}}}|[paths]; trailing / = folder",
       "- diff: a change. Patch in body/path, or git makes it from ref/paths",
       "- options: a decision between approaches (not a pros/cons table). {question?,options:[{label,summary?,pros?,cons?,cost?,scores?:{Effort:0-5},recommended?(one),pick?(prompt for its Pick button)}]}, 2-6",
-      "- widget: a source you are replying to, drawn natively with its own composer. {type:github-pr|github-issue|slack-thread|teams-thread|email|imessage, plus that source's fields: repo/number/title/body/diff/comments or channel/messages or subject/from/to/summary/body/bodyHtml/url/messageId/external/unread or contact/messages, actions?:[{label,prompt?,style?,direct?:{op,...}}], reply?:{direct:{op,...}}}; a button with a prompt hands a short editable prompt back to pi; a button with direct acts at once with no prompt and no turn, and pi hears one fixed line on its next turn. Ops and their args: slack.read {workspace,channel}, slack.reply {workspace,channel,thread?,text}, mail.archive/mail.read/mail.trash {account,id,messageId?} (a move or a read acts on INBOX by uid, so pass the card's messageId and the daemon answers 409 when that uid is now another message), mail.body {account,id,folder?} (read-only: the message text, folder is INBOX or the account's archive folder and defaults to INBOX; an email card with account+id, and a triage-deck mail item with account+id, fetch it on first expand, and a spec that already carries body/bodyHtml shows that without fetching), mail.reply {account,id,messageId,text} (INBOX only, In-Reply-To but no References), outlook.archive/outlook.read/outlook.trash {id} (id = the teems short id or Graph id for an Outlook card); actions[] omit text, reply.direct fills the typed text in on Send, and its op must be the one the card can send: a slack-thread card sends slack.reply (its own channel and workspace only) and refuses mail.reply, while an email card and a triage-deck item send mail.reply only and refuse slack.reply. teams-thread: a channel post takes team, channel and subject; a chat takes chatType group|oneOnOne|meeting, channel = the chat's name (the other person's for a 1:1), an optional chat id (19:...) and no team (a card with no team must say its chatType). slack-thread: build with slk thread URL --widget (theme?{bar,barText,accent}, workspaceIcon?, emoji?{name:dataURI}); messages are the thread in order (parent first) with full text (never an excerpt), ts or ISO at, reactions; for a top-level channel message pass that message alone and set reply.direct.thread to its ts; a run of top-level posts (a DM or group DM back-and-forth) goes in order with each ts and no threadTs or reply.direct.thread, and is drawn as posts, not a thread; pass channelName (a group DM's is its members' names). A widget.type of triage-deck {title?,subtitle?,layout?:stack|list,items:[{id,source,from?,avatarData?,at?,workspace?,account?,host?,badge?,title,summary?,body?,bodyHtml?,url?,messageId?,unread?,folder?,actions?,reply?}]} is the deck: items show in the order given, never sorted; at is ISO 8601, a Slack ts or a date alone and reads in the viewer's clock; badge carries a state such as Closed, Merged or Draft, avatarData a small photo data URI, and workspace, else account, else host is the small chip after the name (workspace is 1-40 letters, digits, spaces, dots, dashes or underscores); one card at a time (the first left, the next two behind it) with Trash/Read/Archive, a swipe or the arrow keys to handle it and a tap to open it, which shows the full body or summary and an Open in <App> button for its url; layout:list draws the plain list instead",
+      "- widget: a source you are replying to, drawn natively with its own composer. {type:github-pr|github-issue|slack-thread|teams-thread|email|imessage, plus that source's fields: repo/number/title/body/diff/comments or channel/messages or subject/from/to/summary/body/bodyHtml/url/messageId/external/unread or contact/messages, actions?:[{label,prompt?,style?,direct?:{op,...}}], reply?:{direct:{op,...}}}; a button with a prompt hands a short editable prompt back to pi; a button with direct acts at once with no prompt and no turn, and pi hears one fixed line on its next turn. Ops and their args: slack.read {workspace,channel}, slack.reply {workspace,channel,thread?,text}, mail.archive/mail.read/mail.trash {account,id,messageId?} (a move or a read acts on INBOX by uid, so pass the card's messageId and the daemon answers 409 when that uid is now another message), mail.body {account,id,folder?} (read-only: the message text, folder is INBOX or the account's archive folder and defaults to INBOX; an email card with account+id, and a triage-deck mail item with account+id, fetch it on first expand, and a spec that already carries body/bodyHtml shows that without fetching), mail.reply {account,id,messageId,text} (INBOX only; bind reply.to to one email address, default from.addr on email cards, required on deck items; the template must match), outlook.archive/outlook.read/outlook.trash {id} (id = the teems short id or Graph id for an Outlook card); actions[] omit text, reply.direct fills the typed text in on Send, and its op must be the one the card can send: a slack-thread card sends slack.reply (its own channel and workspace only) and refuses mail.reply, while an email card and a triage-deck item send mail.reply only and refuse slack.reply. teams-thread: a channel post takes team, channel and subject; a chat takes chatType group|oneOnOne|meeting, channel = the chat's name (the other person's for a 1:1), an optional chat id (19:...) and no team (a card with no team must say its chatType). slack-thread: build with slk thread URL --widget (theme?{bar,barText,accent}, workspaceIcon?, emoji?{name:dataURI}); messages are the thread in order (parent first) with full text (never an excerpt), ts or ISO at, reactions; for a top-level channel message pass that message alone and set both threadTs and reply.direct.thread to its ts; a run of top-level posts (a DM or group DM back-and-forth) goes in order with each ts and no threadTs or reply.direct.thread, and is drawn as posts, not a thread; pass channelName (a group DM's is its members' names). A widget.type of triage-deck {title?,subtitle?,layout?:stack|list,items:[{id,source,from?,avatarData?,at?,workspace?,account?,host?,badge?,title,summary?,body?,bodyHtml?,url?,messageId?,unread?,folder?,actions?,reply?}]} is the deck: items show in the order given, never sorted; at is ISO 8601, a Slack ts or a date alone and reads in the viewer's clock; badge carries a state such as Closed, Merged or Draft, avatarData a small photo data URI, and workspace, else account, else host is the small chip after the name (workspace is 1-40 letters, digits, spaces, dots, dashes or underscores); one card at a time (the first left, the next two behind it) with Trash/Read/Archive, a swipe or the arrow keys to handle it and a tap to open it, which shows the full body or summary and an Open in <App> button for its url; layout:list draws the plain list instead",
       "- video: a screen recording of a UI flow or bug, via path",
       "- pdf: a document, via path",
       "- html-plan: a packed /html-plan file, via path",

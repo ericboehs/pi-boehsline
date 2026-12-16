@@ -2207,14 +2207,14 @@ for (const kind of ["email", "deck"]) {
 }
 
 test("normalizeWidget carries a reply's direct op for the composer's Send", () => {
-  const slack = JSON.parse(normalizeWidget({ type: "slack-thread", workspace: "acme", channel: "platform-dev", reply: { direct: { op: "slack.reply", workspace: "acme", channel: "#platform-dev", thread: "1764878120.441900" } }, messages: [{ name: "Alex Rivera", text: "did the CR get drafted?" }] }));
+  const slack = JSON.parse(normalizeWidget({ type: "slack-thread", workspace: "acme", channel: "platform-dev", threadTs: "1764878120.441900", reply: { direct: { op: "slack.reply", workspace: "acme", channel: "#platform-dev", thread: "1764878120.441900" } }, messages: [{ name: "Alex Rivera", text: "did the CR get drafted?" }] }));
   assert.deepEqual(slack.reply, { direct: { op: "slack.reply", workspace: "acme", channel: "#platform-dev", thread: "1764878120.441900" } });
   const mail = JSON.parse(normalizeWidget({ type: "email", subject: "Release 4.16", from: { name: "Dana Park", addr: "dana.park@example.com" }, body: "Two items.", account: "acme", id: "42", messageId: "abc123@example.com", reply: { direct: { op: "mail.reply", account: "acme", id: "42" } } }));
   assert.deepEqual(mail.reply, { direct: { op: "mail.reply", account: "acme", id: "42", messageId: "abc123@example.com" } }, "a mail reply carries the card's messageId, required");
   assert.throws(() => normalizeWidget({ type: "email", subject: "S", reply: { direct: { op: "mail.reply", account: "acme", id: "42" } } }), /needs a messageId/, "a card with no Message-ID cannot build a mail reply");
   assert.throws(() => normalizeWidget({ type: "email", subject: "S", messageId: "abc123@example.com", reply: { direct: { op: "mail.reply", account: "acme", id: "42", messageId: "not a message id" } } }), /messageId must be a Message-ID/, "and one it cannot read is refused too");
-  const deckMail = JSON.parse(normalizeWidget({ type: "triage-deck", items: [{ id: "42", account: "acme", source: "email", title: "T", messageId: "abc123@example.com", reply: { sendPrompt: "Reply: {text}", direct: { op: "mail.reply", account: "acme", id: "42" } } }] }));
-  assert.deepEqual(deckMail.items[0].reply, { sendPrompt: "Reply: {text}", direct: { op: "mail.reply", account: "acme", id: "42", messageId: "abc123@example.com" } }, "a deck item's reply keeps its fallback prompt and its mail direct");
+  const deckMail = JSON.parse(normalizeWidget({ type: "triage-deck", items: [{ id: "42", account: "acme", source: "email", title: "T", messageId: "abc123@example.com", reply: { to: "dana@example.com", sendPrompt: "Reply: {text}", direct: { op: "mail.reply", account: "acme", id: "42" } } }] }));
+  assert.deepEqual(deckMail.items[0].reply, { to: "dana@example.com", sendPrompt: "Reply: {text}", direct: { op: "mail.reply", account: "acme", id: "42", messageId: "abc123@example.com" } }, "a deck item's reply keeps its fallback prompt and its mail direct");
   const mailWithId = JSON.parse(normalizeWidget({ type: "email", subject: "S", account: "acme", id: "42", messageId: "abc123@example.com", reply: { direct: { op: "mail.reply", account: "acme", id: "42" } } }));
   assert.equal(mailWithId.reply.direct.messageId, "abc123@example.com", "the email card's reply is pinned to its own message too");
   const own = JSON.parse(normalizeWidget({ type: "email", subject: "S", account: "acme", id: "42", messageId: "given@example.com", reply: { direct: { op: "mail.reply", account: "acme", id: "42", messageId: "given@example.com" } } }));
@@ -2256,6 +2256,10 @@ test("a slack reply direct must name the card's own channel and workspace", () =
       ...extra,
     });
   const direct = { op: "slack.reply", workspace: "acme", channel: "C0ENG0001" };
+  const threadTs = "1764878120.441900";
+  assert.throws(() => card(direct, { threadTs }), /direct\.thread/);
+  assert.throws(() => card({ ...direct, thread: "1764878120.441901" }, { threadTs }), /direct\.thread/);
+  assert.equal(JSON.parse(card({ ...direct, thread: threadTs }, { threadTs })).reply.direct.thread, threadTs);
   assert.equal(JSON.parse(card(direct)).reply.direct.channel, "C0ENG0001", "the card's own channel");
   assert.deepEqual(
     JSON.parse(

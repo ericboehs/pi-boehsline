@@ -798,7 +798,9 @@ session and is in no spec. A `slack.reply` is only ever stored on a
 triage-deck item has no channel, so a `reply.direct` with `slack.reply` is
 dropped and its `sendPrompt` stays. A card with no `workspace` cannot send a
 Slack reply either: a channel name like `general` exists in every workspace, so
-both names must be there to compare.
+both names must be there to compare. If the card has `threadTs`, its
+`reply.direct.thread` must be identical. The composer shows the direct workspace,
+channel name or raw ID, and whether the reply goes to a thread or the channel.
 
 **Direct replies.** Sending an unchanged draft takes two taps at least 600 ms
 apart and less than five seconds apart. Edited replies take one. Replies reject
@@ -814,7 +816,12 @@ and `mail.read` take an optional `messageId`: the card's own Message-ID, which
 the daemon compares with the one the INBOX uid answers with today. A mismatch
 is a 409 ("the message changed"), and so is a hint it cannot read ("the message
 could not be read"); neither runs the move or the flag. `mail.reply` requires
-it and refuses a template whose In-Reply-To is another message. The email card
+it and refuses a template whose In-Reply-To is another message. Set `reply.to`
+(next to `reply.direct`) to one bare email address. It defaults to `from.addr`
+on email cards; deck items must supply it explicitly. The composer shows this
+address, never a draft's To field. The daemon refuses the send if it cannot
+verify every To, Cc and Bcc against that address, including when the message
+has a different Reply-To. The email card
 or deck item supplies `account`, `id` and `messageId`; a `reply.direct` that
 names different values is rejected. A card whose
 `folder` is set and is not INBOX keeps its prompt button instead: those ops act

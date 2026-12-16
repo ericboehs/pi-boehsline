@@ -1379,11 +1379,11 @@ async function replyHarness(t, { mail = false, script = "exit 0", failFirstTempl
   mkdirSync(session);
   writeFileSync(join(session, "meta.json"), JSON.stringify({ pid: process.pid, started: new Date().toISOString() }));
   writeFileSync(join(session, "sections.json"), JSON.stringify([{ id: "card", kind: "widget", file: "card.widget" }]));
-  writeFileSync(join(session, "card.widget"), JSON.stringify({ type: mail ? "email" : "slack-thread", reply: { direct } }));
+  writeFileSync(join(session, "card.widget"), JSON.stringify({ type: mail ? "email" : "slack-thread", from: { addr: "dana@example.com" }, reply: { direct } }));
   writeFileSync(bin, `#!/bin/sh
 if [ "$2" = reply ]; then
   if [ "${failFirstTemplate}" = true ] && [ ! -f '${calls}' ]; then printf x >> '${calls}'; exit 1; fi
-  printf 'In-Reply-To: <a@example.com>\\n\\nOn it\\n'; exit 0; fi
+  printf 'To: Dana <dana@example.com>\\nIn-Reply-To: <a@example.com>\\n\\nOn it\\n'; exit 0; fi
 printf x >> '${calls}'
 ${script}\n`, { mode: 0o700 });
   let daemon;
@@ -1416,7 +1416,7 @@ ${script}\n`, { mode: 0o700 });
   };
   await restart();
   return {
-    restart, body, session, key: join(session, "sent", REPLY_ID),
+    restart, body, session, bin, key: join(session, "sent", REPLY_ID),
     count: () => existsSync(calls) ? statSync(calls).size : 0,
     post: (overrides) => postJson(daemon.port, "/s/s-replies/action", { ...body, ...overrides }),
   };
@@ -1449,6 +1449,31 @@ for (const scenario of ["button only", "wrong workspace", "wrong thread", "deck 
   });
 }
 
+test("reply guard: a template following a different Reply-To is refused before send", async (t) => {
+  const h = await replyHarness(t, { mail: true });
+  const file = join(h.session, "card.widget");
+  const card = JSON.parse(readFileSync(file, "utf8"));
+  card.from.addr = "other@example.com";
+  card.draft = { to: "dana@example.com" };
+  writeFileSync(file, JSON.stringify(card));
+  assert.deepEqual(await h.post(), { status: 409, body: "the reply would go to dana@example.com" });
+  assert.equal(h.count(), 0);
+  card.reply.to = "dana@example.com";
+  writeFileSync(file, JSON.stringify(card));
+  assert.equal((await h.post()).status, 200);
+  assert.equal(h.count(), 1);
+});
+
+test("reply guard: malformed existing records remain uncertain", async (t) => {
+  const h = await replyHarness(t);
+  mkdirSync(join(h.session, "sent"));
+  for (const bad of ["", "ok broken", "x".repeat(129)]) {
+    writeFileSync(h.key, bad);
+    assert.equal((await h.post()).status, 504);
+  }
+  assert.equal(h.count(), 0);
+});
+
 test("reply guard: synchronous spawn failure allows retry", async () => {
   const execFile = () => { throw new Error("spawn failed"); };
   const r = await run("slack.reply", { workspace: "acme", channel: "#general", text: "Hello" }, { execFile, bin: "/bin/slk" });
@@ -1459,11 +1484,20 @@ test("reply guard: synchronous spawn failure allows retry", async () => {
 
 test("reply guard: daemon releases a failed spawn for retry", async (t) => {
   const h = await replyHarness(t, { failFirstSpawn: true });
-  assert.deepEqual(await h.post(), { status: 502, body: "the slack command failed" });
+  assert.deepEqual(await h.post(), { status: 422, body: "the slack command failed" });
   assert.equal(existsSync(h.key), false);
   assert.equal(h.count(), 0);
   assert.equal((await h.post()).status, 200);
   assert.equal(h.count(), 1);
+});
+
+test("reply guard: missing tools report definite failures", async (t) => {
+  for (const mail of [false, true]) {
+    const h = await replyHarness(t, { mail });
+    rmSync(h.bin);
+    assert.deepEqual(await h.post(), { status: 422, body: `${mail ? "himalaya" : "slk"} not found` });
+    assert.equal(existsSync(h.key), false);
+  }
 });
 
 test("reply guard: daemon reports an unavailable claim before sending", async (t) => {
@@ -1591,7 +1625,7 @@ test("reply guard: sendId expires after ten minutes", async (t) => {
 
 test("reply guard: definite failure releases the key", async (t) => {
   const h = await replyHarness(t, { mail: true, failFirstTemplate: true });
-  assert.equal((await h.post()).status, 502);
+  assert.equal((await h.post()).status, 422);
   assert.equal(existsSync(h.key), false);
   assert.equal((await h.post()).status, 200);
   assert.equal(h.count(), 2);
@@ -1713,7 +1747,7 @@ const INBOX_SPEC = {
       source: "email",
       title: "Reply",
       messageId: "abc.123@example.com",
-      reply: { sendPrompt: "Reply: {text}", direct: { op: "mail.reply", account: "acme", id: "42", messageId: "abc.123@example.com" } },
+      reply: { to: "dana@example.com", sendPrompt: "Reply: {text}", direct: { op: "mail.reply", account: "acme", id: "42", messageId: "abc.123@example.com" } },
     },
   ],
 };
@@ -1945,6 +1979,18 @@ test("slack.read, slack.reply and mail.reply build their exact argv, and refuse 
   assert.deepEqual(argvFor("mail.archive", { account: "acme", id: "42", messageId: "abc\u0000@example.com" }), { status: 400, error: "messageId must be a message id" }, "a control byte is refused too");
 });
 
+test("mail.reply checks every recipient, including folded and repeated headers", async () => {
+  for (const headers of ["Cc: Other <other@example.com>", "To: other@example.com", "Bcc: other@example.com", "Cc: dana@example.com,\r\n other@example.com"]) {
+    const execFile = (_, argv, opts, cb) => {
+      assert.equal(argv[1], "reply");
+      cb(null, `In-Reply-To: <abc@example.com>\r\nTo: Dana <dana@example.com>\r\n${headers}\r\n\r\nHello`, "");
+    };
+    const result = await run("mail.reply", { account: "acme", id: "42", text: "Hello", messageId: "abc@example.com" }, { execFile, bin: "/bin/himalaya", replyTo: "dana@example.com" });
+    assert.equal(result.status, 409);
+    assert.equal(result.error, "the reply would go to other@example.com");
+  }
+});
+
 test("mail.reply builds a template, then sends that same text through stdin, never a temp file", async () => {
   const calls = [];
   const exec = (path, argv, opts, cb) => {
@@ -1953,7 +1999,7 @@ test("mail.reply builds a template, then sends that same text through stdin, nev
     cb(null, argv[1] === "reply" ? "From: eric@example.com\nTo: dana.park@example.com\nIn-Reply-To: <abc123@example.com>\n\nOn it\n\n> quoted\n" : "", "");
     return { stdin: { end: (s) => (call.stdin += s) } };
   };
-  assert.deepEqual(await run("mail.reply", { account: "acme", id: "42", text: "On it", messageId: "abc123@example.com" }, { execFile: exec, bin: "/bin/himalaya" }), { ok: true });
+  assert.deepEqual(await run("mail.reply", { account: "acme", id: "42", text: "On it", messageId: "abc123@example.com" }, { execFile: exec, bin: "/bin/himalaya", replyTo: "dana.park@example.com" }), { ok: true });
   assert.equal(calls.length, 2);
   assert.deepEqual(calls[0].argv, ["template", "reply", "-a", "acme", "42", "On it"], "no -A: the sender only");
   assert.deepEqual(calls[1].argv, ["template", "send", "-a", "acme"], "the template goes in on stdin");
@@ -2022,9 +2068,9 @@ test("mail.reply refuses to send when the template replies to another message th
     cb(null, argv[1] === "reply" ? "From: eric@example.com\nTo: dana.park@example.com\nIn-Reply-To: <abc123@example.com>\n\nOn it\n" : "", "");
     return { stdin: { end: () => {} } };
   };
-  assert.deepEqual(await run("mail.reply", { account: "acme", id: "42", text: "On it", messageId: "abc123@example.com" }, { execFile: exec, bin: "/bin/himalaya" }), { ok: true });
+  assert.deepEqual(await run("mail.reply", { account: "acme", id: "42", text: "On it", messageId: "abc123@example.com" }, { execFile: exec, bin: "/bin/himalaya", replyTo: "dana.park@example.com" }), { ok: true });
   assert.deepEqual(calls.at(-1), ["template", "send", "-a", "acme"], "the ids agree, so the reply goes out");
-  assert.deepEqual(await run("mail.reply", { account: "acme", id: "42", text: "On it", messageId: "<abc123@example.com>" }, { execFile: exec, bin: "/bin/himalaya" }), { ok: true }, "angle brackets are stripped before the check");
+  assert.deepEqual(await run("mail.reply", { account: "acme", id: "42", text: "On it", messageId: "<abc123@example.com>" }, { execFile: exec, bin: "/bin/himalaya", replyTo: "dana.park@example.com" }), { ok: true }, "angle brackets are stripped before the check");
 
   const before = calls.length;
   assert.deepEqual(await run("mail.reply", { account: "acme", id: "42", text: "On it", messageId: "other@example.com" }, { execFile: exec, bin: "/bin/himalaya" }), {
@@ -2041,7 +2087,7 @@ test("a template pipe that closes early is not a crashed daemon, and a send time
   let listened = 0;
   let ended = 0;
   const exec = (path, argv, opts, cb) => {
-    cb(null, argv[1] === "reply" ? "From: eric@example.com\nIn-Reply-To: <abc123@example.com>\n\nOn it\n" : "", "");
+    cb(null, argv[1] === "reply" ? "To: dana@example.com\nIn-Reply-To: <abc123@example.com>\n\nOn it\n" : "", "");
     return {
       stdin: {
         on: (ev, fn) => {
@@ -2055,7 +2101,7 @@ test("a template pipe that closes early is not a crashed daemon, and a send time
       },
     };
   };
-  assert.deepEqual(await run("mail.reply", { account: "acme", id: "42", text: "On it", messageId: "abc123@example.com" }, { execFile: exec, bin: "/bin/himalaya" }), { ok: true });
+  assert.deepEqual(await run("mail.reply", { account: "acme", id: "42", text: "On it", messageId: "abc123@example.com" }, { execFile: exec, bin: "/bin/himalaya", replyTo: "dana@example.com" }), { ok: true });
   assert.deepEqual([listened, ended], [2, 1], "himalaya's stdin has an error listener, so EPIPE never reaches the process");
 
   const killed = Object.assign(new Error("Command failed: slk"), { killed: true });
@@ -2067,11 +2113,11 @@ test("a template pipe that closes early is not a crashed daemon, and a send time
   });
 
   const mailTimeout = (p, argv, o, cb) => {
-    if (argv[1] === "reply") return cb(null, "From: eric@example.com\nIn-Reply-To: <abc123@example.com>\n\nOn it\n", "");
+    if (argv[1] === "reply") return cb(null, "To: dana@example.com\nIn-Reply-To: <abc123@example.com>\n\nOn it\n", "");
     cb(killed, "", "");
     return { stdin: { end: () => {} } };
   };
-  assert.deepEqual(await run("mail.reply", { account: "acme", id: "42", text: "On it", messageId: "abc123@example.com" }, { execFile: mailTimeout, bin: "/bin/himalaya" }), {
+  assert.deepEqual(await run("mail.reply", { account: "acme", id: "42", text: "On it", messageId: "abc123@example.com" }, { execFile: mailTimeout, bin: "/bin/himalaya", replyTo: "dana@example.com" }), {
     status: 504,
     error: "the reply may have been sent; check before sending again",
     kind: "timeout",

@@ -330,7 +330,7 @@ function once(exec, path, argv, { tool, stdin = null, maxBuffer = ACTION_MAX_OUT
  * returns) and refuses one the page's card never stored: that is a 403, not a
  * 400, and the allowlist's own refusals still come first.
  */
-export function run(op, args, { execFile: exec = nodeExecFile, bin, session = "", root = "", now = Date.now, allowed } = {}) {
+export function run(op, args, { execFile: exec = nodeExecFile, bin, session = "", root = "", now = Date.now, allowed, replyTo } = {}) {
   const v = argvFor(op, args);
   if (v.error) return Promise.resolve(v);
   if (allowed && !allowed(op, v)) return Promise.resolve({ status: 403, error: "that action is not on this card" });
@@ -341,7 +341,7 @@ export function run(op, args, { execFile: exec = nodeExecFile, bin, session = ""
   const binFor = slack ? slkBin : outlook ? teemsBin : himalayaBin;
   const path = bin ?? binFor();
   if (!path) return Promise.resolve({ status: 503, error: `${slack ? "slk" : outlook ? "teems" : "himalaya"} not found`, kind: "notfound" });
-  const ctx = { exec, path, session, root, now };
+  const ctx = { exec, path, session, root, now, replyTo };
   const go = () => dispatch(op, v, ctx, tool, outlook);
   return LOCKED_OPS.has(op) ? serialized(`${v.account}\n${v.id}`, go) : go();
 }
@@ -367,8 +367,36 @@ function dispatch(op, v, ctx, tool, outlook) {
     if (v.messageId && bareId(headerValue(t.out, "In-Reply-To")) !== v.messageId) {
       return { status: 409, error: "the message changed; check it before replying", kind: "changed", detail: `in-reply-to ${bareId(headerValue(t.out, "In-Reply-To"))}` };
     }
+    const refused = checkRecipients(t.out, ctx.replyTo);
+    if (refused) return refused;
     return once(exec, path, MAIL_SEND_ARGV(v), { tool, stdin: t.out }).then((s) => (s.ok ? { ok: true } : mayHaveSent(s)));
   });
+}
+
+// Accept only unambiguous mailbox lists. Never extract just the first angle
+// address: a second recipient can follow it or appear on a folded/repeated line.
+function checkRecipients(template, bound) {
+  const unknown = { status: 409, error: "the reply recipient could not be verified", kind: "changed" };
+  const headers = template.split(/\r?\n\r?\n/, 1)[0].replace(/\r?\n[ \t]+/g, " ");
+  if (/\r(?!\n)|\0/.test(headers)) return unknown;
+  let hasTo = false;
+  for (const line of headers.split(/\r?\n/)) {
+    if (!/^[!-9;-~]+:/.test(line) || /^resent-/i.test(line)) return unknown;
+    const field = /^(to|cc|bcc):/i.exec(line);
+    if (!field) continue;
+    const value = line.slice(field[0].length).trim();
+    if (!value) continue;
+    if (field[1].toLowerCase() === "to") hasTo = true;
+    // A quoted display name can contain commas; consume it as a unit.
+    const mailbox = /(?:(?:"[^"\\]*"[ \t]*|[^,<>@"():;\\]*)<([^<>]+)>[ \t]*|([^,<>]+))(?:,[ \t]*|$)/y;
+    while (mailbox.lastIndex < value.length) {
+      const match = mailbox.exec(value);
+      const address = match?.[1] ?? match?.[2]?.trim();
+      if (!address || address.length > 254 || !/^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9.-]+$/.test(address)) return unknown;
+      if (address !== bound) return { status: 409, error: `the reply would go to ${address}`, kind: "changed" };
+    }
+  }
+  return hasTo ? null : unknown;
 }
 
 export const MAY_HAVE_SENT = "the reply may have been sent; check before sending again";

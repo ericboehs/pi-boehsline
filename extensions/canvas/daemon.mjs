@@ -1162,20 +1162,20 @@ function storedDirects(id, section, itemId, reply) {
     const spec = readSectionSpec(id, sec.file);
     if (!spec) continue;
     const own = bareMessageId(spec.messageId);
-    const take = (direct, messageId) => {
-      if (direct && typeof direct === "object" && !Array.isArray(direct) && typeof direct.op === "string") directs.push({ direct, messageId });
+    const take = (direct, messageId, replyTo) => {
+      if (direct && typeof direct === "object" && !Array.isArray(direct) && typeof direct.op === "string") directs.push({ direct, messageId, replyTo });
     };
     const account = typeof spec.account === "string" ? spec.account : typeof spec.mailbox === "string" ? spec.mailbox : "";
     if (account && typeof spec.id === "string") identities.push(`${account.trim()}\n${spec.id.trim()}`);
     if (!reply && Array.isArray(spec.actions)) for (const a of spec.actions) take(a?.direct, own);
-    if (!reply || spec.type !== "triage-deck") take(spec.reply?.direct, own);
+    if (!reply || spec.type !== "triage-deck") take(spec.reply?.direct, own, spec.reply?.to ?? spec.from?.addr);
     if (reply && (!itemId || spec.type !== "triage-deck")) continue;
     for (const it of Array.isArray(spec.items) ? spec.items : []) {
       if (!it || typeof it !== "object") continue;
       if (itemId && it.id !== itemId) continue;
       const mid = bareMessageId(it.messageId) || own;
       if (!reply && Array.isArray(it.actions)) for (const a of it.actions) take(a?.direct, mid);
-      take(it.reply?.direct, mid);
+      take(it.reply?.direct, mid, it.reply?.to);
       if (typeof it.account === "string" && typeof it.id === "string") identities.push(`${it.account.trim()}\n${it.id.trim()}`);
     }
   }
@@ -1199,7 +1199,7 @@ function directAllowed(id, section, itemId, op, values) {
   delete wanted.text;
   if (op === "mail.body") delete wanted.html;
   if (op === "mail.body" && identities.includes(`${String(wanted.account ?? "").trim()}\n${String(wanted.id ?? "").trim()}`)) return true;
-  for (const { direct, messageId } of directs) {
+  for (const { direct, messageId, replyTo } of directs) {
     if (direct.op !== op) continue;
     const stored = { ...direct };
     delete stored.op;
@@ -1217,7 +1217,7 @@ function directAllowed(id, section, itemId, op, values) {
       same = false;
       break;
     }
-    if (same) return true;
+    if (same) return { replyTo };
   }
   return false;
 }
@@ -1242,6 +1242,7 @@ export async function runClaimedReply(claim, run) {
 }
 
 const SENT_RECORD_MAX = 128;
+const SENT_RECORD = /^(ok|sending|may-have-sent)(?: ([a-f0-9]{64}))?$/;
 
 function replyFingerprint(op, { argv, ...args }, section, itemId) {
   // Hash validated arguments, not the derived command line or client key order.
@@ -1259,7 +1260,8 @@ function claimReply(id, sendId, fingerprint) {
     const file = join(dir, name);
     const stat = lstatSync(file);
     if (stat.mtimeMs > cutoff || !stat.isFile() || stat.size > SENT_RECORD_MAX) continue;
-    if (readFileSync(file, "utf8").split(" ")[0] !== "sending") rmSync(file);
+    const record = SENT_RECORD.exec(readFileSync(file, "utf8"));
+    if (record && record[1] !== "sending") rmSync(file);
   }
   const path = join(dir, sendId);
   try {
@@ -1267,9 +1269,11 @@ function claimReply(id, sendId, fingerprint) {
   } catch (err) {
     if (err.code !== "EEXIST") throw err;
     const stat = lstatSync(path);
-    if (!stat.isFile() || stat.size > SENT_RECORD_MAX) throw new Error("invalid sent record");
+    // An existing but damaged record cannot prove that nothing went out.
+    const record = stat.isFile() && stat.size <= SENT_RECORD_MAX && SENT_RECORD.exec(readFileSync(path, "utf8"));
+    if (!record) return { prior: "may-have-sent" };
     // Legacy records contain only the state; keep their original retry behavior.
-    const [prior, stored] = readFileSync(path, "utf8").split(" ");
+    const [, prior, stored] = record;
     if (stored !== undefined && stored !== fingerprint) return { mismatch: true };
     if (prior === "sending" && Date.now() - stat.mtimeMs > SENDING_STALE_MS) return { prior: "may-have-sent" };
     return { prior };
@@ -1323,12 +1327,13 @@ async function directAction(req, res, id) {
   }
   if ("text" in args && !section) return send(res, 400, "text needs a section");
   const allowed = (name, values) => directAllowed(id, section, item, name, values);
-  let claim;
+  let claim, binding;
   if (op === "slack.reply" || op === "mail.reply") {
     if (typeof body.sendId !== "string" || !SEND_ID.test(body.sendId)) return send(res, 400, "reply needs a valid sendId");
     const values = argvFor(op, args);
     if (values.error) return send(res, 400, values.error);
-    if (!allowed(op, values)) return send(res, 403, "that action is not on this card");
+    binding = allowed(op, values);
+    if (!binding) return send(res, 403, "that action is not on this card");
     try {
       claim = claimReply(id, body.sendId, replyFingerprint(op, values, section, item));
     } catch {
@@ -1339,7 +1344,7 @@ async function directAction(req, res, id) {
     if (claim.prior === "may-have-sent") return send(res, 504, MAY_HAVE_SENT);
     if (!claim.finish) return send(res, 409, "already sending");
   }
-  const run = () => runDirectAction(op, args, { session: id, root: ROOT, allowed: claim ? undefined : allowed });
+  const run = () => runDirectAction(op, args, { session: id, root: ROOT, replyTo: binding?.replyTo, allowed: claim ? undefined : allowed });
   const r = claim ? await runClaimedReply(claim, run) : await run();
   logAction(op, args, r.ok ? "ok" : `error ${r.status || 502}`, r.detail);
   const readOnly = READ_ONLY_OPS.has(op);
@@ -1348,6 +1353,9 @@ async function directAction(req, res, id) {
   } catch {}
   if (!r.ok) {
     if (r.kind === "seen") return send(res, r.status || 502, JSON.stringify({ error: r.error, kind: "seen", body: r.body, ...(r.truncated ? { truncated: true } : {}) }), { "Content-Type": "application/json; charset=utf-8" });
+    // The host treats 5xx as uncertain. Only failures before a send can
+    // reach here without MAY_HAVE_SENT (missing tool, spawn or template).
+    if (claim && r.status >= 500 && r.error !== MAY_HAVE_SENT) return send(res, 422, r.error);
     return send(res, r.status || 502, r.error);
   }
   if (readOnly) return json(res, readOnlyBody(r, id));

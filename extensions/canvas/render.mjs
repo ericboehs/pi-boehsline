@@ -3456,7 +3456,7 @@ function cwSlackUrl(raw) {
 
 function cwSlackTheme(root, theme) {
   const bar = cwHex(theme?.bar);
-  if (!bar) return;
+  if (!theme) return;
   const text = cwHex(theme.barText) || "#ffffff";
   const luminance = (hex) => {
     const [r, g, b] = hex.slice(1).match(/../g).map(pair => {
@@ -3469,7 +3469,7 @@ function cwSlackTheme(root, theme) {
     const a = luminance(x), b = luminance(y);
     return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
   };
-  if (contrast(bar, text) >= 3) {
+  if (bar && contrast(bar, text) >= 3) {
     root.style.setProperty("--cw-slack-bar", bar);
     root.style.setProperty("--cw-slack-bar-text", text);
   }
@@ -3498,18 +3498,12 @@ const cwSlackChan = (spec) => {
   return cwSlackDm(spec) ? name : `#${name}`;
 };
 
-// The channel a slack.reply direct really sends to. A plain name is shown as itself, never the
-// card's channelName (which can be any text); channelName is used only for an id, and only when
-// that id is the card's own.
-const cwSlackReplyChan = (spec, replyDirect) => {
-  const direct = cwLine(replyDirect?.channel, 80);
-  if (!direct) return cwSlackChan(spec);
-  const bare = direct.replace(/^#/, "");
-  if (!CW_SLACK_ID.test(bare)) return `#${bare}`;
-  const same = cwLine(spec?.channel, 80).replace(/^#/, "") === bare;
-  const given = same ? cwLine(spec?.channelName, 80)?.replace(/^#/, "") : "";
-  if (bare.startsWith("D")) return given || "Direct message";
-  return given && (/^mpdm-/.test(given) || given.includes(", ")) ? given : `#${given || bare}`;
+// Only the direct fields are bound to the send. channelName is free text.
+const cwSlackDestination = (direct) => {
+  const bare = cwLine(direct.channel, 80).replace(/^#/, "");
+  const channel = CW_SLACK_ID.test(bare) ? bare : `#${bare}`;
+  const scope = direct.thread ? `thread ${cwLine(direct.thread, 40)}` : "channel";
+  return `Sends to ${cwLine(direct.workspace, 80)} ${channel} (${scope})`;
 };
 
 const cwSlackPlain = (s) => String(s ?? "").replace(/&(amp|lt|gt);/g, (_, k) => (k === "amp" ? "&" : k === "lt" ? "<" : ">"));
@@ -3712,16 +3706,14 @@ function cwSlackBlocks(text, ctx) {
 
 // A message is jumbo when it is only emoji (custom :tokens: as <img>, or native pictographs as
 // plain text) and whitespace, at most 3 of them in all — "<one native emoji> :party:" counts as 2, not as 1 node.
-const CW_SLACK_PICTO_ONLY = /^[\p{Extended_Pictographic}\s]+$/u;
-const CW_SLACK_PICTO_EACH = /\p{Extended_Pictographic}/gu;
+const CW_SLACK_EMOJI_SEQUENCE = /\p{RGI_Emoji}/gv;
 function cwSlackJumbo(para) {
   const nodes = [...para.childNodes].filter(n => n.nodeType !== 3 || n.textContent.trim());
   if (!nodes.length) return false;
   let count = 0;
   for (const n of nodes) {
     if (n.nodeType === 3) {
-      if (!CW_SLACK_PICTO_ONLY.test(n.textContent)) return false;
-      count += n.textContent.match(CW_SLACK_PICTO_EACH)?.length ?? 0;
+      if (n.textContent.replace(CW_SLACK_EMOJI_SEQUENCE, () => { count++; return ""; }).trim()) return false;
     } else if (n.classList?.contains("cw-emoji")) {
       count += 1;
     } else {
@@ -3769,7 +3761,7 @@ function cwSlack(spec, opts) {
   // A lone channel message's ts is a thread to start, but not a DM's, and not when a direct send
   // says where it goes: that send posts at top level unless it names a thread.
   const lone = messages.length === 1 && !replyDirect && !cwSlackDm(spec) ? cwLine(messages[0]?.ts, 40) : "";
-  const inThread = Boolean(cwLine(spec.threadTs, 40) || replyDirect?.thread || lone);
+  const inThread = Boolean(replyDirect ? replyDirect.thread : cwLine(spec.threadTs, 40) || lone);
   const threaded = inThread && messages.length > 1;
 
   const countEl = h("span", { class: "cw-top-meta" });
@@ -3878,7 +3870,7 @@ function cwSlack(spec, opts) {
     fill: memo.sent ? "" : cwText(spec.draft),
     direct: replyDirect,
     itemId: cwLine(spec.id, 40),
-    to: replyDirect ? `Sends to ${cwLine(replyDirect.workspace, 40)} ${cwSlackReplyChan(spec, replyDirect)}` : "",
+    to: replyDirect ? cwSlackDestination(replyDirect) : "",
     off: () => broadcast.checked,
     send: (text) => widgetPrompt("slack-thread", spec, { kind: "reply", text, broadcast: broadcast.checked }),
     draft: () => widgetPrompt("slack-thread", spec, { kind: "draft" }),
@@ -5278,7 +5270,7 @@ function cwMailParts(spec, opts, cfg = {}) {
     foldDone.textContent = doneLine();
     foldDone.hidden = !doneLine();
     undoBtn.hidden = !(doneLine() && st.undo && !String(st.op).startsWith("outlook.") && Date.now() < memo.undoUntil && typeof opts?.onDirectAction === "function");
-    if (ui.directHint) ui.directHint.textContent = `Replies to ${st.to || cwLine(from.addr, 200) || sender}`;
+    if (ui.directHint) ui.directHint.textContent = `Replies to ${cwLine(spec.reply?.to ?? from.addr, 254) || "unverified address (send blocked)"}`;
     for (const row of [src, headRow]) {
       row.setAttribute("role", "button");
       row.setAttribute("tabindex", "0");

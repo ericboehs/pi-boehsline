@@ -559,6 +559,7 @@ button.cw-pill.cw-armed, button.cw-tap.cw-armed { outline: 2px solid var(--cw-ac
 .cw-slack .cw-top { background: var(--cw-slack-bar, #4a154b); color: var(--cw-slack-bar-text, #fff); }
 .cw-ws-icon { width: 20px; height: 20px; border-radius: 5px; flex: none; }
 .cw-slack .cw-emoji { width: 1.25em; height: 1.25em; vertical-align: -0.25em; object-fit: contain; }
+.cw-slack .cw-jumbo { font-size: 32px; line-height: 1.2; }
 .cw-slack .cw-jumbo .cw-emoji { width: 32px; height: 32px; }
 .cw-slack .cw-mention { background: var(--cw-mention-bg); color: var(--cw-mention-ink); }
 .cw-slack .cw-av.cw-square { border-radius: 7px; font-weight: 800; font-size: 12.5px; }

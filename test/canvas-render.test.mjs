@@ -1458,7 +1458,7 @@ test("a lone DM message with a ts, or one with a direct send and no thread, post
   const group = { ...dm, channel: "C0EXAMPLE1", channelName: "Ana Diaz, Ben Ode", reply: { direct: { op: "slack.reply", workspace: "acme", channel: "C0EXAMPLE1" } } };
   const el = render.renderWidget(group, {});
   assert.equal(el.querySelector(".cw-broadcast"), null);
-  assert.ok(text(el).includes("Sends to acme Ana Diaz, Ben Ode"), "the Sends to line has no # for a group DM either");
+  assert.ok(text(el).includes("Sends to acme C0EXAMPLE1 (channel)"), "the destination uses the direct ID, not arbitrary member names");
   const chan = { ...dm, channel: "C0EXAMPLE2", channelName: "platform-dev", reply: { direct: { op: "slack.reply", workspace: "acme", channel: "C0EXAMPLE2" } } };
   assert.equal(render.renderWidget(chan, {}).querySelector("textarea").getAttribute("placeholder"), "Message #platform-dev\u2026", "a direct send without a thread posts at top level, so the card says so");
 });
@@ -1476,7 +1476,7 @@ test("Slack media normalization filters colors and untrusted image sources", () 
   assert.deepEqual(filtered.theme, { bar: "#123abc" });
   assert.equal(filtered.workspaceIcon, undefined);
   assert.deepEqual(filtered.emoji, slackMedia.emoji);
-  assert.equal(norm({ theme: { accent: "#ffffff" } }).theme, undefined);
+  assert.deepEqual(norm({ theme: { accent: "#ffffff" } }).theme, { accent: "#ffffff" });
   assert.throws(() => norm({ theme: "red" }), /theme/);
 });
 
@@ -1557,7 +1557,9 @@ test("normalizeWidget drops a slack-thread's emoji, then its icon, then the olde
   assert.ok(fine.emoji && fine.workspaceIcon, "under budget: nothing is dropped");
 
   const emojiDropped = JSON.parse(normalizeWidget(spec(2)));
-  assert.equal(emojiDropped.emoji, undefined, "over budget: emoji goes first");
+  assert.deepEqual(Object.keys(emojiDropped.emoji), ["e1", "e2"], "drop only enough emoji to fit");
+  const mixed = JSON.parse(normalizeWidget({ ...spec(4), emoji: { small: big(200), large: emojiVal, medium: big(32 * 1024) } }));
+  assert.deepEqual(Object.keys(mixed.emoji), ["small", "medium"]);
   assert.ok(emojiDropped.workspaceIcon, "the icon survives while dropping emoji alone frees enough room");
   assert.ok(emojiDropped.messages.every((m) => m.avatarData), "and so do all the avatars");
 
@@ -1574,6 +1576,20 @@ test("normalizeWidget drops a slack-thread's emoji, then its icon, then the olde
   const firstKept = kept.indexOf(true);
   assert.ok(kept.slice(0, firstKept).every((k) => !k) && kept.slice(firstKept).every((k) => k), "the oldest (earliest) messages lose their avatar first");
   assert.ok(Buffer.byteLength(JSON.stringify(avatarsThinned)) <= 256 * 1024);
+});
+
+test("Slack accepts null themes and applies a standalone accent", () => {
+  const card = (theme) => JSON.parse(normalizeWidget({ ...slackCard("hello"), theme }));
+  assert.equal(card(null).theme, undefined);
+  const accent = "#3278ac";
+  const spec = card({ accent });
+  assert.deepEqual(spec.theme, { accent });
+  assert.equal(render.renderWidget(spec, {}).style.getPropertyValue("--cw-accent"), accent);
+});
+
+test("Slack jumbo counts emoji sequences, not code points", () => {
+  for (const msg of ["❤️ 👍🏽 👩‍💻", "🇨🇦"]) assert.ok(render.renderWidget(slackCard(msg), {}).querySelector(".cw-jumbo"), msg);
+  for (const msg of ["©", "❤️ 👍🏽 👩‍💻 🇨🇦"]) assert.equal(render.renderWidget(slackCard(msg), {}).querySelector(".cw-jumbo"), null, msg);
 });
 
 test("Slack bare links trim punctuation, preserve balanced parentheses and skip code", () => {
@@ -2930,6 +2946,7 @@ test("the page draws widgets with render.mjs's renderWidget, styled by render.cs
   assert.match(ruleFor(".cw-slack .cw-broadcast"), /color: var\(--cw-ink\)/, "the broadcast label takes the theme's ink, never a hard-coded white");
   assert.doesNotMatch(ruleFor(".cw-slack .cw-broadcast"), /#fff|\bwhite\b|#ffffff/i);
   assert.match(ruleFor(".cw-slack .cw-broadcast .cw-checkbox"), /width: 15px/, "a checkbox big enough to read as one");
+  assert.match(ruleFor(".cw-slack .cw-jumbo"), /font-size: 32px/);
   assert.match(ruleFor(".cw-slack .cw-broadcast .cw-checkbox"), /accent-color: var\(--cw-accent\)|accent-color/, "the checkbox takes the theme accent");
   assert.match(ruleFor(".cw-rx-add"), /border: 0/, "the add-reaction button is not a bordered count pill");
   assert.match(css, /@container \(max-width: 500px\) \(\s*min-width: 0\)|@container \(max-width: 500px\)/, "the widget has its own phone breakpoint");
@@ -4844,7 +4861,7 @@ test("a slack composer's Send runs reply.direct with the typed text, and falls b
   assert.equal(ta.value, "", "sending clears the composer");
   assert.equal(el.querySelector(".cw-sent-badge").textContent, "Sent", "a direct send says Sent, never Sent to pi");
   assert.match(text(el.querySelector(".cw-msg.cw-sent")), /rolling back now/, "and shows what went");
-  assert.equal(text(el.querySelector(".cw-compose-to")), "Sends to acme #platform-dev", "and where it goes");
+  assert.equal(text(el.querySelector(".cw-compose-to")), "Sends to acme #platform-dev (thread 1764878120.441900)", "and where it goes");
 
   const reDrawn = render.renderWidget({ ...SLACK_SPEC, id: "slack-reply", broadcastDefault: false, draft: "Same words, other tab", reply }, opts);
   assert.equal(reDrawn.querySelector(".cw-compose textarea").value, "", "a redraw never refills a sent draft");
@@ -4873,25 +4890,25 @@ test("a slack composer's Sends to line names the channel the direct reply really
     { type: "slack-thread", workspace: "acme", channel: "eng-platform", channelName: "eng-platform", messages },
     { op: "slack.reply", workspace: "acme", channel: "#ops-alerts" },
   );
-  assert.equal(text(elsewhere.querySelector(".cw-compose-to")), "Sends to acme #ops-alerts", "the direct channel, not the card's");
+  assert.equal(text(elsewhere.querySelector(".cw-compose-to")), "Sends to acme #ops-alerts (channel)", "the direct channel, not the card's");
 
   const otherId = card(
     { type: "slack-thread", workspace: "acme", channel: "C0ENG0001", channelName: "eng-platform", messages },
     { op: "slack.reply", workspace: "acme", channel: "C0OTHER01" },
   );
-  assert.equal(text(otherId.querySelector(".cw-compose-to")), "Sends to acme #C0OTHER01", "a name is only used for the card's own id");
+  assert.equal(text(otherId.querySelector(".cw-compose-to")), "Sends to acme C0OTHER01 (channel)", "a name is only used for the card's own id");
 
   const same = card(
     { type: "slack-thread", workspace: "acme", channel: "C0ENG0001", channelName: "eng-platform", messages },
     { op: "slack.reply", workspace: "acme", channel: "C0ENG0001" },
   );
-  assert.equal(text(same.querySelector(".cw-compose-to")), "Sends to acme #eng-platform", "the card's name when the ids match");
+  assert.equal(text(same.querySelector(".cw-compose-to")), "Sends to acme C0ENG0001 (channel)", "the raw ID even when the card supplies a name");
 
   const plainName = card(
     { type: "slack-thread", workspace: "acme", channel: "eng-platform", channelName: "bank-alerts", messages },
     { op: "slack.reply", workspace: "acme", channel: "eng-platform" },
   );
-  assert.equal(text(plainName.querySelector(".cw-compose-to")), "Sends to acme #eng-platform", "a plain channel name is shown as itself, never a made-up channelName");
+  assert.equal(text(plainName.querySelector(".cw-compose-to")), "Sends to acme #eng-platform (channel)", "a plain channel name is shown as itself, never a made-up channelName");
 });
 
 test("a mail card's Send runs mail.reply, shows the sent text under the card, and a redraw never sends it again", async () => {
@@ -4964,7 +4981,7 @@ test("a deck item's reply.direct reaches its open mail card's composer", async (
 test("a mail card's direct Send is pinned to Reply to the sender: no mode buttons, no To or Cc, and a Forward draft still only replies", async () => {
   const seen = [];
   const opts = { onDirectAction: async (d, m) => (seen.push([d, m]), { ok: true }) };
-  const spec = MAIL_DIRECT("w2c-pinned", { draft: { mode: "forward", subject: "Fwd: Release 4.16" }, reply: { direct: { op: "mail.reply", account: "acme", id: "42" } } });
+  const spec = MAIL_DIRECT("w2c-pinned", { draft: { mode: "forward", subject: "Fwd: Release 4.16", to: "fake@example.com" }, reply: { direct: { op: "mail.reply", account: "acme", id: "42" } } });
   const el = render.renderWidget(spec, opts);
   assert.equal(el.querySelector(".cw-mail-sent").hidden, true, "no Sent box until something is sent");
   click(el.querySelector(".cw-mail-reply"));
