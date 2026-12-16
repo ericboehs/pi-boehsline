@@ -19,6 +19,7 @@ import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { sessionOf } from "../../../lib/children.ts";
 import { optIn } from "../../../lib/opt-in.ts";
+import { ownerName } from "../../../lib/owner-name.ts";
 import { oneLine } from "../../../lib/text.ts";
 import { sandboxBin } from "../../subagent/sandbox.ts";
 import { capBytes, click, drag, evaluate, fileInputNode, hover, httpUrl, listTargets, openCdp, pressKey, screenshot, scroll, setFileInput, typeText, waitFor } from "./cdp.ts";
@@ -141,7 +142,7 @@ export function computerExtension(deps: ComputerDeps = {}) {
 			name: "computer",
 			label: "Computer",
 			description:
-				"Drive this pi session's own Linux desktop's Chromium, which Eric can watch and use from his phone: open (lease the desk), navigate, screenshot, click (left/right/middle, double), hover, drag, scroll, type, key (any key or Control+Shift+t combo), eval, tabs, wait for a selector, upload a file, release.",
+				`Drive this pi session's own Linux desktop's Chromium, which ${ownerName()} can watch and use from their phone: open (lease the desk), navigate, screenshot, click (left/right/middle, double), hover, drag, scroll, type, key (any key or Control+Shift+t combo), eval, tabs, wait for a selector, upload a file, release.`,
 			parameters: Params,
 
 			renderCall(args, theme) {
