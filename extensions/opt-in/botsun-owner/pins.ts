@@ -31,6 +31,7 @@ import {
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
+import { ownerName } from "../../../lib/owner-name.ts";
 
 export type KeyKind = "decide" | "call";
 
@@ -83,7 +84,7 @@ function checkDir(create: boolean): boolean {
 	}
 	const uid = myUid();
 	if (!st.isDirectory() || (st.mode & 0o777) !== 0o700 || (uid !== null && st.uid !== uid)) {
-		throw new Error("device pins dir must be a real 0700 directory of Eric's");
+		throw new Error(`device pins dir must be a real 0700 directory of ${ownerName()}'s`);
 	}
 	return true;
 }
@@ -134,7 +135,7 @@ function readStrict(path: string, what: string): Record<string, unknown> | null 
 	} catch (e) {
 		const code = (e as NodeJS.ErrnoException).code;
 		if (code === "ENOENT") return null;
-		if (code === "ELOOP") throw new Error(`${what} must be a regular 0600 file of Eric's`);
+		if (code === "ELOOP") throw new Error(`${what} must be a regular 0600 file of ${ownerName()}'s`);
 		throw e;
 	}
 	let text: string;
@@ -142,7 +143,7 @@ function readStrict(path: string, what: string): Record<string, unknown> | null 
 		const st = fstatSync(fd);
 		const uid = myUid();
 		if (!st.isFile() || (st.mode & 0o077) !== 0 || (uid !== null && st.uid !== uid)) {
-			throw new Error(`${what} must be a regular 0600 file of Eric's`);
+			throw new Error(`${what} must be a regular 0600 file of ${ownerName()}'s`);
 		}
 		text = readFileSync(fd, "utf8");
 	} finally {

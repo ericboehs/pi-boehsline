@@ -37,6 +37,7 @@ import { basename, delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { optIn } from "../../../lib/opt-in.ts";
+import { ownerName } from "../../../lib/owner-name.ts";
 import { sanitize, sliceChars, squash } from "../../../lib/text.ts";
 import { installRemoteDialogs, originalDialogs, type DialogTool } from "../../../lib/remote-dialogs.ts";
 import { canonicalAnswer, canonicalAnswerV2, invalidAnswer, onPromptsChange, openPrompts, type RemotePrompt } from "../../../lib/remote-prompts.ts";
@@ -698,7 +699,7 @@ function deviceKey(deviceId: string, kind: "decide" | "call" = "decide"): { key:
 	const path = keysPath();
 	const st = lstatSync(path);
 	if (!st.isFile() || (st.mode & 0o022) !== 0 || (typeof process.getuid === "function" && st.uid !== process.getuid())) {
-		throw new Error("owner-keys.json must be a regular file only Eric can write");
+		throw new Error(`owner-keys.json must be a regular file only ${ownerName()} can write`);
 	}
 	const file = JSON.parse(readFileSync(path, "utf8"));
 	const host = validHost(file?.host) ? file.host : null;
@@ -1872,7 +1873,7 @@ function confirmHeld(c: Conn, r: Record<string, unknown>): Record<string, unknow
 	pruneHeld(c);
 	const h = c.held?.get(id);
 	if (!h) return { error: `not waiting: ${id}` };
-	if (!h.proposal) return { error: "his words weren't a reply to a proposal" };
+	if (!h.proposal) return { error: "those words weren't a reply to a proposal" };
 	// v2: the answer's hash covers the prompt's own questions, so find the prompt first.
 	const prompt = isText ? undefined : openPrompts().find((p) => p.id === askId);
 	const v2 = !isText && (h.sigV ?? 1) >= 2;
@@ -1898,11 +1899,11 @@ function confirmHeld(c: Conn, r: Record<string, unknown>): Record<string, unknow
 		}
 	}
 	if (v2 && !prompt) return { error: "that question was already answered" };
-	if (digest !== h.proposal) return { error: `his yes was for a different ${isText ? "message" : "answer"}` };
+	if (digest !== h.proposal) return { error: `that yes was for a different ${isText ? "message" : "answer"}` };
 	// A secret's approval (op-broker) takes a device-signed tap or the keyboard, never a spoken yes.
 	if (prompt?.sensitive) return { error: "answer this one on the phone screen or the keyboard" };
-	if (saysNo(h.text)) return { error: "his words say no" };
-	if (!saysYes(h.text)) return { error: "his words don't say yes" };
+	if (saysNo(h.text)) return { error: "those words say no" };
+	if (!saysYes(h.text)) return { error: "those words don't say yes" };
 	if (isText) {
 		let delivered: string;
 		try {
