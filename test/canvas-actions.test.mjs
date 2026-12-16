@@ -15,7 +15,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { argvFor, himalayaBin, noteFor, resetBodyLocks, resetFolderCache, resetHimalayaBin, resetSlkBin, resetTeemsBin, resetUndoStore, run, slkBin, teemsBin, BODY_BUDGET_MS, BODY_MAX_HTML, BODY_MAX_TEXT, CLEAR_SEEN_TIMEOUT_MS, FOLDER_TTL_MS, UNDO_TTL_MS } from "../extensions/canvas/actions.mjs";
+import { argvFor, himalayaBin, MAY_HAVE_SENT, noteFor, resetBodyLocks, resetFolderCache, resetHimalayaBin, resetSlkBin, resetTeemsBin, resetUndoStore, run, slkBin, teemsBin, BODY_BUDGET_MS, BODY_MAX_HTML, BODY_MAX_TEXT, CLEAR_SEEN_TIMEOUT_MS, FOLDER_TTL_MS, UNDO_TTL_MS } from "../extensions/canvas/actions.mjs";
 import { recordDone, runClaimedReply } from "../extensions/canvas/daemon.mjs";
 import { postDirectAction, postUndone } from "../extensions/canvas/nav.mjs";
 import { checkImagePath } from "../extensions/canvas/image-proxy.mjs";
@@ -1458,9 +1458,15 @@ test("reply guard: missing bindings explain the refusal before even building a t
     { type: "triage-deck", items: [{ id: "42", reply: { direct, to: "not an address" } }] },
   ]) {
     writeFileSync(join(h.session, "card.widget"), JSON.stringify(card));
-    const result = await h.post({ itemId: "42" });
-    assert.equal(result.status, 409);
-    assert.match(result.body, /no verified reply address/);
+    const page = await postDirectAction({ session: "s-replies" }, h.body.direct, { ...h.body, itemId: "42" }, async (_, opts) => {
+      const r = await h.post(JSON.parse(opts.body));
+      assert.equal(r.status, 409);
+      return new Response(r.body, { status: r.status });
+    });
+    assert.deepEqual(page, { ok: false, kind: "blocked", message: "This card has no verified reply address, so it can't send a reply." });
+    const inbox = join(h.session, "inbox");
+    const note = JSON.parse(readFileSync(join(inbox, readdirSync(inbox).sort().at(-1)), "utf8"));
+    assert.equal(note.text, `Canvas: the user's mail.reply on acme message 42 failed (42): ${page.message}`);
     assert.equal(existsSync(h.key), false);
   }
 });
@@ -1488,7 +1494,7 @@ test("reply guard: a template following a different Reply-To is refused before s
   writeFileSync(file, JSON.stringify(card));
   const refused = await h.post();
   assert.equal(refused.status, 409);
-  assert.match(refused.body, /recipient doesn't match/);
+  assert.equal(refused.body, "The reply would go to dana@example.com, not this card's verified address, so it wasn't sent.");
   assert.equal(h.count(), 0);
   card.reply.to = "dana@example.com";
   writeFileSync(file, JSON.stringify(card));
@@ -2018,8 +2024,7 @@ test("mail.reply checks every recipient, including folded and repeated headers",
       cb(null, `In-Reply-To: <abc@example.com>\r\nTo: Dana <dana@example.com>\r\n${headers}\r\n\r\nHello`, "");
     };
     const result = await run("mail.reply", { account: "acme", id: "42", text: "Hello", messageId: "abc@example.com" }, { execFile, bin: "/bin/himalaya", replyTo: "dana@example.com" });
-    assert.equal(result.status, 409);
-    assert.match(result.error, /recipient doesn't match/);
+    assert.deepEqual(result, { status: 409, kind: "changed", error: "The reply would go to other@example.com, not this card's verified address, so it wasn't sent." });
   }
 });
 
@@ -2070,6 +2075,19 @@ test("mail.reply builds a template, then sends that same text through stdin, nev
   };
   assert.deepEqual(await run("mail.reply", { account: "acme", id: "42", text: "On it", messageId: "abc123@example.com" }, { execFile: emptyTemplate, bin: "/bin/himalaya", replyTo: "dana.park@example.com" }), { status: 502, error: "himalaya printed no reply to send", kind: "template", detail: "empty template" });
   assert.equal(sent, 0, "an empty template is never sent");
+});
+
+test("mail.reply: message not found during template send still means the reply may have been sent", async () => {
+  const execFile = (_, argv, opts, cb) => {
+    if (argv[1] === "reply") return cb(null, "To: dana@example.com\nIn-Reply-To: <abc@example.com>\n\nOn it\n");
+    assert.deepEqual(argv.slice(0, 2), ["template", "send"]);
+    cb({ code: 1 }, "", "message not found");
+    return { stdin: { end() {} } };
+  };
+  const r = await run("mail.reply", { account: "acme", id: "42", text: "On it", messageId: "abc@example.com" }, { execFile, bin: "/bin/himalaya", replyTo: "dana@example.com" });
+  assert.equal(r.status, 504);
+  assert.equal(r.error, MAY_HAVE_SENT);
+  assert.notEqual(r.kind, "gone");
 });
 
 test("missing mail stops at the header check or the operation that lost the race", async () => {

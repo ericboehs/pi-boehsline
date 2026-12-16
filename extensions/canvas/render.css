@@ -788,6 +788,7 @@ button.cw-pill.cw-armed, button.cw-tap.cw-armed { outline: 2px solid var(--cw-ac
   .cw-deck-stack-stamp { transition: none; }
 }
 .cw-direct-err { padding: 1px 6px; border-radius: 6px; background: color-mix(in srgb, var(--cw-bad) 14%, transparent); color: var(--cw-bad); font-size: 11px; font-weight: 600; }
+.cw-direct-err[data-kind="gone"] { background: var(--cw-soft); color: var(--cw-dim); }
 .cw-rem-body .cw-direct-err { display: block; margin-top: 5px; }
 .cw-busy { opacity: .6; cursor: progress; }
 .cw-done { opacity: .55; }

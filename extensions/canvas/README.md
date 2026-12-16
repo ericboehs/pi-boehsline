@@ -815,10 +815,16 @@ minute may have been sent; check before retrying.
 and `mail.read` take an optional `messageId`: the card's own Message-ID, which
 the daemon compares with the one the INBOX uid answers with today. A mismatch
 is a 409 ("the message changed"), and so is a hint it cannot read ("the message
-could not be read"); neither runs the move or the flag. `mail.reply` requires
-it and refuses a template whose In-Reply-To is another message. Set `reply.to`
+could not be read"); neither runs the move or the flag. If the message has
+vanished, a move, read or reply returns 404 with kind `gone` ("This message
+is no longer in this folder. It may have been moved or deleted elsewhere.").
+`mail.reply` requires `messageId` and refuses a template whose In-Reply-To
+is another message. Set `reply.to`
 (next to `reply.direct`) to one bare email address. It defaults to `from.addr`
-on email cards; deck items must supply it explicitly. The composer shows this
+on email cards; deck items must supply it explicitly. Without a verified
+`reply.to` or `from.addr`, the daemon refuses the reply before calling himalaya
+(409, kind `blocked`): "This card has no verified reply address, so it can't
+send a reply." The composer shows this
 address, never a draft's To field. The daemon refuses the send if it cannot
 verify every To, Cc and Bcc against that address, including when the message
 has a different Reply-To. The email card

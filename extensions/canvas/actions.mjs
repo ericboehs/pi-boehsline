@@ -346,7 +346,7 @@ export function run(op, args, { execFile: exec = nodeExecFile, bin, session = ""
   if (v.error) return Promise.resolve(v);
   if (allowed && !allowed(op, v)) return Promise.resolve({ status: 403, error: "that action is not on this card" });
   if (op === "mail.reply" && !validRecipient(replyTo)) {
-    return Promise.resolve({ status: 409, error: "This card has no verified reply address, so it can't send a reply.", kind: "changed" });
+    return Promise.resolve({ status: 409, error: "This card has no verified reply address, so it can't send a reply.", kind: "blocked" });
   }
   if (v.undo && !session) return Promise.resolve({ status: 404, error: "that undo has expired" });
   const slack = op.startsWith("slack.");
@@ -429,7 +429,7 @@ function checkRecipients(template, bound) {
       const match = mailbox.exec(value);
       const address = match?.[1] ?? match?.[2]?.trim();
       if (!validRecipient(address)) return unknown;
-      if (address !== bound) return { status: 409, error: "The reply recipient doesn't match this card's verified address, so the reply wasn't sent.", kind: "changed" };
+      if (address !== bound) return { status: 409, error: `The reply would go to ${address}, not this card's verified address, so it wasn't sent.`, kind: "changed" };
     }
   }
   return hasTo ? null : unknown;

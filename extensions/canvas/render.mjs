@@ -2973,7 +2973,7 @@ function cwComposer(opts, { placeholder, label, send, draft = null, cls = "", fi
     if (r && r.ok === false) {
       if (cwMayHaveSent(r)) ta.value = "";
       refresh();
-      cwShowErr(btn, r.message);
+      cwShowErr(btn, r.message, r.kind);
       return;
     }
     reply.sent();
@@ -3001,12 +3001,14 @@ function cwSpecActions(spec, opts) {
 const cwMayHaveSent = (r) => typeof r?.message === "string" && r.message.includes("may have been sent");
 
 /** An error chip after a control, replaced on the next try. */
-function cwShowErr(btn, message) {
+function cwShowErr(btn, message, kind) {
   let chip = btn.nextElementSibling;
   if (!chip || !chip.classList.contains("cw-direct-err")) {
     chip = h("span", { class: "cw-direct-err", role: "status" });
     btn.after(chip);
   }
+  if (kind) chip.dataset.kind = kind;
+  else delete chip.dataset.kind;
   chip.textContent = cwLine(message, 200) || "That didn't work";
 }
 
@@ -3071,7 +3073,7 @@ function cwDirectBtn(label, cls, { opts, direct = null, prompt = null, itemId = 
     btn.removeAttribute("aria-busy");
     btn.disabled = false;
     if (r && r.ok === false) {
-      cwShowErr(btn, r.message);
+      cwShowErr(btn, r.message, r.kind);
       return;
     }
     btn.classList.add("cw-done");
@@ -5082,7 +5084,7 @@ function cwMailParts(spec, opts, cfg = {}) {
           ta.value = "";
         }
         refresh();
-        cwShowErr(sendBtn, r.message);
+        cwShowErr(sendBtn, r.message, r.kind);
         return;
       }
       reply.sent();
@@ -5246,7 +5248,7 @@ function cwMailParts(spec, opts, cfg = {}) {
     undoBtn.classList.remove("cw-busy");
     undoBtn.disabled = false;
     if (r && r.ok === false) {
-      cwShowErr(undoBtn, r.message);
+      cwShowErr(undoBtn, r.message, r.kind);
       return;
     }
     undoDone();
