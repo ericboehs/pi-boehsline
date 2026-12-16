@@ -174,7 +174,7 @@ export function qmdClient(opts: QmdOptions): Qmd {
 	let error: string | undefined;
 	let warned = false;
 	let timer: ReturnType<typeof setTimeout> | undefined;
-	const env = { ...(opts.env ?? process.env), NO_COLOR: "1" };
+	const env: NodeJS.ProcessEnv = { ...(opts.env ?? process.env), NO_COLOR: "1" };
 	const mcpUrl = opts.mcpUrl !== undefined ? opts.mcpUrl : env.QMD_MCP_URL !== undefined ? env.QMD_MCP_URL || null : DEFAULT_MCP_URL;
 
 	const fail = (msg: string) => {
