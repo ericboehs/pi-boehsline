@@ -962,7 +962,7 @@ const oneText = (v, max) => {
   return `${head}…`;
 };
 
-/** A reaction's text goes into a prompt sent as Eric, so only an emoji name or one emoji may. */
+/** A reaction's text goes into a prompt sent as the owner, so only an emoji name or one emoji may. */
 export const REACTION_NAME = /^:?[a-z0-9_+'-]{1,32}:?$/;
 const REACTION_EMOJI = /\p{Extended_Pictographic}|[\u{1F1E6}-\u{1F1FF}]|\u{20E3}/u;
 // Only emoji parts: tag characters (invisible ASCII) appear only as a whole subdivision flag.
