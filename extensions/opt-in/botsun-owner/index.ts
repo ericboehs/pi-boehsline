@@ -1620,6 +1620,10 @@ export const LOCKED_COMMAND = /^[\s\p{Cf}]*[\/!]/u; // spaces and invisible form
  * so the phone never sees it), and deliverUploads holds the framing queue until they are in. */
 const FRAMES = Symbol("frames");
 
+/** Splits Eric's typed words from the agent-facing notes about attachments (📎 paths, video info):
+ * everything from this line on is for the agent only, and the host cuts it before his phone bubble. */
+export const NOTES_MARK = "--- botsun: notes for the agent, not shown on the phone ---";
+
 function deliverSay(c: Conn, text: string, images: Image[], files: File[], opts: { noCommands?: boolean; clientId?: string; uploads?: Saved[]; inOrder?: boolean; after?: Promise<void>; onFail?: () => void } = {}): Record<string, unknown> | Promise<Record<string, unknown>> {
 	// The copies this call made itself (opts.uploads are its caller's: deliverUploads drops those).
 	let mine: Saved[] = [];
@@ -1635,7 +1639,9 @@ function deliverSay(c: Conn, text: string, images: Image[], files: File[], opts:
 	const dropMine = () => dropTaken(mine);
 	const attached = images.length + files.length + (opts.uploads?.length ?? 0);
 	const compose = (notes: string[], frames: UserContent[]): string | UserContent[] => {
-		const said = [text, ...notes].filter((t) => t.trim()).join("\n\n");
+		const said = notes.length
+			? (text.trim() ? `${text}\n\n${NOTES_MARK}\n${notes.join("\n\n")}` : `${NOTES_MARK}\n${notes.join("\n\n")}`)
+			: (text.trim() ? text : "");
 		const pics: UserContent[] = [...images.map((i) => ({ type: "image" as const, data: i.data, mimeType: i.mime_type })), ...frames];
 		return pics.length ? [...(said.trim() ? [{ type: "text" as const, text: said }] : []), ...pics] : said;
 	};
