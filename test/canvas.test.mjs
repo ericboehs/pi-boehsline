@@ -2086,6 +2086,12 @@ test("normalizeWidget takes the six types and keeps only the source's typed fiel
   const email = JSON.parse(normalizeWidget({ type: "email", client: "outlook", account: "sam@example.com", subject: "Re: Release 4.16 CR", from: { name: "Dana Park", addr: "dana@example.com" }, to: "Sam Taylor <sam@example.com>", cc: [{ name: "Alex" }], date: "Fri 2:41 PM", body: "Hi Sam,\n\nTwo items.", quoted: "On Dec 3, Sam wrote:", attachments: ["plan.pdf (184 KB)", { name: "evidence.txt", size: "12 KB" }], draft: { mode: "reply-all", to: ["dana@example.com"], subject: "Re: Release 4.16 CR", body: "Will do." } }));
   assert.equal(email.client, "outlook");
   assert.equal(email.to[0], "Sam Taylor <sam@example.com>", "a string recipient is kept as one");
+  const fromText = (from) => JSON.parse(normalizeWidget({ type: "email", subject: "s", from })).from;
+  assert.deepEqual(fromText("Eric Boehs <eric@example.com>"), { name: "Eric Boehs", addr: "eric@example.com" }, "a Name <addr> sender gets an addr the reply can bind to");
+  assert.deepEqual(fromText(' "Park, Dana" <dana@example.com> '), { name: "Park, Dana", addr: "dana@example.com" });
+  assert.deepEqual(fromText("dana@example.com"), { addr: "dana@example.com" });
+  assert.equal(fromText("Dana <a@b.com>, Eve <e@b.com>"), "Dana <a@b.com>, Eve <e@b.com>", "two addresses stay text, so nothing binds");
+  assert.equal(fromText("Dana Park"), "Dana Park");
   assert.deepEqual(email.attachments, [{ name: "plan.pdf (184 KB)" }, { name: "evidence.txt", size: "12 KB" }]);
   assert.equal(email.draft.mode, "reply-all");
   assert.equal(JSON.parse(normalizeWidget({ type: "email", subject: "s", client: "gmail" })).client, undefined, "an unknown client is left out, so the page picks");
