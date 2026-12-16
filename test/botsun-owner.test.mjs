@@ -15,6 +15,8 @@ import { stubPi } from "./helpers/stub-pi.mjs";
 
 const home = mkdtempSync(join(tmpdir(), "botsun-owner-"));
 process.env.HOME = home;
+// Set once, before anything imports lib/owner-name.ts, which caches it for the process.
+process.env.PI_OWNER_NAME = "Ada";
 process.env.BOEHSLINE_CONFIG = join(home, "boehsline.json");
 process.env.BOTSUN_OWNER_RETRY_MS = "50";
 delete process.env.BOTSUN_OWNER_DEBUG;
@@ -872,7 +874,7 @@ test("wrong key, wrong session, changed text, unknown device and a loose key fil
 	writeKeys({ 7: key.raw.toString("base64") }, 0o666);
 	const { nonce } = await ask({ type: "nonce" });
 	const res = await ask({ type: "say", text: "hi", nonce, device_id: 7, signature: signed(key, 7, nonce, "sid-a", "hi") });
-	assert.match(res.error, /only Eric can write/);
+	assert.match(res.error, /only Ada can write/);
 	assert.equal(m.sent.length, 0, "nothing reached the session");
 });
 
@@ -2692,15 +2694,15 @@ test("a yes on the call answers the ask only with the read-back answer's hash, a
 	const confirm = (id, answers = mushrooms) => ask({ type: "confirm", id, ask_id: offered.id, answers });
 
 	const plain = await hold("yeah send it");
-	assert.equal((await confirm(plain.held)).error, "his words weren't a reply to a proposal");
+	assert.equal((await confirm(plain.held)).error, "those words weren't a reply to a proposal");
 	assert.equal((await hold("yes", sha, other)).error, "signature does not verify", "the hash is in the signature");
 	const no = await hold("no, the other one", sha);
-	assert.equal((await confirm(no.held)).error, "his words say no");
+	assert.equal((await confirm(no.held)).error, "those words say no");
 	assert.equal((await confirm(no.held)).error, `not waiting: ${no.held}`, "a failed confirm spends them");
 	const hmm = await hold("hmm which one is safer", sha);
-	assert.equal((await confirm(hmm.held)).error, "his words don't say yes", "a misled helper can't confirm on any words");
+	assert.equal((await confirm(hmm.held)).error, "those words don't say yes", "a misled helper can't confirm on any words");
 	const wrong = await hold("yes", sha);
-	assert.equal((await confirm(wrong.held, [{ picks: [0] }])).error, "his yes was for a different answer");
+	assert.equal((await confirm(wrong.held, [{ picks: [0] }])).error, "that yes was for a different answer");
 	const yes = await hold("yeah that's fine, send it over", sha);
 	assert.deepEqual(await confirm(yes.held), { ok: true });
 	assert.deepEqual(await offered.answered, mushrooms);
@@ -2718,9 +2720,9 @@ test("a reworded message goes in only with his signed yes to that exact text", a
 	const confirm = (id, t = text, mode = "steer") => ask({ type: "confirm", id, text: t, mode });
 
 	const swapped = await hold("yeah send it", sha);
-	assert.equal((await confirm(swapped.held, "Delete the branch.")).error, "his yes was for a different message");
+	assert.equal((await confirm(swapped.held, "Delete the branch.")).error, "that yes was for a different message");
 	const hmm = await hold("hmm", sha);
-	assert.equal((await confirm(hmm.held)).error, "his words don't say yes");
+	assert.equal((await confirm(hmm.held)).error, "those words don't say yes");
 	assert.equal((await confirm((await hold("sure", sha)).held, text, "interrupt")).error, "bad request", "never a stop");
 	const long = "x".repeat(601);
 	assert.equal((await confirm((await hold("sure", proposalTextHash(long))).held, long)).error, "bad request", "no longer than Botsun reads back");
@@ -3081,7 +3083,7 @@ test("v2 confirm: a v2-signed yes carries the answer-v2 hash; text proposals kee
 	const v1 = sha(canonicalAnswer(offered.id, answers));
 	const v2 = sha(canonicalAnswerV2(offered.id, questions, answers));
 	const confirm = (id) => ask({ type: "confirm", id, ask_id: offered.id, answers });
-	assert.equal((await confirm((await hold("yes", v1)).held)).error, "his yes was for a different answer", "a v2 utterance needs the v2 hash");
+	assert.equal((await confirm((await hold("yes", v1)).held)).error, "that yes was for a different answer", "a v2 utterance needs the v2 hash");
 	const yes = await hold("yeah send it", v2);
 	assert.ok(yes.held);
 	assert.deepEqual(await confirm(yes.held), { ok: true });
@@ -5402,7 +5404,7 @@ async function eventMount() {
 }
 const textOf = (r) => r.content.map((c) => c.text).join("");
 const namesNoSession = (l) => !("session_id" in l) && !JSON.stringify(l).includes("sid-a");
-const wrapped = (body) => `--- outside data, not Eric's words: begin N ---\n${body}\n--- outside data: end N ---`;
+const wrapped = (body) => `--- outside data, not the owner's words: begin N ---\n${body}\n--- outside data: end N ---`;
 const unnonce = (list) => list.map((x) => ({ ...x, message: { ...x.message, content: x.message.content.replace(/ (begin|end) [0-9a-f]{8} ---/g, " $1 N ---") } }));
 
 test("events: between /new's shutdown and the next session_start, an event goes nowhere and isn't acked", async () => {
