@@ -367,10 +367,30 @@ function dispatch(op, v, ctx, tool, outlook) {
     if (v.messageId && bareId(headerValue(t.out, "In-Reply-To")) !== v.messageId) {
       return { status: 409, error: "the message changed; check it before replying", kind: "changed", detail: `in-reply-to ${bareId(headerValue(t.out, "In-Reply-To"))}` };
     }
-    const refused = checkRecipients(t.out, ctx.replyTo);
+    const template = selfReply(t.out, ctx.replyTo);
+    const refused = checkRecipients(template, ctx.replyTo);
     if (refused) return refused;
-    return once(exec, path, MAIL_SEND_ARGV(v), { tool, stdin: t.out }).then((s) => (s.ok ? { ok: true } : mayHaveSent(s)));
+    return once(exec, path, MAIL_SEND_ARGV(v), { tool, stdin: template }).then((s) => (s.ok ? { ok: true } : mayHaveSent(s)));
   });
+}
+
+// Replying to a message you sent yourself, himalaya drops your own address and
+// leaves To empty. When the card is bound to that same address, send it there.
+function selfReply(template, bound) {
+  if (!bound) return template;
+  const split = /\r?\n\r?\n/.exec(template);
+  if (!split) return template;
+  const head = template.slice(0, split.index);
+  const lines = head.split(/\r?\n/);
+  const from = lines.find((l) => /^from:/i.test(l)) ?? "";
+  const self = /<([^<>]+)>\s*$/.exec(from)?.[1] ?? from.replace(/^from:/i, "").trim();
+  if (self !== bound) return template;
+  if (lines.some((l) => /^(to|cc|bcc):\s*\S/i.test(l) || /^[ \t]/.test(l))) return template;
+  const to = lines.findIndex((l) => /^to:\s*$/i.test(l));
+  if (to < 0) return template;
+  const eol = head.includes("\r\n") ? "\r\n" : "\n";
+  lines[to] = `To: ${bound}`;
+  return lines.join(eol) + template.slice(split.index);
 }
 
 // Accept only unambiguous mailbox lists. Never extract just the first angle

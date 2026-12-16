@@ -1991,6 +1991,27 @@ test("mail.reply checks every recipient, including folded and repeated headers",
   }
 });
 
+test("mail.reply to your own message sends to the bound address, and only then", async () => {
+  const template = (from) => `From: ${from}\nTo: \nIn-Reply-To: <abc@example.com>\nSubject: Re: note\n\nOn it\n`;
+  const send = async (from, replyTo) => {
+    const calls = [];
+    const exec = (path, argv, opts, cb) => {
+      const call = { argv, stdin: "" };
+      calls.push(call);
+      cb(null, argv[1] === "reply" ? template(from) : "", "");
+      return { stdin: { end: (s) => (call.stdin += s) } };
+    };
+    const result = await run("mail.reply", { account: "acme", id: "42", text: "On it", messageId: "abc@example.com" }, { execFile: exec, bin: "/bin/himalaya", replyTo });
+    return { result, sent: calls[1]?.stdin };
+  };
+  const self = await send("Eric <eric@example.com>", "eric@example.com");
+  assert.deepEqual(self.result, { ok: true });
+  assert.equal(self.sent, "From: Eric <eric@example.com>\nTo: eric@example.com\nIn-Reply-To: <abc@example.com>\nSubject: Re: note\n\nOn it\n");
+  const other = await send("Eric <eric@example.com>", "dana@example.com");
+  assert.equal(other.result.error, "the reply recipient could not be verified", "an empty To is not filled with someone else's address");
+  assert.equal(other.sent, undefined);
+});
+
 test("mail.reply builds a template, then sends that same text through stdin, never a temp file", async () => {
   const calls = [];
   const exec = (path, argv, opts, cb) => {
