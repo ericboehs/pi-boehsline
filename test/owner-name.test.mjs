@@ -43,6 +43,20 @@ test("PI_OWNER_NAME wins over everything else", (t) => {
 	assert.equal(ownerName(), "Ada");
 });
 
+test("punctuation alone is not an owner name", () => {
+	process.env.PI_OWNER_NAME = "--.'";
+	process.env.BOTSUN_OWNER_NAME = "Ada";
+	assert.equal(ownerName(), "Ada");
+});
+
+test("quiet import does not query the account name", async (t) => {
+	delete process.env.PI_OWNER_NAME;
+	delete process.env.BOTSUN_OWNER_NAME;
+	stubAccountName(t, "Ada");
+	await import("../extensions/quiet/index.ts");
+	assert.equal(childProcess.execFileSync.mock.callCount(), 0);
+});
+
 test("an override with a space is invalid and falls through, as in Botsun", (t) => {
 	stubAccountName(t, "Account Name");
 	process.env.PI_OWNER_NAME = "Ada Lovelace";

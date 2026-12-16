@@ -1620,8 +1620,8 @@ export const LOCKED_COMMAND = /^[\s\p{Cf}]*[\/!]/u; // spaces and invisible form
  * so the phone never sees it), and deliverUploads holds the framing queue until they are in. */
 const FRAMES = Symbol("frames");
 
-/** Splits Eric's typed words from the agent-facing notes about attachments (📎 paths, video info):
- * everything from this line on is for the agent only, and the host cuts it before his phone bubble. */
+/** Splits the owner's typed words from the agent-facing notes about attachments (📎 paths, video info):
+ * everything from this line on is for the agent only, and the host cuts it before their phone bubble. */
 export const NOTES_MARK = "--- botsun: notes for the agent, not shown on the phone ---";
 
 function deliverSay(c: Conn, text: string, images: Image[], files: File[], opts: { noCommands?: boolean; clientId?: string; uploads?: Saved[]; inOrder?: boolean; after?: Promise<void>; onFail?: () => void } = {}): Record<string, unknown> | Promise<Record<string, unknown>> {

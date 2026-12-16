@@ -1,6 +1,6 @@
 /**
  * Guard: "Eric" must never appear inside a string or template literal in shipped
- * source (extensions/**, lib/**, packages/**), excluding tests and *.md. Comments are
+ * source (see ROOTS), excluding tests and *.md. Comments are
  * fine. A small allowlist covers wire identifiers, file paths and the like, each with
  * a reason.
  *
@@ -17,23 +17,23 @@ import { extname, join, relative } from "node:path";
 import { test } from "node:test";
 
 const root = new URL("..", import.meta.url).pathname;
-const ROOTS = ["extensions", "lib", "packages"];
-const SOURCE_EXT = new Set([".ts", ".mts", ".cts", ".tsx", ".js", ".mjs", ".cjs"]);
+const ROOTS = ["extensions", "lib", "packages", "defaults", "bin", "scripts", "native"];
+const SOURCE_EXT = new Set([".ts", ".mts", ".cts", ".tsx", ".js", ".mjs", ".cjs", ".swift", ".sh", ""]);
 const SKIP_DIRS = new Set(["node_modules", "test", "tests", "fixtures", "dist", "build", ".git"]);
 
 /** Every shipped source file under root/<ROOTS>, excluding tests, fixtures and *.md. */
 function sourceFiles() {
 	const out = [];
-	const walk = (dir) => {
+	const walk = (dir, r) => {
 		for (const entry of readdirSync(dir, { withFileTypes: true })) {
 			if (entry.name.startsWith(".")) continue;
 			const path = join(dir, entry.name);
 			if (entry.isDirectory()) {
 				if (SKIP_DIRS.has(entry.name)) continue;
-				walk(path);
+				walk(path, r);
 				continue;
 			}
-			if (!SOURCE_EXT.has(extname(entry.name))) continue;
+			if (!SOURCE_EXT.has(extname(entry.name)) && !(r === "defaults" && entry.name.endsWith(".json"))) continue;
 			if (/\.test\.(m|c)?[jt]s$/.test(entry.name)) continue;
 			if (entry.name.endsWith(".d.ts")) continue;
 			out.push(path);
@@ -41,7 +41,7 @@ function sourceFiles() {
 	};
 	for (const r of ROOTS) {
 		const dir = join(root, r);
-		if (statSync(dir, { throwIfNoEntry: false })?.isDirectory()) walk(dir);
+		if (statSync(dir, { throwIfNoEntry: false })?.isDirectory()) walk(dir, r);
 	}
 	return out;
 }
@@ -189,12 +189,12 @@ function literalsOf(src) {
  */
 const ALLOW = [];
 
-test("no shipped source string or template literal says \"Eric\" outside the allowlist", () => {
+test("no shipped prose literal names or genders the owner outside the allowlist", () => {
 	const hits = [];
 	for (const file of sourceFiles()) {
 		const src = readFileSync(file, "utf8");
 		for (const literal of literalsOf(src)) {
-			if (!/\bEric\b/.test(literal)) continue;
+			if (!/\bEric\b/.test(literal) && !/\b(?:he|his|him)\b/i.test(literal)) continue;
 			if (ALLOW.some(([allowed]) => literal.includes(allowed))) continue;
 			hits.push(`${relative(root, file)}: ${JSON.stringify(literal.slice(0, 120))}`);
 		}

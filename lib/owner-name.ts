@@ -26,7 +26,7 @@ import { userInfo } from "node:os";
 const FALLBACK = "the user";
 
 /** The same rule as Botsun's owner.rs: 1-40 letters, apostrophes, hyphens and periods. */
-const VALID_NAME = /^[\p{L}'.-]{1,40}$/u;
+const VALID_NAME = /^(?=.*\p{L})[\p{L}'.-]{1,40}$/u;
 
 function isValidName(candidate: string): boolean {
 	return VALID_NAME.test(candidate.normalize("NFC"));

@@ -73,10 +73,10 @@ export const MARK_TTL_MS = 2_000;
 /** The classifier never holds a settle longer than this. */
 export const CLASSIFIER_TIMEOUT_MS = 10_000;
 /** Appended to a background run's system prompt for that run only. */
-export const QUIET_HINT =
+const quietHint = () =>
   `This turn was started by a background event, not by ${ownerName()}. Act on it; don't report or summarise. End with at most one line. If ${ownerName()} is needed, call notify_user.`;
 
-export const CLASSIFIER_PROMPT = `You decide whether a background pi run needs ${ownerName()}'s attention.
+const classifierPrompt = () => `You decide whether a background pi run needs ${ownerName()}'s attention.
 Default to not notifying. Notify only when ${ownerName()} is genuinely needed: a decision only they can make, a deadline, a failure, something ready for them to test, or something they explicitly asked to hear about. Never notify for progress, a summary, or work you finished silently.
 Reply with JSON only, no code fence:
 {"notify": true or false, "kind": "ready" | "decision" | "blocked" | "failed" | "deadline" | "asked", "one_line": "at most 140 characters, one line"}
@@ -285,7 +285,7 @@ export default function quiet(pi: ExtensionAPI): void {
       const result = await reg.complete(
         model,
         {
-          systemPrompt: CLASSIFIER_PROMPT,
+          systemPrompt: classifierPrompt(),
           messages: [{ role: "user", content: text }],
         },
         {
@@ -348,7 +348,7 @@ export default function quiet(pi: ExtensionAPI): void {
     snapshot.quiet = quietRun;
     if (!quietRun) return;
     return {
-      systemPrompt: `${event.systemPrompt}\n\n${QUIET_HINT}`,
+      systemPrompt: `${event.systemPrompt}\n\n${quietHint()}`,
     };
   });
 
@@ -372,7 +372,7 @@ export default function quiet(pi: ExtensionAPI): void {
     notifiedThisRun = false;
     notifiedLine = null;
     snapshot.quiet = true;
-    emit(SPLIT_EVENT, { quiet: true }); // before quiet:run, so botsun-owner settles his part first
+    emit(SPLIT_EVENT, { quiet: true }); // before quiet:run, so botsun-owner settles the foreground part first
     publishRun(true);
   });
 
