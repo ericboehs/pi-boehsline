@@ -19,6 +19,9 @@ const MINE_EVENT = "quiet:mine";
 const STATE_KEY = Symbol.for("pi-boehsline.quiet");
 const KINDS = ["ready", "decision", "blocked", "failed", "deadline", "asked"];
 
+// Set once, before anything imports lib/owner-name.ts, which caches it for the process.
+process.env.PI_OWNER_NAME = "Ada";
+
 const roots = [];
 after(() => {
   for (const root of roots) rmSync(root, { recursive: true, force: true });
@@ -322,7 +325,7 @@ test("notify_user sets attention, shows a warning line, and validates its argume
   }
 
   const result = await tool.execute("id", { kind: "decision", text: "Pick the staging key" }, undefined, undefined, h.ctx);
-  assert.match(result.content[0].text, /Notified Eric/);
+  assert.match(result.content[0].text, /Notified Ada/);
   assert.deepEqual(h.notes.at(-1), ["warning", "Needs you (decision): Pick the staging key"]);
   const attention = h.stateNow().attention;
   assert.equal(attention.kind, "decision");

@@ -39,6 +39,7 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { agentDir } from "../../lib/agent-dir.ts";
+import { ownerName } from "../../lib/owner-name.ts";
 import { oneLine, textOf } from "../../lib/text.ts";
 
 import { StringEnum } from "@earendil-works/pi-ai";
@@ -73,10 +74,10 @@ export const MARK_TTL_MS = 2_000;
 export const CLASSIFIER_TIMEOUT_MS = 10_000;
 /** Appended to a background run's system prompt for that run only. */
 export const QUIET_HINT =
-  "This turn was started by a background event, not by Eric. Act on it; don't report or summarise. End with at most one line. If Eric is needed, call notify_user.";
+  `This turn was started by a background event, not by ${ownerName()}. Act on it; don't report or summarise. End with at most one line. If ${ownerName()} is needed, call notify_user.`;
 
-export const CLASSIFIER_PROMPT = `You decide whether a background pi run needs Eric's attention.
-Default to not notifying. Notify only when Eric is genuinely needed: a decision only he can make, a deadline, a failure, something ready for him to test, or something he explicitly asked to hear about. Never notify for progress, a summary, or work you finished silently.
+export const CLASSIFIER_PROMPT = `You decide whether a background pi run needs ${ownerName()}'s attention.
+Default to not notifying. Notify only when ${ownerName()} is genuinely needed: a decision only they can make, a deadline, a failure, something ready for them to test, or something they explicitly asked to hear about. Never notify for progress, a summary, or work you finished silently.
 Reply with JSON only, no code fence:
 {"notify": true or false, "kind": "ready" | "decision" | "blocked" | "failed" | "deadline" | "asked", "one_line": "at most 140 characters, one line"}
 When notify is false, kind and one_line may be omitted.`;
@@ -440,14 +441,14 @@ export default function quiet(pi: ExtensionAPI): void {
     name: "notify_user",
     label: "Notify user",
     description:
-      "Ask for Eric's attention only when he is needed: something ready to test, a decision, a blocker, a failure, a deadline, or something he asked to hear about. Never use it for progress or a summary. In a run Eric started, the reply itself reaches him, so it is rarely needed there.",
-    promptSnippet: "notify_user: quietly ask for Eric when a background run needs him",
+      `Ask for ${ownerName()}'s attention only when they are needed: something ready to test, a decision, a blocker, a failure, a deadline, or something they asked to hear about. Never use it for progress or a summary. In a run ${ownerName()} started, the reply itself reaches them, so it is rarely needed there.`,
+    promptSnippet: `notify_user: quietly ask for ${ownerName()} when a background run needs them`,
     parameters: Type.Object({
-      kind: StringEnum(KINDS, { description: "Why Eric is needed" }),
+      kind: StringEnum(KINDS, { description: `Why ${ownerName()} is needed` }),
       text: Type.String({
         minLength: 1,
         maxLength: 140,
-        description: "One line, 1-140 characters, saying what he needs to know",
+        description: "One line, 1-140 characters, saying what they need to know",
       }),
     }),
     async execute(_toolCallId, params, _signal, _update, ctx) {
@@ -470,7 +471,7 @@ export default function quiet(pi: ExtensionAPI): void {
         // The attention event still carries it.
       }
       return {
-        content: [{ type: "text" as const, text: `Notified Eric (${params.kind}): ${text}` }],
+        content: [{ type: "text" as const, text: `Notified ${ownerName()} (${params.kind}): ${text}` }],
         details: { kind: params.kind, text },
       };
     },
