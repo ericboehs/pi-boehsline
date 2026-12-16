@@ -4,10 +4,13 @@
  * - The `memory` collection is registered only by `setup()` (`pi-memory qmd
  *   setup`, `/memory qmd setup`), never automatically: it changes the user's
  *   qmd index.
- * - `query()` runs `qmd query -c memory --format json`, keeps hits for active
- *   memories (not proposed/ or archive/, nothing outside the collection), and
- *   returns hits from `search.collections` as a separate list. Any error or a
- *   5 s timeout returns null, and the caller falls back to built-in search.
+ * - `query()` prefers the warm qmd HTTP MCP server (`http://localhost:8181/mcp`,
+ *   `searches: [lex, vec]` with `rerank: false`, ~1s warm) and falls back to
+ *   `qmd query -c memory --format json` when the server isn't reachable. Keeps
+ *   hits for active memories (not proposed/ or archive/, nothing outside the
+ *   collection), and returns hits from `search.collections` as a separate list.
+ *   Any error or a 15 s timeout returns null, and the caller falls back to
+ *   built-in search.
  * - `scheduleUpdate()` runs `qmd update -c memory` in the background, debounced,
  *   after writes, when the collection exists. `updateDetached()` (the CLI) runs
  *   the same detached, and skips while its last one still runs: a nightly review
@@ -30,6 +33,7 @@ import { COLLECTION } from "./settings.ts";
 import { ID } from "./store.ts";
 
 export const COLLECTION_NAME = "memory";
+export const DEFAULT_MCP_URL = "http://localhost:8181/mcp";
 const MAX_OUT = 4 * 1024 * 1024;
 const MAX_QUERY = 500;
 /** Only the memory collection: the rest of the index is qmd-update-job's (every 30 min). */
@@ -71,6 +75,8 @@ export interface QmdOptions {
 	root: string;
 	mode: "auto" | "off";
 	bin?: string;
+	/** HTTP MCP endpoint (e.g. http://localhost:8181/mcp); null disables HTTP and uses CLI only. */
+	mcpUrl?: string | null;
 	timeoutMs?: number;
 	debounceMs?: number;
 	log?: (msg: string) => void;
@@ -90,16 +96,15 @@ export function parseCollections(out: string): string[] {
 	return names;
 }
 
-/** Hits from `qmd query --format json`, split into memory ids and other collections' hits. */
-export function parseQuery(out: string, extra: readonly string[]): QueryResult {
-	const rows = JSON.parse(out) as unknown;
+function parseRows(rows: unknown, extra: readonly string[], normalizeBareFile = false): QueryResult {
 	if (!Array.isArray(rows)) throw new Error("qmd query: not a list");
 	const ids: string[] = [];
 	const outside: OutsideHit[] = [];
 	for (const row of rows) {
 		const r = row as Record<string, unknown>;
 		if (typeof r.file !== "string") continue;
-		const m = /^qmd:\/\/([^/]+)\/(.+)$/.exec(r.file);
+		const file = normalizeBareFile && !r.file.startsWith("qmd://") && !r.file.startsWith("/") ? `qmd://${r.file}` : r.file;
+		const m = /^qmd:\/\/([^/]+)\/(.+)$/.exec(file);
 		if (!m) continue;
 		const [, coll, rel] = m as unknown as [string, string, string];
 		const parts = rel.split("/");
@@ -110,10 +115,42 @@ export function parseQuery(out: string, extra: readonly string[]): QueryResult {
 			if (ID.test(id) && !ids.includes(id)) ids.push(id);
 		} else if (extra.includes(coll)) {
 			const snippet = typeof r.snippet === "string" ? oneLine(r.snippet).slice(0, 300) : "";
-			outside.push({ collection: coll, file: oneLine(r.file).slice(0, 300), snippet, score: typeof r.score === "number" ? r.score : 0 });
+			outside.push({ collection: coll, file: oneLine(file).slice(0, 300), snippet, score: typeof r.score === "number" ? r.score : 0 });
 		}
 	}
 	return { ids, outside };
+}
+
+/** Hits from `qmd query --format json`, split into memory ids and other collections' hits. */
+export function parseQuery(out: string, extra: readonly string[]): QueryResult {
+	return parseRows(JSON.parse(out) as unknown, extra, false);
+}
+
+/** Hits from `qmd mcp --http` JSON-RPC / SSE `tools/call` `query` response. */
+export function parseMcpQuery(body: string, extra: readonly string[]): QueryResult {
+	const trimmed = body.trim();
+	let payload: string | undefined;
+	if (trimmed.startsWith("{")) {
+		payload = trimmed;
+	} else {
+		for (const line of trimmed.split("\n")) {
+			if (line.startsWith("data:")) payload = line.slice(5).trim();
+		}
+	}
+	if (!payload) throw new Error("qmd mcp: empty response");
+	const msg = JSON.parse(payload) as { error?: unknown; result?: { isError?: boolean; structuredContent?: { results?: unknown } } };
+	if (msg.error || msg.result?.isError) throw new Error("qmd mcp: query returned an error");
+	return parseRows(msg.result?.structuredContent?.results, extra, true);
+}
+
+function sanitizeMcpSearches(q: string): { type: "lex" | "vec"; query: string }[] {
+	const quotes = (q.match(/"/g) ?? []).length;
+	const lex = quotes % 2 === 1 ? q.replace(/"/g, "") : q;
+	const vec = q.replace(/(^|\s)-([^-])/g, "$1$2");
+	return [
+		{ type: "lex", query: lex || q },
+		{ type: "vec", query: vec || q },
+	];
 }
 
 export interface Qmd {
@@ -131,13 +168,14 @@ export interface Qmd {
 
 export function qmdClient(opts: QmdOptions): Qmd {
 	const bin = opts.bin ?? "qmd";
-	const timeoutMs = opts.timeoutMs ?? 5000;
+	const timeoutMs = opts.timeoutMs ?? 15_000;
 	const debounceMs = opts.debounceMs ?? 30_000;
 	let cached: Promise<string[] | null> | undefined;
 	let error: string | undefined;
 	let warned = false;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const env = { ...(opts.env ?? process.env), NO_COLOR: "1" };
+	const mcpUrl = opts.mcpUrl !== undefined ? opts.mcpUrl : env.QMD_MCP_URL !== undefined ? env.QMD_MCP_URL || null : DEFAULT_MCP_URL;
 
 	const fail = (msg: string) => {
 		error = msg;
@@ -146,6 +184,45 @@ export function qmdClient(opts: QmdOptions): Qmd {
 			opts.log?.(`pi-memory: qmd: ${msg}; using built-in search`);
 		}
 	};
+
+	async function queryMcp(q: string, limit: number, colls: string[], extra: readonly string[]): Promise<{ ok: true; result: QueryResult } | { ok: false; timedOut?: boolean }> {
+		if (!mcpUrl) return { ok: false };
+		const ac = new AbortController();
+		let timedOut = false;
+		const kill = setTimeout(() => {
+			timedOut = true;
+			ac.abort();
+		}, timeoutMs);
+		kill.unref?.();
+		try {
+			const res = await fetch(mcpUrl, {
+				method: "POST",
+				headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+				body: JSON.stringify({
+					jsonrpc: "2.0",
+					id: 1,
+					method: "tools/call",
+					params: {
+						name: "query",
+						arguments: {
+							searches: sanitizeMcpSearches(q),
+							collections: colls,
+							limit,
+							rerank: false,
+						},
+					},
+				}),
+				signal: ac.signal,
+			});
+			if (!res.ok) return { ok: false };
+			const body = await res.text();
+			return { ok: true, result: parseMcpQuery(body, extra) };
+		} catch {
+			return { ok: false, timedOut };
+		} finally {
+			clearTimeout(kill);
+		}
+	}
 
 	function run(args: string[], ms = timeoutMs): Promise<RunResult> {
 		return new Promise((resolve) => {
@@ -202,6 +279,12 @@ export function qmdClient(opts: QmdOptions): Qmd {
 			const colls = [...(known.includes(COLLECTION_NAME) ? [COLLECTION_NAME] : []), ...extra.filter((c) => COLLECTION.test(c) && known.includes(c))];
 			if (colls.length === 0) return null;
 			const limit = Math.max(1, Math.min(100, Math.trunc(n)));
+			const mcp = await queryMcp(q, limit, colls, extra);
+			if (mcp.ok) return mcp.result;
+			if (mcp.timedOut) {
+				fail(`query timed out after ${timeoutMs / 1000}s`);
+				return null;
+			}
 			const r = await run(["query", ...colls.flatMap((c) => ["-c", c]), "--format", "json", "-n", String(limit), "--", q]);
 			if (r.code !== 0) {
 				fail(r.timedOut ? `query timed out after ${timeoutMs / 1000}s` : `query exited ${r.code}`);

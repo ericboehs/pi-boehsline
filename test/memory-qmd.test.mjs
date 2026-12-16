@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { freshRoot, stubBin, world } from "./helpers/memory-env.mjs";
 import * as ops from "../lib/memory/ops.ts";
-import { parseCollections, parseQuery, qmdClient } from "../lib/memory/qmd.ts";
+import { parseCollections, parseMcpQuery, parseQuery, qmdClient } from "../lib/memory/qmd.ts";
 import { normalize } from "../lib/memory/settings.ts";
 import * as store from "../lib/memory/store.ts";
 
@@ -30,7 +31,7 @@ const bin = stubBin("qmd", STUB);
 let n = 0;
 function env(over = {}) {
 	const logFile = join(world, `qmd-log-${++n}.jsonl`);
-	return { logFile, env: { PATH: `${bin}${delimiter}${process.env.PATH}`, QMD_LOG: logFile, ...over } };
+	return { logFile, env: { PATH: `${bin}${delimiter}${process.env.PATH}`, QMD_LOG: logFile, QMD_MCP_URL: "", ...over } };
 }
 const calls = (logFile) => (existsSync(logFile) ? readFileSync(logFile, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
 
@@ -188,4 +189,102 @@ test("a detached update indexes only the memory collection, and never stacks on 
 	for (let i = 0; i < 50 && !calls(logFile).some((c) => c.argv[0] === "update"); i++) await new Promise((r) => setTimeout(r, 20));
 	assert.deepEqual(calls(logFile).filter((c) => c.argv[0] === "update").map((c) => c.argv), [["update", "-c", "memory"]]);
 	assert.notEqual(Number(readFileSync(pidFile, "utf8")), 999999, "the new child's pid is kept");
+});
+
+test("parseMcpQuery handles SSE and plain JSON, normalizing bare collection/path files", () => {
+	const sse = `event: message\ndata: ${JSON.stringify({
+		jsonrpc: "2.0",
+		id: 1,
+		result: {
+			structuredContent: {
+				results: [
+					{ file: "memory/global/m-20261107-aaaa.md", score: 1, snippet: "hi" },
+					{ file: "memory/proposed/m-20261107-bbbb.md", score: 0.9, snippet: "skip" },
+					{ file: "notes/daily/2026-12-16.md", score: 0.5, snippet: "line1\nline2" },
+					{ file: "/abs/memory/global/m-20261107-cccc.md", score: 0.4, snippet: "abs" },
+				],
+			},
+		},
+	})}\n\n`;
+	assert.deepEqual(parseMcpQuery(sse, ["notes"]), {
+		ids: ["m-20261107-aaaa"],
+		outside: [{ collection: "notes", file: "qmd://notes/daily/2026-12-16.md", snippet: "line1 line2", score: 0.5 }],
+	});
+	const plain = JSON.stringify({ jsonrpc: "2.0", id: 1, result: { structuredContent: { results: [] } } });
+	assert.deepEqual(parseMcpQuery(plain, []), { ids: [], outside: [] });
+	assert.throws(() => parseMcpQuery(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { isError: true } }), []));
+});
+
+test("prefers HTTP MCP server (lex+vec, rerank=false) without spawning CLI query", async () => {
+	const p = pool();
+	const seen = [];
+	const srv = createServer((req, res) => {
+		let body = "";
+		req.setEncoding("utf8").on("data", (d) => (body += d));
+		req.on("end", () => {
+			seen.push(JSON.parse(body));
+			res.writeHead(200, { "Content-Type": "text/event-stream" });
+			res.end(
+				`event: message\ndata: ${JSON.stringify({
+					jsonrpc: "2.0",
+					id: 1,
+					result: {
+						structuredContent: {
+							results: [
+								{ file: `memory/global/${p.b.id}.md`, score: 1, snippet: "billing" },
+								{ file: "notes/daily/2026-12-16.md", score: 0.5, snippet: "outside note" },
+							],
+						},
+					},
+				})}\n\n`,
+			);
+		});
+	});
+	await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+	const { port } = srv.address();
+	try {
+		const { env: e, logFile } = env({ QMD_COLLECTIONS: "memory,notes" });
+		const settings = normalize({ root: p.root, git: false, search: { collections: ["notes"] } }, {});
+		const mem = ops.open(settings, () => {}, qmdClient({ root: p.root, mode: "auto", env: e, mcpUrl: `http://127.0.0.1:${port}/mcp` }));
+		const r = await ops.search(mem, 'deploys "unclosed -flag', { slug: null });
+		assert.equal(r.via, "qmd");
+		assert.equal(r.memories[0].id, p.b.id);
+		assert.deepEqual(r.outside, [{ collection: "notes", file: "qmd://notes/daily/2026-12-16.md", snippet: "outside note" }]);
+		assert.equal(calls(logFile).some((c) => c.argv[0] === "query"), false, "CLI query should not run when MCP succeeds");
+		assert.equal(seen.length, 1);
+		assert.deepEqual(seen[0].params.arguments, {
+			searches: [
+				{ type: "lex", query: "deploys unclosed -flag" },
+				{ type: "vec", query: 'deploys "unclosed flag' },
+			],
+			collections: ["memory", "notes"],
+			limit: 20,
+			rerank: false,
+		});
+	} finally {
+		srv.close();
+	}
+});
+
+test("falls back to CLI qmd query when HTTP MCP is unreachable or returns an error", async () => {
+	const p = pool();
+	const out = join(world, `out-${++n}.json`);
+	writeFileSync(out, hits(p));
+	const srv = createServer((_req, res) => {
+		res.writeHead(503);
+		res.end("unavailable");
+	});
+	await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+	const { port } = srv.address();
+	try {
+		const { env: e, logFile } = env({ QMD_OUT: out, QMD_COLLECTIONS: "memory,notes" });
+		const settings = normalize({ root: p.root, git: false, search: { collections: ["notes"] } }, {});
+		const mem = ops.open(settings, () => {}, qmdClient({ root: p.root, mode: "auto", env: e, mcpUrl: `http://127.0.0.1:${port}/mcp` }));
+		const r = await ops.search(mem, "deploys approvals two", { slug: null });
+		assert.equal(r.via, "qmd");
+		assert.deepEqual(r.memories.map((m) => m.id), [p.b.id, p.a.id]);
+		assert.equal(calls(logFile).filter((c) => c.argv[0] === "query").length, 1);
+	} finally {
+		srv.close();
+	}
 });
