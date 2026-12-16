@@ -16,7 +16,7 @@ import { basename, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import canvasExtension, { ActivityTracker, daemonVersion, STATUS_PROMPT, checkChart, compareOptions, deliverInbox, normalizeSpec, parseDelimited, diffSkipReason, fileId, filesMarkdown, refreshFiles, snapshotBase, syncCopies, gitDiff, isSensitivePath, jobsSpec, jobsCard, durableViews, readDurableViews, scheduledSpec, sessionViews, MAX_SCHEDULED, logTail, looksLikeDiff, makePatch, isSectionId, parseExtras, shotsMarkdown, agentTraffic, agentsMarkdown, bashExit, runSpec, streamable, tailLines, readPeers, resolvePeerName, tallyFiles, lastReply, sessionInfo, uniichatInfo, lastTurn, mergeOps, normalizeCode, normalizeOptions, normalizeTracker, normalizeTree, normalizeWidget, hasExternalSenderBanner, withoutExternalBanner, slackCachedAvatar, slackCachedChannelName, slackCachedUserId, teemsCachedAvatar, githubCachedAvatar, imessageCachedAvatar, WIDGET_TYPES, WIDGET_MAX_TEXT, WIDGET_MAX_EMAIL_BODY, WIDGET_MAX_BYTES, WIDGET_MAX_DECK_ITEMS, WIDGET_MAX_REMINDERS, WIDGET_MAX_EVENTS, parseLineRange, nextSteps, claimInbox, ackInbox, withoutNextSteps, leftHalfBounds, openTodos, parseStatus, tmuxMeta, todoBoard, turnDigest, upsertSection, worthStatus } from "../extensions/canvas/index.ts";
+import canvasExtension, { ActivityTracker, daemonModules, daemonVersion, STATUS_PROMPT, checkChart, compareOptions, deliverInbox, normalizeSpec, parseDelimited, diffSkipReason, fileId, filesMarkdown, refreshFiles, snapshotBase, syncCopies, gitDiff, isSensitivePath, jobsSpec, jobsCard, durableViews, readDurableViews, scheduledSpec, sessionViews, MAX_SCHEDULED, logTail, looksLikeDiff, makePatch, isSectionId, parseExtras, shotsMarkdown, agentTraffic, agentsMarkdown, bashExit, runSpec, streamable, tailLines, readPeers, resolvePeerName, tallyFiles, lastReply, sessionInfo, uniichatInfo, lastTurn, mergeOps, normalizeCode, normalizeOptions, normalizeTracker, normalizeTree, normalizeWidget, hasExternalSenderBanner, withoutExternalBanner, slackCachedAvatar, slackCachedChannelName, slackCachedUserId, teemsCachedAvatar, githubCachedAvatar, imessageCachedAvatar, WIDGET_TYPES, WIDGET_MAX_TEXT, WIDGET_MAX_EMAIL_BODY, WIDGET_MAX_BYTES, WIDGET_MAX_DECK_ITEMS, WIDGET_MAX_REMINDERS, WIDGET_MAX_EVENTS, parseLineRange, nextSteps, claimInbox, ackInbox, withoutNextSteps, leftHalfBounds, openTodos, parseStatus, tmuxMeta, todoBoard, turnDigest, upsertSection, worthStatus } from "../extensions/canvas/index.ts";
 import { checkImagePath, signBodyHtml } from "../extensions/canvas/image-proxy.mjs";
 import { allowedHost, byteRange, clipTarget, hiddenChange, newestMtime, sectionsChanged, sessionOf, visibleSections, latestClient, listSessions, pageSections, prune, queueMessage, queueNote, readAcks, readReply, readWatch, replyPreview, sessionForPane, sessionState, tmuxOf, withKit, PLAN_JS, SANDBOXED_SECTION_CSP, scriptableType, parseGitStatus, usageRows, gitInfo, sessionInfoOf } from "../extensions/canvas/daemon.mjs";
 
@@ -1902,6 +1902,13 @@ test("daemon follows the Omarchy theme: serves it, and tells pages when it switc
   }
 });
 
+test("daemonVersion covers every local module the daemon imports, so a fix in actions.mjs restarts it", () => {
+  const names = daemonModules().map((p) => p.split("/").pop());
+  for (const name of ["daemon.mjs", "actions.mjs", "image-proxy.mjs", "render.mjs", "page.mjs"]) assert.ok(names.includes(name), name);
+  const daemon = readFileSync(new URL("../extensions/canvas/daemon.mjs", import.meta.url), "utf8");
+  for (const m of daemon.matchAll(/\bfrom\s+["']\.\/([\w.-]+\.mjs)["']/g)) assert.ok(names.includes(m[1]), `daemon imports ${m[1]}`);
+});
+
 test("daemonVersion includes PI_CANVAS_THEME, so changing it restarts a running daemon", () => {
   const plain = daemonVersion({});
   assert.match(plain, /^[0-9a-f]{12}$/);
@@ -1911,7 +1918,7 @@ test("daemonVersion includes PI_CANVAS_THEME, so changing it restarts a running 
 
 test("daemonVersion hashes every page module, so editing one restarts a running daemon", () => {
   const h = createHash("sha1");
-  for (const f of ["daemon.mjs", "page.mjs", "render.mjs", "nav.mjs", "theme.mjs", "meeting-feed.mjs", "meeting-page.mjs", "meetings-page.mjs"]) h.update(readFileSync(fileURLToPath(new URL(`../extensions/canvas/${f}`, import.meta.url))));
+  for (const f of ["daemon.mjs", "page.mjs", "render.mjs", "nav.mjs", "theme.mjs", "meeting-feed.mjs", "meeting-page.mjs", "meetings-page.mjs", "actions.mjs", "image-proxy.mjs"]) h.update(readFileSync(fileURLToPath(new URL(`../extensions/canvas/${f}`, import.meta.url))));
   assert.equal(daemonVersion({}), h.digest("hex").slice(0, 12));
 });
 

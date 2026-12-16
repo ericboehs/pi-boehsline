@@ -1386,9 +1386,28 @@ function readJson<T>(path: string, fallback: T): T {
  * setting it while a daemon runs restarts that daemon on the next canvas write
  * instead of waiting for a code change. (Same parse as theme.mjs themeDefault.)
  */
+/** The daemon, the page's modules and every local module they import (actions.mjs, image-proxy.mjs, ...). */
+export function daemonModules(): string[] {
+  const seen = new Set<string>();
+  const queue = [DAEMON, ...PAGE_MODULES];
+  while (queue.length) {
+    const f = queue.shift()!;
+    if (seen.has(f)) continue;
+    seen.add(f);
+    let text = "";
+    try {
+      text = readFileSync(f, "utf8");
+    } catch {
+      continue;
+    }
+    for (const m of text.matchAll(/\bfrom\s+["']\.\/([\w.-]+\.mjs)["']/g)) queue.push(join(HERE, m[1] as string));
+  }
+  return [...seen];
+}
+
 export function daemonVersion(env: Record<string, string | undefined> = process.env): string {
   const h = createHash("sha1");
-  for (const f of [DAEMON, ...PAGE_MODULES]) {
+  for (const f of daemonModules()) {
     try {
       h.update(readFileSync(f));
     } catch {}
