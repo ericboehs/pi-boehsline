@@ -929,7 +929,7 @@ async function postActionBody(cfg, body, doFetch) {
     return {
       ok: false,
       message: String(limit).slice(0, 200),
-      ...(said?.kind === "seen" ? { kind: "seen" } : {}),
+      ...(said?.kind === "seen" || said?.kind === "gone" ? { kind: said.kind } : {}),
       ...(kept ? { body: kept } : {}),
       ...(said?.truncated === true ? { truncated: true } : {}),
     };

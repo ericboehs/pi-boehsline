@@ -1352,6 +1352,7 @@ async function directAction(req, res, id) {
     if (r.status !== 400 && r.status !== 403 && !readOnly) queueNote(ROOT, id, noteFor(op, args, r, body));
   } catch {}
   if (!r.ok) {
+    if (r.kind === "gone") return send(res, r.status, JSON.stringify({ error: r.error, kind: r.kind }), { "Content-Type": "application/json; charset=utf-8" });
     if (r.kind === "seen") return send(res, r.status || 502, JSON.stringify({ error: r.error, kind: "seen", body: r.body, ...(r.truncated ? { truncated: true } : {}) }), { "Content-Type": "application/json; charset=utf-8" });
     // The host treats 5xx as uncertain. Only failures before a send can
     // reach here without MAY_HAVE_SENT (missing tool, spawn or template).

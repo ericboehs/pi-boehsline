@@ -14,6 +14,7 @@ import { JSDOM } from "jsdom";
 
 import * as render from "../extensions/canvas/render.mjs";
 import * as nav from "../extensions/canvas/nav.mjs";
+import { run } from "../extensions/canvas/actions.mjs";
 import { normalizeWidget } from "../extensions/canvas/index.ts";
 
 const dom = new JSDOM("<!doctype html><body></body>");
@@ -4941,6 +4942,26 @@ test("a mail card's Send runs mail.reply, shows the sent text under the card, an
   const again = render.renderWidget(spec, opts);
   assert.equal(text(again.querySelector(".cw-mail-sent blockquote")), "Thanks, both items are fine.", "a redraw keeps the Sent state");
   assert.equal(seen.length, 1, "and never sends the same reply again");
+});
+
+test("an unbound email reply explains the refusal beside Send and keeps the draft", async () => {
+  const direct = { op: "mail.reply", account: "acme", id: "42", messageId: "abc@example.com" };
+  const spec = MAIL_DIRECT("unbound-reply", { reply: { direct } });
+  let calls = 0;
+  const onDirectAction = (action, meta) => nav.postDirectAction({ session: "mail" }, action, meta, async () => {
+    const { op, ...args } = action;
+    const r = await run(op, args, { bin: "/bin/himalaya", execFile: () => { calls++; } });
+    return new Response(r.error, { status: r.status });
+  });
+  const el = render.renderWidget(spec, { onDirectAction });
+  click(el.querySelector(".cw-mail-reply"));
+  const ta = el.querySelector(".cw-mail-cmp textarea");
+  typeInto(ta, "On it.");
+  click(buttonWith(el, "Send"));
+  await tick();
+  assert.equal(calls, 0);
+  assert.match(text(el.querySelector(".cw-mail-cmp .cw-direct-err")), /no verified reply address/);
+  assert.equal(ta.value, "On it.");
 });
 
 test("a failed direct reply keeps the typed text and shows the fixed line, and a card without reply.direct still prompts", async () => {

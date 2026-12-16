@@ -1449,6 +1449,36 @@ for (const scenario of ["button only", "wrong workspace", "wrong thread", "deck 
   });
 }
 
+test("reply guard: missing bindings explain the refusal before even building a template", async (t) => {
+  const h = await replyHarness(t, { mail: true });
+  writeFileSync(h.bin, `#!/bin/sh\nexit 1\n`);
+  const { text, ...direct } = h.body.direct;
+  for (const card of [
+    { type: "email", reply: { direct } },
+    { type: "triage-deck", items: [{ id: "42", reply: { direct, to: "not an address" } }] },
+  ]) {
+    writeFileSync(join(h.session, "card.widget"), JSON.stringify(card));
+    const result = await h.post({ itemId: "42" });
+    assert.equal(result.status, 409);
+    assert.match(result.body, /no verified reply address/);
+    assert.equal(existsSync(h.key), false);
+  }
+});
+
+test("a vanished reply reaches the page without stderr and leaves no send claim", async (t) => {
+  const h = await replyHarness(t, { mail: true });
+  writeFileSync(h.bin, `#!/bin/sh\necho 'private: cannot parse email: empty entries' >&2\nexit 1\n`);
+  const page = await postDirectAction({ session: "s-replies" }, h.body.direct, h.body, async (_, opts) => {
+    const r = await h.post(JSON.parse(opts.body));
+    assert.equal(r.status, 404);
+    assert.doesNotMatch(r.body, /private|empty entries/);
+    return new Response(r.body, { status: r.status });
+  });
+  assert.equal(page.kind, "gone");
+  assert.match(page.message, /no longer in this folder.*moved or deleted/);
+  assert.equal(existsSync(h.key), false);
+});
+
 test("reply guard: a template following a different Reply-To is refused before send", async (t) => {
   const h = await replyHarness(t, { mail: true });
   const file = join(h.session, "card.widget");
@@ -1456,7 +1486,9 @@ test("reply guard: a template following a different Reply-To is refused before s
   card.from.addr = "other@example.com";
   card.draft = { to: "dana@example.com" };
   writeFileSync(file, JSON.stringify(card));
-  assert.deepEqual(await h.post(), { status: 409, body: "the reply would go to dana@example.com" });
+  const refused = await h.post();
+  assert.equal(refused.status, 409);
+  assert.match(refused.body, /recipient doesn't match/);
   assert.equal(h.count(), 0);
   card.reply.to = "dana@example.com";
   writeFileSync(file, JSON.stringify(card));
@@ -1987,7 +2019,7 @@ test("mail.reply checks every recipient, including folded and repeated headers",
     };
     const result = await run("mail.reply", { account: "acme", id: "42", text: "Hello", messageId: "abc@example.com" }, { execFile, bin: "/bin/himalaya", replyTo: "dana@example.com" });
     assert.equal(result.status, 409);
-    assert.equal(result.error, "the reply would go to other@example.com");
+    assert.match(result.error, /recipient doesn't match/);
   }
 });
 
@@ -2008,7 +2040,7 @@ test("mail.reply to your own message sends to the bound address, and only then",
   assert.deepEqual(self.result, { ok: true });
   assert.equal(self.sent, "From: Eric <eric@example.com>\nTo: eric@example.com\nIn-Reply-To: <abc@example.com>\nSubject: Re: note\n\nOn it\n");
   const other = await send("Eric <eric@example.com>", "dana@example.com");
-  assert.equal(other.result.error, "the reply recipient could not be verified", "an empty To is not filled with someone else's address");
+  assert.match(other.result.error, /couldn't verify the reply recipient/, "an empty To is not filled with someone else's address");
   assert.equal(other.sent, undefined);
 });
 
@@ -2028,7 +2060,7 @@ test("mail.reply builds a template, then sends that same text through stdin, nev
   assert.equal(calls[1].opts.timeout, 15_000);
 
   const failFirst = (p, argv, o, cb) => cb(Object.assign(new Error("no"), { code: 1 }), "", "cannot open config\n");
-  assert.deepEqual(await run("mail.reply", { account: "acme", id: "42", text: "On it", messageId: "abc123@example.com" }, { execFile: failFirst, bin: "/bin/himalaya" }), { status: 502, error: "the mail command failed (exit 1)", kind: "exit", detail: "cannot open config" });
+  assert.deepEqual(await run("mail.reply", { account: "acme", id: "42", text: "On it", messageId: "abc123@example.com" }, { execFile: failFirst, bin: "/bin/himalaya", replyTo: "dana.park@example.com" }), { status: 502, error: "the mail command failed (exit 1)", kind: "exit", detail: "cannot open config" });
 
   let sent = 0;
   const emptyTemplate = (p, argv, o, cb) => {
@@ -2036,8 +2068,42 @@ test("mail.reply builds a template, then sends that same text through stdin, nev
     cb(null, "", "");
     return undefined;
   };
-  assert.deepEqual(await run("mail.reply", { account: "acme", id: "42", text: "On it", messageId: "abc123@example.com" }, { execFile: emptyTemplate, bin: "/bin/himalaya" }), { status: 502, error: "himalaya printed no reply to send", kind: "template", detail: "empty template" });
+  assert.deepEqual(await run("mail.reply", { account: "acme", id: "42", text: "On it", messageId: "abc123@example.com" }, { execFile: emptyTemplate, bin: "/bin/himalaya", replyTo: "dana.park@example.com" }), { status: 502, error: "himalaya printed no reply to send", kind: "template", detail: "empty template" });
   assert.equal(sent, 0, "an empty template is never sent");
+});
+
+test("missing mail stops at the header check or the operation that lost the race", async () => {
+  const args = { account: "acme", id: "42", messageId: "abc.123@example.com" };
+  for (const op of ["mail.archive", "mail.trash", "mail.read"]) {
+    for (const preflight of [true, false]) {
+      const calls = [];
+      const execFile = (_, argv, opts, cb) => {
+        calls.push(argv[1]);
+        if (argv[0] === "folder") return cb(null, "[]");
+        if (!preflight && argv[1] === "read") return cb(null, HEADERS_OUT);
+        cb({ code: 1 }, "", preflight ? "cannot parse email: empty entries" : `private ${"x".repeat(150)}\nMessage 42 not found`);
+      };
+      const r = await run(op, args, { execFile, bin: "/bin/himalaya" });
+      assert.equal(r.status, 404);
+      assert.equal(r.kind, "gone");
+      assert.doesNotMatch(noteFor(op, args, r), /private|empty entries/);
+      if (preflight) assert.deepEqual(calls, ["read"]);
+      else assert.equal(calls.at(-1), op === "mail.read" ? "add" : "move");
+    }
+  }
+});
+
+test("not-found configuration errors and uncertain sends aren't missing messages", async () => {
+  const args = { account: "acme", id: "42", messageId: "abc@example.com", text: "Hello" };
+  for (const send of [true, false]) {
+    const execFile = (_, argv, opts, cb) => {
+      if (send && argv[1] === "reply") return cb(null, "To: dana@example.com\nIn-Reply-To: <abc@example.com>\n\nHello");
+      cb({ code: 1 }, "", send ? "message not found" : "account not found");
+    };
+    const r = await run("mail.reply", args, { execFile, bin: "/bin/himalaya", replyTo: "dana@example.com" });
+    assert.equal(r.status, send ? 504 : 502);
+    if (send) assert.match(r.error, /may have been sent/);
+  }
 });
 
 test("a move or a read that names the card's Message-ID refuses a changed or unreadable one", async () => {
@@ -2094,7 +2160,7 @@ test("mail.reply refuses to send when the template replies to another message th
   assert.deepEqual(await run("mail.reply", { account: "acme", id: "42", text: "On it", messageId: "<abc123@example.com>" }, { execFile: exec, bin: "/bin/himalaya", replyTo: "dana.park@example.com" }), { ok: true }, "angle brackets are stripped before the check");
 
   const before = calls.length;
-  assert.deepEqual(await run("mail.reply", { account: "acme", id: "42", text: "On it", messageId: "other@example.com" }, { execFile: exec, bin: "/bin/himalaya" }), {
+  assert.deepEqual(await run("mail.reply", { account: "acme", id: "42", text: "On it", messageId: "other@example.com" }, { execFile: exec, bin: "/bin/himalaya", replyTo: "dana.park@example.com" }), {
     status: 409,
     error: "the message changed; check it before replying",
     kind: "changed",

@@ -298,7 +298,15 @@ export function noteFor(op, args, res, meta = {}) {
   return noteLine(`Canvas: the user's ${named} on ${what} failed${tail}: ${noteLine(res?.error || "it did not run", 200)}`, NOTE_MAX);
 }
 
-function once(exec, path, argv, { tool, stdin = null, maxBuffer = ACTION_MAX_OUTPUT, signIn = "", timeout = ACTION_TIMEOUT_MS }) {
+// Inspect stderr only: execFile's error message can include the user's reply text.
+function missingMessage(stderr) {
+  const text = String(stderr ?? "").replace(/\x1b\[[0-9;]*m/g, "");
+  return /\bempty entries\b/i.test(text)
+    || /\b(?:no such|no matching|(?:cannot|could not|failed to) find(?: the)?) (?:message|email|envelope|uid)s?\b/i.test(text)
+    || /\b(?:message|email|envelope|uid)(?: (?:with )?(?:id|uid))?(?: [#:]?\d+)?:? (?:was )?(?:not found|does not exist)\b/i.test(text);
+}
+
+function once(exec, path, argv, { tool, targetsMessage = false, stdin = null, maxBuffer = ACTION_MAX_OUTPUT, signIn = "", timeout = ACTION_TIMEOUT_MS }) {
   return new Promise((ok) => {
     let child;
     try {
@@ -310,6 +318,9 @@ function once(exec, path, argv, { tool, stdin = null, maxBuffer = ACTION_MAX_OUT
         if (e.killed) return ok({ ...FAILED.timeout(tool), kind: "timeout", detail });
         if (e.code === "ENOENT") return ok({ status: 503, error: `${tool === "slack" ? "slk" : signIn ? "teems" : "himalaya"} not found`, kind: "notfound", detail });
         const code = Number.isInteger(e.code) ? e.code : null;
+        if (targetsMessage && code !== null && missingMessage(err)) {
+          return ok({ status: 404, kind: "gone", error: "This message is no longer in this folder. It may have been moved or deleted elsewhere.", detail });
+        }
         if (signIn && code === SIGN_IN_EXIT) return ok({ status: 502, error: signIn, kind: "signin", detail });
         return ok({ status: 502, error: code === null ? `the ${tool} command failed` : `the ${tool} command failed (exit ${code})`, kind: "exit", detail });
       });
@@ -334,6 +345,9 @@ export function run(op, args, { execFile: exec = nodeExecFile, bin, session = ""
   const v = argvFor(op, args);
   if (v.error) return Promise.resolve(v);
   if (allowed && !allowed(op, v)) return Promise.resolve({ status: 403, error: "that action is not on this card" });
+  if (op === "mail.reply" && !validRecipient(replyTo)) {
+    return Promise.resolve({ status: 409, error: "This card has no verified reply address, so it can't send a reply.", kind: "changed" });
+  }
   if (v.undo && !session) return Promise.resolve({ status: 404, error: "that undo has expired" });
   const slack = op.startsWith("slack.");
   const outlook = op.startsWith("outlook.");
@@ -353,7 +367,7 @@ function dispatch(op, v, ctx, tool, outlook) {
   if (op === "mail.body") return readMessageBody(v, ctx);
   const plain = () => {
     const sent = op === "slack.reply" ? mayHaveSent : (r) => r;
-    return once(exec, path, v.argv, { tool, ...(outlook ? { signIn: SIGN_IN_LINE } : {}) }).then((r) => (r.ok ? { ok: true } : sent(r)));
+    return once(exec, path, v.argv, { tool, targetsMessage: op === "mail.read", ...(outlook ? { signIn: SIGN_IN_LINE } : {}) }).then((r) => (r.ok ? { ok: true } : sent(r)));
   };
   if (op !== "mail.reply") {
     if (op === "mail.read" && v.messageId) {
@@ -361,7 +375,7 @@ function dispatch(op, v, ctx, tool, outlook) {
     }
     return plain();
   }
-  return once(exec, path, v.argv, { tool, maxBuffer: TEMPLATE_MAX_OUTPUT }).then((t) => {
+  return once(exec, path, v.argv, { tool, targetsMessage: true, maxBuffer: TEMPLATE_MAX_OUTPUT }).then((t) => {
     if (!t.ok) return t;
     if (!t.out.trim()) return { status: 502, error: "himalaya printed no reply to send", kind: "template", detail: "empty template" };
     if (v.messageId && bareId(headerValue(t.out, "In-Reply-To")) !== v.messageId) {
@@ -393,10 +407,12 @@ function selfReply(template, bound) {
   return lines.join(eol) + template.slice(split.index);
 }
 
+const validRecipient = (address) => typeof address === "string" && address.length <= 254 && /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9.-]+$/.test(address);
+
 // Accept only unambiguous mailbox lists. Never extract just the first angle
 // address: a second recipient can follow it or appear on a folded/repeated line.
 function checkRecipients(template, bound) {
-  const unknown = { status: 409, error: "the reply recipient could not be verified", kind: "changed" };
+  const unknown = { status: 409, error: "Canvas couldn't verify the reply recipient, so it didn't send the reply.", kind: "changed" };
   const headers = template.split(/\r?\n\r?\n/, 1)[0].replace(/\r?\n[ \t]+/g, " ");
   if (/\r(?!\n)|\0/.test(headers)) return unknown;
   let hasTo = false;
@@ -412,8 +428,8 @@ function checkRecipients(template, bound) {
     while (mailbox.lastIndex < value.length) {
       const match = mailbox.exec(value);
       const address = match?.[1] ?? match?.[2]?.trim();
-      if (!address || address.length > 254 || !/^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9.-]+$/.test(address)) return unknown;
-      if (address !== bound) return { status: 409, error: `the reply would go to ${address}`, kind: "changed" };
+      if (!validRecipient(address)) return unknown;
+      if (address !== bound) return { status: 409, error: "The reply recipient doesn't match this card's verified address, so the reply wasn't sent.", kind: "changed" };
     }
   }
   return hasTo ? null : unknown;
@@ -440,7 +456,8 @@ function serialized(key, work) {
 
 export const resetBodyLocks = () => BODY_LOCKS.clear();
 
-const mailRun = (ctx, argv, maxBuffer = ACTION_MAX_OUTPUT, timeout = ACTION_TIMEOUT_MS) => once(ctx.exec, ctx.path, argv, { tool: "mail", maxBuffer, timeout });
+const mailRun = (ctx, argv, maxBuffer = ACTION_MAX_OUTPUT, timeout = ACTION_TIMEOUT_MS) =>
+  once(ctx.exec, ctx.path, argv, { tool: "mail", maxBuffer, timeout, targetsMessage: argv[0] === "message" && (argv[1] === "read" || argv[1] === "move") });
 
 // A message's own text. `mail.body` hands the card the message itself: read-only,
 // no done entry, no note, no undo. himalaya 1.2 prints it as text (`--preview`
@@ -638,7 +655,7 @@ const addrOf = (value) => (value.match(/<([^>]+)>/)?.[1] ?? value).trim().toLowe
 
 async function movedHint(ctx, account, id, folder = "", timeout = ACTION_TIMEOUT_MS) {
   const r = await mailRun(ctx, headersArgv(["-a", account, ...(folder ? ["-f", folder] : []), id]), HEADERS_MAX_OUTPUT, timeout);
-  if (!r.ok) return null;
+  if (!r.ok) return r.kind === "gone" ? r : null;
   const messageId = bareId(headerValue(r.out, "Message-ID"));
   if (!/^[^\s<>]{3,254}$/.test(messageId)) return null;
   return { messageId, subject: headerValue(r.out, "Subject").slice(0, SUBJECT_MAX), sender: addrOf(headerValue(r.out, "From")) };
@@ -649,6 +666,7 @@ async function movedHint(ctx, account, id, folder = "", timeout = ACTION_TIMEOUT
 // that names its own is answered 409 rather than acting on whatever is there
 // now. A hint that cannot be read is refused too: there is nothing to compare.
 const changedMessage = (hint, messageId) => {
+  if (hint?.kind === "gone") return hint;
   if (!messageId) return null;
   if (!hint) return { status: 409, error: "the message could not be read; check it before acting", kind: "unreadable" };
   if (hint.messageId !== messageId) return { status: 409, error: "the message changed; check it before acting", kind: "changed" };
