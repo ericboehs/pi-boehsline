@@ -28,6 +28,7 @@ function stubAccountName(t, full) {
 afterEach(() => {
 	restoreEnv();
 	_resetOwnerNameCache();
+	syncBuiltinESMExports();
 });
 after(() => {
 	restoreEnv();
@@ -36,16 +37,33 @@ after(() => {
 
 test("PI_OWNER_NAME wins over everything else", (t) => {
 	stubAccountName(t, "Account Name");
-	process.env.PI_OWNER_NAME = "Ada Lovelace";
+	process.env.PI_OWNER_NAME = "Ada";
 	process.env.BOTSUN_OWNER_NAME = "Grace";
 	_resetOwnerNameCache();
 	assert.equal(ownerName(), "Ada");
 });
 
+test("an override with a space is invalid and falls through, as in Botsun", (t) => {
+	stubAccountName(t, "Account Name");
+	process.env.PI_OWNER_NAME = "Ada Lovelace";
+	process.env.BOTSUN_OWNER_NAME = "Grace Hopper";
+	_resetOwnerNameCache();
+	assert.equal(ownerName(), "Account");
+});
+
+test("a control character, an empty GECOS field or a missing field 4 falls back", (t) => {
+	delete process.env.PI_OWNER_NAME;
+	process.env.BOTSUN_OWNER_NAME = "Ada\u0007";
+	t.mock.method(childProcess, "execFileSync", (file) => (file === "id" ? "\n" : "x:x:1:1\n"));
+	syncBuiltinESMExports();
+	_resetOwnerNameCache();
+	assert.equal(ownerName(), "the user");
+});
+
 test("BOTSUN_OWNER_NAME is used when PI_OWNER_NAME is unset", (t) => {
 	stubAccountName(t, "Account Name");
 	delete process.env.PI_OWNER_NAME;
-	process.env.BOTSUN_OWNER_NAME = "Grace Hopper";
+	process.env.BOTSUN_OWNER_NAME = "Grace";
 	_resetOwnerNameCache();
 	assert.equal(ownerName(), "Grace");
 });
