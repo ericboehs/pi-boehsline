@@ -3711,7 +3711,7 @@ function cwSlackBlocks(text, ctx) {
 }
 
 // A message is jumbo when it is only emoji (custom :tokens: as <img>, or native pictographs as
-// plain text) and whitespace, at most 3 of them in all — "😀 :party:" counts as 2, not as 1 node.
+// plain text) and whitespace, at most 3 of them in all — "<one native emoji> :party:" counts as 2, not as 1 node.
 const CW_SLACK_PICTO_ONLY = /^[\p{Extended_Pictographic}\s]+$/u;
 const CW_SLACK_PICTO_EACH = /\p{Extended_Pictographic}/gu;
 function cwSlackJumbo(para) {
