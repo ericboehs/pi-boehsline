@@ -1102,6 +1102,7 @@ test("a locked phone's text reply: call key, v2, decision say_call, text only; k
 
 test("attached files are saved for the agent, named in the message, and bound by the signature", async () => {
 	const { readFileSync, statSync } = await import("node:fs");
+	const { NOTES_MARK } = await import("../extensions/opt-in/botsun-owner/index.ts");
 	process.env.BOTSUN_OWNER_INBOX = join(home, "inbox");
 	const key = phoneKey();
 	writeKeys({ 7: key.raw.toString("base64") });
@@ -1123,7 +1124,7 @@ test("attached files are saved for the agent, named in the message, and bound by
 	assert.equal(res.ok, true);
 	const said = m.sent.at(-1).content;
 	const path = said.match(/📎 Attached: (\S+) \(8 B\)/)[1];
-	assert.ok(said.startsWith("look\n\n📎 Attached: "));
+	assert.ok(said.startsWith(`look\n\n${NOTES_MARK}\n📎 Attached: `));
 	assert.equal(readFileSync(path, "utf8"), "a,b\n1,2\n");
 	assert.equal(statSync(path).mode & 0o777, 0o600);
 	assert.ok(path.startsWith(join(home, "inbox", String(process.pid))));
@@ -1145,8 +1146,54 @@ test("attached files are saved for the agent, named in the message, and bound by
 	assert.equal(m.sent.length, 1);
 });
 
+test("NOTES_MARK is the exact line the host cuts before showing the phone bubble", async () => {
+	const { NOTES_MARK } = await import("../extensions/opt-in/botsun-owner/index.ts");
+	assert.equal(NOTES_MARK, "--- botsun: notes for the agent, not shown on the phone ---");
+});
+
+test("typed text plus a photo file's note: the marker splits his words from the attached path", async () => {
+	process.env.BOTSUN_OWNER_INBOX = join(home, "inbox");
+	const { NOTES_MARK } = await import("../extensions/opt-in/botsun-owner/index.ts");
+	const key = phoneKey();
+	writeKeys({ 7: key.raw.toString("base64") });
+	const m = await owner();
+	const hex = (b) => createHash("sha256").update(b).digest("hex");
+	const file = { name: "sunset.jpg", data: Buffer.from("fakejpeg").toString("base64") };
+	const sign = (nonce, text, files) => {
+		const digest = hex([hex(Buffer.from(text, "utf8")), ...files.map((f) => `file ${hex(Buffer.from(f.name, "utf8"))} ${hex(Buffer.from(f.data, "base64"))}`)].join("\n"));
+		const msg = ["botsun-decide-v1", "7", nonce, "session", "sid-a", "say_attach", digest].join("\n");
+		return cryptoSign("sha256", Buffer.from(msg), { key: key.privateKey, dsaEncoding: "der" }).toString("base64");
+	};
+	const { nonce } = await ask({ type: "nonce" });
+	const res = await ask({ type: "say", text: "check this out", files: [file], nonce, device_id: 7, signature: sign(nonce, "check this out", [file]) });
+	assert.equal(res.ok, true);
+	const said = m.sent.at(-1).content;
+	assert.match(said, new RegExp(`^check this out\\n\\n${NOTES_MARK}\\n📎 Attached: \\S+-sunset\\.jpg \\(8 B\\)$`), "the agent still gets the note, word for word, after the marker");
+});
+
+test("a files-only message (no typed text): the marker is the first line, and the agent still gets the note", async () => {
+	process.env.BOTSUN_OWNER_INBOX = join(home, "inbox");
+	const { NOTES_MARK } = await import("../extensions/opt-in/botsun-owner/index.ts");
+	const key = phoneKey();
+	writeKeys({ 7: key.raw.toString("base64") });
+	const m = await owner();
+	const hex = (b) => createHash("sha256").update(b).digest("hex");
+	const file = { name: "report.csv", data: Buffer.from("a,b\n1,2\n").toString("base64") };
+	const sign = (nonce, text, files) => {
+		const digest = hex([hex(Buffer.from(text, "utf8")), ...files.map((f) => `file ${hex(Buffer.from(f.name, "utf8"))} ${hex(Buffer.from(f.data, "base64"))}`)].join("\n"));
+		const msg = ["botsun-decide-v1", "7", nonce, "session", "sid-a", "say_attach", digest].join("\n");
+		return cryptoSign("sha256", Buffer.from(msg), { key: key.privateKey, dsaEncoding: "der" }).toString("base64");
+	};
+	const { nonce } = await ask({ type: "nonce" });
+	const res = await ask({ type: "say", text: "", files: [file], nonce, device_id: 7, signature: sign(nonce, "", [file]) });
+	assert.equal(res.ok, true);
+	const said = m.sent.at(-1).content;
+	assert.match(said, new RegExp(`^${NOTES_MARK}\\n📎 Attached: \\S+-report\\.csv \\(8 B\\)$`), "no typed text: the marker leads, nothing of his before it");
+});
+
 test("a video's frames go to the agent as images, with a note of when; none without ffmpeg", async () => {
 	const { readdirSync: ls, statSync } = await import("node:fs");
+	const { NOTES_MARK } = await import("../extensions/opt-in/botsun-owner/index.ts");
 	process.env.BOTSUN_OWNER_INBOX = join(home, "inbox");
 	const key = phoneKey();
 	writeKeys({ 7: key.raw.toString("base64") });
@@ -1181,8 +1228,9 @@ test("a video's frames go to the agent as images, with a note of when; none with
 	assert.ok(frames.every((f) => f.type === "image" && f.mimeType === "image/jpeg"));
 	assert.equal(Buffer.from(frames[1].data, "base64").subarray(3).toString(), "frame 5.31");
 	const saved = first.text.match(/📎 Attached: (\S+) \(44 B\)/)[1];
-	assert.ok(first.text.startsWith("watch\n\n📎 Attached: "));
+	assert.ok(first.text.startsWith(`watch\n\n${NOTES_MARK}\n📎 Attached: `));
 	assert.ok(first.text.includes(`🎞️ Video ${saved} (0:42): 8 frames at 0:00, 0:05, 0:10, 0:15, 0:21, 0:26, 0:31, 0:37`));
+	assert.ok(first.text.indexOf(`${NOTES_MARK}\n`) < first.text.indexOf("🎞️ Video"), "the frames' note sits after the marker too");
 	const argv = (await import("node:fs")).readFileSync(log, "utf8").split("\n");
 	assert.deepEqual(argv.slice(0, 16), ["-nostdin", "-v", "error", "-protocol_whitelist", "file", "-f", "mov", "-ss", "0", "-i", saved, "-frames:v", "1", "-vf", "scale=768:-2", "-q:v"]);
 	assert.equal(ls(tmpdir()).filter((d) => d.startsWith("botsun-frames-")).length, 0, "the frames' temp dir is removed");
@@ -1193,7 +1241,7 @@ test("a video's frames go to the agent as images, with a note of when; none with
 	({ nonce } = await ask({ type: "nonce" }));
 	res = await ask({ type: "say", text: "", files: [fake], nonce, device_id: 7, signature: sign(nonce, "", [fake]) });
 	assert.equal(res.ok, true);
-	assert.match(m.sent[1].content, /^📎 Attached: \S+-x\.mp4 \(19 B\)$/);
+	assert.match(m.sent[1].content, new RegExp(`^${NOTES_MARK}\n📎 Attached: \\S+-x\\.mp4 \\(19 B\\)$`));
 
 	// No ffmpeg: the file note says so, and no frames.
 	process.env.PATH = join(home, "nothing-here");
@@ -1201,7 +1249,7 @@ test("a video's frames go to the agent as images, with a note of when; none with
 	res = await ask({ type: "say", text: "", files: [video], nonce, device_id: 7, signature: sign(nonce, "", [video]) });
 	assert.equal(res.ok, true);
 	await until(() => m.sent.length === 3, 10_000); // 8 fake ffmpeg runs a video, maybe two
-	assert.match(m.sent[2].content, /^📎 Attached: \S+-IMG_1234\.mp4 \(44 B\) \(no frames: ffmpeg unavailable\)$/);
+	assert.match(m.sent[2].content, new RegExp(`^${NOTES_MARK}\n📎 Attached: \\S+-IMG_1234\\.mp4 \\(44 B\\) \\(no frames: ffmpeg unavailable\\)$`));
 
 	// Replies sent while frames are pending wait behind them, in order.
 	process.env.PATH = bin;
@@ -4465,6 +4513,7 @@ const randomHex = (n) => Array.from({ length: n * 2 }, () => "0123456789abcdef"[
 
 test("uploads: a long video is copied into the inbox, hashed again, and named with an ffmpeg hint", async () => {
 	const { statSync, symlinkSync, unlinkSync: rm } = await import("node:fs");
+	const { NOTES_MARK } = await import("../extensions/opt-in/botsun-owner/index.ts");
 	process.env.BOTSUN_OWNER_INBOX = join(home, "inbox");
 	const updir = join(home, "uploads");
 	process.env.BOTSUN_UPLOADS_DIR = updir;
@@ -4495,7 +4544,7 @@ test("uploads: a long video is copied into the inbox, hashed again, and named wi
 	assert.equal(frames.length, 8);
 	const inbox = first.text.match(/Video: (.+?) \(3m12s, 1920x1080\)\. /)[1];
 	assert.ok(inbox.startsWith(join(home, "inbox", String(process.pid))) && inbox.endsWith("-Screen Recording.mp4"));
-	assert.ok(first.text.startsWith("it breaks here\n\nVideo: "));
+	assert.ok(first.text.startsWith(`it breaks here\n\n${NOTES_MARK}\nVideo: `));
 	assert.ok(first.text.includes(`To view it, extract frames, e.g. ffmpeg -i '${inbox}' -vf fps=1 /tmp/frames/%04d.png, then read the PNGs.`));
 	assert.ok(first.text.includes(`🎞️ Video ${inbox} (3:12): 8 frames`));
 	assert.equal(statSync(inbox).ino === statSync(hostPath).ino, false, "a copy, never a link to Botsun's file");
