@@ -367,12 +367,12 @@ for (const [suffix, n] of [["", 4], [" 3", 3], [" 1", 2], [" 9", 6]]) {
 		const [{ content, options }] = s.sent;
 		assert.ok(content.startsWith(`Draw ${n} related icons for sea birds:`));
 		assert.ok(!content.includes(line.set));
-		assert.match(content, /too many draft requests.*Botsun notifies once when the set is done\.$/);
+		assert.match(content, /too many draft requests.*Botsun alerts once when the set is done or after a long pause\.$/);
 		assert.deepEqual(options, { deliverAs: "followUp", expandPromptTemplates: false });
 	});
 }
 
-test("/icon-set counts a retried name once", async (t) => {
+test("/icon-set keeps the same set id for retries and new names", async (t) => {
 	const { submit } = await iconSet(t);
 	const first = await submit("tern");
 	assert.match(first.set, /^[a-f0-9]{32}$/);
@@ -422,7 +422,14 @@ test("/icon-new sends no set fields even after an unfinished set", async (t) => 
 	ungrouped(await submit("moon"));
 });
 
-test("draw_icon bounds the encoded line, routes answers by req and clears waits on timeout, disconnect and handoff", async (t) => {
+test("draw_icon rejects oversized documents before sending", async (t) => {
+	const { draw, drafts } = await draftSession(t);
+	const result = draw("é".repeat(8193));
+	assert.equal(drafts().length, 0);
+	assert.match((await result).details.error, /16384 bytes/);
+});
+
+test("draw_icon bounds the document, routes answers by req and clears waits on timeout, disconnect and handoff", async (t) => {
 	const { s, ctx, draw, drafts, mod, conn, sock, lines } = await draftSession(t);
 	const first = draw("{}\n"), second = draw("bad");
 	await until(() => drafts().length === 2);
@@ -436,16 +443,15 @@ test("draw_icon bounds the encoded line, routes answers by req and clears waits 
 	for (const bad of [{ ok: 1 }, { ok: true }, { ok: true, slug: "../bad" }, { ok: false, error: 42 }, { ...failure, path: [] }, { ...failure, error: "é".repeat(2048) }]) {
 		assert.equal(reply(a.req, bad), false);
 	}
-	assert.equal(reply(b.req, failure), true);
+	assert.equal(reply(b.req, { ok: false, error: "\r\n\x1b" + "a".repeat(240), path: "\0\u202e" + "b".repeat(140) }), true);
 	assert.equal(reply(b.req, success), false);
-	assert.deepEqual(JSON.parse((await second).content[0].text), failure);
+	assert.deepEqual(JSON.parse((await second).content[0].text), { ok: false, error: "a".repeat(200), path: "b".repeat(120) });
 	assert.equal(conn.drafts.size, 1);
 	sock.write(JSON.stringify({ v: 1, type: "icon_draft", req: a.req, ...success }) + "\n");
 	assert.deepEqual((await first).details, success);
 
-	const room = 65536 - Buffer.byteLength(JSON.stringify({ ...a, json: "" }) + "\n");
-	const exact = "é".repeat(Math.floor(room / 2)) + "x".repeat(room % 2);
-	assert.match((await draw(exact + "x")).details.error, /too large/);
+	const exact = "é".repeat(8192);
+	assert.match((await draw(exact + "x")).details.error, /16384 bytes/);
 	assert.equal(conn.drafts.size, 0);
 	const full = draw(exact);
 	await until(() => drafts().length === 3);

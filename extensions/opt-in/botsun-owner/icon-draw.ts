@@ -42,7 +42,8 @@ export function draftAnswer(drafts: Drafts | undefined, { req, ok, slug, error, 
 	if (!finish) return false;
 	if (ok === true && typeof slug === "string" && /^[a-z][a-z0-9]{0,31}$/.test(slug)) finish({ ok, slug });
 	else if (ok === false && typeof error === "string" && error && (path === undefined || typeof path === "string")) {
-		finish(path === undefined ? { ok, error } : { ok, error, path });
+		const clean = (text: string, limit: number) => text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "").trim().slice(0, limit);
+		finish({ ok, error: clean(error, 200) || "Botsun refused the icon", ...(path === undefined ? {} : { path: clean(path, 120) }) });
 	} else return false;
 	return true;
 }
@@ -64,7 +65,7 @@ export function registerIconDraw(pi: ExtensionAPI, request: (json: string, tag?:
 			const n = count ? Math.max(2, Math.min(6, Number(count[1]))) : 4;
 			activeSet = { set: randomUUID().replaceAll("-", ""), of: n };
 			const task = `Draw ${n} related icons for ${theme}: shared palette and accents, the same stroke and motion style, distinct name and label for each. Call draw_icon once per icon; redrawing a name replaces it.`;
-			pi.sendUserMessage(`${prompt(task)}\nStop if draw_icon says "too many draft requests". Botsun notifies once when the set is done.`, { deliverAs: "followUp", expandPromptTemplates: false });
+			pi.sendUserMessage(`${prompt(task)}\nStop if draw_icon says "too many draft requests". Botsun alerts once when the set is done or after a long pause.`, { deliverAs: "followUp", expandPromptTemplates: false });
 		},
 	});
 	pi.registerCommand("icon-new", {
@@ -82,7 +83,9 @@ export function registerIconDraw(pi: ExtensionAPI, request: (json: string, tag?:
 		description: "Send a session icon JSON document to Botsun for preview, not publication.",
 		parameters: Type.Object({ json: Type.String() }, { additionalProperties: false }),
 		async execute(_id, { json }) {
-			const answer = await request(json, activeSet) ?? { ok: false, error: "Botsun not connected" };
+			const answer = Buffer.byteLength(json) > LIMITS.bytes
+				? { ok: false, error: `Icon JSON must be at most ${LIMITS.bytes} bytes` }
+				: await request(json, activeSet) ?? { ok: false, error: "Botsun not connected" };
 			return { content: [{ type: "text", text: JSON.stringify(answer) }], details: answer };
 		},
 	});
