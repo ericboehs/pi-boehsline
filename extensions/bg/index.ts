@@ -1392,6 +1392,23 @@ export default function (pi: ExtensionAPI) {
 	const running = () => [...jobs.values()].filter((job) => job.endedAt === undefined);
 	/** Jobs the widget surfaces (quiet foreground-race jobs are invisible until adopted). */
 	const visible = () => running().filter((job) => !job.quiet);
+
+	// Tools can look up what ran and why after finished jobs leave the registry.
+	function recordStart(job: Job): void {
+		if (job.quiet || !stateDirReady(true)) return;
+		try {
+			const file = path.join(STATE_DIR, "history.jsonl");
+			const { id, name, title, command, cwd, startedAt } = job;
+			const entry = { id, name, title, command: command.slice(0, 8192), cwd, startedAt, sessionId };
+			fs.appendFileSync(file, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+			if (fs.statSync(file).size > 4 * 1024 * 1024) {
+				const lines = fs.readFileSync(file, "utf8").trimEnd().split("\n");
+				fs.writeFileSync(file, `${lines.slice(-2000).join("\n")}\n`, { mode: 0o600 });
+			}
+		} catch {
+			// best-effort
+		}
+	}
 	/** What other extensions see (`bg:jobs`, `bg:list`): every job past the foreground race, running or finished. */
 	const snapshot = (includeQuiet = false) =>
 		[...jobs.values()]
@@ -1522,6 +1539,7 @@ export default function (pi: ExtensionAPI) {
 			...(opts.wake === false ? { wake: false as const } : {}),
 		};
 		jobs.set(id, job);
+		recordStart(job);
 		const pid = child.pid;
 		if (pid !== undefined) childPids().set(pid, id);
 

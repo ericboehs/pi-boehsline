@@ -20,6 +20,8 @@ process.env.PI_BG_TAIL_LINES = "15";
 after(() => rmSync(dir, { recursive: true, force: true }));
 
 const STATE = process.env.PI_BG_STATE_DIR;
+const historyFile = path.join(STATE, "history.jsonl");
+const history = () => existsSync(historyFile) ? readFileSync(historyFile, "utf8").trimEnd().split("\n").map(JSON.parse) : [];
 /** A cwd the fake spawn fails for, as a missing directory does. */
 const MISSING_CWD = path.join(dir, "missing-cwd");
 const HOUR = 60 * 60 * 1000;
@@ -415,11 +417,13 @@ test("foreground jobs stay hidden until adopted, then notify on completion", asy
 
 test("foreground completion remains quiet and never displays a running-job widget", async (t) => {
   const h = await mount(t);
+  const before = history();
   const pending = h.run({ command: "printf done" });
   await settle();
   writeFileSync(h.children[0].logPath, "done");
   h.children[0].exit();
   assert.equal((await pending).content[0].text, "done");
+  assert.deepEqual(history(), before);
   assert.deepEqual(h.sent, []);
   assert.ok(h.widgets.every(({ content }) => content === undefined));
 });
@@ -933,8 +937,36 @@ test("a persisted session's jobs are registered: metadata only, 0600 in a 0700 d
   assert.equal(existsSync(file), false, "a reported ending leaves the registry");
 });
 
+test("history records one private entry per background start", async (t) => {
+  const sessionId = sid("history");
+  const h = await mount(t, { session: sessionId });
+  rmSync(historyFile, { force: true });
+  const command = "x".repeat(8200);
+  const req = { command, name: "worker", title: "Build docs" };
+  const reply = new Promise((resolve) => (req.reply = resolve));
+  h.emit("bg:start", req);
+  const { id } = await reply;
+  assert.equal(statSync(historyFile).mode & 0o777, 0o600);
+  assert.deepEqual(history(), [{ id, name: req.name, title: req.title, command: command.slice(0, 8192), cwd: dir, startedAt: Date.now(), sessionId }]);
+});
+
+test("history over 4 MiB keeps the newest 2000 starts", async (t) => {
+  const h = await mount(t);
+  mkdirSync(STATE, { recursive: true, mode: 0o700 });
+  const old = Array.from({ length: 2100 }, (_, id) => JSON.stringify({ id, command: "x".repeat(2000) }));
+  writeFileSync(historyFile, `${old.join("\n")}\n`, { mode: 0o600 });
+  t.after(() => rmSync(historyFile, { force: true }));
+  await h.run({ command: "npm test", background: true });
+  const entries = history();
+  assert.equal(entries.length, 2000);
+  assert.equal(entries[0].id, 101);
+  assert.equal(entries.at(-1).id, h.children[0].id);
+  assert.ok(!("title" in entries.at(-1)));
+});
+
 test("restart: the resumed session re-adopts its running job, polls it, and reports the wrapper's exit code", async (t) => {
   const session = sid("restart");
+  const count = history().length;
   const h = await mount(t, { session });
   await h.run({ command: "npm run build", background: true });
   const task = h.children[0];
@@ -946,6 +978,7 @@ test("restart: the resumed session re-adopts its running job, polls it, and repo
   const killed = mockKill(t);
 
   const next = await boot(t, h.backgroundTasks, { session, reason: "startup" });
+  assert.equal(history().length, count + 1, "re-adoption doesn't repeat the start");
   assert.deepEqual(next.render(), ["● 1 background job · npm run build 0s · /bg"]);
   assert.deepEqual(next.list().map((job) => [job.id, job.endedAt]), [[task.id, undefined]]);
   t.mock.timers.tick(2000);
