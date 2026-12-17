@@ -1544,7 +1544,14 @@ test("an emoji name that only resolves via a polluted Object.prototype stays tex
   }
 });
 
-test("normalizeWidget drops a slack-thread's emoji, then its icon, then the oldest avatars before throwing on size", () => {
+test("Slack emoji counting still loads without Unicode sets", () => {
+  const source = readFileSync(new URL("../extensions/canvas/render.mjs", import.meta.url), "utf8");
+  const code = source.slice(source.indexOf("const CW_SLACK_EMOJI_SEQUENCE"), source.indexOf("function cwSlackJumbo"));
+  const pattern = Function("RegExp", `${code} return CW_SLACK_EMOJI_SEQUENCE;`)(function () { throw new SyntaxError(); });
+  assert.equal(pattern.source, "\\p{Extended_Pictographic}");
+});
+
+test("normalizeWidget drops a slack-thread's emoji, then its icon, then the oldest avatars before throwing on size", (t) => {
   const big = (n) => `data:image/png;base64,${"A".repeat(n)}`;
   const icon = big(64 * 1024 - 23); // right at the 64 KB icon cap
   const emojiVal = big(48 * 1024 - 23); // right at the 48 KB per-entry cap
@@ -1563,7 +1570,10 @@ test("normalizeWidget drops a slack-thread's emoji, then its icon, then the olde
   assert.ok(emojiDropped.workspaceIcon, "the icon survives while dropping emoji alone frees enough room");
   assert.ok(emojiDropped.messages.every((m) => m.avatarData), "and so do all the avatars");
 
+  const stringify = t.mock.method(JSON, "stringify");
   const iconDropped = JSON.parse(normalizeWidget(spec(6)));
+  assert.ok(stringify.mock.calls.some(({ result }) => result?.includes('"workspaceIcon"') && !result.includes('"emoji"')), "remeasure after dropping emoji");
+  stringify.mock.restore();
   assert.equal(iconDropped.emoji, undefined);
   assert.equal(iconDropped.workspaceIcon, undefined, "still over budget: the icon goes next");
   assert.ok(iconDropped.messages.every((m) => m.avatarData), "avatars are the last resort");
@@ -4946,14 +4956,14 @@ test("a mail card's Send runs mail.reply, shows the sent text under the card, an
 test("an unbound email reply explains the refusal beside Send and keeps the draft", async () => {
   const direct = { op: "mail.reply", account: "acme", id: "42", messageId: "abc@example.com" };
   const spec = MAIL_DIRECT("unbound-reply", { reply: { direct } });
-  const onDirectAction = async () => ({ ok: false, message: "This card has no verified reply address, so it can't send a reply." });
+  const onDirectAction = async () => ({ ok: false, message: "This card has no valid reply address, so it can't send a reply." });
   const el = render.renderWidget(spec, { onDirectAction });
   click(el.querySelector(".cw-mail-reply"));
   const ta = el.querySelector(".cw-mail-cmp textarea");
   typeInto(ta, "On it.");
   click(buttonWith(el, "Send"));
   await tick();
-  assert.equal(text(el.querySelector(".cw-mail-cmp .cw-direct-err")), "This card has no verified reply address, so it can't send a reply.");
+  assert.equal(text(el.querySelector(".cw-mail-cmp .cw-direct-err")), "This card has no valid reply address, so it can't send a reply.");
   assert.equal(ta.value, "On it.");
 });
 

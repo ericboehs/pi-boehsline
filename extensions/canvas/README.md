@@ -821,11 +821,12 @@ is no longer in this folder. It may have been moved or deleted elsewhere.").
 `mail.reply` requires `messageId` and refuses a template whose In-Reply-To
 is another message. Set `reply.to`
 (next to `reply.direct`) to one bare email address. It defaults to `from.addr`
-on email cards; deck items must supply it explicitly. Without a verified
+on email cards; deck items must supply it explicitly. Without a valid
 `reply.to` or `from.addr`, the daemon refuses the reply before calling himalaya
-(409, kind `blocked`): "This card has no verified reply address, so it can't
+(409, kind `blocked`): "This card has no valid reply address, so it can't
 send a reply." The composer shows this
-address, never a draft's To field. The daemon refuses the send if it cannot
+address, never a draft's To field. It must match the original message's From
+or Reply-To (case-insensitive). The daemon refuses the send if it cannot
 verify every To, Cc and Bcc against that address, including when the message
 has a different Reply-To. The email card
 or deck item supplies `account`, `id` and `messageId`; a `reply.direct` that

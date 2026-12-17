@@ -1904,9 +1904,7 @@ test("daemon follows the Omarchy theme: serves it, and tells pages when it switc
 
 test("daemonVersion covers every local module the daemon imports, so a fix in actions.mjs restarts it", () => {
   const names = daemonModules().map((p) => p.split("/").pop());
-  for (const name of ["daemon.mjs", "actions.mjs", "image-proxy.mjs", "render.mjs", "page.mjs"]) assert.ok(names.includes(name), name);
-  const daemon = readFileSync(new URL("../extensions/canvas/daemon.mjs", import.meta.url), "utf8");
-  for (const m of daemon.matchAll(/\bfrom\s+["']\.\/([\w.-]+\.mjs)["']/g)) assert.ok(names.includes(m[1]), `daemon imports ${m[1]}`);
+  for (const name of ["daemon.mjs", "actions.mjs", "image-proxy.mjs", "render.mjs", "page.mjs", "prune.mjs"]) assert.ok(names.includes(name), name);
 });
 
 test("daemonVersion includes PI_CANVAS_THEME, so changing it restarts a running daemon", () => {
@@ -1918,7 +1916,7 @@ test("daemonVersion includes PI_CANVAS_THEME, so changing it restarts a running 
 
 test("daemonVersion hashes every page module, so editing one restarts a running daemon", () => {
   const h = createHash("sha1");
-  for (const f of ["daemon.mjs", "page.mjs", "render.mjs", "nav.mjs", "theme.mjs", "meeting-feed.mjs", "meeting-page.mjs", "meetings-page.mjs", "actions.mjs", "image-proxy.mjs"]) h.update(readFileSync(fileURLToPath(new URL(`../extensions/canvas/${f}`, import.meta.url))));
+  for (const f of ["daemon.mjs", "page.mjs", "render.mjs", "nav.mjs", "theme.mjs", "meeting-feed.mjs", "meeting-page.mjs", "meetings-page.mjs", "actions.mjs", "image-proxy.mjs", "prune.mjs"]) h.update(readFileSync(fileURLToPath(new URL(`../extensions/canvas/${f}`, import.meta.url))));
   assert.equal(daemonVersion({}), h.digest("hex").slice(0, 12));
 });
 
@@ -2094,7 +2092,8 @@ test("normalizeWidget takes the six types and keeps only the source's typed fiel
   assert.equal(email.client, "outlook");
   assert.equal(email.to[0], "Sam Taylor <sam@example.com>", "a string recipient is kept as one");
   const fromText = (from) => JSON.parse(normalizeWidget({ type: "email", subject: "s", from })).from;
-  assert.deepEqual(fromText("Eric Boehs <eric@example.com>"), { name: "Eric Boehs", addr: "eric@example.com" }, "a Name <addr> sender gets an addr the reply can bind to");
+  assert.equal(fromText("é@example.com"), "é@example.com");
+  assert.deepEqual(fromText("Sam Taylor <sam@example.com>"), { name: "Sam Taylor", addr: "sam@example.com" }, "a Name <addr> sender gets an addr the reply can bind to");
   assert.deepEqual(fromText(' "Park, Dana" <dana@example.com> '), { name: "Park, Dana", addr: "dana@example.com" });
   assert.deepEqual(fromText("dana@example.com"), { addr: "dana@example.com" });
   assert.equal(fromText("Dana <a@b.com>, Eve <e@b.com>"), "Dana <a@b.com>, Eve <e@b.com>", "two addresses stay text, so nothing binds");
@@ -2226,6 +2225,7 @@ test("normalizeWidget carries a reply's direct op for the composer's Send", () =
   assert.deepEqual(mail.reply, { direct: { op: "mail.reply", account: "acme", id: "42", messageId: "abc123@example.com" } }, "a mail reply carries the card's messageId, required");
   assert.throws(() => normalizeWidget({ type: "email", subject: "S", reply: { direct: { op: "mail.reply", account: "acme", id: "42" } } }), /needs a messageId/, "a card with no Message-ID cannot build a mail reply");
   assert.throws(() => normalizeWidget({ type: "email", subject: "S", messageId: "abc123@example.com", reply: { direct: { op: "mail.reply", account: "acme", id: "42", messageId: "not a message id" } } }), /messageId must be a Message-ID/, "and one it cannot read is refused too");
+  assert.throws(() => normalizeWidget({ type: "email", subject: "S", account: "acme", id: "42", messageId: "abc@example.com", reply: { to: "é@example.com", direct: { op: "mail.reply", account: "acme", id: "42" } } }), /reply.to/);
   const deckMail = JSON.parse(normalizeWidget({ type: "triage-deck", items: [{ id: "42", account: "acme", source: "email", title: "T", messageId: "abc123@example.com", reply: { to: "dana@example.com", sendPrompt: "Reply: {text}", direct: { op: "mail.reply", account: "acme", id: "42" } } }] }));
   assert.deepEqual(deckMail.items[0].reply, { to: "dana@example.com", sendPrompt: "Reply: {text}", direct: { op: "mail.reply", account: "acme", id: "42", messageId: "abc123@example.com" } }, "a deck item's reply keeps its fallback prompt and its mail direct");
   const mailWithId = JSON.parse(normalizeWidget({ type: "email", subject: "S", account: "acme", id: "42", messageId: "abc123@example.com", reply: { direct: { op: "mail.reply", account: "acme", id: "42" } } }));

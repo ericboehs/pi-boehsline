@@ -1381,6 +1381,8 @@ async function replyHarness(t, { mail = false, script = "exit 0", failFirstTempl
   writeFileSync(join(session, "sections.json"), JSON.stringify([{ id: "card", kind: "widget", file: "card.widget" }]));
   writeFileSync(join(session, "card.widget"), JSON.stringify({ type: mail ? "email" : "slack-thread", from: { addr: "dana@example.com" }, reply: { direct } }));
   writeFileSync(bin, `#!/bin/sh
+if [ "$2" = read ]; then
+  printf 'Message-ID: <a@example.com>\\nFrom: other@example.com\\nReply-To: DANA@example.com\\n\\n'; exit 0; fi
 if [ "$2" = reply ]; then
   if [ "${failFirstTemplate}" = true ] && [ ! -f '${calls}' ]; then printf x >> '${calls}'; exit 1; fi
   printf 'To: Dana <dana@example.com>\\nIn-Reply-To: <a@example.com>\\n\\nOn it\\n'; exit 0; fi
@@ -1463,7 +1465,7 @@ test("reply guard: missing bindings explain the refusal before even building a t
       assert.equal(r.status, 409);
       return new Response(r.body, { status: r.status });
     });
-    assert.deepEqual(page, { ok: false, kind: "blocked", message: "This card has no verified reply address, so it can't send a reply." });
+    assert.deepEqual(page, { ok: false, kind: "blocked", message: "This card has no valid reply address, so it can't send a reply." });
     const inbox = join(h.session, "inbox");
     const note = JSON.parse(readFileSync(join(inbox, readdirSync(inbox).sort().at(-1)), "utf8"));
     assert.equal(note.text, `Canvas: the user's mail.reply on acme message 42 failed (42): ${page.message}`);
@@ -1485,16 +1487,30 @@ test("a vanished reply reaches the page without stderr and leaves no send claim"
   assert.equal(existsSync(h.key), false);
 });
 
+test("reply guard: the card and template cannot agree on a stranger", async () => {
+  const execFile = (_path, argv, _opts, cb) => {
+    if (argv[1] === "reply") return cb(null, "To: stranger@example.com\nIn-Reply-To: <abc@example.com>\n\nHello");
+    if (argv[1] === "read") {
+      assert.ok(argv.includes("Reply-To"));
+      return cb(null, "Message-ID: <abc@example.com>\nFrom: dana@example.com\n\nReply-To: stranger@example.com");
+    }
+    assert.fail("must not send");
+  };
+  const result = await run("mail.reply", { account: "acme", id: "42", text: "Hello", messageId: "abc@example.com" }, { execFile, bin: "/bin/himalaya", replyTo: "stranger@example.com" });
+  assert.equal(result.status, 409);
+  assert.match(result.error, /From or Reply-To/);
+});
+
 test("reply guard: a template following a different Reply-To is refused before send", async (t) => {
   const h = await replyHarness(t, { mail: true });
   const file = join(h.session, "card.widget");
   const card = JSON.parse(readFileSync(file, "utf8"));
   card.from.addr = "other@example.com";
-  card.draft = { to: "dana@example.com" };
+  assert.equal(card.reply.to, undefined);
   writeFileSync(file, JSON.stringify(card));
   const refused = await h.post();
   assert.equal(refused.status, 409);
-  assert.equal(refused.body, "The reply would go to dana@example.com, not this card's verified address, so it wasn't sent.");
+  assert.equal(refused.body, "The reply would go to dana@example.com, not this card's address, so it wasn't sent.");
   assert.equal(h.count(), 0);
   card.reply.to = "dana@example.com";
   writeFileSync(file, JSON.stringify(card));
@@ -1551,7 +1567,11 @@ test("reply guard: another sendId cannot sweep stale sending records", async (t)
   writeFileSync(h.key, "sending");
   const then = Date.now() / 1000 - 11 * 60;
   utimesSync(h.key, then, then);
+  const damaged = join(h.session, "sent", "y".repeat(22));
+  writeFileSync(damaged, "garbage");
+  utimesSync(damaged, then, then);
   assert.equal((await h.post({ sendId: "z".repeat(22) })).status, 200);
+  assert.equal(existsSync(damaged), false);
   assert.equal(readFileSync(h.key, "utf8"), "sending");
   assert.equal((await h.post()).status, 504);
   assert.equal(h.count(), 1);
@@ -2024,7 +2044,7 @@ test("mail.reply checks every recipient, including folded and repeated headers",
       cb(null, `In-Reply-To: <abc@example.com>\r\nTo: Dana <dana@example.com>\r\n${headers}\r\n\r\nHello`, "");
     };
     const result = await run("mail.reply", { account: "acme", id: "42", text: "Hello", messageId: "abc@example.com" }, { execFile, bin: "/bin/himalaya", replyTo: "dana@example.com" });
-    assert.deepEqual(result, { status: 409, kind: "changed", error: "The reply would go to other@example.com, not this card's verified address, so it wasn't sent." });
+    assert.deepEqual(result, { status: 409, kind: "changed", error: "The reply would go to other@example.com, not this card's address, so it wasn't sent." });
   }
 });
 
@@ -2033,6 +2053,7 @@ test("mail.reply to your own message sends to the bound address, and only then",
   const send = async (from, replyTo) => {
     const calls = [];
     const exec = (path, argv, opts, cb) => {
+      if (argv[1] === "read") return cb(null, `Message-ID: <abc@example.com>\nFrom: ${from}\n\n`);
       const call = { argv, stdin: "" };
       calls.push(call);
       cb(null, argv[1] === "reply" ? template(from) : "", "");
@@ -2054,15 +2075,16 @@ test("mail.reply builds a template, then sends that same text through stdin, nev
   const exec = (path, argv, opts, cb) => {
     const call = { path, argv, opts, stdin: "" };
     calls.push(call);
-    cb(null, argv[1] === "reply" ? "From: eric@example.com\nTo: dana.park@example.com\nIn-Reply-To: <abc123@example.com>\n\nOn it\n\n> quoted\n" : "", "");
+    cb(null, argv[1] === "reply" ? "From: eric@example.com\nTo: dana.park@example.com\nIn-Reply-To: <abc123@example.com>\n\nOn it\n\n> quoted\n" : "Message-ID: <abc123@example.com>\nFrom: DANA.PARK@example.com\n\n", "");
     return { stdin: { end: (s) => (call.stdin += s) } };
   };
   assert.deepEqual(await run("mail.reply", { account: "acme", id: "42", text: "On it", messageId: "abc123@example.com" }, { execFile: exec, bin: "/bin/himalaya", replyTo: "dana.park@example.com" }), { ok: true });
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls[1].argv, ["message", "read", "--preview", "-H", "Message-ID", "-H", "Subject", "-H", "From", "-H", "Reply-To", "-a", "acme", "42"]);
   assert.deepEqual(calls[0].argv, ["template", "reply", "-a", "acme", "42", "On it"], "no -A: the sender only");
-  assert.deepEqual(calls[1].argv, ["template", "send", "-a", "acme"], "the template goes in on stdin");
-  assert.equal(calls[1].stdin, "From: eric@example.com\nTo: dana.park@example.com\nIn-Reply-To: <abc123@example.com>\n\nOn it\n\n> quoted\n");
-  assert.equal(calls[1].opts.timeout, 15_000);
+  assert.deepEqual(calls[2].argv, ["template", "send", "-a", "acme"], "the template goes in on stdin");
+  assert.equal(calls[2].stdin, "From: eric@example.com\nTo: dana.park@example.com\nIn-Reply-To: <abc123@example.com>\n\nOn it\n\n> quoted\n");
+  assert.equal(calls[2].opts.timeout, 15_000);
 
   const failFirst = (p, argv, o, cb) => cb(Object.assign(new Error("no"), { code: 1 }), "", "cannot open config\n");
   assert.deepEqual(await run("mail.reply", { account: "acme", id: "42", text: "On it", messageId: "abc123@example.com" }, { execFile: failFirst, bin: "/bin/himalaya", replyTo: "dana.park@example.com" }), { status: 502, error: "the mail command failed (exit 1)", kind: "exit", detail: "cannot open config" });
@@ -2080,6 +2102,7 @@ test("mail.reply builds a template, then sends that same text through stdin, nev
 test("mail.reply: message not found during template send still means the reply may have been sent", async () => {
   const execFile = (_, argv, opts, cb) => {
     if (argv[1] === "reply") return cb(null, "To: dana@example.com\nIn-Reply-To: <abc@example.com>\n\nOn it\n");
+    if (argv[1] === "read") return cb(null, "Message-ID: <abc@example.com>\nFrom: dana@example.com\n\n");
     assert.deepEqual(argv.slice(0, 2), ["template", "send"]);
     cb({ code: 1 }, "", "message not found");
     return { stdin: { end() {} } };
@@ -2115,6 +2138,7 @@ test("not-found configuration errors and uncertain sends aren't missing messages
   const args = { account: "acme", id: "42", messageId: "abc@example.com", text: "Hello" };
   for (const send of [true, false]) {
     const execFile = (_, argv, opts, cb) => {
+      if (argv[1] === "read") return cb(null, "Message-ID: <abc@example.com>\nFrom: dana@example.com\n\n");
       if (send && argv[1] === "reply") return cb(null, "To: dana@example.com\nIn-Reply-To: <abc@example.com>\n\nHello");
       cb({ code: 1 }, "", send ? "message not found" : "account not found");
     };
@@ -2170,6 +2194,7 @@ test("mail.reply refuses to send when the template replies to another message th
   const calls = [];
   const exec = (path, argv, opts, cb) => {
     calls.push(argv);
+    if (argv[1] === "read") return cb(null, "Message-ID: <abc123@example.com>\nFrom: dana.park@example.com\n\n");
     cb(null, argv[1] === "reply" ? "From: eric@example.com\nTo: dana.park@example.com\nIn-Reply-To: <abc123@example.com>\n\nOn it\n" : "", "");
     return { stdin: { end: () => {} } };
   };
@@ -2192,6 +2217,7 @@ test("a template pipe that closes early is not a crashed daemon, and a send time
   let listened = 0;
   let ended = 0;
   const exec = (path, argv, opts, cb) => {
+    if (argv[1] === "read") return cb(null, "Message-ID: <abc123@example.com>\nFrom: dana@example.com\n\n");
     cb(null, argv[1] === "reply" ? "To: dana@example.com\nIn-Reply-To: <abc123@example.com>\n\nOn it\n" : "", "");
     return {
       stdin: {
@@ -2218,6 +2244,7 @@ test("a template pipe that closes early is not a crashed daemon, and a send time
   });
 
   const mailTimeout = (p, argv, o, cb) => {
+    if (argv[1] === "read") return cb(null, "Message-ID: <abc123@example.com>\nFrom: dana@example.com\n\n");
     if (argv[1] === "reply") return cb(null, "To: dana@example.com\nIn-Reply-To: <abc123@example.com>\n\nOn it\n", "");
     cb(killed, "", "");
     return { stdin: { end: () => {} } };

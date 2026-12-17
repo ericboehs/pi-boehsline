@@ -1259,9 +1259,9 @@ function claimReply(id, sendId, fingerprint) {
     if (!SEND_ID.test(name)) continue;
     const file = join(dir, name);
     const stat = lstatSync(file);
-    if (stat.mtimeMs > cutoff || !stat.isFile() || stat.size > SENT_RECORD_MAX) continue;
-    const record = SENT_RECORD.exec(readFileSync(file, "utf8"));
-    if (record && record[1] !== "sending") rmSync(file);
+    if (stat.mtimeMs > cutoff || !stat.isFile()) continue;
+    const record = stat.size <= SENT_RECORD_MAX ? SENT_RECORD.exec(readFileSync(file, "utf8")) : null;
+    if (record?.[1] !== "sending") rmSync(file);
   }
   const path = join(dir, sendId);
   try {

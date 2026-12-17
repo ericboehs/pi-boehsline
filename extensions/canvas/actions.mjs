@@ -346,7 +346,7 @@ export function run(op, args, { execFile: exec = nodeExecFile, bin, session = ""
   if (v.error) return Promise.resolve(v);
   if (allowed && !allowed(op, v)) return Promise.resolve({ status: 403, error: "that action is not on this card" });
   if (op === "mail.reply" && !validRecipient(replyTo)) {
-    return Promise.resolve({ status: 409, error: "This card has no verified reply address, so it can't send a reply.", kind: "blocked" });
+    return Promise.resolve({ status: 409, error: "This card has no valid reply address, so it can't send a reply.", kind: "blocked" });
   }
   if (v.undo && !session) return Promise.resolve({ status: 404, error: "that undo has expired" });
   const slack = op.startsWith("slack.");
@@ -375,7 +375,7 @@ function dispatch(op, v, ctx, tool, outlook) {
     }
     return plain();
   }
-  return once(exec, path, v.argv, { tool, targetsMessage: true, maxBuffer: TEMPLATE_MAX_OUTPUT }).then((t) => {
+  return once(exec, path, v.argv, { tool, targetsMessage: true, maxBuffer: TEMPLATE_MAX_OUTPUT }).then(async (t) => {
     if (!t.ok) return t;
     if (!t.out.trim()) return { status: 502, error: "himalaya printed no reply to send", kind: "template", detail: "empty template" };
     if (v.messageId && bareId(headerValue(t.out, "In-Reply-To")) !== v.messageId) {
@@ -384,6 +384,17 @@ function dispatch(op, v, ctx, tool, outlook) {
     const template = selfReply(t.out, ctx.replyTo);
     const refused = checkRecipients(template, ctx.replyTo);
     if (refused) return refused;
+    const headers = await mailRun(ctx, headersArgv(["-H", "Reply-To", "-a", v.account, v.id]), HEADERS_MAX_OUTPUT);
+    if (!headers.ok) return headers;
+    if (bareId(headerValue(headers.out, "Message-ID")) !== v.messageId) {
+      return { status: 409, error: "The message changed; check it before replying.", kind: "changed" };
+    }
+    const matches = ["From", "Reply-To"].some((name) => {
+      const value = headerValue(headers.out, name);
+      const address = /^(?:"[^"\\]*"|[^<>@",]*)\s*<([^<>]+)>$/.exec(value)?.[1] ?? value;
+      return validRecipient(address) && address.toLowerCase() === ctx.replyTo.toLowerCase();
+    });
+    if (!matches) return { status: 409, error: "Reply address doesn't match From or Reply-To.", kind: "changed" };
     return once(exec, path, MAIL_SEND_ARGV(v), { tool, stdin: template }).then((s) => (s.ok ? { ok: true } : mayHaveSent(s)));
   });
 }
@@ -407,7 +418,7 @@ function selfReply(template, bound) {
   return lines.join(eol) + template.slice(split.index);
 }
 
-const validRecipient = (address) => typeof address === "string" && address.length <= 254 && /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9.-]+$/.test(address);
+export const validRecipient = (address) => typeof address === "string" && address.length <= 254 && /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9.-]+$/.test(address);
 
 // Accept only unambiguous mailbox lists. Never extract just the first angle
 // address: a second recipient can follow it or appear on a folded/repeated line.
@@ -429,7 +440,7 @@ function checkRecipients(template, bound) {
       const match = mailbox.exec(value);
       const address = match?.[1] ?? match?.[2]?.trim();
       if (!validRecipient(address)) return unknown;
-      if (address !== bound) return { status: 409, error: `The reply would go to ${address}, not this card's verified address, so it wasn't sent.`, kind: "changed" };
+      if (address.toLowerCase() !== bound.toLowerCase()) return { status: 409, error: `The reply would go to ${address}, not this card's address, so it wasn't sent.`, kind: "changed" };
     }
   }
   return hasTo ? null : unknown;

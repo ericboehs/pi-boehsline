@@ -40,6 +40,7 @@ import { continuityId } from "../../lib/fresh.ts";
 import { ActivityTracker } from "../../lib/program-status.ts";
 import { writeAtomic } from "../../lib/fs-util.ts";
 import { oneLine, textOf as joinText } from "../../lib/text.ts";
+import { validRecipient } from "./actions.mjs";
 import { readImageSecret, signBodyHtml } from "./image-proxy.mjs";
 
 export const PORT = Number(process.env.PI_CANVAS_PORT || 8790);
@@ -1400,7 +1401,7 @@ export function daemonModules(): string[] {
     } catch {
       continue;
     }
-    for (const m of text.matchAll(/\bfrom\s+["']\.\/([\w.-]+\.mjs)["']/g)) queue.push(join(HERE, m[1] as string));
+    for (const m of text.matchAll(/\b(?:from\s+|import\s*(?:\(\s*)?)["']\.\/([\w.-]+\.mjs)["']/g)) queue.push(join(HERE, m[1] as string));
   }
   return [...seen];
 }
@@ -2451,7 +2452,7 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
   // triage-deck item can only mail.reply, and a slack-thread card refuses that.
   const replyAddress = (to: unknown) => {
     if (to == null) return {};
-    if (typeof to !== "string" || to.length > 254 || !/^[^\s,<>@]+@[^\s,<>@]+$/.test(to)) throw new Error("reply.to must be one email address");
+    if (typeof to !== "string" || !validRecipient(to)) throw new Error("reply.to must be one email address");
     return { to };
   };
   const replyDirect = (
@@ -2740,7 +2741,8 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
       });
     // A "Name <a@b>" or bare "a@b" sender becomes { name, addr }, so the reply can bind to it.
     const fromText = typeof s.from === "string" ? s.from.trim().match(/^(?:"?([^"<>]*?)"?\s*<([^\s,<>@]+@[^\s,<>@]+)>|([^\s,<>@]+@[^\s,<>@]+))$/) : null;
-    const from = fromText ? addr({ name: fromText[1] || undefined, addr: fromText[2] ?? fromText[3] }, "from") : addr(s.from, "from");
+    const sender = fromText?.[2] ?? fromText?.[3];
+    const from = fromText && validRecipient(sender) ? addr({ name: fromText[1] || undefined, addr: sender }, "from") : addr(s.from, "from");
     const draft = s.draft && typeof s.draft === "object" && !Array.isArray(s.draft) ? s.draft : undefined;
     const rawHtml = body(s.bodyHtml, "bodyHtml", WIDGET_MAX_EMAIL_BODY);
     const rawBody = body(s.body, "body", WIDGET_MAX_EMAIL_BODY);
@@ -2949,13 +2951,11 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
   if (type === "slack-thread" && Buffer.byteLength(json) > WIDGET_MAX_BYTES) {
     const o = out as Record<string, unknown>;
     let bytes = Buffer.byteLength(json);
-    // Image keys and data URIs are ASCII without JSON escapes. Include
-    // the quotes, colon and separating comma for each removed property.
     const drop = (obj: Record<string, unknown>, key: string) => {
-      const image = obj[key];
-      if (typeof image !== "string") return;
-      bytes -= key.length + image.length + 6;
+      if (typeof obj[key] !== "string") return;
       delete obj[key];
+      json = JSON.stringify(out);
+      bytes = Buffer.byteLength(json);
     };
     const emoji = o.emoji as Record<string, string> | undefined;
     if (emoji) {
@@ -2965,7 +2965,8 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
       }
       if (!Object.keys(emoji).length) {
         delete o.emoji;
-        bytes -= ',"emoji":{}'.length - 1; // last entry had no comma
+        json = JSON.stringify(out);
+        bytes = Buffer.byteLength(json);
       }
     }
     if (bytes > WIDGET_MAX_BYTES) drop(o, "workspaceIcon");
@@ -2973,7 +2974,6 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
       if (bytes <= WIDGET_MAX_BYTES) break;
       drop(m, "avatarData");
     }
-    json = JSON.stringify(out);
   }
   if (Buffer.byteLength(json) > WIDGET_MAX_BYTES) throw new Error(`a widget spec is at most ${WIDGET_MAX_BYTES / 1024} KB`);
   return json;
