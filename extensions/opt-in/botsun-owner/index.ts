@@ -53,7 +53,7 @@ import { latestTodo, onTodoChange, type TodoSnapshot } from "../../../lib/todo-s
 import { latestUsage, onUsageChange, type ProviderUsageSnapshot } from "../../../lib/usage-snapshot.ts";
 import { bindChildren, type ChildInfo, childTranscript, listChildren, onChildrenChange, stopChild } from "../../../lib/children.ts";
 import { claimOf, colorPush, type ColorClaim } from "./color.ts";
-import { draftAnswer, draw, failDrafts, registerIconDraw, type Drafts } from "./icon-draw.ts";
+import { draftAnswer, draw, failDrafts, IconSets, registerIconDraw, type Drafts } from "./icon-draw.ts";
 import {
 	deliverEvent, EVENT_FEATURE, EVENT_LINE_MAX, failRequests, isReplyType, newEventState, NO_SUBSCRIPTIONS, NOT_CONNECTED, registerEventTools,
 	residentParent, sendRequest, takeReply, type EventSink, type EventState,
@@ -239,6 +239,7 @@ interface Conn {
 	iconNotesHeld?: Record<string, string>;
 	drafts?: Drafts;
 	clearIconSet?: () => void;
+	iconSets?: IconSets;
 	iconWait?: { id: string; timer: ReturnType<typeof setTimeout>; resolve: (reply: IconReply) => void };
 	/** A /icon pick made before pi wrote the session file (a new session, before its first
 	 * message): Botsun only takes an icon from a pi whose file names the session, so it goes once
@@ -1178,6 +1179,8 @@ export function serverLine(c: Conn, line: string): boolean {
 	if (v === 1 && type === "icons") return applyIcons(c, msg as Record<string, unknown>);
 	if (v === 1 && type === "looks") return applyLookNotes(c, msg as Record<string, unknown>);
 	if (v === 1 && type === "icon") return applyIconReply(c, msg as Record<string, unknown>);
+	if (v === 1 && type === "icon_sets") return Buffer.byteLength(line) <= 4096 && !!c.iconSets?.page(msg as Record<string, unknown>);
+	if (v === 1 && type === "icon_op") return Buffer.byteLength(line) <= 4096 && !!c.iconSets?.answer(msg as Record<string, unknown>);
 	if (v === 1 && type === "icon_draft") return Buffer.byteLength(line) < 4096 && draftAnswer(c.drafts, msg as Record<string, unknown>);
 	if (v === 1 && type === "features") return applyHostFeatures(c, msg as Record<string, unknown>);
 	if (v === 1 && type === "returned_ack") return applyReturnedAck(c, msg as Record<string, unknown>);
@@ -1215,6 +1218,11 @@ function applyHostFeatures(c: Conn, msg: Record<string, unknown>): boolean {
 	const names = msg.features.filter((name): name is string => typeof name === "string" && /^[a-z0-9_]{1,40}$/.test(name));
 	const declared = residentParent(c.hostFeatures, parentAddress);
 	c.hostFeatures = new Set(names.slice(0, HOST_FEATURES_MAX));
+	const hadSets = c.iconSets?.enabled;
+	c.iconSets?.enable(c.hostFeatures.has("icon_sets"));
+	if (hadSets !== c.iconSets?.enabled && c.commands) {
+		try { write(c, "commands", { commands: c.commands() }); } catch {}
+	}
 	if (!declared && residentParent(c.hostFeatures, parentAddress)) {
 		sendHello(c);
 		return true;
@@ -2703,7 +2711,7 @@ export function currentName(c: Conn): string {
 function write(c: Conn, type: string, extra: Record<string, unknown> = {}): boolean {
 	if (!c.connected || !c.sock) return false;
 	const line = JSON.stringify({ v: 1, type, pid: process.pid, at: new Date().toISOString(), name: currentName(c), ...extra }) + "\n";
-	if (type === "icon_draft" && Buffer.byteLength(line) > 64 * 1024) return false;
+	if ((type === "icon_draft" || type === "icon_op") && Buffer.byteLength(line) > (c.iconSets?.enabled ? 160 : 64) * 1024) return false;
 	try { c.sock.write(line); } catch { return false; }
 	return true;
 }
@@ -3022,6 +3030,7 @@ function connect(c: Conn): void {
 		c.hostFeatures = undefined;
 		failIconWait(c, ICON_DISCONNECTED);
 		c.clearIconSet?.();
+		c.iconSets?.enable(false);
 		failDrafts(c.drafts);
 		if (c.events) failRequests(c.events);
 		scheduleRetry(c);
@@ -3034,6 +3043,7 @@ function close(c: Conn): void {
 	write(c, "bye");
 	failIconWait(c, ICON_DISCONNECTED);
 	c.clearIconSet?.();
+	c.iconSets?.enable(false);
 	failDrafts(c.drafts);
 	if (c.events) failRequests(c.events);
 	c.closed = true;
@@ -3331,7 +3341,8 @@ function main(pi: ExtensionAPI): void {
 
 	let conn: Conn | undefined;
 	activateToolSearch(pi);
-	const clearIconSet = registerIconDraw(pi, (json, tag) => {
+	const iconSets = new IconSets();
+	const clearIconSet = registerIconDraw(pi, iconSets, (fields) => !!conn && write(conn, "icon_op", fields), (json, tag) => {
 		const c = conn;
 		if (!c?.connected || c.closed || !c.sock) return undefined;
 		return draw(c.drafts ??= new Map(), (req) => write(c, "icon_draft", { req, json, ...tag }));
@@ -3660,7 +3671,7 @@ function main(pi: ExtensionAPI): void {
 		const restart = (pane: string) => whenIdle("restart", () => (conn?.spawnRestart ?? spawnRestartAll)(pane));
 		const command = (text: string, busy: boolean) =>
 			compacting && /^\//.test(text.trim()) && !/^\/(model|thinking|name|bypass)\b/.test(text.trim()) ? "wait for the compaction to finish" : runCommand(pi, ctx, text, busy);
-		const commands = () => phoneCommands(pi);
+		const commands = () => phoneCommands(pi).filter(({ name }) => iconSets.enabled || (name !== "icon-sets" && name !== "icon-add"));
 		const models = () => phoneModels(ctx);
 		const context = () => phoneContext(ctx);
 		// The keyboard's yes/no, for pinning a changed key or a new device (never answerable remotely).
@@ -3673,6 +3684,9 @@ function main(pi: ExtensionAPI): void {
 			prev.handoffTimer = undefined;
 			conn = prev;
 			conn.clearIconSet = clearIconSet;
+			iconSets.catalog = conn.iconSets?.catalog;
+			conn.iconSets = iconSets;
+			iconSets.enable(!!conn.hostFeatures?.has("icon_sets"));
 			conn.sessionName = sessionName;
 			conn.setSessionName = setSessionName;
 			conn.inject = inject;
@@ -3747,7 +3761,7 @@ function main(pi: ExtensionAPI): void {
 			return;
 		}
 		conn = {
-			clearIconSet,
+			clearIconSet, iconSets,
 			connected: false, closed: false, delay: retryBase(),
 			busy: false, prompt: null, promptDepth: 0, sessionName, setSessionName, ...info, launch: g[LAUNCH],
 			nonces: new Map(), inject, pendingCompact: () => pendingCompact(ctx), deliver, stop, stopReturning, close, reload, restart, command, commands, models, context, confirm, color, stopJob, sendMessage,
@@ -4227,6 +4241,8 @@ function main(pi: ExtensionAPI): void {
 		const c = conn;
 		conn = undefined;
 		if (!c || c.closed) return;
+		iconSets.changed = undefined;
+		iconSets.cancel();
 		const reason = (event as { reason?: string }).reason;
 		if (reason === "new" || reason === "resume" || reason === "fork" || reason === "reload") {
 			failDrafts(c.drafts);

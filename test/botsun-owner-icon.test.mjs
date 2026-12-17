@@ -337,6 +337,131 @@ async function draftSession(t) {
 	return { s, ctx, draw, drafts, mod, conn, sock, lines };
 }
 
+async function icons(t, enabled = true) {
+	const { s, ctx, mod, conn, lines, sock } = await draftSession(t);
+	const down = (type, fields) => {
+		const line = JSON.stringify({ v: 1, type, ...fields });
+		if (type === "features" || type === "icon_sets") return mod.serverLine(conn, line);
+		return sock.write(line + "\n");
+	};
+	const page = (fields) => down("icon_sets", { first: true, last: true, sets: [], drafts: [], members: [], overrides: [], ...fields });
+	const tool = (name) => s.tools.findLast((x) => x.name === name);
+	const run = (name, args = {}) => tool(name).execute("call", args).then((r) => JSON.parse(r.content[0].text));
+	const next = async (type) => {
+		await until(() => lines.some((l) => l.type === type));
+		return lines.splice(lines.findIndex((l) => l.type === type), 1)[0];
+	};
+	const notes = [], ui = { notify: (text) => notes.push(text) };
+	const cmd = (name, args = "") => s.commands.get(name).handler(args, { ...ctx, ui });
+	down("features", { features: enabled ? ["icon_sets"] : ["model_pages"] });
+	if (enabled) assert.ok(tool("list_icon_sets"));
+	return { down, page, tool, run, next, notes, ui, cmd, sent: s.sent };
+}
+const birds = { id: "a", name: "Sea Birds", created_at: "2026-02" };
+const gull = { set_id: "a", slug: "gull", label: "Gull", motion: "bounce", palette: ["ink"] };
+
+test("v2 icons publish only complete snapshots and list hidden looks", async (t) => {
+	const p = await icons(t);
+	p.page({ sets: [birds] });
+	assert.deepEqual((await p.run("list_icon_sets")).sets, [birds]);
+	p.page({ last: false, sets: [{ id: "lost", name: "Lost" }] });
+	p.page({ last: false, sets: [birds], members: [gull] });
+	assert.deepEqual((await p.run("list_icon_sets")).members, []);
+	p.page({ first: false, drafts: [{ slug: "owl" }], overrides: [{ kind: "hide_look", key: "retro.slime" }] });
+	const list = await p.run("list_icon_sets");
+	assert.deepEqual(list.sets, [birds]);
+	assert.deepEqual(list.members, [gull]);
+	assert.equal(list.drafts[0].slug, "owl");
+	assert.equal(list.overrides[0].key, "retro.slime");
+	await p.cmd("icon-sets");
+	assert.match(p.notes[0], /Sea Birds.*Gull/s);
+});
+
+test("v2 icons gate tools and retain old host batches", async (t) => {
+	const p = await icons(t, false);
+	assert.equal(p.tool("list_icon_sets"), undefined);
+	assert.equal(p.tool("icon_set_op"), undefined);
+	assert.deepEqual(Object.keys(p.tool("draw_icon").parameters.properties), ["json"]);
+	await p.cmd("icon-set", "birds 17");
+	assert.match(p.sent[0].content, /Draw 6 related.*16384 bytes/s);
+	p.down("features", { features: ["icon_sets"] });
+	assert.ok(p.tool("icon_set_op"));
+	p.down("features", { features: [] });
+	assert.equal(p.tool("draw_icon").parameters.properties.set, undefined);
+	assert.equal((await p.run("list_icon_sets")).ok, false);
+});
+
+test("v2 icons match op replies and forbid other operations", async (t) => {
+	const p = await icons(t);
+	for (const op of ["restore", "empty_trash", "private", "redraw"]) assert.equal((await p.run("icon_set_op", { op })).ok, false);
+	const pending = p.run("icon_set_op", { op: "create", name: "Clouds" });
+	const line = await p.next("icon_op");
+	assert.equal(line.name, "Clouds");
+	assert.equal(line.op, "create");
+	p.down("icon_op", { req: "other", ok: false, error: "wrong" });
+	p.down("icon_op", { req: line.req, ok: true, id: "cloud" });
+	assert.deepEqual(await pending, { ok: true, id: "cloud" });
+});
+
+test("v2 icons time out unanswered operations", async (t) => {
+	const p = await icons(t);
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const pending = p.run("icon_set_op", { op: "hide_builtin", key: "retro" });
+	t.mock.timers.tick(15000);
+	assert.match((await pending).error, /No .*response/);
+});
+
+test("v2 icons target sets, preserve bytes and carry style on replacement", async (t) => {
+	const p = await icons(t);
+	p.page({ sets: [birds], members: [gull] });
+	const json = "é".repeat(32768);
+	const result = p.run("draw_icon", { json, set: "a", replaces: "gull" });
+	const d = await p.next("icon_draft");
+	assert.equal(d.json, json);
+	assert.equal(d.target_set, "a");
+	assert.equal(d.replaces, "gull");
+	p.down("icon_draft", { req: d.req, ok: true, slug: "gull" });
+	assert.deepEqual((await result).style.members, [gull]);
+	assert.match((await p.run("draw_icon", { json: json + "x" })).error, /65536/);
+});
+
+test("v2 icons create one destination by name and clamp batches", async (t) => {
+	const p = await icons(t);
+	await p.cmd("icon-set", "birds 0");
+	assert.match(p.sent[0].content, /Draw 2 related/);
+	await p.cmd("icon-set", "birds 20");
+	assert.match(p.sent[1].content, /Draw 12 related.*65536.*2000 commands.*8000 points/s);
+	const result = p.run("draw_icon", { json: "{}", set: "Birds", replaces: "retro.slime" });
+	const op = await p.next("icon_op");
+	assert.equal(op.name, "Birds");
+	p.down("icon_op", { req: op.req, ok: true, id: "new" });
+	const d = await p.next("icon_draft");
+	assert.equal(d.of, 12);
+	assert.match(d.set, /^[0-9a-f]{32}$/);
+	assert.equal(d.target_set, "new");
+	assert.equal(d.replaces, "retro.slime");
+	p.down("icon_draft", { req: d.req, ok: true, slug: "gull" });
+	assert.equal((await result).ok, true);
+});
+
+test("v2 icons add picks newest or asks about ambiguity", async (t) => {
+	const p = await icons(t);
+	p.page({ sets: [birds, { id: "b", name: "Sea Lions", created_at: "2026-01" }], members: [gull] });
+	await p.cmd("icon-add", "20 penguins");
+	assert.match(p.sent[0].content, /12.*Sea Birds.*penguins.*bounce/s);
+	let choices;
+	p.ui.select = async (_, options) => { choices = options; return options[1]; };
+	await p.cmd("icon-add", "Sea 0 sleepy");
+	assert.equal(choices.length, 2);
+	assert.match(p.sent[1].content, /1.*Sea Lions.*sleepy/s);
+	const result = p.run("draw_icon", { json: "{}" });
+	const d = await p.next("icon_draft");
+	assert.equal(d.target_set, "b");
+	assert.equal(d.of, 1);
+	p.down("icon_draft", { req: d.req, ok: true, slug: "lion" });
+	assert.equal((await result).ok, true);
+});
+
 async function iconSet(t, args = "sea birds 2") {
 	const { s, ctx, draw, drafts, mod, conn, sock, lines } = await draftSession(t);
 	await s.commands.get("icon-set").handler(args, ctx);
