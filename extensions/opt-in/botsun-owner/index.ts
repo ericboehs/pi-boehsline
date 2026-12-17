@@ -238,6 +238,7 @@ interface Conn {
 	iconNotes?: Record<string, string>;
 	iconNotesHeld?: Record<string, string>;
 	drafts?: Drafts;
+	clearIconSet?: () => void;
 	iconWait?: { id: string; timer: ReturnType<typeof setTimeout>; resolve: (reply: IconReply) => void };
 	/** A /icon pick made before pi wrote the session file (a new session, before its first
 	 * message): Botsun only takes an icon from a pi whose file names the session, so it goes once
@@ -3020,6 +3021,7 @@ function connect(c: Conn): void {
 		c.sandboxToken = undefined; // Botsun revoked it with the connection: the next hello gets a new one
 		c.hostFeatures = undefined;
 		failIconWait(c, ICON_DISCONNECTED);
+		c.clearIconSet?.();
 		failDrafts(c.drafts);
 		if (c.events) failRequests(c.events);
 		scheduleRetry(c);
@@ -3031,6 +3033,7 @@ function close(c: Conn): void {
 	if (c.closed) return;
 	write(c, "bye");
 	failIconWait(c, ICON_DISCONNECTED);
+	c.clearIconSet?.();
 	failDrafts(c.drafts);
 	if (c.events) failRequests(c.events);
 	c.closed = true;
@@ -3328,7 +3331,7 @@ function main(pi: ExtensionAPI): void {
 
 	let conn: Conn | undefined;
 	activateToolSearch(pi);
-	registerIconDraw(pi, (json, tag) => {
+	const clearIconSet = registerIconDraw(pi, (json, tag) => {
 		const c = conn;
 		if (!c?.connected || c.closed || !c.sock) return undefined;
 		return draw(c.drafts ??= new Map(), (req) => write(c, "icon_draft", { req, json, ...tag }));
@@ -3669,6 +3672,7 @@ function main(pi: ExtensionAPI): void {
 			clearTimeout(prev.handoffTimer);
 			prev.handoffTimer = undefined;
 			conn = prev;
+			conn.clearIconSet = clearIconSet;
 			conn.sessionName = sessionName;
 			conn.setSessionName = setSessionName;
 			conn.inject = inject;
@@ -3743,6 +3747,7 @@ function main(pi: ExtensionAPI): void {
 			return;
 		}
 		conn = {
+			clearIconSet,
 			connected: false, closed: false, delay: retryBase(),
 			busy: false, prompt: null, promptDepth: 0, sessionName, setSessionName, ...info, launch: g[LAUNCH],
 			nonces: new Map(), inject, pendingCompact: () => pendingCompact(ctx), deliver, stop, stopReturning, close, reload, restart, command, commands, models, context, confirm, color, stopJob, sendMessage,

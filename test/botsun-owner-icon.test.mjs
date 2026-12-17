@@ -338,7 +338,7 @@ async function draftSession(t) {
 }
 
 async function iconSet(t, args = "sea birds 2") {
-	const { s, ctx, draw, drafts, mod, conn } = await draftSession(t);
+	const { s, ctx, draw, drafts, mod, conn, sock, lines } = await draftSession(t);
 	await s.commands.get("icon-set").handler(args, ctx);
 	const submit = async (slug) => {
 		const index = drafts().length;
@@ -350,7 +350,7 @@ async function iconSet(t, args = "sea birds 2") {
 		assert.deepEqual((await result).details, answer);
 		return line;
 	};
-	return { s, ctx, submit };
+	return { s, ctx, submit, sock, lines };
 }
 
 function ungrouped(line) {
@@ -380,12 +380,31 @@ test("/icon-set counts a retried name once", async (t) => {
 	assert.equal((await submit("gull")).set, first.set);
 });
 
-test("/icon-set closes at n successful slugs, excluding refusals", async (t) => {
+test("/icon-set keeps tagging requests after refusals and n successful slugs", async (t) => {
 	const { submit } = await iconSet(t);
 	const first = await submit("tern");
 	assert.equal(first.of, 2);
 	assert.equal((await submit()).set, first.set);
 	assert.equal((await submit("gull")).set, first.set);
+	const extra = await submit();
+	assert.equal(extra.set, first.set);
+	assert.equal(extra.of, 2);
+});
+
+test("/icon-set tags a redraw after the set fills", async (t) => {
+	const { submit } = await iconSet(t);
+	const first = await submit("tern");
+	await submit("gull");
+	const redraw = await submit("tern");
+	assert.equal(redraw.set, first.set);
+	assert.equal(redraw.of, 2);
+});
+
+test("/icon-set clears on disconnect", async (t) => {
+	const { submit, sock, lines } = await iconSet(t);
+	assert.equal((await submit("tern")).of, 2);
+	sock.destroy();
+	await until(() => lines.filter((l) => l.type === "hello").length === 2);
 	ungrouped(await submit("auk"));
 });
 
