@@ -3328,10 +3328,10 @@ function main(pi: ExtensionAPI): void {
 
 	let conn: Conn | undefined;
 	activateToolSearch(pi);
-	registerIconDraw(pi, (json) => {
+	registerIconDraw(pi, (json, tag) => {
 		const c = conn;
 		if (!c?.connected || c.closed || !c.sock) return undefined;
-		return draw(c.drafts ??= new Map(), (req) => write(c, "icon_draft", { req, json }));
+		return draw(c.drafts ??= new Map(), (req) => write(c, "icon_draft", { req, json, ...tag }));
 	});
 	registerEventTools(pi, {
 		ready: () => eventsReady(conn),

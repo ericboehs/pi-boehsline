@@ -6,8 +6,8 @@ import { ownerName } from "../../../lib/owner-name.ts";
 // Botsun contract/icons/limits.json. The host validates the original document, not a re-encoding.
 const LIMITS = { bytes: 16384, layers: 32, commands: 400, points: 4000, variables: 8, expression: 240 };
 
-function prompt(description: string): string {
-	return `Draw a session icon for ${ownerName()}: ${description}
+function prompt(task: string): string {
+	return `${task}
 Call draw_icon with json (a UTF-8 JSON string, max ${LIMITS.bytes} bytes). Fix validation errors at the returned path and retry. Success means preview only, not publication.
 Example: {"format":1,"name":"dot","label":"Dot","layers":[{"id":"orb","shape":{"circle":[0.5,0.5,0.3]},"fill":"body","move":{"dy":"0.04*energy*sin(2)"}}]}
 Format 1 or 1.1; name [a-z][a-z0-9]{0,31}, label 1-40 printable characters. Optional loop 1-12 seconds, anchor [x,y], root move. No unknown or duplicate keys.
@@ -47,13 +47,33 @@ export function draftAnswer(drafts: Drafts | undefined, { req, ok, slug, error, 
 	return true;
 }
 
-export function registerIconDraw(pi: ExtensionAPI, request: (json: string) => Promise<DraftAnswer> | undefined): void {
+type SetTag = { set: string; of: number };
+
+export function registerIconDraw(pi: ExtensionAPI, request: (json: string, tag?: SetTag) => Promise<DraftAnswer> | undefined): void {
+	let activeSet: { id: string; n: number; drawn: Set<string> } | undefined;
+	const clearSet = () => { activeSet = undefined; };
+	pi.on("agent_end", clearSet);
+	pi.on("session_shutdown", clearSet);
+	pi.registerCommand("icon-set", {
+		description: "Draft related session icons: /icon-set <theme> [n] (2-6, default 4)",
+		async handler(args, ctx) {
+			const input = args.trim();
+			if (!input) return ctx.ui.notify("Usage: /icon-set <theme> [n]", "warning");
+			const count = /\s+([+-]?\d+)$/.exec(input);
+			const theme = count ? input.slice(0, count.index) : input;
+			const n = count ? Math.max(2, Math.min(6, Number(count[1]))) : 4;
+			activeSet = { id: randomUUID().replaceAll("-", ""), n, drawn: new Set() };
+			const task = `Draw ${n} related icons for ${theme}: shared palette and accents, the same stroke and motion style, distinct name and label for each. Call draw_icon once per icon; redrawing a name replaces it.`;
+			pi.sendUserMessage(`${prompt(task)}\nStop if draw_icon says "too many draft requests". Botsun notifies once when the set is done.`, { deliverAs: "followUp", expandPromptTemplates: false });
+		},
+	});
 	pi.registerCommand("icon-new", {
 		description: "Draft a session icon: /icon-new <description>",
 		async handler(args, ctx) {
 			const description = args.trim();
 			if (!description) return ctx.ui.notify("Usage: /icon-new <description>", "warning");
-			pi.sendUserMessage(prompt(description), { deliverAs: "followUp", expandPromptTemplates: false });
+			clearSet();
+			pi.sendUserMessage(prompt(`Draw a session icon for ${ownerName()}: ${description}`), { deliverAs: "followUp", expandPromptTemplates: false });
 		},
 	});
 	pi.registerTool({
@@ -62,7 +82,12 @@ export function registerIconDraw(pi: ExtensionAPI, request: (json: string) => Pr
 		description: "Send a session icon JSON document to Botsun for preview, not publication.",
 		parameters: Type.Object({ json: Type.String() }, { additionalProperties: false }),
 		async execute(_id, { json }) {
-			const answer = await request(json) ?? { ok: false, error: "Botsun not connected" };
+			const group = activeSet;
+			const answer = await request(json, group && { set: group.id, of: group.n }) ?? { ok: false, error: "Botsun not connected" };
+			if (answer.ok && group && group === activeSet) {
+				group.drawn.add(answer.slug);
+				if (group.drawn.size === group.n) clearSet();
+			}
 			return { content: [{ type: "text", text: JSON.stringify(answer) }], details: answer };
 		},
 	});

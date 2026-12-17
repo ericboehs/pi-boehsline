@@ -306,7 +306,7 @@ test("/icon-new sends the configured owner's preview prompt and stays available 
 	for (const limit of ["16384 bytes", "1-32 layers", "400 commands", "4000 points", "8 expressions", "240 chars"]) assert.ok(content.includes(limit));
 });
 
-test("draw_icon bounds the encoded line, routes answers by req and clears waits on timeout, disconnect and handoff", async (t) => {
+async function draftSession(t) {
 	const path = join(home, "draft.sock");
 	process.env.BOTSUN_OWNER_SOCK = path;
 	const lines = [];
@@ -334,6 +334,77 @@ test("draw_icon bounds the encoded line, routes answers by req and clears waits 
 	await until(() => lines.some((l) => l.type === "hello"));
 	const conn = globalThis[Symbol.for("botsun-owner.v1")];
 	const drafts = () => lines.filter((l) => l.type === "icon_draft");
+	return { s, ctx, draw, drafts, mod, conn, sock, lines };
+}
+
+async function iconSet(t, args = "sea birds 2") {
+	const { s, ctx, draw, drafts, mod, conn } = await draftSession(t);
+	await s.commands.get("icon-set").handler(args, ctx);
+	const submit = async (slug) => {
+		const index = drafts().length;
+		const result = draw("{}");
+		await until(() => drafts().length > index);
+		const line = drafts()[index];
+		const answer = slug ? { ok: true, slug } : { ok: false, error: "invalid" };
+		mod.serverLine(conn, JSON.stringify({ v: 1, type: "icon_draft", req: line.req, ...answer }));
+		assert.deepEqual((await result).details, answer);
+		return line;
+	};
+	return { s, ctx, submit };
+}
+
+function ungrouped(line) {
+	assert.equal("set" in line, false);
+	assert.equal("of" in line, false);
+}
+
+for (const [suffix, n] of [["", 4], [" 3", 3], [" 1", 2], [" 9", 6]]) {
+	test(`/icon-set parses ${suffix || "default"} and tags only the wire request`, async (t) => {
+		const { s, submit } = await iconSet(t, `sea birds${suffix}`);
+		const line = await submit("tern");
+		assert.match(line.set, /^[a-f0-9]{32}$/);
+		assert.equal(line.of, n);
+		const [{ content, options }] = s.sent;
+		assert.ok(content.startsWith(`Draw ${n} related icons for sea birds:`));
+		assert.ok(!content.includes(line.set));
+		assert.match(content, /too many draft requests.*Botsun notifies once when the set is done\.$/);
+		assert.deepEqual(options, { deliverAs: "followUp", expandPromptTemplates: false });
+	});
+}
+
+test("/icon-set counts a retried name once", async (t) => {
+	const { submit } = await iconSet(t);
+	const first = await submit("tern");
+	assert.match(first.set, /^[a-f0-9]{32}$/);
+	assert.equal((await submit("tern")).set, first.set);
+	assert.equal((await submit("gull")).set, first.set);
+});
+
+test("/icon-set closes at n successful slugs, excluding refusals", async (t) => {
+	const { submit } = await iconSet(t);
+	const first = await submit("tern");
+	assert.equal(first.of, 2);
+	assert.equal((await submit()).set, first.set);
+	assert.equal((await submit("gull")).set, first.set);
+	ungrouped(await submit("auk"));
+});
+
+test("/icon-set clears on agent_end", async (t) => {
+	const { s, ctx, submit } = await iconSet(t);
+	assert.equal((await submit("tern")).of, 2);
+	await s.fire("agent_end", { messages: [] }, ctx);
+	ungrouped(await submit("auk"));
+});
+
+test("/icon-new sends no set fields even after an unfinished set", async (t) => {
+	const { s, ctx, submit } = await iconSet(t);
+	assert.equal((await submit("tern")).of, 2);
+	await s.commands.get("icon-new").handler("a moon", ctx);
+	ungrouped(await submit("moon"));
+});
+
+test("draw_icon bounds the encoded line, routes answers by req and clears waits on timeout, disconnect and handoff", async (t) => {
+	const { s, ctx, draw, drafts, mod, conn, sock, lines } = await draftSession(t);
 	const first = draw("{}\n"), second = draw("bad");
 	await until(() => drafts().length === 2);
 	const [a, b] = drafts();
