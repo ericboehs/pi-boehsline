@@ -425,6 +425,16 @@ test("v2 icons target sets, preserve bytes and carry style on replacement", asyn
 	assert.match((await p.run("draw_icon", { json: json + "x" })).error, /65536/);
 });
 
+test("v2 icons reuse a destination by case-insensitive name", async (t) => {
+	const p = await icons(t);
+	p.page({ sets: [birds], members: [gull] });
+	const pending = p.run("draw_icon", { json: "{}", set: "sEA bIRDS" });
+	const draft = await p.next("icon_draft");
+	assert.equal(draft.target_set, birds.id);
+	p.down("icon_draft", { req: draft.req, ok: true, slug: "owl" });
+	assert.deepEqual((await pending).style.members, [gull]);
+});
+
 test("v2 icons create one destination by name and clamp batches", async (t) => {
 	const p = await icons(t);
 	await p.cmd("icon-set", "birds 0");

@@ -216,7 +216,7 @@ export function registerIconDraw(pi: ExtensionAPI, icons: IconSets, write: (fiel
 	function registerDraw() {
 		pi.registerTool({
 			name: "draw_icon", label: "Draw icon",
-			description: "Send a session icon JSON document to Botsun for preview, not publication." + (icons.enabled ? " Set is an existing set ID or new name. For redraws, replaces is a custom slug (keep its name) or built-in key like retro.slime. Check list_icon_sets for style first." : ""),
+			description: "Send a session icon JSON document to Botsun for preview, not publication." + (icons.enabled ? " Set is an existing ID or a name (case-insensitive; created if missing). For redraws, replaces is a custom slug (keep its name) or built-in key like retro.slime. Check list_icon_sets for style first." : ""),
 			parameters: icons.enabled
 				? Type.Object({ json: Type.String(), set: Type.Optional(Type.String()), replaces: Type.Optional(Type.String()) }, { additionalProperties: false })
 				: Type.Object({ json: Type.String() }, { additionalProperties: false }),
@@ -232,17 +232,18 @@ export function registerIconDraw(pi: ExtensionAPI, icons: IconSets, write: (fiel
 					if (member) tag.target_set = member.set_id;
 				}
 				if (set) {
-					const existing = c?.sets.find((s) => s.id === set);
+					const key = set.trim().toLowerCase();
+					const existing = c?.sets.find((s) => s.id === set) ?? c?.sets.find((s) => s.name.trim().toLowerCase() === key);
 					if (existing) tag.target_set = existing.id;
 					else {
-						const pending = creating.get(set) ?? operation({ op: "create", name: set });
-						creating.set(set, pending);
+						const pending = creating.get(key) ?? operation({ op: "create", name: set });
+						creating.set(key, pending);
 						const answer = await pending;
 						if (!answer.ok || !answer.id) {
-							creating.delete(set);
+							creating.delete(key);
 							return result(answer.ok ? { ok: false, error: "Missing new set ID" } : answer);
 						}
-						if (!icons.enabled || creating.get(set) !== pending) return result(unavailable);
+						if (!icons.enabled || creating.get(key) !== pending) return result(unavailable);
 						tag.target_set = answer.id;
 					}
 				}
