@@ -82,6 +82,8 @@ A fact that holds 80% of the words of one already saved in the same scope is ref
 
 `memory_search` always works: it scores each fact's words and tags against the query. With [qmd](https://github.com/tobi/qmd) on `PATH` and the `memory` collection set up, it also runs `qmd query -c memory` and puts qmd's hits first; any qmd error or a 5 s timeout falls back to the built-in search.
 
+The query can go to a warm qmd HTTP MCP server instead of starting the CLI each time. It is opt-in: set `QMD_MCP_URL` (for example `http://localhost:8181/mcp`, the address `qmd mcp --http` listens on). Responses are capped at 4 MiB and 3 s; a refused connection, an error or the cap falls back to the CLI. Unset or empty, only the CLI runs.
+
 Setup is never automatic, since it changes your qmd index:
 
 ```bash
