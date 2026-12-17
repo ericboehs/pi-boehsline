@@ -266,7 +266,30 @@ test("prefers HTTP MCP server (lex+vec, rerank=false) without spawning CLI query
 	}
 });
 
-test("falls back to CLI qmd query when HTTP MCP is unreachable or returns an error", async () => {
+test("qmd HTTP requires opt-in", async (t) => {
+	const fetch = t.mock.method(globalThis, "fetch", async () => { throw new Error(); });
+	const { env: e } = env({ QMD_COLLECTIONS: "memory" });
+	delete e.QMD_MCP_URL;
+	await qmdClient({ root: pool().root, mode: "auto", env: e }).query("abc", 1, []);
+	assert.equal(fetch.mock.callCount(), 0);
+});
+
+for (const scenario of ["closed", "error", "isError", "oversize", "hang"]) test(`qmd CLI fallback: ${scenario}`, async (t) => {
+	const srv = createServer((_req, res) => {
+		if (scenario === "hang") return;
+		if (scenario === "oversize") return res.end(" ".repeat(4 * 1024 * 1024) + '{"result":{"structuredContent":{"results":[]}}}');
+		res.end(JSON.stringify(scenario === "error" ? { error: {} } : { result: { isError: true } }));
+	});
+	await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+	const url = `http://127.0.0.1:${srv.address().port}/mcp`;
+	if (scenario === "closed") await new Promise((resolve) => srv.close(resolve));
+	else t.after(() => { srv.close(); srv.closeAllConnections(); });
+	const { env: e, logFile } = env({ QMD_MCP_URL: url, QMD_COLLECTIONS: "memory" });
+	await qmdClient({ root: pool().root, mode: "auto", env: e, timeoutMs: 4500 }).query("abc", 1, []);
+	assert.equal(calls(logFile).filter((c) => c.argv[0] === "query").length, 1);
+});
+
+test("falls back to CLI qmd query on HTTP 503", async () => {
 	const p = pool();
 	const out = join(world, `out-${++n}.json`);
 	writeFileSync(out, hits(p));

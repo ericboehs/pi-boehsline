@@ -4,7 +4,7 @@
  * - The `memory` collection is registered only by `setup()` (`pi-memory qmd
  *   setup`, `/memory qmd setup`), never automatically: it changes the user's
  *   qmd index.
- * - `query()` prefers the warm qmd HTTP MCP server (`http://localhost:8181/mcp`,
+ * - `query()` optionally uses a warm qmd HTTP MCP server (`QMD_MCP_URL`,
  *   `searches: [lex, vec]` with `rerank: false`, ~1s warm) and falls back to
  *   `qmd query -c memory --format json` when the server isn't reachable. Keeps
  *   hits for active memories (not proposed/ or archive/, nothing outside the
@@ -33,7 +33,6 @@ import { COLLECTION } from "./settings.ts";
 import { ID } from "./store.ts";
 
 export const COLLECTION_NAME = "memory";
-export const DEFAULT_MCP_URL = "http://localhost:8181/mcp";
 const MAX_OUT = 4 * 1024 * 1024;
 const MAX_QUERY = 500;
 /** Only the memory collection: the rest of the index is qmd-update-job's (every 30 min). */
@@ -175,7 +174,7 @@ export function qmdClient(opts: QmdOptions): Qmd {
 	let warned = false;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const env: NodeJS.ProcessEnv = { ...(opts.env ?? process.env), NO_COLOR: "1" };
-	const mcpUrl = opts.mcpUrl !== undefined ? opts.mcpUrl : env.QMD_MCP_URL !== undefined ? env.QMD_MCP_URL || null : DEFAULT_MCP_URL;
+	const mcpUrl = opts.mcpUrl !== undefined ? opts.mcpUrl : env.QMD_MCP_URL;
 
 	const fail = (msg: string) => {
 		error = msg;
@@ -185,14 +184,10 @@ export function qmdClient(opts: QmdOptions): Qmd {
 		}
 	};
 
-	async function queryMcp(q: string, limit: number, colls: string[], extra: readonly string[]): Promise<{ ok: true; result: QueryResult } | { ok: false; timedOut?: boolean }> {
+	async function queryMcp(q: string, limit: number, colls: string[], extra: readonly string[]): Promise<{ ok: true; result: QueryResult } | { ok: false }> {
 		if (!mcpUrl) return { ok: false };
 		const ac = new AbortController();
-		let timedOut = false;
-		const kill = setTimeout(() => {
-			timedOut = true;
-			ac.abort();
-		}, timeoutMs);
+		const kill = setTimeout(() => ac.abort(), Math.min(timeoutMs, 3000));
 		kill.unref?.();
 		try {
 			const res = await fetch(mcpUrl, {
@@ -214,12 +209,23 @@ export function qmdClient(opts: QmdOptions): Qmd {
 				}),
 				signal: ac.signal,
 			});
-			if (!res.ok) return { ok: false };
-			const body = await res.text();
+			if (!res.ok || !res.body) return { ok: false };
+			const reader = res.body.getReader();
+			const chunks: Uint8Array[] = [];
+			let bytes = 0;
+			while (true) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				bytes += value.byteLength;
+				if (bytes > MAX_OUT) return { ok: false };
+				chunks.push(value);
+			}
+			const body = Buffer.concat(chunks).toString("utf8");
 			return { ok: true, result: parseMcpQuery(body, extra) };
 		} catch {
-			return { ok: false, timedOut };
+			return { ok: false };
 		} finally {
+			ac.abort();
 			clearTimeout(kill);
 		}
 	}
@@ -281,10 +287,6 @@ export function qmdClient(opts: QmdOptions): Qmd {
 			const limit = Math.max(1, Math.min(100, Math.trunc(n)));
 			const mcp = await queryMcp(q, limit, colls, extra);
 			if (mcp.ok) return mcp.result;
-			if (mcp.timedOut) {
-				fail(`query timed out after ${timeoutMs / 1000}s`);
-				return null;
-			}
 			const r = await run(["query", ...colls.flatMap((c) => ["-c", c]), "--format", "json", "-n", String(limit), "--", q]);
 			if (r.code !== 0) {
 				fail(r.timedOut ? `query timed out after ${timeoutMs / 1000}s` : `query exited ${r.code}`);
