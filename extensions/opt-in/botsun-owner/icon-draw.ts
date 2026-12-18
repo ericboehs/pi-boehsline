@@ -60,13 +60,12 @@ type Catalog = {
 	overrides: { kind: string; key: string }[];
 };
 type OpAnswer = { ok: true; id?: string } | { ok: false; error: string; path?: string };
-const ops = ["create", "rename", "move", "delete", "hide_builtin"];
+const ops = ["create", "rename", "move", "hide_builtin"];
 
 function validOp(fields: Row): boolean {
-	const { op, slug, id } = fields;
+	const { op } = fields;
 	const required = op === "create" ? ["name"] : op === "rename" ? ["id", "name"]
-		: op === "move" ? ["slug", "target_set"] : op === "hide_builtin" ? ["key"]
-		: op === "delete" && !(slug && id) ? [id ? "id" : "slug"] : [];
+		: op === "move" ? ["slug", "target_set"] : op === "hide_builtin" ? ["key"] : [];
 	const allowed = ["op", ...required];
 	if (op === "move" && Number.isSafeInteger(fields.position)) allowed.push("position");
 	if (op === "create" && typeof fields.theme === "string") allowed.push("theme");
@@ -284,7 +283,7 @@ export function registerIconDraw(pi: ExtensionAPI, icons: IconSets, write: (fiel
 		const text = Type.Optional(Type.String());
 		pi.registerTool({
 			name: "icon_set_op", label: "Organize icon sets", exposure,
-			description: "create(name, theme?), rename(id, name), move(slug, target_set, position?), delete(id or slug; trash only), hide_builtin(key).",
+			description: "create(name, theme?), rename(id, name), move(slug, target_set, position?), hide_builtin(key). Deleting a set or icon is done on the phone.",
 			parameters: Type.Object({ op: Type.Union(ops.map((op) => Type.Literal(op))), id: text, name: text, theme: text, slug: text, target_set: text, position: Type.Optional(Type.Integer()), key: text }, { additionalProperties: false }),
 			async execute(_id, fields) { return result(await operation(fields)); },
 		});

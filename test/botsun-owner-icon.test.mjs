@@ -395,6 +395,9 @@ test("v2 icons gate tools and retain old host batches", async (t) => {
 test("v2 icons match op replies and forbid other operations", async (t) => {
 	const p = await icons(t);
 	for (const op of ["restore", "empty_trash", "private", "redraw"]) assert.equal((await p.run("icon_set_op", { op })).ok, false);
+	// Deleting is the phone's alone: pi never offers it, by id or by slug.
+	assert.ok(!JSON.stringify(p.tool("icon_set_op").parameters.properties.op).includes("delete"));
+	for (const ask of [{ op: "delete", id: "set-1" }, { op: "delete", slug: "kingboo" }]) assert.equal((await p.run("icon_set_op", ask)).ok, false);
 	const pending = p.run("icon_set_op", { op: "create", name: "Clouds" });
 	const line = await p.next("icon_op");
 	assert.equal(line.name, "Clouds");
