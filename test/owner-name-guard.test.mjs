@@ -12,7 +12,9 @@
  */
 
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { extname, join, relative } from "node:path";
 import { test } from "node:test";
 
@@ -21,8 +23,25 @@ const ROOTS = ["extensions", "lib", "packages", "defaults", "bin", "scripts", "n
 const SOURCE_EXT = new Set([".ts", ".mts", ".cts", ".tsx", ".js", ".mjs", ".cjs", ".swift", ".sh", ""]);
 const SKIP_DIRS = new Set(["node_modules", "test", "tests", "fixtures", "dist", "build", ".git"]);
 
-/** Every shipped source file under root/<ROOTS>, excluding tests, fixtures and *.md. */
+/**
+ * The files git would ship: tracked, plus untracked ones not ignored (a new file is checked
+ * before its first commit). null outside a git checkout, where every file counts. A locally
+ * built binary such as bin/notif-watch is ignored, so its bytes never read as literals.
+ */
+function gitVisible(dir = root) {
+	try {
+		const out = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
+			cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024,
+		});
+		return new Set(out.split("\0").filter(Boolean).map((p) => join(dir, p)));
+	} catch {
+		return null;
+	}
+}
+
+/** Every shipped source file under root/<ROOTS>, excluding tests, fixtures, *.md and git-ignored files. */
 function sourceFiles() {
+	const visible = gitVisible();
 	const out = [];
 	const walk = (dir, r) => {
 		for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -36,6 +55,7 @@ function sourceFiles() {
 			if (!SOURCE_EXT.has(extname(entry.name)) && !(r === "defaults" && entry.name.endsWith(".json"))) continue;
 			if (/\.test\.(m|c)?[jt]s$/.test(entry.name)) continue;
 			if (entry.name.endsWith(".d.ts")) continue;
+			if (visible && !visible.has(path)) continue;
 			out.push(path);
 		}
 	};
@@ -218,4 +238,24 @@ test("the scanner finds a nested literal inside template interpolation", () => {
 	const nested = "const z = `outer ${cond ? \"Eric\" : \"ok\"}`;";
 	const hits = literalsOf(nested).filter((l) => /\bEric\b/.test(l));
 	assert.deepEqual(hits, ["Eric"]);
+});
+
+test("only files git would ship are scanned: ignored local builds are skipped, new untracked files are not", () => {
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), "owner-guard-")));
+	try {
+		const git = (...args) => execFileSync("git", args, { cwd: dir, stdio: "ignore" });
+		git("init", "-q");
+		writeFileSync(join(dir, ".gitignore"), "built\n");
+		writeFileSync(join(dir, "tracked.ts"), "");
+		writeFileSync(join(dir, "fresh.ts"), "");
+		writeFileSync(join(dir, "built"), "");
+		git("add", "tracked.ts");
+		const visible = gitVisible(dir);
+		assert.ok(visible.has(join(dir, "tracked.ts")));
+		assert.ok(visible.has(join(dir, "fresh.ts")));
+		assert.equal(visible.has(join(dir, "built")), false);
+		assert.equal(gitVisible(join(dir, "missing")), null);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
