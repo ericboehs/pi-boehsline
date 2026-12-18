@@ -957,6 +957,12 @@ test("history masks a token crossing the command cutoff", async (t) => {
   assert.equal(history().at(-1).command, prefix + "•••");
 });
 
+test("history masks secret flags given with a space and curl -u", async (t) => { // gitleaks:allow (fake credential for the masking test)
+  const h = await mount(t);
+  await h.run({ command: "tool --token abc123 run --password s3cr3t && curl -u me:pa55word https://example.test", background: true });
+  assert.equal(history().at(-1).command, "tool --token ••• run --password ••• && curl -u me:••• https://example.test");
+});
+
 test("history repairs a pre-existing 0644 file", async (t) => {
   const h = await mount(t);
   mkdirSync(STATE, { recursive: true, mode: 0o700 });

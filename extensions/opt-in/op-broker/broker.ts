@@ -83,6 +83,9 @@ const VALUE = `(?:"[^"]*"?|'[^']*'?|[^\\s"'&;|]+)`;
 // Authorization header's scheme goes with its value.
 const NAMED = new RegExp(`((?:token|key|secret|passw(?:or)?d|pwd|auth)[\\w-]*["']?\\s*[=:]\\s*)(?:(?:Bearer|Basic|Token)\\s+)?${VALUE}`, "gi");
 const BEARER = new RegExp(`\\b(Bearer|Basic)\\s+${VALUE}`, "gi");
+// A secret-looking flag whose value follows a space (--token abc, --password s3cr3t), and curl's -u user:pass.
+const FLAG = new RegExp(`((?:^|\\s)--?[\\w-]*(?:token|key|secret|passw(?:or)?d|pwd|auth)[\\w-]*\\s+)(?!-)${VALUE}`, "gi");
+const USERPASS = new RegExp(`((?:^|\\s)(?:-u|--user)\\s*["']?[^\\s:"']+:)${VALUE}`, "g");
 
 /**
  * The command line with likely inline secrets masked (•••): the card's title goes to the phone
@@ -90,7 +93,7 @@ const BEARER = new RegExp(`\\b(Bearer|Basic)\\s+${VALUE}`, "gi");
  * "Authorization: Bearer …", --password=…). Best effort: the names op-broker can guess.
  */
 export function maskSecrets(s: string): string {
-	return s.replace(NAMED, "$1•••").replace(BEARER, "$1 •••");
+	return s.replace(NAMED, "$1•••").replace(BEARER, "$1 •••").replace(FLAG, "$1•••").replace(USERPASS, "$1•••");
 }
 
 export interface BrokerDeps {
