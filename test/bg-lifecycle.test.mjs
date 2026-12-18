@@ -950,16 +950,34 @@ test("history records one private entry per background start", async (t) => {
   assert.deepEqual(history(), [{ id, name: req.name, title: req.title, command: command.slice(0, 8192), cwd: dir, startedAt: Date.now(), sessionId }]);
 });
 
-test("history over 4 MiB keeps the newest 2000 starts", async (t) => {
+test("history masks a token crossing the command cutoff", async (t) => {
+  const h = await mount(t);
+  const prefix = `echo ${"x".repeat(8170)} `;
+  await h.run({ command: prefix + "ghp_" + "a".repeat(36), background: true });
+  assert.equal(history().at(-1).command, prefix + "•••");
+});
+
+test("history repairs a pre-existing 0644 file", async (t) => {
   const h = await mount(t);
   mkdirSync(STATE, { recursive: true, mode: 0o700 });
-  const old = Array.from({ length: 2100 }, (_, id) => JSON.stringify({ id, command: "x".repeat(2000) }));
+  writeFileSync(historyFile, "{}\n");
+  chmodSync(historyFile, 0o644);
+  await h.run({ command: "npm test", background: true });
+  assert.equal(statSync(historyFile).mode & 0o777, 0o600);
+});
+
+test("history over 4 MiB keeps the newest 2 MiB of whole starts", async (t) => {
+  const h = await mount(t);
+  mkdirSync(STATE, { recursive: true, mode: 0o700 });
+  const old = Array.from({ length: 2100 }, (_, id) => JSON.stringify({ id, command: "é".repeat(2000) }));
   writeFileSync(historyFile, `${old.join("\n")}\n`, { mode: 0o600 });
   t.after(() => rmSync(historyFile, { force: true }));
   await h.run({ command: "npm test", background: true });
   const entries = history();
-  assert.equal(entries.length, 2000);
-  assert.equal(entries[0].id, 101);
+  const size = statSync(historyFile).size;
+  assert.ok(size <= 2 ** 21);
+  assert.ok(size + Buffer.byteLength(old[entries[0].id - 1]) + 1 > 2 ** 21);
+  assert.deepEqual(entries.slice(0, -1), old.slice(entries[0].id).map(JSON.parse));
   assert.equal(entries.at(-1).id, h.children[0].id);
   assert.ok(!("title" in entries.at(-1)));
 });

@@ -1393,17 +1393,30 @@ export default function (pi: ExtensionAPI) {
 	/** Jobs the widget surfaces (quiet foreground-race jobs are invisible until adopted). */
 	const visible = () => running().filter((job) => !job.quiet);
 
-	// Tools can look up what ran and why after finished jobs leave the registry.
+	// Keep a record of starts after finished jobs leave the registry.
 	function recordStart(job: Job): void {
 		if (job.quiet || !stateDirReady(true)) return;
 		try {
 			const file = path.join(STATE_DIR, "history.jsonl");
 			const { id, name, title, command, cwd, startedAt } = job;
-			const entry = { id, name, title, command: command.slice(0, 8192), cwd, startedAt, sessionId };
-			fs.appendFileSync(file, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
-			if (fs.statSync(file).size > 4 * 1024 * 1024) {
-				const lines = fs.readFileSync(file, "utf8").trimEnd().split("\n");
-				fs.writeFileSync(file, `${lines.slice(-2000).join("\n")}\n`, { mode: 0o600 });
+			const entry = { id, name, title, command: maskDiffSecrets(command).slice(0, 8192), cwd, startedAt, sessionId };
+			const { O_RDWR, O_CREAT, O_APPEND, O_NOFOLLOW } = fs.constants;
+			const fd = fs.openSync(file, O_RDWR | O_CREAT | O_APPEND | O_NOFOLLOW, 0o600);
+			try {
+				if (fs.fstatSync(fd).mode & 0o077) fs.fchmodSync(fd, 0o600);
+				fs.appendFileSync(fd, `${JSON.stringify(entry)}\n`);
+				const { size } = fs.fstatSync(fd);
+				const keep = 2 * 1024 * 1024;
+				if (size > 2 * keep) {
+					const tail = Buffer.alloc(keep + 1);
+					if (fs.readSync(fd, tail, 0, tail.length, size - tail.length) !== tail.length) return;
+					const newline = tail.indexOf(10);
+					if (newline < 0) return;
+					fs.ftruncateSync(fd);
+					fs.appendFileSync(fd, tail.subarray(newline + 1));
+				}
+			} finally {
+				fs.closeSync(fd);
 			}
 		} catch {
 			// best-effort

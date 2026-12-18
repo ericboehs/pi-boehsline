@@ -82,7 +82,7 @@ dropped without a report. Other sessions' files untouched for 24 h keep only
 jobs that are still running. Sessions without a file (`--no-session`) and
 Windows keep the in-process `/reload` hand-off but no registry.
 
-`history.jsonl` in the same directory records each non-quiet job start across sessions: id, name, optional title, command (first 8192 characters), cwd, start time and session id. Once it exceeds 4 MiB, only the newest 2000 lines are kept.
+`history.jsonl` in the same directory records each non-quiet job start across sessions: id, name, optional title, command (known secret patterns masked before taking the first 8192 characters), cwd, start time and session id. Once it exceeds 4 MiB, only the newest whole lines fitting in 2 MiB are kept.
 
 ## Reopening a crashed session
 
