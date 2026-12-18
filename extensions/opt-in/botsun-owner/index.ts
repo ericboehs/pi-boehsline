@@ -1181,7 +1181,7 @@ export function serverLine(c: Conn, line: string): boolean {
 	if (v === 1 && type === "icon") return applyIconReply(c, msg as Record<string, unknown>);
 	if (v === 1 && type === "icon_sets") return Buffer.byteLength(line) <= 4096 && !!c.iconSets?.page(msg as Record<string, unknown>);
 	if (v === 1 && type === "icon_op") return Buffer.byteLength(line) <= 4096 && !!c.iconSets?.answer(msg as Record<string, unknown>);
-	if (v === 1 && type === "icon_draft") return Buffer.byteLength(line) < 4096 && draftAnswer(c.drafts, msg as Record<string, unknown>);
+	if (v === 1 && type === "icon_draft") return Buffer.byteLength(line) <= 4096 && draftAnswer(c.drafts, msg as Record<string, unknown>);
 	if (v === 1 && type === "features") return applyHostFeatures(c, msg as Record<string, unknown>);
 	if (v === 1 && type === "returned_ack") return applyReturnedAck(c, msg as Record<string, unknown>);
 	if (v === 1 && type === "event") return applyEvent(c, msg as Record<string, unknown>);

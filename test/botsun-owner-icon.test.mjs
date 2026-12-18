@@ -355,7 +355,8 @@ async function icons(t, enabled = true) {
 	const cmd = (name, args = "") => s.commands.get(name).handler(args, { ...ctx, ui });
 	down("features", { features: enabled ? ["icon_sets"] : ["model_pages"] });
 	if (enabled) assert.ok(tool("list_icon_sets"));
-	return { down, page, tool, run, next, notes, ui, cmd, sent: s.sent };
+	return { down, page, tool, run, next, notes, ui, cmd, sent: s.sent, lines,
+		end: () => s.fire("agent_end", { messages: [] }, ctx), receive: (line) => mod.serverLine(conn, line) };
 }
 const birds = { id: "a", name: "Sea Birds", created_at: "2026-02" };
 const gull = { set_id: "a", slug: "gull", label: "Gull", motion: "bounce", palette: ["ink"] };
@@ -415,7 +416,7 @@ test("v2 icons target sets, preserve bytes and carry style on replacement", asyn
 	const p = await icons(t);
 	p.page({ sets: [birds], members: [gull] });
 	const json = "é".repeat(32768);
-	const result = p.run("draw_icon", { json, set: "a", replaces: "gull" });
+	const result = p.run("draw_icon", { json, replaces: "gull" });
 	const d = await p.next("icon_draft");
 	assert.equal(d.json, json);
 	assert.equal(d.target_set, "a");
@@ -442,6 +443,7 @@ test("v2 icons create one destination by name and clamp batches", async (t) => {
 	await p.cmd("icon-set", "birds 20");
 	assert.match(p.sent[1].content, /Draw 12 related.*65536.*2000 commands.*8000 points/s);
 	const result = p.run("draw_icon", { json: "{}", set: "Birds", replaces: "retro.slime" });
+	const other = p.run("draw_icon", { json: "{}", set: "birds" });
 	const op = await p.next("icon_op");
 	assert.equal(op.name, "Birds");
 	p.down("icon_op", { req: op.req, ok: true, id: "new" });
@@ -450,8 +452,81 @@ test("v2 icons create one destination by name and clamp batches", async (t) => {
 	assert.match(d.set, /^[0-9a-f]{32}$/);
 	assert.equal(d.target_set, "new");
 	assert.equal(d.replaces, "retro.slime");
+	assert.equal(p.lines.filter((l) => l.type === "icon_op").length, 0);
+	const second = await p.next("icon_draft");
+	assert.equal(second.target_set, "new");
+	p.down("icon_draft", { req: second.req, ok: true, slug: "owl" });
+	assert.equal((await other).ok, true);
 	p.down("icon_draft", { req: d.req, ok: true, slug: "gull" });
 	assert.equal((await result).ok, true);
+});
+
+test("v2 icons clean operation errors and paths", async (t) => {
+	const p = await icons(t);
+	const pending = p.run("icon_set_op", { op: "create", name: "Clouds" });
+	const { req } = await p.next("icon_op");
+	p.down("icon_op", { req, ok: false, error: "\n\u202e" + "x".repeat(250), path: "\t\u2028" + "y".repeat(150) });
+	assert.deepEqual(await pending, { ok: false, error: "x".repeat(200), path: "y".repeat(120) });
+});
+
+test("v2 icons discard snapshots exceeding 5000 combined rows", async (t) => {
+	const p = await icons(t);
+	p.page({ sets: [birds] });
+	for (let i = 0; i < 50; i++) assert.ok(p.page({ first: !i, last: false, drafts: Array(100).fill({ slug: "owl" }) }));
+	assert.equal(p.page({ first: false, sets: [birds] }), false);
+	assert.equal(p.page({ first: false }), false);
+	assert.deepEqual((await p.run("list_icon_sets")).drafts, []);
+});
+
+test("v2 icons accept draft replies at exactly 4096 bytes", async (t) => {
+	const p = await icons(t);
+	const pending = p.run("draw_icon", { json: "{}" });
+	const { req } = await p.next("icon_draft");
+	const line = JSON.stringify({ v: 1, type: "icon_draft", req, ok: true, slug: "owl" });
+	assert.equal(p.receive(line.padEnd(4097)), false);
+	assert.ok(p.receive(line.padEnd(4096)));
+	assert.equal((await pending).ok, true);
+});
+
+test("v2 icons report a create after turn end without sending a stale draft", async (t) => {
+	const p = await icons(t);
+	const pending = p.run("draw_icon", { json: "{}", set: "Birds" });
+	const { req } = await p.next("icon_op");
+	await p.end();
+	p.down("icon_op", { req, ok: true, id: "new" });
+	const answer = await pending;
+	assert.equal(answer.id, "new");
+	assert.match(answer.note, /not sent/);
+	assert.ok(!p.lines.some((l) => l.type === "icon_draft"));
+});
+
+test("v2 icons cache created sets across turns before a snapshot", async (t) => {
+	const p = await icons(t);
+	const pending = p.run("icon_set_op", { op: "create", name: "Birds" });
+	const { req } = await p.next("icon_op");
+	p.down("icon_op", { req, ok: true, id: "new" });
+	await pending;
+	await p.end();
+	assert.equal((await p.run("list_icon_sets")).sets[0].id, "new");
+	const draw = p.run("draw_icon", { json: "{}", set: "birds" });
+	const d = await p.next("icon_draft");
+	assert.equal(d.target_set, "new");
+	p.down("icon_draft", { req: d.req, ok: true, slug: "owl" });
+	assert.ok((await draw).ok);
+});
+
+test("v2 icons add ignores short prefixes", async (t) => {
+	const p = await icons(t);
+	p.page({ sets: [birds, { id: "b", name: "Dragons" }] });
+	await p.cmd("icon-add", "dr racer");
+	assert.match(p.sent[0].content, /Sea Birds: dr racer/);
+});
+
+test("v2 icons add normalizes set whitespace before consuming words", async (t) => {
+	const p = await icons(t);
+	p.page({ sets: [birds, { id: "b", name: "  Sea   Lions " }] });
+	await p.cmd("icon-add", "sea lions 3 sleepy");
+	assert.match(p.sent[0].content, /Draw 3 .*: sleepy.*set ID b/);
 });
 
 test("v2 icons add picks newest or asks about ambiguity", async (t) => {

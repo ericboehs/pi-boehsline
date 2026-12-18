@@ -39,12 +39,13 @@ export function failDrafts(drafts?: Drafts): void {
 	if (drafts) for (const finish of drafts.values()) finish({ ok: false, error: "Botsun disconnected" });
 }
 
+const clean = (text: string, limit: number) => text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "").trim().slice(0, limit);
+
 export function draftAnswer(drafts: Drafts | undefined, { req, ok, slug, error, path }: Record<string, unknown>): boolean {
 	const finish = typeof req === "string" && drafts?.get(req);
 	if (!finish) return false;
 	if (ok === true && typeof slug === "string" && /^[a-z][a-z0-9]{0,31}$/.test(slug)) finish({ ok, slug });
 	else if (ok === false && typeof error === "string" && error && (path === undefined || typeof path === "string")) {
-		const clean = (text: string, limit: number) => text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "").trim().slice(0, limit);
 		finish({ ok, error: clean(error, 200) || "Botsun refused the icon", ...(path === undefined ? {} : { path: clean(path, 120) }) });
 	} else return false;
 	return true;
@@ -111,6 +112,11 @@ export class IconSets {
 			this.held = undefined;
 			return false;
 		}
+		const held = this.held;
+		if (keys.reduce((n, key) => n + held[key].length + (m[key] as Row[]).length, 0) > 5000) {
+			this.held = undefined;
+			return false;
+		}
 		for (const key of keys) (this.held[key] as Row[]).push(...m[key] as Row[]);
 		if (m.last) {
 			this.catalog = this.held;
@@ -126,6 +132,12 @@ export class IconSets {
 			const finish = (answer: OpAnswer) => {
 				clearTimeout(timer);
 				this.pending.delete(req);
+				if (answer.ok && answer.id && fields.op === "create" && typeof fields.name === "string") {
+					const catalog = this.catalog ??= { sets: [], members: [], drafts: [], overrides: [] };
+					if (!catalog.sets.some((s) => s.id === answer.id)) {
+						catalog.sets.push({ id: answer.id, name: fields.name, created_at: new Date().toISOString() });
+					}
+				}
 				resolve(answer);
 			};
 			const timer = setTimeout(() => finish({ ok: false, error: "No icon operation response from Botsun" }), 15_000);
@@ -138,7 +150,10 @@ export class IconSets {
 		const finish = typeof req === "string" && this.pending.get(req);
 		if (!finish) return false;
 		if (ok === true && (id === undefined || typeof id === "string")) finish(id ? { ok, id } : { ok });
-		else if (ok === false && typeof error === "string") finish(typeof path === "string" ? { ok, error, path } : { ok, error });
+		else if (ok === false && typeof error === "string") finish({
+			ok, error: clean(error, 200) || "Botsun refused the operation",
+			...(typeof path === "string" ? { path: clean(path, 120) } : {}),
+		});
 		else return false;
 		return true;
 	}
@@ -170,9 +185,11 @@ function parseAdd(c: Catalog, input: string) {
 	if (id) { choices = [id]; words.shift(); }
 	else if (first && !/^[+-]?\d+$/.test(first)) {
 		const lower = words.join(" ").toLowerCase();
-		const exact = c.sets.filter((s) => (lower + " ").startsWith(s.name.toLowerCase() + " "));
+		const names = c.sets.map((s) => ({ ...s, name: s.name.trim().replace(/\s+/g, " ") }));
+		const exact = names.filter((s) => (lower + " ").startsWith(s.name.toLowerCase() + " "));
 		const length = exact.reduce((max, s) => Math.max(max, s.name.length), 0);
-		const matches = length ? exact.filter((s) => s.name.length === length) : c.sets.filter((s) => s.name.toLowerCase().startsWith(first.toLowerCase()));
+		const matches = length ? exact.filter((s) => s.name.length === length)
+			: [...first].length < 3 ? [] : names.filter((s) => s.name.toLowerCase().startsWith(first.toLowerCase()));
 		if (matches[0]) {
 			choices = matches;
 			words.splice(0, length ? matches[0].name.split(/\s+/).length : 1);
@@ -240,10 +257,12 @@ export function registerIconDraw(pi: ExtensionAPI, icons: IconSets, write: (fiel
 						creating.set(key, pending);
 						const answer = await pending;
 						if (!answer.ok || !answer.id) {
-							creating.delete(key);
+							if (creating.get(key) === pending) creating.delete(key);
 							return result(answer.ok ? { ok: false, error: "Missing new set ID" } : answer);
 						}
-						if (!icons.enabled || creating.get(key) !== pending) return result(unavailable);
+						if (!icons.enabled || creating.get(key) !== pending) {
+							return result({ ok: false, id: answer.id, note: "Set created, but the drawing context changed. Draft not sent." });
+						}
 						tag.target_set = answer.id;
 					}
 				}
