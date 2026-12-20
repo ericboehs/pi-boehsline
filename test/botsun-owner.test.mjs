@@ -121,6 +121,38 @@ async function queueHarness() {
 	return { m, c, q, add, srv };
 }
 
+test("a queued model change keeps the head until its result and then starts one prompt", async () => {
+	const { m, c, q, add } = await queueHarness();
+	const model = { provider: "fixture", id: "example" };
+	m.ctx.modelRegistry = { getAvailable: () => [model] };
+	let complete;
+	m.pi.setModel = () => new Promise((resolve) => { complete = resolve; });
+	add("/model example"); add("one"); add("two");
+	c.drainQueue();
+	assert.equal(q.items[0].state, "claimed");
+	assert.equal(m.sent.length, 0);
+	complete(true);
+	await until(() => m.sent.length === 1);
+	assert.equal(m.sent[0].content, "one");
+	assert.deepEqual(q.items.map((i) => i.text), ["two"]);
+	await m.fire("agent_settled", { aborted: false });
+	assert.equal(m.sent[1].content, "two");
+	assert.equal(q.items.length, 0);
+});
+
+test("fire and forget queued commands cannot silently retry", async () => {
+	const { m, c, q, add } = await queueHarness();
+	m.pi.getCommands = () => [{ name: "example", source: "extension" }];
+	add("/example"); add("later");
+	const id = q.items[0].id;
+	c.drainQueue();
+	await m.fire("agent_settled", { aborted: false });
+	assert.equal(q.uncertain, id);
+	assert.equal(q.paused, true);
+	assert.deepEqual(q.items.map((i) => i.text), ["later"]);
+	assert.deepEqual(m.sent.map((i) => i.content), ["/example"]);
+});
+
 test("external session change returns waiting queue items to their origin, never the new FIFO", async () => {
 	const { m, c, q, add, srv } = await queueHarness();
 	add("not for the new session");

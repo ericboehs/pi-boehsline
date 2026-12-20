@@ -181,7 +181,7 @@ interface Conn {
 	/** Whether words sent now would wait for a compaction pi hasn't finished: deliverSay says "held". */
 	pendingCompact?: () => boolean;
 	/** Runs a slash command from the phone: undefined = not one (send as text), null = ran, string = why not. */
-	command?: (text: string, busy: boolean) => PhoneCommandRun;
+	command?: (text: string, busy: boolean, observe?: ObserveCommand) => PhoneCommandRun;
 	/** Stop one of this session's bg jobs (stopBgJob over this pi's events); the phone's Stop on a job row. */
 	stopJob?: (id: string) => StopJobResult;
 	/** The commands the phone can run here, for its "/" list; read lazily. */
@@ -2197,9 +2197,20 @@ function bindQueue(c: Conn, ctx: ExtensionContext, ready: (settled: boolean) => 
 		const claim = fifo.gate(store, true);
 		if (!claim) return;
 		const { item } = claim;
-		if (item.uploads?.length || slashCommand(item.text)) {
+		if (item.uploads?.length || fifo.barrier(item)) {
 			fifo.finish(store, claim, "failed");
 			return;
+		}
+		if (slashCommand(item.text) && c.command) {
+			let completion: Promise<CommandResult> | undefined;
+			const done = (result: CommandResult) => {
+				if (fifo.finish(store, claim, result) && result === "sent") queueMicrotask(() => c.drainQueue?.());
+			};
+			try {
+				const outcome = c.command(item.text, false, (promise) => { completion = promise; });
+				if (completion) { void completion.then(done, () => done("uncertain")); return; }
+				if (outcome !== undefined) return done(typeof outcome === "string" ? "failed" : "sent");
+			} catch { return done("uncertain"); }
 		}
 		try {
 			const reply = deliverSay(c, item.text, [], [], { clientId: item.id, noCommands: true });
@@ -3183,7 +3194,9 @@ function idleNow(ctx: ExtensionContext): boolean {
 	try { return ctx.isIdle(); } catch { return false; }
 }
 
-function runCommand(pi: ExtensionAPI, ctx: ExtensionContext, text: string, busy: boolean): PhoneCommandRun {
+type CommandResult = "sent" | "failed" | "uncertain";
+type ObserveCommand = (result: Promise<CommandResult>) => void;
+function runCommand(pi: ExtensionAPI, ctx: ExtensionContext, text: string, busy: boolean, observe?: ObserveCommand): PhoneCommandRun {
 	const cmd = slashCommand(text);
 	if (!cmd) return undefined;
 	const { name, args } = cmd;
@@ -3195,6 +3208,13 @@ function runCommand(pi: ExtensionAPI, ctx: ExtensionContext, text: string, busy:
 			queuedCompact = { ...(args ? { customInstructions: args } : {}), sessionId: sessionInfo(ctx).sessionId };
 			return { delivered: "held" }; // not "ran": nothing has run yet
 		}
+		if (observe) {
+			observe(new Promise((resolve) => ctx.compact({
+				...(args ? { customInstructions: args } : {}),
+				onComplete: () => resolve("sent"), onError: () => resolve("failed"),
+			})));
+			return null;
+		}
 		ctx.compact({
 			...(args ? { customInstructions: args } : {}),
 			onError: (e) => ctx.ui.notify(`Compaction from the phone failed: ${e.message}`, "error"),
@@ -3205,6 +3225,10 @@ function runCommand(pi: ExtensionAPI, ctx: ExtensionContext, text: string, busy:
 		if (!args) return "say which model, e.g. /model opus (the picker needs the keyboard)";
 		const found = findModel(ctx.modelRegistry.getAvailable() as ModelLike[], args);
 		if (typeof found === "string") return found;
+		if (observe) {
+			observe(pi.setModel(found as never).then((ok) => ok ? "sent" : "failed"));
+			return null;
+		}
 		pi.setModel(found as never).then(
 			(ok) => { if (!ok) ctx.ui.notify(`No API key for ${found.provider}/${found.id}`, "error"); },
 			() => {},
@@ -3240,6 +3264,7 @@ function runCommand(pi: ExtensionAPI, ctx: ExtensionContext, text: string, busy:
 		// thread, so the phone shows its "ran" note), and queues a skill or template as a steer (the
 		// turn's next boundary reads it, and it lands in the thread). Idle, it is a plain prompt.
 		sendUser(pi, text.trim(), { expandPromptTemplates: true, ...(busy ? { deliverAs: "steer" as const } : {}) });
+		observe?.(Promise.resolve("uncertain"));
 		return busy && known.source !== "extension" ? { delivered: "steer" } : null;
 	}
 	return undefined; // not a command pi knows: plain text, as typing it would send
@@ -3710,8 +3735,8 @@ function main(pi: ExtensionAPI): void {
 			pi.sendUserMessage(`/${RELOAD_COMMAND} ${reloadToken}`, { expandPromptTemplates: true });
 		});
 		const restart = (pane: string) => whenIdle("restart", () => (conn?.spawnRestart ?? spawnRestartAll)(pane));
-		const command = (text: string, busy: boolean) =>
-			compacting && /^\//.test(text.trim()) && !/^\/(model|thinking|name|bypass)\b/.test(text.trim()) ? "wait for the compaction to finish" : runCommand(pi, ctx, text, busy);
+		const command = (text: string, busy: boolean, observe?: ObserveCommand) =>
+			compacting && /^\//.test(text.trim()) && !/^\/(model|thinking|name|bypass)\b/.test(text.trim()) ? "wait for the compaction to finish" : runCommand(pi, ctx, text, busy, observe);
 		const commands = () => phoneCommands(pi).filter(({ name }) => iconSets.enabled || (name !== "icon-sets" && name !== "icon-add"));
 		const models = () => phoneModels(ctx);
 		const context = () => phoneContext(ctx);
