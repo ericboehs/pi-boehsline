@@ -2273,10 +2273,12 @@ async function queueAttachment(c: Conn, store: fifo.Store, claim: fifo.Claim, re
 	let copies: Saved[] = [];
 	let result: "sent" | "yield" | "failed" | "blocked" = "failed";
 	try {
-		if (!await hasQueueHold(c, store, item, queue.epoch)) return;
+		const held = await hasQueueHold(c, store, item, queue.epoch);
+		if (held === undefined) return;
+		result = "blocked";
+		if (!held) return;
 		const uploads = item.uploads!;
 		const files = uploads.map(d => ({ ...d, path: join(uploadsDir(), `${d.uid}.part`) }));
-		result = "blocked";
 		const checked = checkUploads(files);
 		if (!checked || typeof checked === "string") return;
 		const taken = await takeUploads(files, checked.dir);
@@ -2327,11 +2329,12 @@ async function reconcileHolds(c: Conn, store: fifo.Store): Promise<void> {
 	} catch {}
 }
 
-async function hasQueueHold(c: Conn, store: fifo.Store, item: fifo.Item, epoch: string, attempt?: string): Promise<boolean> {
+async function hasQueueHold(c: Conn, store: fifo.Store, item: fifo.Item, epoch: string, attempt?: string): Promise<boolean | undefined> {
 	try {
 		const ledger = JSON.parse(await readFile(join(uploadsDir(), "queue-holds"), "utf8"));
-		return Array.isArray(ledger) && ledger.some(h => (!attempt || h.attempt === attempt || h.pinned) && h.pid === process.pid && h.incarnation === store.incarnation && h.session === c.sessionId && h.epoch === epoch && h.op === item.pin && h.item === item.id && h.device === item.by && validQueueUploads(h.uploads) && h.uploads.length === item.uploads?.length && h.uploads.every((d: fifo.Upload, i: number) => Object.entries(d).every(([k, v]) => item.uploads![i][k as keyof fifo.Upload] === v)));
-	} catch { return false; }
+		if (!Array.isArray(ledger)) return undefined;
+		return ledger.some(h => (!attempt || h.attempt === attempt || h.pinned) && h.pid === process.pid && h.incarnation === store.incarnation && h.session === c.sessionId && h.epoch === epoch && h.op === item.pin && h.item === item.id && h.device === item.by && validQueueUploads(h.uploads) && h.uploads.length === item.uploads?.length && h.uploads.every((d: fifo.Upload, i: number) => Object.entries(d).every(([k, v]) => item.uploads![i][k as keyof fifo.Upload] === v)));
+	} catch { return undefined; }
 }
 
 function duplicateQueueField(line: string): boolean {
@@ -2445,6 +2448,8 @@ function bindQueue(c: Conn, ctx: ExtensionContext, ready: (settled: boolean) => 
 	if (store.schema !== 1) {
 		c.drainQueue = undefined;
 		clearTimeout(c.queueWake);
+		if (store.incompatibleEscrowed) return;
+		store.incompatibleEscrowed = true;
 		const items = store.sessions instanceof Map ? store.sessions.get(store.active)?.items : undefined;
 		if (Array.isArray(items)) recover(items.filter(i => i && typeof i.id === "string" && STEER_ID.test(i.id) &&
 			typeof i.text === "string" && i.text.length <= TEXT_MAX && Number.isSafeInteger(i.by) && i.by > 0 &&

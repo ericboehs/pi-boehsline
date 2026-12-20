@@ -160,7 +160,7 @@ test("queue ack retires only the matching fence", async () => {
 });
 
 test("queue reload with an unknown schema offers waiting text without draining", async () => {
-	const { m, c, q, add } = await queueHarness();
+	const { m, c, q, add, srv } = await queueHarness();
 	add("recover this");
 	c.queue.schema = 2;
 	await m.fire("session_shutdown", { reason: "reload" });
@@ -168,6 +168,12 @@ test("queue reload with an unknown schema offers waiting text without draining",
 	await next.fire("session_start", { reason: "reload" });
 	assert.equal(c.drainQueue, undefined);
 	assert.equal(c.returned?.[0]?.text, "recover this");
+	down(srv, { v: 1, type: "returned_ack", ids: [c.returned[0].id] });
+	await until(() => !c.returned.length);
+	await next.fire("session_shutdown", { reason: "reload" });
+	const again = await mount();
+	await again.fire("session_start", { reason: "reload" });
+	assert.equal(c.returned.length, 0);
 	assert.equal(q.items.length, 1);
 	assert.equal(next.sent.length, 0);
 });
@@ -249,7 +255,7 @@ for (const scenario of ["target", "picker", "occupied", "cancel", "dead", "late"
 	}
 });
 
-for (const mode of ["missing", "corrupt", "accepted", "throw", "socket", "switch", "ledger"]) test(`queue pinned photo ${mode}`, async () => {
+for (const mode of ["missing", "corrupt", "accepted", "throw", "socket", "switch", "ledger", "unheld"]) test(`queue pinned photo ${mode}`, async () => {
 	const { m, c, q, srv } = await queueHarness();
 	const { mutate } = await import("../extensions/opt-in/botsun-owner/queue.ts");
 	const dir = mkdtempSync(join(home, "stage-"));
@@ -277,6 +283,7 @@ for (const mode of ["missing", "corrupt", "accepted", "throw", "socket", "switch
 		assert.equal((await ask(req)).status, 200);
 	} else assert.equal(mutate(c.queue, 7, mutation, true).status, 200);
 	if (mode === "ledger") rmSync(join(dir, "queue-holds"));
+	if (mode === "unheld") writeFileSync(join(dir, "queue-holds"), "[]");
 	c.drainQueue();
 	if (mode === "switch") {
 		const { changeSession } = await import("../extensions/opt-in/botsun-owner/queue.ts");

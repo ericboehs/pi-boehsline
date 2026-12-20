@@ -10,7 +10,7 @@ export type Item = {
 };
 type Receipt = { session: string; epoch: string; device: number; op_id: string; item_id?: string; digest: string; revision: number };
 export type Queue = { session: string; epoch: string; revision: number; paused: boolean; items: Item[]; uncertain?: string };
-export type Store = { schema: 1; incarnation: string; dispositions?: Map<string, { action: string; item: string; pin: string; device: number }>;  active: string; sessions: Map<string, Queue>; receipts: Map<string, Receipt>; transition?: Transition; unsettled?: Set<string> };
+export type Store = { schema: 1; incompatibleEscrowed?: boolean; incarnation: string; dispositions?: Map<string, { action: string; item: string; pin: string; device: number }>;  active: string; sessions: Map<string, Queue>; receipts: Map<string, Receipt>; transition?: Transition; unsettled?: Set<string> };
 export type Claim = { queue: Queue; item: Item; now: boolean };
 export type Result = { status: 200; receipt: Receipt; claim?: Claim; removed?: Item } | { status: 409 | 413 };
 const fresh = (session: string): Queue => ({ session, epoch: randomUUID(), revision: 0, paused: false, items: [] });
