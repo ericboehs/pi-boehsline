@@ -143,6 +143,7 @@ interface Conn {
 	queue?: fifo.Store;
 	drainQueue?: (settled?: boolean) => void;
 	queueWake?: ReturnType<typeof setTimeout>;
+	queueBase?: { epoch: string; revision: number; receipts: fifo.Store["receipts"] };
 	canSteerQueue?: () => boolean;
 	sock?: Socket;
 	connected: boolean;
@@ -2223,10 +2224,17 @@ function publishQueue(c: Conn): void {
 	const q = fifo.active(c.queue);
 	reportFeatures(c, false);
 	const frame = (phase: string, data = {}) => write(c, "queue_changed", { session_id: c.sessionId, ...stamp, phase, ...data });
-	frame("begin", { paused: q.paused, count: q.items.length, receipts: c.queue.receipts.size, uncertain: q.uncertain });
+	const previous = c.queueBase?.epoch === stamp.epoch ? c.queueBase : undefined;
+	const receipts = c.queue.receipts;
+	const removed = previous ? [...previous.receipts].filter(([key]) => !receipts.has(key)) : [];
+	const added = [...receipts].filter(([key]) => !previous?.receipts.has(key));
+	const delta = previous ? { base: previous.revision, changes: removed.length + added.length } : {};
+	frame("begin", { paused: q.paused, count: q.items.length, receipts: receipts.size, uncertain: q.uncertain, ...delta });
 	q.items.forEach(({ id, version, state, text, uploads }, index) => frame("item", { index, item: { id, version, state, ...queueText(text), uploads } }));
-	for (const { device, session, epoch, op_id, revision } of c.queue.receipts.values()) frame("receipt", { receipt: { device, session, epoch, op_id, revision } });
+	for (const [, { device, op_id }] of removed) frame("evict", { device, op_id });
+	for (const [, { device, session, epoch, op_id, revision }] of added) frame("receipt", { receipt: { device, session, epoch, op_id, revision } });
 	frame("end");
+	c.queueBase = { ...stamp, receipts: new Map(receipts) };
 }
 
 function queueRequest(c: Conn, r: Record<string, unknown>): Record<string, unknown> {
@@ -3061,6 +3069,7 @@ export function terminalField(env: NodeJS.ProcessEnv = process.env): { terminal?
 }
 
 function sendHello(c: Conn): void {
+	delete c.queueBase;
 	c.boundId = c.sessionId;
 	const features = featureList(c);
 	const queue = queueStamp(c);

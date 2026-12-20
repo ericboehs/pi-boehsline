@@ -151,6 +151,20 @@ for (const kind of ["new", "fork", "reload"]) test(`queued /${kind} carries the 
 	assert.equal(c.returned, undefined);
 });
 
+test("queue claims carry only new receipts and the next frame uses that base", async () => {
+	const { c, q, add, srv } = await queueHarness();
+	down(srv, { v: 1, type: "features", features: ["model_pages"] });
+	const begins = () => srv.lines.filter((line) => line.phase === "begin");
+	await until(() => begins().length === 1);
+	assert.equal(begins()[0].base, undefined);
+	add("one");
+	c.drainQueue();
+	await until(() => srv.lines.filter((line) => line.phase === "end").length === 3);
+	assert.deepEqual(begins().slice(1).map(({ base, changes }) => [base, changes]), [[0, 1], [2, 0]]);
+	assert.equal(srv.lines.filter((line) => line.phase === "receipt").length, 1);
+	assert.equal(q.revision, 3);
+});
+
 test("clearing a framing blocker releases the waiting head without an app poll", async () => {
 	const { m, c, q, add } = await queueHarness();
 	c.framing = Promise.resolve();
