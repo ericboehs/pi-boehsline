@@ -335,6 +335,30 @@ async function runWithChild(script, env = {}, setup, model) {
   }
 }
 
+test("foreground agent fallback follows CSV order once per model, only for unanswered provider failures", async (t) => {
+  const dir = path.join(process.env.PI_CODING_AGENT_DIR, "agents");
+  mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, "fallback.md");
+  t.after(() => rmSync(file));
+  writeFileSync(file, "---\nname: retry\nmodel: primary\nfallback: override, second, , second, third:fast\n---\nWork.");
+  const run = (body) => runWithChild(`
+    const model = process.argv[process.argv.indexOf("--model") + 1];
+    const turn = (stopReason, errorMessage, text) => console.log(JSON.stringify({ type: "message_end",
+      message: { role: "assistant", stopReason, errorMessage, content: text ? [{ type: "text", text }] : [] } }));
+    if (model === "override") { ${body} }
+    else if (model === "second") { console.error("HTTP 503"); process.exitCode = 1; }
+    else turn("stop", null, model);
+  `, {}, (h) => {
+    const execute = h.run;
+    h.run = () => execute({ tasks: [{ agent: "retry", model: "override", task: "look" }] });
+  });
+  const output = await run('turn("toolUse", null, "working"); turn("error", "429 rate limit")');
+  assert.match(output, /^fell back from override to second: 429 rate limit\nfell back from second to third:fast: HTTP 503\nWarning: .*\nthird$/);
+  assert.equal(await run('turn("aborted", "quota exceeded")'), "quota exceeded");
+  assert.equal(await run('console.error("tool failed"); process.exitCode = 1'), "tool failed\n");
+  assert.equal(await run('turn("stop", null, "done"); console.error("overloaded"); process.exitCode = 1'), "done");
+});
+
 /** A child script that answers one turn with the usage given. */
 const answeringChild = (usage) =>
   `process.stdout.write(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "looked" }]${usage ? `, usage: ${JSON.stringify(usage)}` : ""} } }) + "\\n");`;

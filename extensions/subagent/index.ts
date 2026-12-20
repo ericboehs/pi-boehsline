@@ -253,12 +253,15 @@ type Agent = {
 	runner?: string;
 	tools?: string;
 	model?: string;
+	fallback?: string[];
 	prompt: string;
 	/** Run in Botsun's workers VM (frontmatter `sandbox: true`). */
 	sandbox?: boolean;
 };
 
 type Job = { agent: string; task: string; title?: string; cwd?: string; model?: string; sandbox?: boolean };
+
+const providerFailure = /\b(?:HTTP(?:\/\d(?:\.\d)?)?\s+|status(?: code)?[: ]+|(?:API )?error[: ]+|^\s*)[45]\d\d\b|\b(?:429|rate[_ -]?limit\w*|(?:insufficient[_ -])?quota|overloaded(?:_error)?|too many requests|service unavailable|connection (?:error|failed|reset|refused|timed out)|fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|model not found|no api key)\b/im;
 
 type Result = { agent: string; task: string; ok: boolean; output: string; usage?: Tally };
 
@@ -353,6 +356,7 @@ function register(pi: ExtensionAPI, description: string) {
 							name: frontmatter.name,
 							tools,
 							model: typeof frontmatter.model === "string" ? frontmatter.model : undefined,
+							fallback: typeof frontmatter.fallback === "string" ? frontmatter.fallback.split(",").map((s) => s.trim()).filter(Boolean) : undefined,
 							prompt: body,
 							...(typeof runner === "string" && runner ? { runner } : {}),
 							...(typeof sandbox === "boolean" ? { sandbox } : {}),
@@ -462,7 +466,7 @@ function register(pi: ExtensionAPI, description: string) {
 			// extensions/subagent/sandbox.ts). Its stdout is the guest pi's JSONL, so everything
 			// below — parsing, the bg filter, the children row, stop — is unchanged.
 			const sandboxed = (job: Job, agent: Agent) => job.sandbox ?? agent.sandbox ?? false;
-			const jobs = requested.map((request): Job & { fast: boolean; note?: string; error?: string } => {
+			const resolveJob = (request: Job): Job & { fast: boolean; note?: string; error?: string } => {
 				const job = { ...request, cwd: path.resolve(ctx.cwd, request.cwd ?? "") };
 				const agent = byName.get(job.agent);
 				const raw = job.model ?? agent?.model ?? defaultModel;
@@ -476,7 +480,8 @@ function register(pi: ExtensionAPI, description: string) {
 					? checkCodexFast()
 					: { fast: false, note: "Warning: :fast ignored; requires openai-codex/…" };
 				return { ...job, model, ...tier };
-			});
+			};
+			const jobs = requested.map(resolveJob);
 			const sandboxChild = async (job: Job, agent: Agent, childId?: string) => {
 				const { sandboxInvocation } = await import("./sandbox.ts");
 				const version = (sdk as unknown as { VERSION?: string }).VERSION;
@@ -605,7 +610,7 @@ function register(pi: ExtensionAPI, description: string) {
 				return over > 0 ? `${out.slice(0, OUTPUT_CAP)}\n\n[${over} bytes over cap omitted]` : out;
 			};
 
-			const runOne = async (job: (typeof jobs)[number], index: number): Promise<Result> => {
+			const attempt = async (job: (typeof jobs)[number], index: number, usage: Tally): Promise<Result & { retry?: boolean }> => {
 				const agent = byName.get(job.agent);
 				if (!agent) return { agent: job.agent, task: job.task, ok: false, output: `Unknown agent "${job.agent}". Available: ${[...byName.keys()].join(", ")}.` };
 				if (agent.runner) return { agent: job.agent, task: job.task, ok: false, output: retiredRunner(agent) };
@@ -640,8 +645,9 @@ function register(pi: ExtensionAPI, description: string) {
 					...(childId ? { id: childId } : {}), stop: () => own.abort(),
 				});
 				try {
-					const usage = newTally();
 					let final = "";
+					let error = "";
+					let aborted = false;
 					const stderr: string[] = [];
 					let killedBy: string | undefined;
 					let spawnError: string | undefined;
@@ -650,7 +656,7 @@ function register(pi: ExtensionAPI, description: string) {
 						let buf = "";
 						const onLine = (line: string) => {
 							if (!line.trim()) return;
-							let ev: { type?: string; message?: { role?: string; content?: { type: string; text?: string }[]; usage?: UsageLike } };
+							let ev: { type?: string; message?: { role?: string; stopReason?: string; errorMessage?: string; content?: { type: string; text?: string }[]; usage?: UsageLike } };
 							try {
 								ev = JSON.parse(line);
 							} catch {
@@ -661,7 +667,12 @@ function register(pi: ExtensionAPI, description: string) {
 							if (m?.role === "assistant") {
 								usage.turns++;
 								addUsage(usage, m.usage);
-								for (const p of m.content ?? []) if (p.type === "text" && p.text) final = p.text;
+								aborted = m.stopReason === "aborted";
+								error = m.errorMessage || (m.stopReason === "error" ? "assistant error" : "");
+								// Tool-turn narration isn't a final answer. Keep any actual answer even on a later error.
+								if (m.stopReason !== "toolUse" && !m.content?.some((p) => p.type === "toolCall")) {
+									for (const p of m.content ?? []) if (p.type === "text" && p.text?.trim()) final = p.text;
+								}
 								status[index] = { agent: job.agent, progress: `turn ${usage.turns}`, preview: final || "(working…)" };
 								emit();
 							}
@@ -697,9 +708,11 @@ function register(pi: ExtensionAPI, description: string) {
 						const partial = final ? `${final}\n\n` : "";
 						return { agent: job.agent, task: job.task, ok: false, output: `${partial}[${why}]${stderr.length ? `\n${stderr.join("").slice(-2000)}` : ""}`, usage };
 					}
-					if (exitCode !== 0 && !final) {
-						child.finish("failed", { lastText: stderr.join("").slice(-600) || `exit ${exitCode}` });
-						return { agent: job.agent, task: job.task, ok: false, output: stderr.join("").slice(-2000) || `exit ${exitCode}`, usage };
+					if (!final && (exitCode !== 0 || error || aborted)) {
+						const diagnostic = [error, stderr.join("")].filter(Boolean).join("\n") || (aborted ? "aborted" : `exit ${exitCode}`);
+						const retry = !aborted && !own.signal.aborted && providerFailure.test(diagnostic);
+						child.finish("failed", { lastText: diagnostic.slice(-600) });
+						return { agent: job.agent, task: job.task, ok: false, output: diagnostic.slice(-2000), usage, retry };
 					}
 					child.finish("done", { lastText: final });
 					return { agent: job.agent, task: job.task, ok: true, output: capped(final || "(no output)"), usage };
@@ -707,6 +720,27 @@ function register(pi: ExtensionAPI, description: string) {
 					child.finish("failed"); // an exception above: never left running
 					if (tmpDir) fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
 				}
+			};
+
+			const runOne = async (first: (typeof jobs)[number], index: number): Promise<Result> => {
+				const usage = newTally();
+				let result = await attempt(first, index, usage);
+				const agent = byName.get(first.agent);
+				if (!result.retry || !agent?.fallback || sandboxed(first, agent)) return result;
+				const seen = new Set([first.model]);
+				const notes: string[] = [];
+				let previous = first.model ?? "default";
+				for (const raw of agent.fallback) {
+					if (!result.retry || signal?.aborted) break;
+					const next = resolveJob({ ...requested[index]!, model: raw });
+					if (seen.has(next.model)) continue;
+					seen.add(next.model);
+					notes.push(`fell back from ${previous} to ${raw}: ${result.output.trim().replace(/\s+/g, " ").slice(0, 240)}`);
+					if (next.note) notes.push(next.note);
+					previous = raw;
+					result = await attempt(next, index, usage);
+				}
+				return { ...result, output: capped([...notes, result.output].join("\n")) };
 			};
 
 			// concurrency-limited parallel
