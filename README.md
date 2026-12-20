@@ -44,6 +44,7 @@ Each extension is a folder under [`extensions/`](extensions) with its own README
 | [provider-usage](extensions/provider-usage/README.md) | Usage and quota chips for codex, copilot, grok and more | `provider_usage` tool |
 | [providers](extensions/providers/README.md) | `disabledProviders` hides built-in providers from /model and cycling; Copilot's Anthropic requests go zstd-compressed |  |
 | [restart](extensions/restart/README.md) | `bin/pi-restart-all` restarts every pi in tmux and resumes it, guardian bypass included |  |
+| [rex-tab](extensions/rex-tab/README.md) | Names the Rex tab after the session, and restores its label when pi quits |  |
 | [session-icon](extensions/session-icon/README.md) | The session's Botsun look, drawn by its name in the footer, with or without Botsun | `/icon` (without botsun-owner) |
 | [stash](extensions/stash/README.md) | Park a draft with Ctrl+S and get it back later | Ctrl+S, `/stash` |
 | [subagent](extensions/subagent/README.md) | Run a separate pi for a focused task (Cursor goes through the cursor tool) | `subagent` tool |
