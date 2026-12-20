@@ -28,21 +28,23 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { appendFile, mkdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { appendFile, readFile, writeFile } from "node:fs/promises";
+import { begin, heldBack } from "./headless.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { settingsFor } from "../../lib/config.ts";
-import { envOrSecret, readSecret, secretSourceLabel } from "../../lib/secrets.ts";
+import { readSecret, secretSourceLabel } from "../../lib/secrets.ts";
 import { activateToolSearch } from "../../lib/tool-search.ts";
 import { latestUsage, publishUsage, type ProviderUsageSnapshot, type UsageWindowSnapshot } from "../../lib/usage-snapshot.ts";
 import { nexusDisplay } from "./nexus.ts";
+import { acquire, waitForLease } from "../../lib/usage-lease.ts";
+import { usageDirectory } from "../../lib/usage-cache.ts";
+import {
+  SLOW_BILLING_TIMEOUT_MS, BASETEN_TIMEOUT_MS, HOURLY_CACHE_TTL_MS, toNumber, formatDollars,
+  MissingBillingCredential, fetchBaseten, fetchOpenAiApi, fetchAnthropicApi, fetchFireworks, fetchOpenRouter,
+} from "./billing.ts";
 
 const REQUEST_TIMEOUT_MS = 10_000;
-const SLOW_BILLING_TIMEOUT_MS = 30_000;
-// Baseten's usage summary can exceed 30s under load, even for a single page.
-const BASETEN_TIMEOUT_MS = 90_000;
-// Providers that update billing data hourly; no point polling faster.
-const HOURLY_CACHE_TTL_MS = 5 * 60 * 1000;
 // HTML scrapes: a full page render per poll, so stay polite.
 const SCRAPE_CACHE_TTL_MS = 60_000;
 // A failed fetch must not retry on every settle: without backoff a 429 keeps
@@ -69,9 +71,6 @@ export function pollFetches(running: boolean, lastTurnMs: number | undefined, no
 // File reads are cheap; API fetches (and the cerebras quota-spending probe)
 // are serialized on the lock dir. Inactive sessions adopt the file value.
 const SHARED_CACHE_FILE = "usage-cache.json";
-const SHARED_CACHE_LOCK = "usage-cache.lock";
-/** A lock older than this is a crashed fetcher; steal it. Fetch timeouts top out at 30s. */
-const SHARED_LOCK_STALE_MS = 60_000;
 
 interface CachedEntry {
   value: string;
@@ -89,10 +88,6 @@ function cacheFilePath(): string {
   return join(agentDirectory(), SHARED_CACHE_FILE);
 }
 
-function cacheLockPath(): string {
-  return join(agentDirectory(), SHARED_CACHE_LOCK);
-}
-
 /** File TTL: drivers without a memory TTL (window chips) share for one poll interval. */
 function fileTtlFor(driver: Driver): number {
   return driver.cacheTtlMs ?? POLL_INTERVAL_MS;
@@ -108,73 +103,12 @@ async function readSharedCache(): Promise<Record<string, CachedEntry>> {
   }
 }
 
-async function writeSharedEntry(driverId: string, display: UsageDisplay, fetchedAt: number): Promise<void> {
-  try {
-    const file = cacheFilePath();
-    const current = await readSharedCache();
-    current[driverId] = {
-      value: display.value,
-      ...(display.commandText !== undefined ? { commandText: display.commandText } : {}),
-      ...(display.resetMs !== undefined ? { resetMs: display.resetMs } : {}),
-      ...(display.resetDate !== undefined ? { resetDate: display.resetDate } : {}),
-      ...(display.quota !== undefined ? { quota: display.quota } : {}),
-      ...(display.windows !== undefined ? { windows: display.windows } : {}),
-      fetchedAt,
-    };
-    // Atomic write: tmp + rename so concurrent readers never see half a JSON doc.
-    const tmp = `${file}.tmp.${process.pid}`;
-    await writeFile(tmp, JSON.stringify(current));
-    await rename(tmp, file);
-  } catch {
-    // Cache is best-effort; the in-memory value already painted.
-  }
-}
-
-/** mkdir-based lock: true when we won the fetch. Stale locks get stolen. */
-async function tryAcquireCacheLock(): Promise<boolean> {
-  const lock = cacheLockPath();
-  try {
-    await mkdir(lock);
-    return true;
-  } catch {
-    // EEXIST: someone else is fetching (or crashed mid-fetch).
-  }
-  try {
-    const info = await stat(lock);
-    if (Date.now() - info.mtimeMs < SHARED_LOCK_STALE_MS) return false;
-    await rm(lock, { recursive: true, force: true });
-    await mkdir(lock);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function releaseCacheLock(lock = cacheLockPath()): Promise<void> {
-  try {
-    await rm(lock, { recursive: true, force: true });
-  } catch {
-    // Best-effort; staleness handling steals it next time.
-  }
-}
-
-/** Marks the lock fresh again (its mtime), so a long-running holder isn't taken for a crashed one. */
-async function touchCacheLock(lock: string): Promise<void> {
-  try {
-    const now = new Date();
-    await utimes(lock, now, now);
-  } catch {
-    // Gone or unreadable: the next acquire sorts it out.
-  }
-}
 const STASH_KEY_BASETEN = "__piBasetenUsage";
 const STASH_KEY_OPENROUTER = "__piOpenRouterUsage";
 const STASH_KEY_OLLAMA = "__piOllamaUsage";
 const EVENT_BASETEN = "baseten-usage:updated";
 const EVENT_OPENROUTER = "openrouter-usage:updated";
 const EVENT_OLLAMA = "ollama-usage:updated";
-const BUDGET_ENV_BASETEN = "BASETEN_MONTHLY_BUDGET";
-const BUDGET_ENV_OPENROUTER = "OPENROUTER_MONTHLY_BUDGET";
 
 interface UsageDisplay {
   value: string;
@@ -469,19 +403,6 @@ async function fetchText(
 }
 
 
-function toNumber(value: number | string | null | undefined): number {
-  if (typeof value === "number") return Number.isFinite(value) ? value : 0;
-  if (typeof value === "string") {
-    const parsed = Number.parseFloat(value);
-    return Number.isFinite(parsed) ? parsed : 0;
-  }
-  return 0;
-}
-
-function formatDollars(value: number): string {
-  return `$${value.toFixed(2)}`;
-}
-
 function formatNumber(value: number): string {
   const rounded = Math.round(value * 10) / 10;
   return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
@@ -516,7 +437,7 @@ function formatResetClock(resetMs: number, nowMs = Date.now()): string {
 }
 
 function agentDirectory(): string {
-  return process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+  return usageDirectory();
 }
 
 // ---------- codex ----------
@@ -2302,277 +2223,6 @@ async function fetchOpencodeGo(ctx: ExtensionContext): Promise<UsageDisplay> {
   }
 }
 
-// ---------- baseten ----------
-
-const USAGE_URL_BASETEN = "https://api.baseten.co/v1/billing/usage_summary";
-
-interface UsageSection {
-  subtotal?: number | string;
-  credits_used?: number | string;
-  total?: number | string;
-}
-
-interface BasetenUsageResponse {
-  dedicated_usage?: UsageSection | null;
-  training_usage?: UsageSection | null;
-  model_apis_usage?: UsageSection & {
-    breakdown?: Array<{
-      model_name?: string;
-      subtotal?: number | string;
-      input_tokens?: number | string;
-      output_tokens?: number | string;
-    }>;
-  };
-}
-
-/** Start of the current calendar month in UTC (Baseten budgets are monthly). */
-function monthStartUtc(now = new Date()): Date {
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
-}
-
-/** The UTC day after `date`. */
-function dayAfterUtc(date: Date): Date {
-  const next = new Date(date);
-  next.setUTCDate(next.getUTCDate() + 1);
-  return next;
-}
-
-/** YYYY-MM-DD in UTC. */
-function isoDateUtc(date: Date): string {
-  return date.toISOString().slice(0, 10);
-}
-
-function positiveEnvNumber(name: string): number | undefined {
-  const raw = process.env[name];
-  if (!raw) return undefined;
-  const parsed = Number.parseFloat(raw);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
-}
-
-function budgetPart(total: number, envVar: string, fallback = 0): string {
-  const budgetAmount = positiveEnvNumber(envVar) ?? fallback;
-  return budgetAmount > 0
-    ? ` / ${formatDollars(budgetAmount)} (${Math.round((total / budgetAmount) * 100)}%)`
-    : "";
-}
-
-class MissingBillingCredential extends Error {}
-
-async function billingCredential(name: string): Promise<string> {
-  const value = await envOrSecret(name);
-  if (!value) throw new MissingBillingCredential(`${name} is not set`);
-  return value;
-}
-
-// Never surface response bodies, URLs or header validation errors in logs: a
-// billing endpoint may echo an admin key or account identifier.
-async function billingJson<T>(url: string, headers: Record<string, string>, timeoutMs = SLOW_BILLING_TIMEOUT_MS): Promise<T> {
-  const response = await fetch(url, {
-    headers: { accept: "application/json", ...headers },
-    redirect: "error",
-    signal: AbortSignal.timeout(timeoutMs),
-  }).catch((err) => {
-    if (err?.name === "TimeoutError") throw new Error(`billing request timed out after ${timeoutMs / 1000}s`);
-    throw new Error("billing request failed");
-  });
-  if (!response.ok) throw new Error(`billing request failed (${response.status})`);
-  return response.json().catch(() => { throw new Error("invalid billing response"); });
-}
-
-async function fetchBaseten(ctx: ExtensionContext): Promise<UsageDisplay> {
-  const apiKey = await billingCredential("BASETEN_API_KEY");
-
-  // Dates are normalized to midnight UTC and end must be strictly after
-  // start, so end_date is tomorrow (exclusive). A calendar month spans at
-  // most 31 days, which is the API's max range.
-  const now = new Date();
-  const url =
-    `${USAGE_URL_BASETEN}` +
-    `?start_date=${isoDateUtc(monthStartUtc(now))}` +
-    `&end_date=${isoDateUtc(dayAfterUtc(now))}`;
-
-  const usage = await billingJson<BasetenUsageResponse>(url, {
-    authorization: `Bearer ${apiKey}`,
-    "user-agent": "pi-baseten-usage/1.0",
-  }, BASETEN_TIMEOUT_MS);
-
-  const sections: Array<[string, UsageSection | null | undefined]> = [
-    ["Dedicated", usage.dedicated_usage],
-    ["Model APIs", usage.model_apis_usage],
-    ["Training", usage.training_usage],
-  ];
-
-  let grandTotal = 0;
-  let grandCredits = 0;
-  const lines: string[] = [];
-  for (const [label, section] of sections) {
-    if (!section) continue;
-    const subtotal = toNumber(section.subtotal);
-    const credits = toNumber(section.credits_used);
-    const total = toNumber(section.total);
-    if (subtotal === 0 && credits === 0 && total === 0) continue;
-    grandTotal += total;
-    grandCredits += credits;
-    lines.push(`${label}: ${formatDollars(total)} (credits -${formatDollars(credits)})`);
-  }
-
-  const value = `${formatDollars(grandTotal)}${budgetPart(grandTotal, BUDGET_ENV_BASETEN)}`;
-
-  const detail = [`MTD total: ${formatDollars(grandTotal)} (net of ${formatDollars(grandCredits)} credits)`];
-  detail.push(...(lines.length > 0 ? lines : ["No usage this month."]));
-
-  const breakdown = usage.model_apis_usage?.breakdown;
-  if (breakdown && breakdown.length > 0) {
-    const top = [...breakdown]
-      .sort((left, right) => toNumber(right.subtotal) - toNumber(left.subtotal))
-      .slice(0, 5);
-    detail.push("Top models:");
-    for (const entry of top) {
-      detail.push(`  ${entry.model_name ?? "unknown"}: ${formatDollars(toNumber(entry.subtotal))}`);
-    }
-  }
-
-  return { value, commandText: detail.join("\n") };
-}
-
-// ---------- organization and account billing ----------
-
-interface CostPage<T> {
-  data: { results: { amount: T }[] }[];
-  has_more?: boolean;
-  next_page?: string;
-}
-
-async function organizationCosts<T>(url: URL, headers: Record<string, string>, dollars: (amount: T) => number) {
-  url.searchParams.set("bucket_width", "1d");
-  url.searchParams.set("limit", "31");
-  const seen = new Set<string>();
-  let total = 0;
-  for (;;) {
-    const page = await billingJson<CostPage<T>>(url.href, headers);
-    for (const bucket of page.data) {
-      for (const result of bucket.results) total += dollars(result.amount);
-    }
-    if (!page.has_more) return total;
-    const cursor = page.next_page;
-    if (!cursor || seen.has(cursor)) throw new Error("invalid billing page cursor");
-    seen.add(cursor);
-    url.searchParams.set("page", cursor);
-  }
-}
-
-function billingDisplay(total: number, budgetEnv: string, limit?: number): UsageDisplay {
-  if (!Number.isFinite(total)) throw new Error("invalid billing total");
-  const value = formatDollars(total) + budgetPart(total, budgetEnv, limit);
-  return { value, commandText: `MTD (UTC month): ${value}\nDaily figures may lag by a UTC day or more.` };
-}
-
-async function fetchOpenAiApi(): Promise<UsageDisplay> {
-  const headers = { authorization: `Bearer ${await billingCredential("OPENAI_ADMIN_KEY")}` };
-  const base = "https://api.openai.com/v1/organization";
-  const url = new URL(`${base}/costs`);
-  url.searchParams.set("start_time", String(monthStartUtc().getTime() / 1000));
-  const total = await organizationCosts<{ value: number }>(url, headers, amount => amount.value);
-  const budget = "OPENAI_MONTHLY_BUDGET";
-  // The limit is optional: a denied or unavailable endpoint must not hide spend.
-  const limit = positiveEnvNumber(budget) ? undefined : await billingJson<{ threshold_amount: number }>(
-    `${base}/spend_limit`, headers,
-  ).catch(() => undefined);
-  return billingDisplay(total, budget, toNumber(limit?.threshold_amount) / 100);
-}
-
-async function fetchAnthropicApi(): Promise<UsageDisplay> {
-  const headers = { "x-api-key": await billingCredential("ANTHROPIC_ADMIN_KEY"), "anthropic-version": "2023-06-01" };
-  const now = new Date();
-  const url = new URL("https://api.anthropic.com/v1/organizations/cost_report");
-  url.searchParams.set("starting_at", monthStartUtc(now).toISOString());
-  url.searchParams.set("ending_at", `${isoDateUtc(dayAfterUtc(now))}T00:00:00Z`);
-  const total = await organizationCosts<string>(url, headers, cents => Number(cents) / 100);
-  return billingDisplay(total, "ANTHROPIC_API_MONTHLY_BUDGET");
-}
-
-interface FireworksSummary {
-  lineItems?: { totalCost: { units?: string; nanos?: number } }[];
-}
-
-async function fetchFireworks(): Promise<UsageDisplay> {
-  const headers = { authorization: `Bearer ${await billingCredential("FIREWORKS_API_KEY")}` };
-  const account = await billingCredential("FIREWORKS_ACCOUNT_ID");
-  const base = `https://api.fireworks.ai/v1/accounts/${encodeURIComponent(account)}`;
-  const now = new Date();
-  const url = new URL(`${base}/billing/summary`);
-  url.searchParams.set("startTime", monthStartUtc(now).toISOString());
-  url.searchParams.set("endTime", `${isoDateUtc(dayAfterUtc(now))}T00:00:00Z`);
-  const summary = await billingJson<FireworksSummary>(url.href, headers);
-  let total = 0;
-  for (const { totalCost } of summary.lineItems ?? []) {
-    total += Number(totalCost.units ?? 0) + (totalCost.nanos ?? 0) / 1e9;
-  }
-  const budget = "FIREWORKS_MONTHLY_BUDGET";
-  const quota = positiveEnvNumber(budget) ? undefined : await billingJson<{ value: number }>(
-    `${base}/quotas/monthly-spend-usd`, headers,
-  ).catch(() => undefined);
-  // Fireworks reports an effectively unlimited quota as 9,999,999 USD.
-  const limit = toNumber(quota?.value);
-  return billingDisplay(total, budget, limit >= 1_000_000 ? undefined : limit);
-}
-
-// ---------- openrouter ----------
-
-const KEY_URL_OPENROUTER = "https://openrouter.ai/api/v1/key";
-
-/**
- * GET /api/v1/key describes the API key the request authenticated with.
- * `usage_monthly` is spend over the current UTC month — the same MTD window
- * the Baseten chip uses. BYOK usage is billed separately (5%) and reported
- * alongside.
- */
-interface OpenRouterKeyData {
-  usage?: number;
-  usage_daily?: number;
-  usage_weekly?: number;
-  usage_monthly?: number;
-  byok_usage?: number;
-  byok_usage_monthly?: number;
-  limit?: number | null;
-  limit_remaining?: number | null;
-}
-
-interface OpenRouterKeyResponse {
-  data?: OpenRouterKeyData;
-}
-
-async function fetchOpenRouter(ctx: ExtensionContext): Promise<UsageDisplay> {
-  const apiKey =
-    (await providerApiKey(ctx, "openrouter")) ?? process.env.OPENROUTER_API_KEY;
-  if (!apiKey) {
-    throw new Error("no OpenRouter credential (pi auth or OPENROUTER_API_KEY)");
-  }
-
-  const { data } = (await fetchJson(KEY_URL_OPENROUTER, {
-    authorization: `Bearer ${apiKey}`,
-    "user-agent": "pi-openrouter-usage/1.0",
-  })) as OpenRouterKeyResponse;
-  if (!data) throw new Error("key response had no data");
-
-  const mtd = toNumber(data.usage_monthly);
-  const byokMtd = toNumber(data.byok_usage_monthly);
-
-  const value = `${formatDollars(mtd)}${budgetPart(mtd, BUDGET_ENV_OPENROUTER)}`;
-
-  const detail = [`MTD (UTC month): ${formatDollars(mtd)}`];
-  if (byokMtd > 0) detail.push(`BYOK MTD: ${formatDollars(byokMtd)}`);
-  detail.push(`Today: ${formatDollars(toNumber(data.usage_daily))}`);
-  detail.push(`All-time on this key: ${formatDollars(toNumber(data.usage))}`);
-  if (data.limit != null) {
-    detail.push(
-      `Key limit: ${formatDollars(toNumber(data.limit_remaining))} left of ${formatDollars(toNumber(data.limit))}`,
-    );
-  }
-
-  return { value, commandText: detail.join("\n") };
-}
-
 // ---------- fireworks-nexus ----------
 
 /**
@@ -2899,7 +2549,7 @@ const DRIVERS: Driver[] = [
       scopeNote: "OpenRouter usage is only shown for openrouter models",
     },
     isActive: (ctx) => isProvider(ctx, "openrouter"),
-    fetch: fetchOpenRouter,
+    fetch: async ctx => fetchOpenRouter((await providerApiKey(ctx, "openrouter")) ?? process.env.OPENROUTER_API_KEY),
   },
 ];
 
@@ -3004,18 +2654,17 @@ async function refreshDriver(
 
   // Serialize API fetches across agents: only the lock winner hits the API
   // (and spends cerebras quota). Losers keep painting stale until the file lands.
-  // Manual /command refreshes bypass the lock — the user explicitly asked.
-  let locked = false;
-  if (!options.force) {
-    locked = await tryAcquireCacheLock();
-    if (!locked) return state.last;
+  const file = cacheFilePath();
+  const lease = options.force ? await waitForLease(file) : acquire(file);
+  if (!lease) return state.last;
+  let mark: ReturnType<typeof begin> | undefined;
+  try {
     // Lost the race while awaiting the lock: re-check the file once before fetching.
     const raced = await readSharedCache();
     const entry = raced[cacheKey];
     if (entry && typeof entry.value === "string" && Number.isFinite(entry.fetchedAt)) {
-      if (Date.now() - entry.fetchedAt < fileTtlFor(driver)) {
-        await releaseCacheLock();
-        locked = false;
+      if (options.force ? entry.fetchedAt >= now : Date.now() - entry.fetchedAt < fileTtlFor(driver)) {
+        if (options.allowInactive) return displayFromEntry(entry);
         if (generation !== state.generation) return undefined;
         const stillActive = safeIsActive(driver, ctx);
         if (stillActive === undefined || !stillActive) return undefined;
@@ -3030,36 +2679,19 @@ async function refreshDriver(
         return state.last;
       }
     }
-    if (generation !== state.generation) {
-      await releaseCacheLock();
-      return undefined;
-    }
-    {
-      const stillActive = safeIsActive(driver, ctx);
-      if (stillActive === undefined || !stillActive) {
-        await releaseCacheLock();
-        return undefined;
-      }
-    }
-  }
-
-  // Paint the stale value so a slow round trip doesn't blank the chip.
-  if (active && driver.statusKey && state.last) {
-    if (!safeSetStatus(ctx, driver.statusKey, state.last.value)) return undefined;
-  }
-
-  try {
+    if (generation !== state.generation) return undefined;
+    const ready = safeIsActive(driver, ctx);
+    if (ready === undefined || (!ready && !options.allowInactive)) return undefined;
+    if (heldBack(file, driver.id, now, !!options.force)) return state.last;
+    if (active && driver.statusKey && state.last && !safeSetStatus(ctx, driver.statusKey, state.last.value)) return undefined;
+    mark = begin(lease, file, driver.id);
     const display = await driver.fetch(ctx);
-    if (generation !== state.generation) {
-      if (locked) await releaseCacheLock();
-      return undefined;
-    }
+    if (generation !== state.generation) return undefined;
     const stillActive = safeIsActive(driver, ctx);
-    if (stillActive === undefined || (!stillActive && !options.allowInactive)) {
-      if (locked) await releaseCacheLock();
-      return undefined;
-    }
+    if (stillActive === undefined || (!stillActive && !options.allowInactive)) return undefined;
     const fetchedAt = Date.now();
+    lease.merge({ [cacheKey]: { ...display, fetchedAt } });
+    mark('updated');
     state.last = display;
     state.lastCacheKey = cacheKey;
     state.lastFetchMs = fetchedAt;
@@ -3069,18 +2701,9 @@ async function refreshDriver(
     // Inactive refresh updates the cache only. setStatus would show that
     // provider's window on whatever model is current.
     if (stillActive && driver.statusKey && !safeSetStatus(ctx, driver.statusKey, display.value)) {
-      if (locked) await releaseCacheLock();
       return undefined;
     }
     if (stillActive) publishUsageFor(driver, display, fetchedAt);
-    if (options.allowInactive) {
-      await writeSharedEntry(cacheKey, display, fetchedAt);
-      if (locked) await releaseCacheLock();
-    } else {
-      void writeSharedEntry(cacheKey, display, fetchedAt).finally(() => {
-        if (locked) void releaseCacheLock();
-      });
-    }
     if (state.warned) {
       state.warned = false;
       void logLine(`[${driver.id}] usage fetch recovered`);
@@ -3090,7 +2713,7 @@ async function refreshDriver(
     if (driver.updateEvent) safeEmit(pi, driver.updateEvent);
     return display;
   } catch (err) {
-    if (locked) await releaseCacheLock();
+    mark?.(err instanceof MissingBillingCredential ? 'skipped' : 'failed', err instanceof Error && isRateLimitError(err));
     // Session went away mid-fetch (reload/switch): bail silently, no backoff.
     if (isStaleCtxError(err)) {
       if (options.surfaceError) throw new Error("session context is stale");
@@ -3115,6 +2738,8 @@ async function refreshDriver(
     }
     if (options.surfaceError) throw err;
     return undefined;
+  } finally {
+    lease.release();
   }
 }
 
@@ -3194,18 +2819,6 @@ async function readBackgroundStamps(): Promise<Record<string, number>> {
   }
 }
 
-async function writeBackgroundStamp(driverId: string, attemptedAt: number): Promise<void> {
-  try {
-    const stamps = await readBackgroundStamps();
-    stamps[driverId] = attemptedAt;
-    const tmp = `${backgroundStampPath()}.tmp.${process.pid}`;
-    await writeFile(tmp, JSON.stringify(stamps));
-    await rename(tmp, backgroundStampPath());
-  } catch {
-    // Best effort: without the stamp a failure retries next interval per pi.
-  }
-}
-
 /** Due when neither a fetch (any session's) nor a background attempt happened within the interval. */
 async function backgroundDue(driver: Driver, intervalMs: number): Promise<boolean> {
   const now = Date.now();
@@ -3247,33 +2860,22 @@ export async function backgroundPollOnce(
     return "signed-out";
   }
   if (!(await backgroundDue(driver, intervalMs))) return "fresh";
-  if (!(await tryAcquireCacheLock())) return "locked";
-  // Its path now: the fetch may outlive this call, and the agent dir is read from the environment.
-  const lock = cacheLockPath();
+  const file = cacheFilePath();
+  const lease = acquire(file, lockTouchMs, lockHoldMaxMs);
+  if (!lease) return "locked";
+  let mark: ReturnType<typeof begin> | undefined;
   // Set once the fetch is under way: the lock is released when it settles, not when we stop waiting.
   let fetching: Promise<void> | undefined;
-  let held = true;
   let timedOut = false;
   try {
     // Another pi may have fetched while we took the lock.
     if (!(await backgroundDue(driver, intervalMs))) return "fresh";
-    await writeBackgroundStamp(driver.id, Date.now());
-    // We stop waiting after fetchTimeoutMs, but the fetch (and the OAuth refresh in it) can't be
-    // cancelled: the lock stays ours, kept fresh, until it settles, so no other pi refreshes the
-    // same sign-in alongside it (a provider that rotates refresh tokens would sign the user out).
+    if (heldBack(file, driver.id, Date.now(), false)) return "fresh";
+    lease.merge({ [driver.id]: Date.now() }, backgroundStampPath());
+    mark = begin(lease, file, driver.id);
+    // The usage lease serializes usage requests, not pi's sign-in refreshes.
     const work = driver.fetch(ctx);
-    const startedAt = Date.now();
-    const touch = setInterval(() => {
-      if (Date.now() - startedAt >= lockHoldMaxMs) {
-        // Hung past the cap: let the lock go stale for another pi; it's no longer ours to release.
-        held = false;
-        clearInterval(touch);
-        return;
-      }
-      void touchCacheLock(lock);
-    }, lockTouchMs);
-    touch.unref?.();
-    fetching = work.then(() => {}, () => {}).finally(() => clearInterval(touch));
+    fetching = work.then(() => {}, () => {});
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
@@ -3287,10 +2889,12 @@ export async function backgroundPollOnce(
     } finally {
       clearTimeout(timer);
     }
-    await writeSharedEntry(driver.id, display, Date.now());
+    lease.merge({ [driver.id]: { ...display, fetchedAt: Date.now() } });
+    mark('updated');
     if (backgroundWarned.delete(driver.id)) await logLine(`[${driver.id}] background poll recovered`);
     return "fetched";
   } catch (err) {
+    mark?.(err instanceof MissingBillingCredential ? 'skipped' : 'failed', err instanceof Error && isRateLimitError(err));
     if (err instanceof MissingBillingCredential) return "signed-out";
     if (!isStaleCtxError(err) && !backgroundWarned.has(driver.id)) {
       backgroundWarned.add(driver.id);
@@ -3298,13 +2902,8 @@ export async function backgroundPollOnce(
     }
     return "failed";
   } finally {
-    if (!fetching) await releaseCacheLock(lock);
-    else {
-      // Released once the fetch settles (now, unless we stopped waiting on it), unless it hung past the hold cap.
-      const release = fetching.then(() => (held ? releaseCacheLock(lock) : undefined));
-      if (timedOut) void release;
-      else await release;
-    }
+    if (timedOut && fetching) void fetching.then(lease.release);
+    else lease.release();
   }
 }
 

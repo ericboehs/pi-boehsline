@@ -1,0 +1,59 @@
+#!/usr/bin/env node
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { createInterface } from 'node:readline';
+import { usageDirectory } from '../lib/usage-cache.ts';
+import { drivers } from '../extensions/provider-usage/headless.ts';
+
+const since = Date.now();
+const start = performance.now();
+let force = false, budget;
+const args = process.argv.slice(2);
+while (args.length) {
+  const arg = args.shift();
+  if (arg === '--help') {
+    console.log('pi-usage-refresh [--refresh] [--budget-ms 1..60000]');
+    process.exit(0);
+  } else if (arg === '--refresh') force = true;
+  else if (arg === '--budget-ms' && /^[1-9]\d*$/.test(args[0]) && Number(args[0]) <= 60000) budget = Number(args.shift());
+  else process.exit(2);
+}
+budget ??= force ? 60000 : 4000;
+const ids = Object.keys(drivers);
+const states = Object.fromEntries(ids.map(id => [id, 'pending']));
+const child = spawn(process.execPath, [fileURLToPath(new URL('../lib/usage-worker.ts', import.meta.url)), String(since), String(force)], {
+  detached: true, stdio: ['ignore', 'ignore', 'ignore', 'pipe'],
+  env: { ...process.env, PI_CODING_AGENT_DIR: usageDirectory() },
+});
+const pipe = child.stdio[3];
+let done = false;
+const timer = setTimeout(() => finish(), budget - (performance.now() - start));
+function finish(error = false) {
+  if (done) return;
+  done = true;
+  clearTimeout(timer);
+  pipe?.destroy();
+  child.unref();
+  const complete = !Object.values(states).includes('pending');
+  const reasons = Object.fromEntries(ids.filter(id => states[id] === 'skipped').map(id => [id, 'secret-unavailable']));
+  process.stdout.on('error', () => {});
+  console.log(JSON.stringify({ version: 1, mode: force ? 'force' : 'stale', complete, drivers: states, reasons }));
+  process.exitCode = error ? 3 : (force && !complete) || Object.values(states).includes('failed') ? 1 : 0;
+}
+child.on('error', () => finish(true));
+if (!pipe) finish(true);
+else {
+  pipe.on('error', () => finish(true));
+  const lines = createInterface({ input: pipe });
+  lines.on('line', line => {
+    if (line === 'done') return finish();
+    try {
+      const packet = JSON.parse(line);
+      for (const id of ids) {
+        if (!['pending','fresh','updated','cooldown','skipped','failed'].includes(packet[id])) return finish(true);
+        states[id] = packet[id];
+      }
+    } catch { finish(true); }
+  });
+  lines.on('close', () => finish(true));
+}

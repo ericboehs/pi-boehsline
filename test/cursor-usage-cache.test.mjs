@@ -129,14 +129,14 @@ test("writeCacheEntry: merges cursor-usage and leaves other keys intact", async 
 	assert.deepEqual(readdirSync(dir), ["usage-cache.json"]); // temp file renamed away
 });
 
-test("writeCacheEntry: creates the file when missing or corrupt", async () => {
+test("writeCacheEntry: creates missing files but preserves corrupt files", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "cursor-cache-"));
 	const file = join(dir, "usage-cache.json");
 	await writeCacheEntry(cacheEntry(usage(), NOW), file);
 	assert.deepEqual(Object.keys(JSON.parse(readFileSync(file, "utf8"))), [CACHE_KEY]);
 	writeFileSync(file, "{not json");
-	await writeCacheEntry(cacheEntry(usage(), NOW), file);
-	assert.deepEqual(Object.keys(JSON.parse(readFileSync(file, "utf8"))), [CACHE_KEY]);
+	await assert.rejects(writeCacheEntry(cacheEntry(usage(), NOW), file));
+	assert.equal(readFileSync(file, "utf8"), "{not json");
 });
 
 test("refreshUsageCache: swallows fetch and write failures", async () => {

@@ -9,8 +9,9 @@
  * and is atomic (temp file, then rename), as provider-usage's own is.
  */
 
-import { readFile, rename, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { readFile } from "node:fs/promises";
+import { usageDirectory } from "../../../lib/usage-cache.ts";
+import { waitForLease } from "../../../lib/usage-lease.ts";
 import { join } from "node:path";
 import { type CycleUsage, cycleUsage, dollars } from "./api.ts";
 
@@ -40,7 +41,7 @@ export const cursorChipSession: { sessionCents: number; lastCycle?: CycleChipFig
 
 /** provider-usage's path: $PI_CODING_AGENT_DIR (default ~/.pi/agent)/usage-cache.json. */
 export function usageCachePath(env: NodeJS.ProcessEnv = process.env): string {
-	return join(env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent"), "usage-cache.json");
+	return join(usageDirectory(env), "usage-cache.json");
 }
 
 const pct = (u: CycleUsage) => ((u.spentCents / ((u.limitDollars ?? 0) * 100)) * 100).toFixed(1);
@@ -176,17 +177,13 @@ export function cacheEntry(u: CycleUsage, nowMs = Date.now()): CursorCacheEntry 
 
 /** Merge `entry` under `cursor-usage`, keeping every other key; atomic. */
 export async function writeCacheEntry(entry: CursorCacheEntry, file = usageCachePath()): Promise<void> {
-	let current: Record<string, unknown> = {};
+	const lease = await waitForLease(file, 125_000);
+	if (!lease) throw new Error("usage cache busy");
 	try {
-		const parsed: unknown = JSON.parse(await readFile(file, "utf8"));
-		if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) current = parsed as Record<string, unknown>;
-	} catch {
-		// Missing or unreadable: start fresh, as provider-usage does.
+		lease.merge({ [CACHE_KEY]: entry });
+	} finally {
+		lease.release();
 	}
-	current[CACHE_KEY] = entry;
-	const tmp = `${file}.tmp.${process.pid}.cursor`;
-	await writeFile(tmp, JSON.stringify(current));
-	await rename(tmp, file);
 }
 
 /** Best-effort write of usage already fetched; never throws. */

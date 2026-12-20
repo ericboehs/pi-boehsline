@@ -13,9 +13,14 @@ export interface UsageCacheEntry {
 
 export type UsageCache = Record<string, UsageCacheEntry>;
 
+export function usageDirectory(env: NodeJS.ProcessEnv = process.env): string {
+	const dir = env.PI_AGENT_DIR || env.PI_CODING_AGENT_DIR || "~/.pi/agent";
+	return dir.replace(/^~(?=\/|$)/, () => homedir());
+}
+
 export function readUsageCacheFile(): UsageCache {
 	try {
-		const dir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+		const dir = usageDirectory();
 		const parsed: unknown = JSON.parse(readFileSync(join(dir, "usage-cache.json"), "utf8"));
 		return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? (parsed as UsageCache) : {};
 	} catch {
