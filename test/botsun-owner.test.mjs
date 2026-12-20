@@ -151,6 +151,50 @@ for (const kind of ["new", "fork", "reload"]) test(`queued /${kind} carries the 
 	assert.equal(c.returned, undefined);
 });
 
+for (const scenario of ["target", "picker", "occupied", "cancel"]) test(`queued resume ${scenario}`, async () => {
+	const { SessionManager } = await import("@earendil-works/pi-coding-agent");
+	const { m, c, q, add } = await queueHarness();
+	const target = crypto.randomUUID();
+	const root = mkdtempSync(join(home, "resume-"));
+	const path = join(root, `${target}.jsonl`);
+	writeFileSync(path, JSON.stringify({ type: "session", version: 3, id: target, cwd: m.ctx.cwd, timestamp: new Date().toISOString() }) + "\n");
+	assert.equal((await SessionManager.list(m.ctx.cwd, root))[0].id, target);
+	const lock = join(ownerDir, `active-${sha(target)}`);
+	if (scenario === "occupied") writeFileSync(lock, String(process.ppid));
+	let next, picks = 0, calls = 0;
+	m.pi.sendUserMessage = (text) => {
+		const [name, args] = text.slice(1).split(" ");
+		void m.commands.get(name).handler(args, {
+			...m.ctx, sessionManager: { ...m.ctx.sessionManager, getSessionDir: () => root },
+			ui: { select: async (_, choices) => { picks++; assert.deepEqual(choices, [target]); return scenario === "cancel" ? undefined : target; } },
+			switchSession: async (selected, options) => {
+				calls++;
+				assert.equal(selected, path);
+				assert.equal(readFileSync(lock, "utf8"), String(process.pid));
+				await m.fire("session_shutdown", {reason:"resume"});
+				const sessionManager = { getSessionId: () => target, getSessionFile: () => path };
+				next = await mount({ctx:{sessionManager}});
+				await next.fire("session_start", {reason:"resume"});
+				await options.withSession({sessionManager});
+				return {cancelled:false};
+			},
+		});
+	};
+	add(scenario === "target" || scenario === "occupied" ? `/resume ${target}` : "/resume"); add("tail");
+	c.drainQueue();
+	await until(() => q.paused || next?.sent.length === 1);
+	assert.equal(picks, scenario === "target" || scenario === "occupied" ? 0 : 1);
+	if (scenario === "occupied" || scenario === "cancel") {
+		assert.equal(calls, 0);
+		assert.equal(q.items.length, 2);
+		assert.equal(q.items[0].failure, scenario === "occupied" ? "Session already open" : "Selection cancelled or timed out");
+	} else {
+		assert.equal(calls, 1);
+		assert.equal(c.queue.active, target);
+		assert.deepEqual(next.sent.map(s => s.content), ["tail"]);
+	}
+});
+
 for (const mode of ["missing", "corrupt", "accepted", "throw"]) test(`queue pinned photo ${mode}`, async () => {
 	const { m, c, q, srv } = await queueHarness();
 	const { mutate } = await import("../extensions/opt-in/botsun-owner/queue.ts");
@@ -260,7 +304,20 @@ test("external session change returns waiting queue items to their origin, never
 	assert.deepEqual([item.text, item.by, item.attachments, item.why], ["not for the new session", 7, 0, "switched"]);
 });
 
-for (const outcome of ["error", "aborted"]) test(`a ${outcome} settle pauses queued words across reload`, async () => {
+test("phone stop preserves waiting queue even on a subsequent clean settle", async () => {
+	const { m, c, q, add } = await queueHarness();
+	let idle = false;
+	m.ctx.isIdle = () => idle;
+	m.ctx.abort = () => { idle = true; };
+	add("later");
+	assert.equal(c.stop(), "stopped");
+	await m.fire("agent_settled", { aborted: false });
+	assert.equal(q.paused, true);
+	assert.equal(q.items[0].text, "later");
+	assert.equal(m.sent.length, 0);
+});
+
+for (const outcome of ["error", "aborted"])  test(`a ${outcome} settle pauses queued words across reload`, async () => {
 	const { m, q, c, add } = await queueHarness();
 	add("still waiting");
 	await m.fire("agent_before_settle", { outcome });
@@ -3924,6 +3981,23 @@ async function sayV3(key, text, { host = HOST, deviceId = 7 } = {}) {
 	const signature = signV3(key, nonce, "session", "say", `botsun-propose-text-v1\n${text}`, { host, deviceId: String(deviceId) });
 	return ask({ type: "say", text, nonce, device_id: deviceId, sig_v: 3, signature });
 }
+
+for (const busy of [true,false]) test(`old client say preserves paused queue while busy=${busy}`, async () => {
+	const key = phoneKey();
+	writeKeysWithHost({7:key.raw.toString("base64")});
+	const m = await owner();
+	const c = globalThis[Symbol.for("botsun-owner.v1")];
+	const { active, mutate, pause } = await import("../extensions/opt-in/botsun-owner/queue.ts");
+	const q = active(c.queue);
+	mutate(c.queue, 7, {op:"enqueue", epoch:q.epoch, op_id:crypto.randomUUID(), item_id:crypto.randomUUID(), expected:0, attempt_id:crypto.randomUUID(), text:"waiting"}, true);
+	pause(q);
+	c.busy = busy;
+	m.ctx.isIdle = () => !busy;
+	assert.equal((await sayV3(key, "legacy")).delivered, busy ? "steer" : "prompt");
+	assert.equal(q.paused, true);
+	assert.deepEqual(q.items.map(i => i.text), ["waiting"]);
+	assert.deepEqual(m.sent.map(s => s.content), ["legacy"]);
+});
 
 test("v3 queue binds text, nonce and host; accepted retries never add a second prompt", async () => {
 	const key = phoneKey();

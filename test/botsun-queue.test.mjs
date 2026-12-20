@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { active, begin, changeSession, detach, drive, finish, gate, mutate, pause, queueStore } from "../extensions/opt-in/botsun-owner/queue.ts";
+import { active, begin, changeSession, detach, drive, finish, gate, mutate, pause, pick, queueStore } from "../extensions/opt-in/botsun-owner/queue.ts";
 
 function setup() {
 	const store = queueStore("source");
@@ -97,6 +97,65 @@ for (const before of [true, false]) test(`proved move with outcome ${before ? "b
 	assert.notEqual(active(store).epoch, q.epoch);
 	assert.equal(q.items.length, 0);
 	assert.equal(store.receipts.size, 2);
+});
+
+test("a stale instance timer cannot expire a rebound transition", async context => {
+	const callbacks = [];
+	context.mock.method(globalThis, "setTimeout", fn => { callbacks.push(fn); return undefined; });
+	const { t, bind, store, notifications } = switching();
+	detach(t); t.started = t.proof = "target"; bind();
+	callbacks[0]();
+	assert.equal(store.transition, t);
+	assert.deepEqual(notifications, []);
+	t.record("ok"); await Promise.resolve();
+	assert.equal(active(store).session, "target");
+});
+
+test("picker expires at sixty seconds and a late target cannot win", async context => {
+	let fire, answer, signal, delay;
+	context.mock.method(globalThis, "setTimeout", (fn, ms) => { fire = fn; delay = ms; });
+	const pending = pick(s => { signal = s; return new Promise(resolve => { answer = resolve; }); });
+	assert.equal(delay, 60000);
+	fire(); answer("late");
+	assert.equal(await pending, "");
+	assert.equal(signal.aborted, true);
+});
+
+for (const op of ["enqueue", "edit", "remove", "send_now", "resume"]) test(`frozen transition refuses ${op} without changing receipts`, async () => {
+	const { t, q, request, store, send, enqueue } = switching();
+	pause(q);
+	const revision = q.revision;
+	if (op === "send_now") {
+		const accepted = [...store.receipts.values()][1];
+		assert.equal(send({epoch:q.epoch,op:"enqueue",op_id:accepted.op_id,item_id:accepted.item_id,attempt_id:randomUUID(),text:"tail",expected:1}).status,409);
+	}
+	const m = op === "enqueue" ? enqueue("late") : op === "resume" ? request({op}) : request({op, item_id:q.items[1].id, expected:1, text:op === "edit" ? "late" : undefined});
+	assert.equal(send(m).status, 409);
+	assert.equal(q.revision, revision);
+	assert.equal(store.receipts.size, 2);
+	assert.equal(gate(store, true), undefined);
+	t.record("cancelled"); await Promise.resolve();
+});
+
+test("resume unpauses during a claim but does not start another", () => {
+	const { q, add, request, send, store } = setup();
+	add("one"); add("two");
+	const first = gate(store, true);
+	pause(q);
+	assert.equal(send(request({op:"resume"})).status, 200);
+	assert.equal(q.paused, false);
+	assert.equal(gate(store, true), undefined);
+	finish(store, first, "sent");
+	assert.equal(gate(store, true).item.text, "two");
+});
+
+test("an unknown schema never adopts, mutates or drains waiting items", () => {
+	const { q, add, enqueue, send, store } = setup();
+	add("one"); store.schema = 2;
+	assert.equal(gate(store, true), undefined);
+	assert.equal(send(enqueue("two")).status, 409);
+	assert.equal(q.items.length, 1);
+	assert.equal(q.items[0].state, "waiting");
 });
 
 test("no shutdown and cancelled restores the paused command", async () => {

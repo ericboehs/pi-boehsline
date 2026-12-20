@@ -141,6 +141,10 @@ const P256_SPKI = Buffer.from("3059301306072a8648ce3d020106082a8648ce3d030107034
  */
 interface Conn {
 	queue?: fifo.Store;
+	holdScan?: ReturnType<typeof setInterval>;
+	fences?: Map<string, string>;
+	activeLease?: string;
+	resumeLease?: string;
 	drainQueue?: (settled?: boolean) => void;
 	queueWake?: ReturnType<typeof setTimeout>;
 	queueBase?: { epoch: string; revision: number; receipts: fifo.Store["receipts"] };
@@ -2236,7 +2240,7 @@ function publishQueue(c: Conn): void {
 	const added = [...receipts].filter(([key]) => !previous?.receipts.has(key));
 	const delta = previous ? { base: previous.revision, changes: removed.length + added.length } : {};
 	frame("begin", { paused: q.paused, count: q.items.length, receipts: receipts.size, uncertain: q.uncertain, ...delta });
-	q.items.forEach(({ id, version, state, text, uploads }, index) => frame("item", { index, item: { id, version, state, ...queueText(text), uploads } }));
+	q.items.forEach(({ id, version, state, text, uploads, failure }, index) => frame("item", { index, item: { id, version, state, ...queueText(text), uploads, failure } }));
 	for (const [, { device, op_id }] of removed) frame("evict", { device, op_id });
 	for (const [, { device, session, epoch, op_id, revision }] of added) frame("receipt", { receipt: { device, session, epoch, op_id, revision } });
 	frame("end");
@@ -2298,10 +2302,28 @@ async function queueAttachment(c: Conn, store: fifo.Store, claim: fifo.Claim, re
 	}
 }
 
-async function hasQueueHold(c: Conn, store: fifo.Store, item: fifo.Item, epoch: string): Promise<boolean> {
+async function reconcileHolds(c: Conn, store: fifo.Store): Promise<void> {
+	if (!c.connected || c.closed || store.schema !== 1 || !c.hostFeatures?.has("model_pages")) return;
 	try {
 		const ledger = JSON.parse(await readFile(join(uploadsDir(), "queue-holds"), "utf8"));
-		return Array.isArray(ledger) && ledger.some(h => h.pid === process.pid && h.incarnation === store.incarnation && h.session === c.sessionId && h.epoch === epoch && h.op === item.pin && h.item === item.id && h.device === item.by && validQueueUploads(h.uploads) && h.uploads.length === item.uploads?.length && h.uploads.every((d: fifo.Upload, i: number) => Object.entries(d).every(([k, v]) => item.uploads![i][k as keyof fifo.Upload] === v)));
+		if (!Array.isArray(ledger) || c.queue !== store || store.transition || !queueStamp(c)) return;
+		const q = fifo.active(store);
+		for (const h of ledger) {
+			if (h.pid !== process.pid || h.incarnation !== store.incarnation || h.pinned || !Number.isSafeInteger(h.reserved_at) || h.reserved_at * 1000 + 30_000 > Date.now()) continue;
+			if ([...store.dispositions?.values() ?? []].some(d => d.pin === h.op && d.item === h.item)) continue;
+			const item = q.items.find(i => i.id === h.item && i.pin === h.op && i.by === h.device);
+			const id = randomUUID();
+			if (!item) (c.fences ??= new Map()).set(h.attempt, id);
+			write(c, "queue_changed", { phase: "disposition", id, ...queueStamp(c), session_id: q.session, action: item ? "carry" : "release", item: h.item, pin: h.op, device: h.device, attempt: h.attempt });
+		}
+		if (store.dispositions?.size) publishQueue(c);
+	} catch {}
+}
+
+async function hasQueueHold(c: Conn, store: fifo.Store, item: fifo.Item, epoch: string, attempt?: string): Promise<boolean> {
+	try {
+		const ledger = JSON.parse(await readFile(join(uploadsDir(), "queue-holds"), "utf8"));
+		return Array.isArray(ledger) && ledger.some(h => (!attempt || h.attempt === attempt || h.pinned) && h.pid === process.pid && h.incarnation === store.incarnation && h.session === c.sessionId && h.epoch === epoch && h.op === item.pin && h.item === item.id && h.device === item.by && validQueueUploads(h.uploads) && h.uploads.length === item.uploads?.length && h.uploads.every((d: fifo.Upload, i: number) => Object.entries(d).every(([k, v]) => item.uploads![i][k as keyof fifo.Upload] === v)));
 	} catch { return false; }
 }
 
@@ -2324,7 +2346,7 @@ async function queueRequest(c: Conn, r: Record<string, unknown>): Promise<Record
 	if (denied) return reject(403);
 	if (m.uploads && !r.receipt_only) {
 		const item = m.op === "enqueue" ? { pin: m.op_id, id: m.item_id!, by: Number(r.device_id), uploads: m.uploads, state: "waiting" as const, text: m.text!, version: 1 } : fifo.active(store).items.find(i => i.id === m.item_id);
-		if (!item || !await hasQueueHold(c, store, item, m.epoch)) r.receipt_only = true;
+		if (!item || !await hasQueueHold(c, store, item, m.epoch, m.op === "enqueue" ? m.attempt_id : undefined) || c.fences?.has(m.attempt_id)) r.receipt_only = true;
 		if (c.closed || c.queue !== store || queueStamp(c)?.epoch !== m.epoch) return reject(409);
 	}
 	const result = fifo.mutate(store, Number(r.device_id), m, c.canSteerQueue?.() === true, r.receipt_only === true);
@@ -2353,10 +2375,31 @@ function pauseQueue(c?: Conn): void {
 	}
 }
 
+function acquireSession(id: string): string | undefined {
+	const path = join(ownerDir(), `active-${sha256hex(id)}`);
+	try {
+		mkdirSync(ownerDir(), { recursive: true, mode: 0o700 });
+		writeFileSync(path, String(process.pid), { flag: "wx", mode: 0o600 });
+		return path;
+	} catch { return; }
+}
+
+function releaseSession(path?: string): void {
+	try { if (path && readFileSync(path, "utf8") === String(process.pid)) unlinkSync(path); } catch {}
+}
+
 function bindQueue(c: Conn, ctx: ExtensionContext, ready: (settled: boolean) => boolean, invoke: (claim: fifo.Claim) => void, reason?: string): void {
 	if (!c.sessionId) return;
+	const lease = join(ownerDir(), `active-${sha256hex(c.sessionId)}`);
+	if (c.activeLease !== lease) {
+		releaseSession(c.activeLease);
+		c.activeLease = c.resumeLease === lease ? lease : acquireSession(c.sessionId);
+		if (c.resumeLease === lease) delete c.resumeLease;
+	}
 	const store = c.queue ??= fifo.queueStore(c.sessionId);
-	if (store.schema !== 1) return;
+	clearInterval(c.holdScan);
+	if (store.schema !== 1) { c.drainQueue = undefined; return; }
+	c.holdScan = setInterval(() => void reconcileHolds(c, store), 30_000).unref();
 	const recover = (items: fifo.Item[], publish = true) => escrow(c, items.map((i) => ({
 		id: i.id, by: i.by, text: i.text, attachments: i.uploads?.length ?? 0, at: Date.now(), why: "switched", sessionId: c.sessionId,
 	})), publish);
@@ -3282,7 +3325,10 @@ function connect(c: Conn): void {
 /** Stop for good: bye if connected, end the socket, clear timers. */
 function close(c: Conn): void {
 	if (c.closed) return;
+	clearInterval(c.holdScan);
 	write(c, "bye", { incarnation: c.queue?.incarnation });
+	releaseSession(c.activeLease);
+	releaseSession(c.resumeLease);
 	failIconWait(c, ICON_DISCONNECTED);
 	c.clearIconSet?.();
 	c.iconSets?.enable(false);
@@ -3850,9 +3896,13 @@ function main(pi: ExtensionAPI): void {
 			const c = conn;
 			const store = c?.queue;
 			if (!store || !c) return;
-			const failed = () => { if (fifo.finish(store, claim, "failed")) publishQueue(c); };
+			const failed = (reason = "Session command refused") => {
+				if (claim.item.state !== "claimed") return;
+				claim.item.failure = reason;
+				if (fifo.finish(store, claim, "failed")) publishQueue(c);
+			};
 			const cmd = slashCommand(claim.item.text);
-			if (!cmd || cmd.name === "resume" || (cmd.name !== "fork" && cmd.args)) return failed();
+			if (!cmd || (cmd.name !== "fork" && cmd.name !== "resume" && cmd.args)) return failed("Invalid command arguments");
 			const id = randomUUID();
 			const live = () => c === conn && !c.closed && c.sessionId === claim.queue.session && claim.item.state === "claimed" && claim.queue.items[0] === claim.item;
 			const timeout = setTimeout(() => {
@@ -3865,25 +3915,51 @@ function main(pi: ExtensionAPI): void {
 				clearTimeout(timeout);
 				if (!live()) return;
 				const kind = cmd.name;
-				if (kind !== "fork" && kind !== "new" && kind !== "reload") return failed();
+				if (kind !== "fork" && kind !== "new" && kind !== "reload" && kind !== "resume") return failed();
 				let choice = cmd.args;
+				let path: string | undefined;
+				const pick = (title: string, options: string[]) => fifo.pick(signal => commandCtx.ui.select(title, options, { signal, timeout: 60_000 }));
 				try {
+					if (kind === "resume") {
+						const { SessionManager } = await import("@earendil-works/pi-coding-agent");
+						if (!live()) return;
+						const cwd = commandCtx.cwd, dir = commandCtx.sessionManager.getSessionDir();
+						const targets = async () => (await SessionManager.list(cwd, dir)).filter(s => s.cwd === cwd && s.id !== c.sessionId && STEER_ID.test(s.id));
+						const sessions = await targets();
+						if (!live()) return;
+						if (!choice) {
+							if (!sessions.length || !commandCtx.hasUI || !commandCtx.ui?.select) return failed("Session picker unavailable");
+							choice = await pick("Resume session", sessions.map(s => s.id));
+							if (!live() || !choice) return failed("Selection cancelled or timed out");
+						}
+						const matches = sessions.filter(s => s.id === choice);
+						if (matches.length !== 1) return failed("Session not found or ambiguous");
+						const again = (await targets()).filter(s => s.id === choice);
+						if (!live() || again.length !== 1 || matches[0].path !== again[0].path) return failed("Session changed");
+						path = again[0].path;
+						if (dirname(realpathSync(path)) !== realpathSync(dir) || !lstatSync(path).isFile() || statSync(path).nlink !== 1) return failed("Session inaccessible");
+					}
 					if (kind === "fork") {
 						const targets = () => commandCtx.sessionManager.getEntries().filter((entry) => entry.type === "message" && entry.message.role === "user").map((entry) => entry.id);
 						if (!choice) {
 							const entries = targets();
 							if (!entries.length || !commandCtx.hasUI || !commandCtx.ui?.select) return failed();
-							choice = await commandCtx.ui.select("Fork at message", entries, { timeout: 60000 }) ?? "";
+							choice = await pick("Fork at message", entries);
+							if (!choice) return failed("Selection cancelled or timed out");
 						}
 						if (!live() || !choice || targets().filter((entry) => entry === choice).length !== 1) return failed();
 					}
 					if (!live() || !queueReady(false) || !commandCtx.isIdle() || commandCtx.sessionManager.getSessionId() !== c.sessionId) return failed();
 				} catch { return failed(); }
-				const t = fifo.begin(store, claim, kind, Date.now() + HANDOFF_MS);
-				fifo.drive(store, t, () => publishQueue(c));
+				if (path && (c.resumeLease || !(c.resumeLease = acquireSession(choice)))) return failed("Session already open");
+				const t = fifo.begin(store, claim, kind, Date.now() + HANDOFF_MS, path ? choice : undefined);
+				fifo.drive(store, t, () => {
+					if (path && !store.unsettled?.has(t.id)) { releaseSession(c.resumeLease); delete c.resumeLease; }
+					publishQueue(c);
+				});
 				const withSession = async (replacement: ExtensionCommandContext) => { t.proof = replacement.sessionManager.getSessionId(); };
 				try {
-					const result = kind === "reload" ? await commandCtx.reload() : kind === "new" ? await commandCtx.newSession({ withSession }) : await commandCtx.fork(choice, { withSession });
+					const result = kind === "reload" ? await commandCtx.reload() : kind === "new" ? await commandCtx.newSession({ withSession }) : kind === "resume" ? await commandCtx.switchSession(path!, { withSession }) : await commandCtx.fork(choice, { withSession });
 					t.record(result?.cancelled ? "cancelled" : "ok");
 				} catch { t.record("threw"); }
 			} };

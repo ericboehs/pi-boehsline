@@ -6,7 +6,7 @@ export type Mutation = {
 	epoch: string; op_id: string; attempt_id: string; expected: number; item_id?: string; text?: string; uploads?: readonly Upload[];
 };
 export type Item = {
-	id: string; text: string; by: number; pin?: string; uploads?: readonly Upload[]; version: number; state: "waiting" | "claimed" | "blocked";
+	id: string; text: string; by: number; failure?: string; pin?: string; uploads?: readonly Upload[]; version: number; state: "waiting" | "claimed" | "blocked";
 };
 type Receipt = { session: string; epoch: string; device: number; op_id: string; item_id?: string; digest: string; revision: number };
 export type Queue = { session: string; epoch: string; revision: number; paused: boolean; items: Item[]; uncertain?: string };
@@ -63,6 +63,7 @@ export function mutate(store: Store, device: number, m: Mutation, safeNow: boole
 			q.items.push({ id: m.item_id!, text: m.text!, by: device, pin: m.uploads ? m.op_id : undefined, uploads: m.uploads, version: 1, state: "waiting" });
 			break;
 		case "edit":
+			delete item.failure;
 			item.text = m.text!;
 			item.version++;
 			break;
@@ -102,6 +103,7 @@ export function gate(store: Store, idle: boolean): Claim | undefined {
 	const q = active(store);
 	if (q.paused || !q.items.length || q.items.some((i) => i.state !== "waiting")) return;
 	const item = q.items[0];
+	delete item.failure;
 	item.state = "claimed";
 	q.revision++;
 	return { queue: q, item, now: false };
@@ -109,6 +111,7 @@ export function gate(store: Store, idle: boolean): Claim | undefined {
 export function finish(store: Store, claim: Claim, result: "sent" | "yield" | "failed" | "blocked" | "uncertain"): boolean {
 	const { queue: q, item } = claim;
 	if (q !== active(store) || item.state !== "claimed" || !q.items.includes(item)) return false;
+	if (result === "failed") item.failure ??= barrier(item) ? "Session command refused" : "Delivery failed";
 	if (result === "sent") dispose(store, item, "delivered");
 	if (result === "sent" || result === "uncertain") q.items.splice(q.items.indexOf(item), 1);
 	else item.state = result === "blocked" ? "blocked" : "waiting";
@@ -147,6 +150,16 @@ export function begin(store: Store, claim: Claim, kind: Transition["kind"], dead
 	store.transition = transition;
 	return transition;
 }
+export async function pick(select: (signal: AbortSignal) => Promise<string | undefined>): Promise<string> {
+	const controller = new AbortController();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const limit = new Promise<undefined>(resolve => {
+		timer = setTimeout(() => { resolve(undefined); controller.abort(); }, 60_000);
+	});
+	try { return await Promise.race([limit, select(controller.signal)]) ?? ""; }
+	finally { clearTimeout(timer); }
+}
+
 export function detach(t: Transition): void {
 	clearTimeout(t.timer);
 	delete t.owner;
