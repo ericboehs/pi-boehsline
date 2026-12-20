@@ -23,6 +23,42 @@ test("a retry with a new attempt returns its receipt before CAS; changed intent 
 	assert.equal(q.items.length, 1);
 });
 
+test("queue at 32 includes the busy head and refuses the next item", () => {
+	const { store, q, add, send, enqueue } = setup();
+	add("claimed");
+	const first = gate(store, true);
+	for (let n = 1; n < 32; n++) add(`waiting ${n}`);
+	assert.equal(send(enqueue("overflow")).status, 413);
+	assert.equal(q.items.length, 32);
+	assert.equal(q.items[0], first.item);
+	assert.equal(q.items[0].state, "claimed");
+});
+
+test("a queue edit cannot grow past 128 KiB of UTF-8", () => {
+	const { q, add, send, request } = setup();
+	for (let n = 0; n < 4; n++) add("é".repeat(16384));
+	const first = q.items[0];
+	assert.equal(send(request({op:"edit",item_id:first.id,text:first.text + "x",expected:1})).status, 413);
+	assert.equal(first.version, 1);
+	assert.equal(first.text.length, 16384);
+});
+
+test("queued switch preserves the pin until the target removes it", async () => {
+	const { store, q, add, send, enqueue } = setup();
+	add("/new");
+	const m = { ...enqueue("photo"), uploads: [{uid:"a".repeat(32), class:"image", name:"image.jpg", mime:"image/jpeg", bytes:3, sha256:"b".repeat(64)}] };
+	assert.equal(send(m).status, 200);
+	const t = begin(store, gate(store,true), "new", Date.now()+10000);
+	detach(t); t.started = t.proof = "next";
+	drive(store,t,()=>{}); t.record("ok"); await Promise.resolve();
+	assert.equal(q.items.length, 0);
+	assert.equal(active(store).items[0].pin,m.op_id);
+	assert.equal([...store.dispositions.values()][0].action,"carry");
+	const result=mutate(store, 8, {op:"remove",epoch:active(store).epoch,expected:1,item_id:m.item_id,op_id:randomUUID(),attempt_id:randomUUID()},true);
+	assert.equal(result.status,200);
+	assert.deepEqual([...store.dispositions.values()],[{action:"discard",item:m.item_id,pin:m.op_id,device:7}]);
+});
+
 test("the gate claims one FIFO head, refuses a concurrent edit and never replays a completion", () => {
 	const { store, add, q, request, send } = setup();
 	add("one"); add("two");
