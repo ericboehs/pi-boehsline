@@ -36,6 +36,7 @@ Each extension is a folder under [`extensions/`](extensions) with its own README
 | [failover](extensions/failover/README.md) | A usage limit switches to the next model in your chain, then back when the window resets |  |
 | [footer](extensions/footer/README.md) | A lean status line you can reorder and trim | `/footer`, `/boot`, `/bypass` |
 | [fresh](extensions/fresh/README.md) | Continue the current compacted context in a smaller session file | `/fresh` |
+| [image-paths](extensions/image-paths/README.md) | An image path typed or pasted in the terminal is attached for the agent |  |
 | [image-preview](extensions/image-preview/README.md) | Real images inside tmux, and a full-size popup | `/preview` |
 | [next-steps](extensions/next-steps/README.md) | Type `/2` to pick option 2 of a "Next steps:" list |  |
 | [pr-tracker](extensions/pr-tracker/README.md) | A canvas card for the current branch's GitHub PR, kept up to date | `/pr-tracker` |
