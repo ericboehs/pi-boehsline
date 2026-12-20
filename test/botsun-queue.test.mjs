@@ -1,0 +1,136 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { active, begin, changeSession, detach, drive, finish, gate, mutate, pause, queueStore } from "../extensions/opt-in/botsun-owner/queue.ts";
+
+function setup() {
+	const store = queueStore("source");
+	const q = active(store);
+	const request = (fields) => ({ epoch: q.epoch, expected: q.revision, op_id: randomUUID(), attempt_id: randomUUID(), ...fields });
+	const enqueue = (text) => request({ op: "enqueue", item_id: randomUUID(), text });
+	const send = (m) => mutate(store, 7, m, true);
+	const add = (text) => assert.equal(send(enqueue(text)).status, 200);
+	return { store, q, request, enqueue, send, add };
+}
+
+test("a retry with a new attempt returns its receipt before CAS; changed intent refuses", () => {
+	const { send, enqueue, q } = setup();
+	const m = enqueue("once");
+	const first = send(m);
+	assert.equal(first.status, 200);
+	assert.equal(send({ ...m, attempt_id: randomUUID() }).receipt, first.receipt);
+	assert.equal(send({ ...m, text: "twice" }).status, 409);
+	assert.equal(q.items.length, 1);
+});
+
+test("the gate claims one FIFO head, refuses a concurrent edit and never replays a completion", () => {
+	const { store, add, q, request, send } = setup();
+	add("one"); add("two");
+	assert.equal(gate(store, false), undefined);
+	const first = gate(store, true);
+	assert.equal(first.item.text, "one");
+	assert.equal(gate(store, true), undefined);
+	assert.equal(send(request({ op: "edit", item_id: first.item.id, text: "oops", expected: 1 })).status, 409);
+	assert.equal(finish(store, first, "sent"), true);
+	assert.equal(finish(store, first, "sent"), false);
+	assert.equal(q.items[0].text, "two");
+});
+
+test("a blocked attachment stays blocked across edits until removed", () => {
+	const { store, add, request, send } = setup();
+	add("one"); add("two");
+	const claim = gate(store, true);
+	finish(store, claim, "blocked");
+	const item_id = claim.item.id;
+	assert.equal(send(request({ op: "edit", text: "edited", item_id, expected: 1 })).status, 200);
+	assert.equal(send(request({ op: "resume" })).status, 409);
+	assert.equal(send(request({ op: "remove", item_id, expected: 2 })).status, 200);
+	assert.equal(send(request({ op: "resume" })).status, 200);
+	assert.equal(gate(store, true).item.text, "two");
+});
+
+test("send now cannot jump a session command or deliver the command itself", () => {
+	const { add, q, request, send } = setup();
+	add("one"); add("/new"); add("two"); pause(q);
+	const now = (i) => send(request({ op: "send_now", item_id: q.items[i].id, expected: 1 }));
+	assert.equal(now(1).status, 409);
+	assert.equal(now(2).status, 409);
+	assert.equal(now(0).claim.item.text, "one");
+	assert.equal(q.paused, true);
+});
+
+test("external switch recovers only waiting items once and fences an old claim", () => {
+	const { store, add } = setup();
+	add("claimed"); add("recover");
+	const claim = gate(store, true);
+	assert.deepEqual(changeSession(store, "target").map((i) => i.text), ["recover"]);
+	assert.equal(finish(store, claim, "failed"), false);
+	assert.deepEqual(changeSession(store, "source"), []);
+	assert.deepEqual(active(store).items, []);
+});
+
+function switching(deadline = Date.now() + 10000) {
+	const h = setup();
+	h.add("/new"); h.add("tail");
+	const t = begin(h.store, gate(h.store, true), "new", deadline);
+	const notifications = [];
+	const bind = () => drive(h.store, t, (items) => notifications.push(items.map((i) => i.text)));
+	bind();
+	return { ...h, t, notifications, bind };
+}
+
+for (const before of [true, false]) test(`proved move with outcome ${before ? "before" : "after"} session_start carries the exact tail once`, async () => {
+	const { store, q, t, bind, notifications } = switching();
+	const tail = q.items[1];
+	detach(t);
+	t.proof = "target";
+	if (before) t.record("ok");
+	await Promise.resolve();
+	assert.deepEqual(notifications, []);
+	t.started = "target";
+	bind();
+	if (!before) t.record("ok");
+	await Promise.resolve();
+	assert.deepEqual(notifications, [[]]);
+	assert.equal(active(store).session, "target");
+	assert.equal(active(store).items[0], tail);
+	assert.notEqual(active(store).epoch, q.epoch);
+	assert.equal(q.items.length, 0);
+	assert.equal(store.receipts.size, 2);
+});
+
+test("no shutdown and cancelled restores the paused command", async () => {
+	const { t, q, store } = switching();
+	t.record("cancelled");
+	await Promise.resolve();
+	assert.equal(store.transition, undefined);
+	assert.equal(q.paused, true);
+	assert.equal(q.items[0].state, "waiting");
+	assert.equal(q.items[0].text, "/new");
+});
+
+test("a competing switch is not proof even on successful settlement", async () => {
+	const { t, bind, store, notifications } = switching();
+	detach(t);
+	t.started = "other";
+	t.proof = "target";
+	bind();
+	t.record("ok");
+	await Promise.resolve();
+	assert.deepEqual(notifications, [["tail"]]);
+	assert.equal(active(store).session, "other");
+	assert.deepEqual(active(store).items, []);
+});
+
+test("an expired transition is terminal, and send now waits for actual settlement", async () => {
+	const { t, q, request, send, notifications } = switching(Date.now() - 1);
+	assert.equal(q.uncertain, t.claim.item.id);
+	assert.equal(q.items[0].text, "tail");
+	assert.equal(q.paused, true);
+	const now = request({ op: "send_now", item_id: q.items[0].id, expected: 1 });
+	assert.equal(send(now).status, 409);
+	t.record("ok");
+	await Promise.resolve();
+	assert.equal(send(now).status, 200);
+	assert.deepEqual(notifications, [[]]);
+});
