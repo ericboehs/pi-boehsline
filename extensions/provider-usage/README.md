@@ -43,3 +43,14 @@ A provider nobody is on would never refresh: its cache entry goes stale, and its
 Grok, Codex and Copilot require pi's own OAuth sign-ins. Their polls go through pi's auth (`getProviderAuth`), so pi refreshes the token itself. Claude subscription entries are per model family and do not poll in the background.
 
 One pi on the machine fetches per interval: each checks every 5 minutes (first 15 s after start) and skips when the cache entry is younger than the interval. The winner of the shared fetch lock stamps the attempt in `usage-background.json` before fetching, so a failed refresh or a sign-out is retried at most once per interval machine-wide. Failures are quiet: no UI, one line per streak in `provider-usage.log`, and the cache keeps the last value with its `fetchedAt`. Timers don't keep pi alive, stop at session shutdown, and never start in `-p` or json mode.
+
+## Without pi: `pi-usage-refresh`
+
+`bin/pi-usage-refresh` (what `pi-usage` runs) refreshes stale rows with plain Node, through the same cache lock, attempt stamps and cooldowns. It loads `headless.ts` and `drivers.ts` only: no pi, typebox or tool-search. Every driver runs except Cerebras, whose probe spends quota on a completion.
+
+- Due at: windows 2 minutes (Claude 110 s), Ollama and OpenCode Go 60 s, Nexus 15 minutes or its longer configured interval, billing 60 minutes or longer, OpenRouter 5 minutes.
+- Codex, Claude and Grok use the stored OAuth access token, read once per batch from `<agentDir>/auth.json` without pi's lock. Only `type: "oauth"` with at least 10 minutes left counts (pi refreshes inside 5); anything else, or a half-written file, is skipped. It never writes auth.json, creates `auth.json.lock`, calls a token endpoint or retries after a 401. A skipped sign-in holds nobody back, so pi itself can refresh and fetch.
+- Copilot uses the stored GitHub token (`refresh`, never rotated by pi) against `copilotUsageEndpoint(enterpriseUrl)`.
+- Claude makes one request and rewrites each family entry already in the cache (`claude-window:opus`, ...), else the base key.
+- Ollama, OpenCode Go and Nexus read the same sources as the extension (environment, Safari cookies, secret command); OpenCode Go and OpenRouter also take a literal stored API key, never a `!command` or `$ENV` one. Cookies stay in memory. With no readable source the row is skipped.
+- Skips carry a fixed reason: `secret-unavailable`, `not-signed-in`, `token-expiring` or `auth-unreadable`.

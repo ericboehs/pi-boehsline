@@ -7,8 +7,8 @@ const pipe = new Socket({ fd: 3, readable: false, writable: true });
 // The launcher's deadline is not a cancellation request.
 pipe.on('error', () => pipe.destroy());
 try {
-  await refresh(process.argv[3] === 'true', Number(process.argv[2]), states => {
-    if (!pipe.destroyed) pipe.write(JSON.stringify(states) + '\n');
+  await refresh(process.argv[3] === 'true', Number(process.argv[2]), (states, reasons = {}) => {
+    if (!pipe.destroyed) pipe.write(JSON.stringify({ states, reasons }) + '\n');
   });
   if (!pipe.destroyed) pipe.end('done\n');
 } catch {

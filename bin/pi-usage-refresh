@@ -21,6 +21,9 @@ while (args.length) {
 budget ??= force ? 60000 : 4000;
 const ids = Object.keys(drivers);
 const states = Object.fromEntries(ids.map(id => [id, 'pending']));
+let reasons = {};
+// Fixed codes only: anything else is a protocol failure, never echoed.
+const REASONS = ['secret-unavailable', 'not-signed-in', 'token-expiring', 'auth-unreadable'];
 const child = spawn(process.execPath, [fileURLToPath(new URL('../lib/usage-worker.ts', import.meta.url)), String(since), String(force)], {
   detached: true, stdio: ['ignore', 'ignore', 'ignore', 'pipe'],
   env: { ...process.env, PI_CODING_AGENT_DIR: usageDirectory() },
@@ -35,9 +38,9 @@ function finish(error = false) {
   pipe?.destroy();
   child.unref();
   const complete = !Object.values(states).includes('pending');
-  const reasons = Object.fromEntries(ids.filter(id => states[id] === 'skipped').map(id => [id, 'secret-unavailable']));
+  const shown = Object.fromEntries(ids.filter(id => states[id] === 'skipped').map(id => [id, reasons[id] ?? 'secret-unavailable']));
   process.stdout.on('error', () => {});
-  console.log(JSON.stringify({ version: 1, mode: force ? 'force' : 'stale', complete, drivers: states, reasons }));
+  console.log(JSON.stringify({ version: 1, mode: force ? 'force' : 'stale', complete, drivers: states, reasons: shown }));
   process.exitCode = error ? 3 : (force && !complete) || Object.values(states).includes('failed') ? 1 : 0;
 }
 child.on('error', () => finish(true));
@@ -49,10 +52,14 @@ else {
     if (line === 'done') return finish();
     try {
       const packet = JSON.parse(line);
+      const next = packet?.states ?? {};
+      const why = packet?.reasons ?? {};
       for (const id of ids) {
-        if (!['pending','fresh','updated','cooldown','skipped','failed'].includes(packet[id])) return finish(true);
-        states[id] = packet[id];
+        if (!['pending','fresh','updated','cooldown','skipped','failed'].includes(next[id])) return finish(true);
+        if (why[id] !== undefined && !REASONS.includes(why[id])) return finish(true);
       }
+      for (const id of ids) states[id] = next[id];
+      reasons = Object.fromEntries(ids.filter(id => why[id]).map(id => [id, why[id]]));
     } catch { finish(true); }
   });
   lines.on('close', () => finish(true));
