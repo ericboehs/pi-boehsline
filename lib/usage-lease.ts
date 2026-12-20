@@ -19,10 +19,14 @@ function live(pid: number) {
 }
 
 // Serialize stealers of this inode, not of a replacement at the same path.
-function reclaim(lock: string) {
+function reclaim(lock: string, cap: number) {
   const old = statSync(lock);
-  if (Date.now() - old.mtimeMs < 60_000) return false;
+  const age = Date.now() - old.mtimeMs;
+  if (age < 60_000) return false;
   const claim = `${lock}.claim.${old.ino}`;
+  // A stealer killed mid-claim leaves its claim behind: drop one older than a minute.
+  try { if (Date.now() - statSync(claim).mtimeMs > 60_000) rmSync(claim, { recursive: true }); }
+  catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err; }
   mkdirSync(claim);
   try {
     const current = statSync(lock);
@@ -30,7 +34,8 @@ function reclaim(lock: string) {
     try {
       const owner = readFileSync(join(lock, 'owner'), 'utf8');
       const pid = Number(owner.split(':')[0]);
-      if (!Number.isSafeInteger(pid) || pid <= 0 || live(pid)) return false;
+      // Past the cap plus a minute with no heartbeat, a live pid is a reused one.
+      if (!Number.isSafeInteger(pid) || pid <= 0 || (live(pid) && age <= cap + 60_000)) return false;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     }
@@ -50,7 +55,7 @@ export function acquire(file: string, pulse = 15_000, cap = 600_000) {
     mkdirSync(dir, { recursive: true });
     try { mkdirSync(lock); }
     catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST' || !reclaim(lock)) return;
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST' || !reclaim(lock, cap)) return;
       mkdirSync(lock);
     }
     writeFileSync(owner, id, { flag: 'wx', mode: 0o600 });

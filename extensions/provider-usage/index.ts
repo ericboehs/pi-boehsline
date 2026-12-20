@@ -847,7 +847,7 @@ export async function backgroundPollOnce(
     }
     return "failed";
   } finally {
-    if (timedOut && fetching) void fetching.then(lease.release);
+    if (timedOut && fetching) void fetching.then(lease.release).catch(() => {});
     else lease.release();
   }
 }
