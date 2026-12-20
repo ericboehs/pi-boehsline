@@ -80,7 +80,9 @@ function setupNexus(t, { records, env } = {}) {
   const responses = [];
   t.mock.method(globalThis, "fetch", async (url, options) => {
     calls.push({ url: String(url), options, cookies: Object.fromEntries(options.headers.cookie.split("; ").map(p => p.split("="))) });
-    return responses.shift() ?? new Response(okBody());
+    const next = responses.shift();
+    if (next instanceof Error) throw next;
+    return next ?? new Response(okBody());
   });
   t.after(() => {
     for (const key of keys) {
@@ -183,4 +185,86 @@ test("Nexus background: with Safari cookies and no OAuth, the poll fetches and c
   const raw = readFileSync(join(dir, "usage-cache.json"), "utf8");
   assert.equal(JSON.parse(raw)["fireworks-nexus-window"].value, "5H: <1% 1M: 12%");
   assert.ok(!raw.includes("bgcookie"));
+});
+
+// ---------- request failures: classified, never echoing cookies ----------
+
+import { createServer } from "node:http";
+import { nexusTransport } from "../extensions/provider-usage/drivers.ts";
+
+const overflow = () => Object.assign(new TypeError("fetch failed"), {
+  cause: Object.assign(new Error("Headers Overflow Error"), { name: "HeadersOverflowError", code: "UND_ERR_HEADERS_OVERFLOW" }),
+});
+
+test("Nexus fetch: a token refresh's oversized Set-Cookie headers fall back to a large-header GET", async t => {
+  const { calls, responses } = setupNexus(t, { records: fakeRecords("overflowcookie") });
+  // Real fetch throws this on >16 KiB of response headers; reproduce the failure class.
+  responses.push(overflow());
+  const big = new Headers();
+  big.append("set-cookie", `auth_v2_access_token=${"a".repeat(6000)}; Path=/`);
+  const fallback = t.mock.method(nexusTransport, "getWithLargeHeaders", async (url, headers) => {
+    assert.equal(url, "https://nexus.fireworks.ai/");
+    assert.equal(headers.RSC, "1");
+    assert.match(headers.cookie, /auth_v2_access_token=overflowcookie-/);
+    return new Response(okBody(), { headers: big });
+  });
+  const display = await driver.fetch(ctx);
+  assert.equal(display.value, "5H: <1% 1M: 12%");
+  assert.equal(fallback.mock.callCount(), 1);
+  assert.equal(calls.length, 1);
+});
+
+test("Nexus fetch: thrown errors say network <code>, timeout or invalid cookie header, without secrets", async t => {
+  const { responses } = setupNexus(t, { records: fakeRecords("leakcheck") });
+  const failWith = err => responses.push(err);
+  const clean = expected => err => err.message === expected && !err.message.includes("leakcheck");
+  failWith(Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("reset leakcheck"), { code: "ECONNRESET" }) }));
+  await assert.rejects(driver.fetch(ctx), clean("Nexus request failed: network ECONNRESET"));
+  failWith(Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" }));
+  await assert.rejects(driver.fetch(ctx), clean("Nexus request timed out after 10s"));
+  failWith(overflow());
+  t.mock.method(nexusTransport, "getWithLargeHeaders", async () => {
+    throw Object.assign(new Error("Parse Error: Header overflow leakcheck"), { code: "HPE_HEADER_OVERFLOW" });
+  });
+  await assert.rejects(driver.fetch(ctx), clean("Nexus request failed: network HPE_HEADER_OVERFLOW"));
+});
+
+test("Nexus fetch: cookie values fetch would reject are dropped; none left is an invalid cookie header", async t => {
+  // A pasted secret with a `Cookie:` prefix, CR/LF, Latin-1 and non-Latin-1 chars.
+  const { calls } = setupNexus(t, {
+    env: "Cookie: junk=1; auth_v2_access_token=good; auth_v2_id_token=bad\r\nx; auth_v2_user_context=caf\u00e9; nexus_returning=\u0100x",
+  });
+  await driver.fetch(ctx);
+  assert.deepEqual(calls[0].cookies, { auth_v2_access_token: "good" });
+  assert.doesNotThrow(() => new Headers({ cookie: calls[0].options.headers.cookie }));
+  process.env.NEXUS_COOKIE = "auth_v2_access_token=\u{1F36A}";
+  await assert.rejects(driver.fetch(ctx), err => err.message === "Nexus request failed: invalid cookie header");
+  assert.equal(calls.length, 1);
+});
+
+test("Nexus fetch: a refreshed Set-Cookie value fetch would reject never enters the jar", async t => {
+  const { calls, responses } = setupNexus(t, { env: "auth_v2_access_token=orig; auth_v2_refresh_token=r" });
+  const headers = new Headers();
+  headers.append("set-cookie", "auth_v2_access_token=caf\u00e9; Path=/");
+  headers.append("set-cookie", "auth_v2_refresh_token=rot\x7fated; Path=/");
+  responses.push(new Response(okBody(), { headers }));
+  await driver.fetch(ctx);
+  await driver.fetch(ctx);
+  assert.deepEqual(calls[1].cookies, { auth_v2_access_token: "orig", auth_v2_refresh_token: "r" });
+});
+
+test("large-header GET: reads a response whose headers overflow fetch's 16 KiB limit", async t => {
+  const server = createServer((req, res) => {
+    res.setHeader("set-cookie", ["a=" + "x".repeat(9000), "b=" + "y".repeat(9000)]);
+    res.statusCode = req.headers.rsc === "1" ? 200 : 400;
+    res.end("rsc-body");
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const url = `http://127.0.0.1:${server.address().port}/`;
+  await assert.rejects(fetch(url), err => err.cause?.code === "UND_ERR_HEADERS_OVERFLOW");
+  const response = await nexusTransport.getWithLargeHeaders(url, { RSC: "1" }, 5000);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.getSetCookie().length, 2);
+  assert.equal(await response.text(), "rsc-body");
 });

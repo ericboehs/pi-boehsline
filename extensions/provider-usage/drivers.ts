@@ -6,6 +6,8 @@
  */
 
 import { readFile, writeFile } from "node:fs/promises";
+import http from "node:http";
+import https from "node:https";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { readSecret, secretSourceLabel } from "../../lib/secrets.ts";
@@ -2029,19 +2031,28 @@ function parseCookieHeader(header: string): Map<string, string> {
   return cookies;
 }
 
+/** A cookie value Node's fetch can send: printable ASCII, no space or `;`. */
+const NEXUS_COOKIE_VALUE_RE = /^[^\s;\x00-\x1f\x7f-\uffff]{1,8192}$/;
+/** An RFC 6265 cookie-name token. */
+const NEXUS_COOKIE_NAME_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,256}$/;
+const nexusCookieOk = (name: string, value: string): boolean =>
+  NEXUS_COOKIE_NAME_RE.test(name) && NEXUS_COOKIE_VALUE_RE.test(value);
+
 /** Env, then Safari, then the secret command: the first that has cookies. */
 async function nexusSourceCookies(): Promise<Map<string, string> | undefined> {
   const fromEnv = process.env[COOKIE_ENV_NEXUS]?.trim();
   if (fromEnv) return parseCookieHeader(fromEnv);
   const fromSafari = await safariCookies(NEXUS_DOMAIN, NEXUS_COOKIE_NAMES, (value) =>
-    /^[^\s;\x00-\x1f\x7f-\xff]{1,8192}$/.test(value),
+    NEXUS_COOKIE_VALUE_RE.test(value),
   );
   if (fromSafari.size > 0) return fromSafari;
   const fromSecret = await readSecret(COOKIE_ENV_NEXUS);
   return fromSecret ? parseCookieHeader(fromSecret) : undefined;
 }
 
-/** The source cookies with this process's still-current refreshes applied. */
+/** The source cookies with this process's still-current refreshes applied.
+ *  A cookie fetch would reject (CR/LF, non-ASCII, a pasted `Cookie:` prefix
+ *  making a bad name) is dropped rather than failing the whole request. */
 function nexusCookieHeader(source: Map<string, string>): string {
   const cookies = new Map(source);
   for (const [name, refresh] of nexusJar) {
@@ -2052,8 +2063,77 @@ function nexusCookieHeader(source: Map<string, string>): string {
     if (refresh.value === undefined) cookies.delete(name);
     else cookies.set(name, refresh.value);
   }
-  return [...cookies].map(([name, value]) => `${name}=${value}`).join("; ");
+  return [...cookies]
+    .filter(([name, value]) => nexusCookieOk(name, value))
+    .map(([name, value]) => `${name}=${value}`)
+    .join("; ");
 }
+
+/** Response headers Nexus may send: a token refresh sets several multi-KB
+ *  JWT cookies at once, past undici's 16 KiB default (UND_ERR_HEADERS_OVERFLOW). */
+const NEXUS_MAX_HEADER_BYTES = 256 * 1024;
+const NEXUS_MAX_BODY_BYTES = 8 * 1024 * 1024;
+
+/** GET over node:https with a larger response-header limit, as a Response.
+ *  The fallback when fetch overflows on a refresh's Set-Cookie headers. */
+function getWithLargeHeaders(url: string, headers: Record<string, string>, timeoutMs: number): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    // The driver only passes NEXUS_URL; http: is for the local-server test.
+    const request = (url.startsWith("http:") ? http : https).request(
+      url,
+      { method: "GET", headers, maxHeaderSize: NEXUS_MAX_HEADER_BYTES, signal: AbortSignal.timeout(timeoutMs) },
+      (res) => {
+        const chunks: Buffer[] = [];
+        let size = 0;
+        res.on("data", (chunk: Buffer) => {
+          size += chunk.length;
+          if (size > NEXUS_MAX_BODY_BYTES) res.destroy(Object.assign(new Error("body too large"), { code: "BODY_TOO_LARGE" }));
+          else chunks.push(chunk);
+        });
+        res.on("error", reject);
+        res.on("end", () => {
+          const out = new Headers();
+          const raw = res.rawHeaders;
+          for (let i = 0; i + 1 < raw.length; i += 2) {
+            try {
+              out.append(raw[i] ?? "", raw[i + 1] ?? "");
+            } catch {
+              // A header Headers rejects is skipped; none of them carry the meter.
+            }
+          }
+          const status = res.statusCode ?? 0;
+          const bodyless = status === 204 || status === 205 || status === 304;
+          try {
+            resolve(new Response(bodyless ? null : Buffer.concat(chunks), { status, headers: out }));
+          } catch {
+            reject(Object.assign(new Error("bad response"), { code: "BAD_RESPONSE" }));
+          }
+        });
+      },
+    );
+    request.on("error", reject);
+    request.end();
+  });
+}
+
+/** Swappable for tests, so no test reaches the network. */
+export const nexusTransport = { getWithLargeHeaders };
+
+/** A thrown fetch error as a class of failure, never echoing the request. */
+function nexusRequestError(err: unknown): Error {
+  const e = err as { name?: string; code?: unknown; cause?: { name?: string; code?: unknown } } | undefined;
+  if (e?.name === "TimeoutError" || e?.name === "AbortError" || e?.cause?.name === "TimeoutError") {
+    return new Error(`Nexus request timed out after ${REQUEST_TIMEOUT_MS / 1000}s`);
+  }
+  const raw = e?.cause?.code ?? e?.code;
+  const code = typeof raw === "string" && /^[A-Z0-9_]{1,64}$/.test(raw) ? raw : (e?.cause?.name ?? e?.name ?? "error");
+  return new Error(`Nexus request failed: network ${/^[A-Za-z0-9_]{1,64}$/.test(code) ? code : "error"}`);
+}
+
+const isHeadersOverflow = (err: unknown): boolean => {
+  const e = err as { code?: unknown; cause?: { code?: unknown } } | undefined;
+  return e?.cause?.code === "UND_ERR_HEADERS_OVERFLOW" || e?.code === "UND_ERR_HEADERS_OVERFLOW" || e?.code === "HPE_HEADER_OVERFLOW";
+};
 
 /** Record auth_v2_* Set-Cookie headers in the in-memory jar. */
 function applyNexusSetCookies(response: Response, source: Map<string, string>, nowMs = Date.now()): void {
@@ -2070,7 +2150,8 @@ function applyNexusSetCookies(response: Response, source: Map<string, string>, n
       if (/^max-age$/i.test(key) && Number(raw) <= 0) expired = true;
       if (/^expires$/i.test(key) && Date.parse(raw) <= nowMs) expired = true;
     }
-    if (!expired && !/^[^\s;\x00-\x1f\x7f-\xff]{1,8192}$/.test(value)) continue;
+    if (!NEXUS_COOKIE_NAME_RE.test(name)) continue;
+    if (!expired && !NEXUS_COOKIE_VALUE_RE.test(value)) continue;
     nexusJar.set(name, { base: source.get(name), value: expired ? undefined : value });
   }
 }
@@ -2083,18 +2164,26 @@ export async function fetchNexus(_ctx: UsageContext): Promise<UsageDisplay> {
       `no Nexus session cookie ($${COOKIE_ENV_NEXUS} env, readable Safari store, or ${secretSourceLabel()})`,
     );
   }
+  const cookie = nexusCookieHeader(source);
+  const headers = { cookie, RSC: "1", "user-agent": "pi-fireworks-nexus-window/1.0" };
+  // Nothing sendable, or a header fetch would reject: say so, without the value.
+  let headerOk = cookie !== "";
+  try {
+    new Headers(headers);
+  } catch {
+    headerOk = false;
+  }
+  if (!headerOk) throw new Error("Nexus request failed: invalid cookie header");
+  // Never echo the request (its headers carry the session).
   const response = await fetch(NEXUS_URL, {
-    headers: {
-      cookie: nexusCookieHeader(source),
-      RSC: "1",
-      "user-agent": "pi-fireworks-nexus-window/1.0",
-    },
+    headers,
     redirect: "manual",
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  }).catch((err) => {
-    // Never echo the request (its headers carry the session).
-    if (err?.name === "TimeoutError") throw new Error(`Nexus request timed out after ${REQUEST_TIMEOUT_MS / 1000}s`);
-    throw new Error("Nexus request failed");
+  }).catch(async (err) => {
+    if (!isHeadersOverflow(err)) throw nexusRequestError(err);
+    return nexusTransport.getWithLargeHeaders(NEXUS_URL, headers, REQUEST_TIMEOUT_MS).catch((retryErr) => {
+      throw nexusRequestError(retryErr);
+    });
   });
   applyNexusSetCookies(response, source);
   if ((response.status >= 300 && response.status < 400) || response.status === 401 || response.status === 403) {
