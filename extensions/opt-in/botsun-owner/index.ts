@@ -908,6 +908,7 @@ export function handleOwnerRequest(c: Conn, req: unknown, opts: { longerTimeout?
 		// What this version takes, so Botsun can say "reload it" instead of a failed signature.
 		return { nonce: newNonce(c), session_id: c.sessionId, features: featureList(c) };
 	}
+	if (r.type === "queue_mutate") return queueRequest(c, r);
 	if (r.type === "say_audio") return sayAudio(c, r);
 	if (r.type === "release") return releaseHeld(c, r);
 	if (r.type === "drop") return dropHeld(c, r);
@@ -1232,6 +1233,7 @@ function applyHostFeatures(c: Conn, msg: Record<string, unknown>): boolean {
 	}
 	// The catalogue: hello carried only its first page, and this host can hold all of it.
 	if (c.hostFeatures.has("model_pages")) sendModels(c);
+	publishQueue(c);
 	return true;
 }
 
@@ -2181,8 +2183,60 @@ export function escrow(c: Conn, out: ReturnedSteer[], publish = true): void {
 	if (publish) sendReturned(c, out);
 }
 
+function queueStamp(c: Conn) {
+	if (c.launch || !c.sessionId || c.queue?.schema !== 1 || c.queue.active !== c.sessionId || !c.drainQueue) return;
+	const { epoch, revision } = fifo.active(c.queue);
+	return { epoch, revision };
+}
+
+function publishQueue(c: Conn): void {
+	const stamp = queueStamp(c);
+	if (!stamp || !c.queue || !c.connected || !c.hostFeatures?.has("model_pages")) return;
+	const q = fifo.active(c.queue);
+	reportFeatures(c, false);
+	const frame = (phase: string, data = {}) => write(c, "queue_changed", { session_id: c.sessionId, ...stamp, phase, ...data });
+	frame("begin", { paused: q.paused, count: q.items.length, receipts: c.queue.receipts.size, uncertain: q.uncertain });
+	q.items.forEach(({ id, version, state, text, uploads }, index) => frame("item", { index, item: { id, version, state, text, uploads } }));
+	for (const { device, session, epoch, op_id, revision } of c.queue.receipts.values()) frame("receipt", { receipt: { device, session, epoch, op_id, revision } });
+	frame("end");
+}
+
+function queueRequest(c: Conn, r: Record<string, unknown>): Record<string, unknown> {
+	const reject = (status: number) => ({ ok: true, status });
+	const store = c.queue;
+	if (!queueStamp(c) || !store || c.closed) return reject(409);
+	const validId = (s: unknown) => typeof s === "string" && STEER_ID.test(s);
+	const fields = ["type", "sig_v", "nonce", "signature", "device_id", "op", "epoch", "op_id", "attempt_id", "expected", "item_id", "text"];
+	if (Object.keys(r).some((k) => !fields.includes(k)) || typeof r.op !== "string" || !["enqueue", "edit", "remove", "send_now", "resume"].includes(r.op) ||
+		!validId(r.epoch) || !validId(r.op_id) || !validId(r.attempt_id) || (r.op === "resume" ? "item_id" in r : !validId(r.item_id)) ||
+		!Number.isSafeInteger(r.device_id) || Number(r.device_id) <= 0 || !Number.isSafeInteger(r.expected) || Number(r.expected) < 0 ||
+		(r.op === "enqueue" || r.op === "edit" ? typeof r.text !== "string" || !r.text.trim() || !r.text.isWellFormed() : "text" in r)) return reject(400);
+	if (r.sig_v !== 3) return reject(403);
+	if (typeof r.text === "string" && (r.text.length > TEXT_MAX || Buffer.byteLength(JSON.stringify(r.text)) > 46 * 1024)) return reject(413);
+	const m = r as fifo.Mutation;
+	const decision = `queue_${m.op}`;
+	const denied = verifyDevice(c, r, { decision, digest: () => "", v2: { kind: "session", decision, payload: () => fifo.payload(m) } });
+	if (denied) return reject(403);
+	const result = fifo.mutate(store, Number(r.device_id), m, !c.framing && !c.pendingCompact?.() && !compacting);
+	if (result.status !== 200) return reject(result.status);
+	const { epoch, revision } = result.receipt;
+	publishQueue(c);
+	if (result.claim) {
+		const { item } = result.claim;
+		try {
+			const reply = deliverSay(c, item.text, [], [], { clientId: item.id });
+			fifo.finish(store, result.claim, reply instanceof Promise ? "uncertain" : reply.ok ? "sent" : "failed");
+		} catch { fifo.finish(store, result.claim, "failed"); }
+		publishQueue(c);
+	} else if (revision === fifo.active(store).revision) c.drainQueue?.();
+	return { ok: true, status: 200, epoch, revision, outcome: "accepted" };
+}
+
 function pauseQueue(c?: Conn): void {
-	if (c?.queue?.schema === 1) fifo.pause(fifo.active(c.queue));
+	if (c?.queue?.schema === 1) {
+		fifo.pause(fifo.active(c.queue));
+		publishQueue(c);
+	}
 }
 
 function bindQueue(c: Conn, ctx: ExtensionContext, ready: (settled: boolean) => boolean, invoke: (claim: fifo.Claim) => void, reason?: string): void {
@@ -2196,6 +2250,7 @@ function bindQueue(c: Conn, ctx: ExtensionContext, ready: (settled: boolean) => 
 		if (c.closed || c.drainQueue !== drain || store.active !== c.sessionId || !fifo.active(store).items.length || !ready(settled)) return;
 		const claim = fifo.gate(store, true);
 		if (!claim) return;
+		publishQueue(c);
 		const { item } = claim;
 		if (fifo.barrier(item)) return invoke(claim);
 		if (item.uploads?.length) {
@@ -2205,7 +2260,9 @@ function bindQueue(c: Conn, ctx: ExtensionContext, ready: (settled: boolean) => 
 		if (slashCommand(item.text) && c.command) {
 			let completion: Promise<CommandResult> | undefined;
 			const done = (result: CommandResult) => {
-				if (fifo.finish(store, claim, result) && result === "sent") queueMicrotask(() => c.drainQueue?.());
+				if (!fifo.finish(store, claim, result)) return;
+				publishQueue(c);
+				if (result === "sent") queueMicrotask(() => c.drainQueue?.());
 			};
 			try {
 				const outcome = c.command(item.text, false, (promise) => { completion = promise; });
@@ -2217,12 +2274,13 @@ function bindQueue(c: Conn, ctx: ExtensionContext, ready: (settled: boolean) => 
 			const reply = deliverSay(c, item.text, [], [], { clientId: item.id, noCommands: true });
 			fifo.finish(store, claim, reply instanceof Promise ? "uncertain" : reply.ok ? "sent" : "failed");
 		} catch { fifo.finish(store, claim, "failed"); }
+		publishQueue(c);
 	};
 	c.drainQueue = drain;
 	const t = store.transition;
 	if (t && t.shutdown && t.kind === reason && !t.started) {
 		t.started = c.sessionId;
-		fifo.drive(store, t, (items) => { recover(items); drain(); });
+		fifo.drive(store, t, (items) => { recover(items); publishQueue(c); drain(); });
 	} else if (store.active !== c.sessionId) {
 		recover(fifo.changeSession(store, c.sessionId), false);
 	}
@@ -2568,6 +2626,10 @@ function listenOwner(c: Conn): void {
 			let req: unknown;
 			try {
 				req = JSON.parse(line);
+				if ((req as { type?: unknown })?.type === "queue_mutate") {
+					const names = [...line.matchAll(/"(?:[^"\\]|\\.)*"\s*:/g)];
+					if (names.length !== Object.keys(req as object).length) req = undefined;
+				}
 			} catch {
 				req = undefined;
 			}
@@ -2914,7 +2976,7 @@ function featureList(c: Conn): string[] {
 		"jobs",
 		// A phone steer goes straight into pi, as a typed one does; `unsteer` stays advertised (and answered,
 		// always with nothing withdrawn) because Botsun and the app still send it.
-		"unsteer", EVENT_FEATURE,
+		"unsteer", EVENT_FEATURE, ...(queueStamp(c) ? ["queue_v1"] : []),
 		...(hasStash ? ["stash"] : []), ...(c.reload ? ["reload"] : []),
 		...(c.restart && restartTarget() ? ["restart"] : [])];
 }
@@ -2922,10 +2984,11 @@ function featureList(c: Conn): string[] {
 /** A features line; unless forced, only when they changed since Botsun was last told (restart comes and goes). */
 function reportFeatures(c: Conn, force = true): void {
 	const features = featureList(c);
-	const key = JSON.stringify(features);
+	const queue = queueStamp(c);
+	const key = JSON.stringify({ features, queue });
 	if (!force && key === c.featuresSent) return;
 	c.featuresSent = key;
-	write(c, "features", { features });
+	write(c, "features", { features, queue });
 }
 
 /** The conversation a sandbox template's pi was started in, from its first session: Botsun starts it
@@ -2962,8 +3025,10 @@ export function terminalField(env: NodeJS.ProcessEnv = process.env): { terminal?
 function sendHello(c: Conn): void {
 	c.boundId = c.sessionId;
 	const features = featureList(c);
-	c.featuresSent = JSON.stringify(features);
+	const queue = queueStamp(c);
+	c.featuresSent = JSON.stringify({ features, queue });
 	write(c, "hello", {
+		queue,
 		parent: residentParent(c.hostFeatures, parentAddress),
 		features,
 		cwd: c.cwd,
@@ -3659,7 +3724,7 @@ function main(pi: ExtensionAPI): void {
 			const c = conn;
 			const store = c?.queue;
 			if (!store || !c) return;
-			const failed = () => { fifo.finish(store, claim, "failed"); };
+			const failed = () => { if (fifo.finish(store, claim, "failed")) publishQueue(c); };
 			const cmd = slashCommand(claim.item.text);
 			if (!cmd || cmd.name === "resume" || (cmd.name !== "fork" && cmd.args)) return failed();
 			const id = randomUUID();
@@ -3689,7 +3754,7 @@ function main(pi: ExtensionAPI): void {
 					if (!live() || !queueReady(false) || !commandCtx.isIdle() || commandCtx.sessionManager.getSessionId() !== c.sessionId) return failed();
 				} catch { return failed(); }
 				const t = fifo.begin(store, claim, kind, Date.now() + HANDOFF_MS);
-				fifo.drive(store, t, () => {});
+				fifo.drive(store, t, () => publishQueue(c));
 				const withSession = async (replacement: ExtensionCommandContext) => { t.proof = replacement.sessionManager.getSessionId(); };
 				try {
 					const result = kind === "reload" ? await commandCtx.reload() : kind === "new" ? await commandCtx.newSession({ withSession }) : await commandCtx.fork(choice, { withSession });
@@ -3873,7 +3938,7 @@ function main(pi: ExtensionAPI): void {
 			reportSubagents(conn);
 			// A reload may have added or dropped commands: the phone's "/" list follows.
 			try { write(conn, "commands", { commands: commands() }); } catch {}
-			try { reportFeatures(conn); } catch {}
+			try { reportFeatures(conn); publishQueue(conn); } catch {}
 			try { sendModels(conn, models()); } catch {}
 			// And what the phone shows from hello: context use and the stash, fresh, not after the next run.
 			write(conn, "context", { context: (() => { try { return context(); } catch { return null; } })() });

@@ -1670,7 +1670,9 @@ test("resident hello waits for host support and pages the catalogue once", async
 	down(srv, features);
 	await until(() => srv.types().includes("models"));
 	await sleep(100);
-	assert.deepEqual(srv.types(), ["hello", "hello", "models"]);
+	assert.deepEqual(srv.types(), ["hello", "hello", "models", "queue_changed", "queue_changed"]);
+	assert.deepEqual(srv.lines.slice(3).map((line) => line.phase), ["begin", "end"]);
+	assert.equal(srv.lines[3].epoch, srv.lines[1].queue.epoch);
 });
 
 test("hello carries the model id and the first page of the models the phone's picker offers", async () => {
@@ -3831,6 +3833,32 @@ async function sayV3(key, text, { host = HOST, deviceId = 7 } = {}) {
 	const signature = signV3(key, nonce, "session", "say", `botsun-propose-text-v1\n${text}`, { host, deviceId: String(deviceId) });
 	return ask({ type: "say", text, nonce, device_id: deviceId, sig_v: 3, signature });
 }
+
+test("v3 queue binds text, nonce and host; accepted retries never add a second prompt", async () => {
+	const key = phoneKey();
+	writeKeysWithHost({ 7: key.raw.toString("base64") });
+	const m = await owner();
+	const c = globalThis[Symbol.for("botsun-owner.v1")];
+	const q = c.queue.sessions.get("sid-a");
+	const op_id = crypto.randomUUID(), item_id = crypto.randomUUID();
+	const request = async (host = HOST) => {
+		const { nonce } = await ask({ type: "nonce" });
+		const attempt_id = crypto.randomUUID();
+		const fields = { epoch: q.epoch, op_id, attempt_id, item_id, expected: 0, text: "queued" };
+		const payload = Object.entries(fields).map(([k, v]) => `${k} ${sha(String(v))}`).join("\n") + "\nuploads -";
+		return { type: "queue_mutate", device_id: 7, sig_v: 3, nonce, op: "enqueue", ...fields, signature: signV3(key, nonce, "session", "queue_enqueue", payload, { host }) };
+	};
+	assert.equal((await ask(await request("other.invalid"))).status, 403);
+	assert.equal((await ask({ ...await request(), text: "changed" })).status, 403);
+	assert.equal((await ask({ ...await request(), key: "call" })).status, 400);
+	assert.equal(m.sent.length, 0);
+	const first = await request();
+	const reply = await ask(first);
+	assert.equal(reply.status, 200);
+	assert.equal((await ask(first)).status, 403);
+	assert.deepEqual(await ask(await request()), reply);
+	assert.deepEqual(m.sent.map((s) => s.content), ["queued"]);
+});
 
 test("v3: verifies against owner-keys.json's host; a signature for another host, or as v2, is refused", async () => {
 	const key = phoneKey();
