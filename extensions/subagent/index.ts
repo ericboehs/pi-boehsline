@@ -462,11 +462,15 @@ function register(pi: ExtensionAPI, description: string) {
 			// extensions/subagent/sandbox.ts). Its stdout is the guest pi's JSONL, so everything
 			// below — parsing, the bg filter, the children row, stop — is unchanged.
 			const sandboxed = (job: Job, agent: Agent) => job.sandbox ?? agent.sandbox ?? false;
-			const jobs = requested.map((job) => {
+			const jobs = requested.map((request): Job & { fast: boolean; note?: string; error?: string } => {
+				const job = { ...request, cwd: path.resolve(ctx.cwd, request.cwd ?? "") };
 				const agent = byName.get(job.agent);
 				const raw = job.model ?? agent?.model ?? defaultModel;
-				const model = raw?.replace(/:fast$/, "");
-				const wantsFast = raw !== model && agent !== undefined && !sandboxed(job, agent);
+				const model = raw?.replace(/:fast$/i, "");
+				if (model && /:fast(?=:|$)/i.test(model)) {
+					return { ...job, model, fast: false, note: undefined, error: ":fast must appear once at the end of the model" };
+				}
+				const wantsFast = raw !== model && agent !== undefined && !agent.runner && !sandboxed(job, agent);
 				if (!wantsFast) return { ...job, model, fast: false, note: undefined };
 				const tier = model?.startsWith("openai-codex/")
 					? checkCodexFast()
@@ -506,6 +510,10 @@ function register(pi: ExtensionAPI, description: string) {
 					}
 					if (agent.runner) {
 						lines.push(`[${job.agent}] ${retiredRunner(agent)}`);
+						continue;
+					}
+					if (job.error) {
+						lines.push(`[${job.agent}] ${job.error}`);
 						continue;
 					}
 					const { model, fast, note } = job;
@@ -601,6 +609,7 @@ function register(pi: ExtensionAPI, description: string) {
 				const agent = byName.get(job.agent);
 				if (!agent) return { agent: job.agent, task: job.task, ok: false, output: `Unknown agent "${job.agent}". Available: ${[...byName.keys()].join(", ")}.` };
 				if (agent.runner) return { agent: job.agent, task: job.task, ok: false, output: retiredRunner(agent) };
+				if (job.error) return { agent: job.agent, task: job.task, ok: false, output: job.error };
 				const { model, fast } = job;
 				let invocation: { cmd: string; args: string[] };
 				let tmpDir: string | undefined;

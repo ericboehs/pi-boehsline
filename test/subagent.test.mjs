@@ -369,7 +369,7 @@ for (const folder of ["main", "plain", "linked", "nested", "submodule"]) {
 }
 
 for (const background of [false, true]) {
-  for (const folder of ["nested", "main", "plain", "sandbox", "alias", "missing"]) {
+  for (const folder of ["nested", "main", "plain", "sandbox", "alias", "missing", "relative"]) {
     test(`${background ? "bg" : "fg"} child worktree: ${folder}`, async (t) => {
       const { listChildren, resetChildren } = await import("../lib/children.ts");
       resetChildren();
@@ -391,13 +391,13 @@ for (const background of [false, true]) {
         req.reply({ id: "job", logPath: path.join(dirs.plain, "log") });
       });
       const sandbox = folder === "sandbox";
-      const cwd = sandbox ? dirs.linked : dirs[folder];
+      const cwd = folder === "relative" ? "docs" : sandbox ? dirs.linked : dirs[folder];
       if (folder === "alias") h.ctx.cwd = cwd;
       const result = await h.run({ agent: "scout", task: "check folder", background, sandbox, cwd: folder === "alias" ? undefined : cwd });
       if (!background) assert.equal(result.details.results[0].ok, folder !== "missing", textOf(result));
       const rows = listChildren();
       assert.equal(rows.length, 1);
-      if (["nested", "alias"].includes(folder)) assert.equal(rows[0].worktree, dirs.linked);
+      if (["nested", "alias", "relative"].includes(folder)) assert.equal(rows[0].worktree, dirs.linked);
       else assert.equal(Object.hasOwn(rows[0], "worktree"), false);
     });
   }
@@ -516,6 +516,16 @@ test("subagent :medium:fast preserves thinking and enables priority", async (t) 
   codexWeek(t, 0);
   assert.equal(await runWithChild(echoModel, { PI_CODEX_FAST: "0" }, undefined, `${codex}:medium:fast`), `${codex}:medium|1`);
 });
+
+test("subagent accepts uppercase :FAST", async () => {
+  assert.match(await runWithChild(echoModel, {}, undefined, `${codex}:FAST`), /\|1$/);
+});
+
+for (const suffix of [":fast:medium", ":fast:fast"]) {
+  test(`subagent refuses misplaced ${suffix}`, async () => {
+    assert.match(await runWithChild(echoModel, {}, undefined, codex + suffix), /:fast must appear once at the end/);
+  });
+}
 
 test("subagent without :fast does not inherit parent priority", async () => {
   assert.equal(await runWithChild(echoModel, { PI_CODEX_FAST: "1" }, undefined, codex), `${codex}|unset`);

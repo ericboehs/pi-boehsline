@@ -231,6 +231,8 @@ test("an agent file with a runner (the retired cursor one) is refused with one l
 	process.env.ARGS_FILE = fake.argsFile;
 	try {
 		const h = mount({ agents: { "cursor-net": "runner: cursor" } });
+		const refused = await h.run({ agent: "cursor-net", task: "edit", model: "openai-codex/example:fast" });
+		assert.doesNotMatch(textOf(refused), /Fast/);
 		const result = await h.run({ agent: "cursor-net", task: "edit a file", sandbox: true });
 		assert.equal(result.details?.results?.[0]?.ok, false);
 		assert.match(textOf(result), /sets runner: cursor, which subagent no longer runs\. Use the cursor tool/);
