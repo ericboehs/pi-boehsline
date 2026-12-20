@@ -280,9 +280,9 @@ interface Conn {
 /** What inject is told about a message: see Conn.inject. */
 export interface SteerMeta { id?: string; text?: string; attachments?: number }
 /** A steer on its way back to the phone, and the conversation it was said in. */
-export interface ReturnedSteer { id: string; text: string; at: number; sessionId: string | null; why: "withdrawn" | "stopped" }
+export interface ReturnedSteer { id: string; text: string; at: number; sessionId: string | null; why: "withdrawn" | "stopped" | "switched"; by?: number; attachments?: number }
 /** Steers kept for Botsun at most (the oldest go first): its own escrow takes as many per session. */
-export const RETURNED_MAX = 50;
+export const RETURNED_MAX = 100;
 
 const store = globalThis as unknown as { [STORE]?: Conn };
 
@@ -2164,13 +2164,13 @@ const STEER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
 function sendReturned(c: Conn, items: ReturnedSteer[]): void {
 	for (const s of items) {
 		try {
-			write(c, "returned", { session_id: s.sessionId, steers: [{ id: s.id, text: s.text, at: new Date(s.at).toISOString(), why: s.why }] });
+			write(c, "returned", { session_id: s.sessionId, steers: [{ id: s.id, text: s.text, at: new Date(s.at).toISOString(), why: s.why, by: s.by, attachments: s.attachments }] });
 		} catch {}
 	}
 }
 
 /** Into the escrow (Conn.returned, at most RETURNED_MAX) and down to Botsun. */
-function escrow(c: Conn, out: ReturnedSteer[]): void {
+export function escrow(c: Conn, out: ReturnedSteer[]): void {
 	if (!out.length) return;
 	const all = (c.returned ??= []);
 	all.push(...out);

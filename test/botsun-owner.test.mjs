@@ -107,6 +107,29 @@ beforeEach(() => {
 	rmSync(pinDir, { recursive: true, force: true });
 });
 
+test("one ack releases 50 stopped and 32 switched copies after reconnect", async () => {
+	const srv = await server();
+	process.env.BOTSUN_OWNER_SOCK = srv.path;
+	const m = await mount();
+	await m.fire("session_start", { reason: "startup" });
+	await until(() => srv.lines.length > 0);
+	const c = globalThis[Symbol.for("botsun-owner.v1")];
+	const items = Array.from({ length: 82 }, (_, n) => ({
+		id: `44444444-4444-4444-8444-${String(n).padStart(12, "0")}`, text: `message ${n}`, at: Date.now(), sessionId: "sid-a",
+		...(n < 50 ? { why: "stopped" } : { why: "switched", by: 7, attachments: 2 }),
+	}));
+	m.mod.escrow(c, items.slice(0, 50));
+	m.mod.escrow(c, items.slice(50));
+	assert.equal(c.returned.length, 82);
+	m.mod.resendReturned(c);
+	const copies = () => srv.lines.filter((line) => line.type === "returned").flatMap((line) => line.steers);
+	await until(() => copies().length === 164);
+	const fields = ({ id, text, why, by, attachments }) => [id, text, why, by, attachments];
+	assert.deepEqual(copies().map(fields), [...items, ...items].map(fields));
+	down(srv, { v: 1, type: "returned_ack", ids: items.map((item) => item.id) });
+	await until(() => c.returned.length === 0);
+});
+
 test("hello on connect, then busy/idle/prompt/prompt_end/bye", async () => {
 	const srv = await server();
 	process.env.BOTSUN_OWNER_SOCK = srv.path;
