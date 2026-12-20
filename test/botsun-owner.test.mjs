@@ -151,7 +151,41 @@ for (const kind of ["new", "fork", "reload"]) test(`queued /${kind} carries the 
 	assert.equal(c.returned, undefined);
 });
 
-for (const scenario of ["target", "picker", "occupied", "cancel"]) test(`queued resume ${scenario}`, async () => {
+test("queue ack retires only the matching fence", async () => {
+	const { c, srv } = await queueHarness();
+	c.fences = new Map([["a", "old"], ["b", "new"]]);
+	down(srv, { v: 1, type: "queue_ack", id: "old" });
+	await until(() => !c.fences.has("a"));
+	assert.equal(c.fences.get("b"), "new");
+});
+
+test("queue reload with an unknown schema offers waiting text without draining", async () => {
+	const { m, c, q, add } = await queueHarness();
+	add("recover this");
+	c.queue.schema = 2;
+	await m.fire("session_shutdown", { reason: "reload" });
+	const next = await mount();
+	await next.fire("session_start", { reason: "reload" });
+	assert.equal(c.drainQueue, undefined);
+	assert.equal(c.returned?.[0]?.text, "recover this");
+	assert.equal(q.items.length, 1);
+	assert.equal(next.sent.length, 0);
+});
+
+test("queue reload releases a claimed barrier before its handler runs", async () => {
+	const { m, c, q, add } = await queueHarness();
+	m.pi.sendUserMessage = () => {};
+	add("/new"); add("tail"); c.drainQueue();
+	assert.equal(q.items[0].state, "claimed");
+	await m.fire("session_shutdown", { reason: "reload" });
+	const next = await mount();
+	await next.fire("session_start", { reason: "reload" });
+	assert.equal(q.items[0].state, "waiting");
+	assert.equal(q.paused, true);
+	assert.equal(q.items.length, 2);
+});
+
+for (const scenario of ["target", "picker", "occupied", "cancel", "dead", "late", "competing"]) test(`queued resume ${scenario}`, async () => {
 	const { SessionManager } = await import("@earendil-works/pi-coding-agent");
 	const { m, c, q, add } = await queueHarness();
 	const target = crypto.randomUUID();
@@ -161,6 +195,7 @@ for (const scenario of ["target", "picker", "occupied", "cancel"]) test(`queued 
 	assert.equal((await SessionManager.list(m.ctx.cwd, root))[0].id, target);
 	const lock = join(ownerDir, `active-${sha(target)}`);
 	if (scenario === "occupied") writeFileSync(lock, String(process.ppid));
+	if (scenario === "dead") writeFileSync(lock, "2147483647");
 	let next, picks = 0, calls = 0;
 	m.pi.sendUserMessage = (text) => {
 		const [name, args] = text.slice(1).split(" ");
@@ -171,6 +206,18 @@ for (const scenario of ["target", "picker", "occupied", "cancel"]) test(`queued 
 				calls++;
 				assert.equal(selected, path);
 				assert.equal(readFileSync(lock, "utf8"), String(process.pid));
+				if (scenario === "late") {
+					const { drive } = await import("../extensions/opt-in/botsun-owner/queue.ts");
+					c.queue.transition.deadline = 0;
+					drive(c.queue, c.queue.transition, () => {});
+					return { cancelled: true };
+				}
+				if (scenario === "competing") {
+					await m.fire("session_shutdown", {reason:"new"});
+					next = await mount({ctx:{sessionManager:{getSessionId: () => "other", getSessionFile: () => path}}});
+					await next.fire("session_start", {reason:"new"});
+					return { cancelled: true };
+				}
 				await m.fire("session_shutdown", {reason:"resume"});
 				const sessionManager = { getSessionId: () => target, getSessionFile: () => path };
 				next = await mount({ctx:{sessionManager}});
@@ -182,6 +229,13 @@ for (const scenario of ["target", "picker", "occupied", "cancel"]) test(`queued 
 	};
 	add(scenario === "target" || scenario === "occupied" ? `/resume ${target}` : "/resume"); add("tail");
 	c.drainQueue();
+	if (scenario === "late" || scenario === "competing") {
+		await until(() => calls && !c.queue.transition && !c.queue.unsettled?.size);
+		assert.equal(existsSync(lock), false);
+		assert.equal(c.resumeLease, undefined);
+		if (scenario === "competing") assert.ok(c.queue.sessions.get("other").uncertain);
+		return;
+	}
 	await until(() => q.paused || next?.sent.length === 1);
 	assert.equal(picks, scenario === "target" || scenario === "occupied" ? 0 : 1);
 	if (scenario === "occupied" || scenario === "cancel") {
@@ -195,7 +249,7 @@ for (const scenario of ["target", "picker", "occupied", "cancel"]) test(`queued 
 	}
 });
 
-for (const mode of ["missing", "corrupt", "accepted", "throw"]) test(`queue pinned photo ${mode}`, async () => {
+for (const mode of ["missing", "corrupt", "accepted", "throw", "socket", "switch", "ledger"]) test(`queue pinned photo ${mode}`, async () => {
 	const { m, c, q, srv } = await queueHarness();
 	const { mutate } = await import("../extensions/opt-in/botsun-owner/queue.ts");
 	const dir = mkdtempSync(join(home, "stage-"));
@@ -209,10 +263,30 @@ for (const mode of ["missing", "corrupt", "accepted", "throw"]) test(`queue pinn
 	let attempts = 0;
 	if (mode === "throw") c.inject = () => { attempts++; throw Error("refused"); };
 	c.hostFeatures = new Set(["model_pages"]);
-	assert.equal(mutate(c.queue, 7, { op: "enqueue", epoch: q.epoch, op_id: op, item_id: item, expected: 0, attempt_id: crypto.randomUUID(), text: "", uploads }, true).status, 200);
+	const mutation = { op: "enqueue", epoch: q.epoch, op_id: op, item_id: item, expected: 0, attempt_id: crypto.randomUUID(), text: "", uploads };
+	if (mode === "socket") {
+		const key = phoneKey();
+		writeKeysWithHost({ 7: key.raw.toString("base64") });
+		const { payload } = await import("../extensions/opt-in/botsun-owner/queue.ts");
+		const { nonce } = await ask({ type: "nonce" });
+		const req = { type: "queue_mutate", device_id: 7, sig_v: 3, nonce, ...mutation, signature: signV3(key, nonce, "session", "queue_enqueue", payload(mutation), {host: HOST}) };
+		for (const field of ["uid", "op"]) {
+			const raw = JSON.stringify(req).replace(`"${field}":`, `"${field}":0,"${field}":`);
+			assert.equal((await ask(raw)).error, "bad request");
+		}
+		assert.equal((await ask(req)).status, 200);
+	} else assert.equal(mutate(c.queue, 7, mutation, true).status, 200);
+	if (mode === "ledger") rmSync(join(dir, "queue-holds"));
 	c.drainQueue();
+	if (mode === "switch") {
+		const { changeSession } = await import("../extensions/opt-in/botsun-owner/queue.ts");
+		changeSession(c.queue, c.sessionId = "other");
+		await until(() => c.returned?.some(i => i.id === item && i.why === "switched" && i.attachments === 1 && i.sessionId === "other"));
+		assert.equal(m.sent.length, 0);
+		return;
+	}
 	await until(() => q.items[0]?.state !== "claimed");
-	if (mode === "accepted") {
+	if (mode === "accepted" || mode === "socket") {
 		assert.deepEqual(m.sent[0].content, [{ type: "image", data: "YWJj", mimeType: "image/png" }]);
 		assert.equal(q.items.length, 0);
 		await until(() => srv.lines.some(l => l.pin === op && l.action === "delivered"));
@@ -223,7 +297,7 @@ for (const mode of ["missing", "corrupt", "accepted", "throw"]) test(`queue pinn
 		assert.equal(m.sent.length, 0);
 		assert.equal(q.paused, true);
 		assert.equal(attempts, mode === "throw" ? 1 : 0);
-		assert.equal(q.items[0].state, mode === "throw" ? "waiting" : "blocked");
+		assert.equal(q.items[0].state, mode === "throw" || mode === "ledger" ? "waiting" : "blocked");
 		assert.equal(c.queue.dispositions?.size ?? 0, 0);
 	}
 });
@@ -1056,7 +1130,7 @@ function ask(req) {
 		c.on("data", (d) => { buf += d; });
 		c.on("end", () => resolve(JSON.parse(buf)));
 		c.on("error", reject);
-		c.write(`${JSON.stringify(req)}\n`);
+		c.write(`${typeof req === "string" ? req : JSON.stringify(req)}\n`);
 	});
 }
 
