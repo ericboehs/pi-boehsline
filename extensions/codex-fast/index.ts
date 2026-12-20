@@ -4,8 +4,11 @@ import { checkCodexFast } from "../../lib/codex-fast.ts";
 
 export default function codexFast(pi: ExtensionAPI) {
 	let enabled = process.env.PI_CODEX_FAST === "1";
+	delete process.env.PI_CODEX_FAST;
+	let checkedAt = 0;
 	const status = (ctx: ExtensionContext) => {
 		if (enabled) {
+			checkedAt = Date.now();
 			const { fast, note } = checkCodexFast();
 			enabled = fast;
 			if (note) ctx.ui.notify(note, "info");
@@ -24,6 +27,7 @@ export default function codexFast(pi: ExtensionAPI) {
 	pi.on("before_provider_request", ({ payload }, ctx) => {
 		if (!enabled || ctx.model?.provider !== "openai-codex") return;
 		if (!payload || typeof payload !== "object" || Array.isArray(payload)) return;
-		return { ...payload, service_tier: "priority" };
+		if (Date.now() - checkedAt >= 10 * 60_000) status(ctx);
+		if (enabled) return { ...payload, service_tier: "priority" };
 	});
 }

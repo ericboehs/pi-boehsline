@@ -59,6 +59,36 @@ test("Codex Fast under the weekly threshold ignores the five-hour window", () =>
   assertTier(mount("1"), true);
 });
 
+test("Fast rechecks the weekly limit on requests every ten minutes", (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  usage(20);
+  const h = mount("1");
+  usage(80);
+  now += 599999;
+  assertTier(h, true);
+  now++;
+  assertTier(h, false, ["Fast skipped: Codex week at 80%"]);
+});
+
+test("Fast consumes its startup flag instead of exporting it to children", () => {
+  process.env.PI_CODEX_FAST = "1";
+  codexFast({ on() {}, registerCommand() {} });
+  assert.equal(process.env.PI_CODEX_FAST, undefined);
+});
+
+test("Fast treats usage far in the future as unknown", () => {
+  usage(90, -120000);
+  assertTier(mount("1"), true, ["Fast: usage unknown"]);
+});
+
+test("zero cutoff disables Fast even without usage or at zero usage", () => {
+  process.env.PI_CODEX_FAST_MAX_WEEK = "0";
+  assert.equal(mount("1").request({}), undefined);
+  usage(0);
+  assert.equal(mount("1").request({}), undefined);
+});
+
 test("Codex Fast allows exactly 50 percent", () => {
   usage(50);
   assertTier(mount("1"), true);
@@ -98,7 +128,7 @@ test("Codex Fast respects the weekly override including both endpoints", () => {
   usage(63);
   for (const max of ["63", "100", "0"]) {
     process.env.PI_CODEX_FAST_MAX_WEEK = max;
-    assertTier(mount("1"), max !== "0", max === "0" ? ["Fast skipped: Codex week at 63%"] : []);
+    assertTier(mount("1"), max !== "0", max === "0" ? ["Fast skipped: weekly cutoff is 0%"] : []);
   }
 });
 
