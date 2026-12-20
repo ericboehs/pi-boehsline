@@ -151,6 +151,19 @@ for (const kind of ["new", "fork", "reload"]) test(`queued /${kind} carries the 
 	assert.equal(c.returned, undefined);
 });
 
+test("clearing a framing blocker releases the waiting head without an app poll", async () => {
+	const { m, c, q, add } = await queueHarness();
+	c.framing = Promise.resolve();
+	add("after framing");
+	c.drainQueue();
+	assert.equal(q.items[0].state, "waiting");
+	assert.equal(m.sent.length, 0);
+	c.framing = undefined;
+	await until(() => m.sent.length === 1, 1000);
+	assert.equal(m.sent[0].content, "after framing");
+	assert.equal(q.items.length, 0);
+});
+
 test("a queued model change keeps the head until its result and then starts one prompt", async () => {
 	const { m, c, q, add } = await queueHarness();
 	const model = { provider: "fixture", id: "example" };

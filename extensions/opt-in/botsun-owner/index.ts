@@ -142,6 +142,8 @@ const P256_SPKI = Buffer.from("3059301306072a8648ce3d020106082a8648ce3d030107034
 interface Conn {
 	queue?: fifo.Store;
 	drainQueue?: (settled?: boolean) => void;
+	queueWake?: ReturnType<typeof setTimeout>;
+	canSteerQueue?: () => boolean;
 	sock?: Socket;
 	connected: boolean;
 	closed: boolean;
@@ -2243,7 +2245,7 @@ function queueRequest(c: Conn, r: Record<string, unknown>): Record<string, unkno
 	const decision = `queue_${m.op}`;
 	const denied = verifyDevice(c, r, { decision, digest: () => "", v2: { kind: "session", decision, payload: () => fifo.payload(m) } });
 	if (denied) return reject(403);
-	const result = fifo.mutate(store, Number(r.device_id), m, !c.framing && !c.pendingCompact?.() && !compacting);
+	const result = fifo.mutate(store, Number(r.device_id), m, c.canSteerQueue?.() === true);
 	if (result.status !== 200) return reject(result.status);
 	const { epoch, revision } = result.receipt;
 	publishQueue(c);
@@ -2273,7 +2275,16 @@ function bindQueue(c: Conn, ctx: ExtensionContext, ready: (settled: boolean) => 
 		id: i.id, by: i.by, text: i.text, attachments: i.uploads?.length ?? 0, at: Date.now(), why: "switched", sessionId: c.sessionId,
 	})), publish);
 	const drain = (settled = false) => {
-		if (c.closed || c.drainQueue !== drain || store.active !== c.sessionId || !fifo.active(store).items.length || !ready(settled)) return;
+		if (c.closed || c.drainQueue !== drain || store.active !== c.sessionId || store.transition) return;
+		clearTimeout(c.queueWake);
+		const queue = fifo.active(store);
+		if (!queue.items.length || queue.paused || queue.items.some((item) => item.state !== "waiting")) return;
+		try {
+			if (!ready(settled) || store.unsettled?.size) {
+				if (!c.busy) c.queueWake = setTimeout(drain, 200).unref();
+				return;
+			}
+		} catch { pauseQueue(c); return; }
 		const claim = fifo.gate(store, true);
 		if (!claim) return;
 		publishQueue(c);
@@ -2310,7 +2321,7 @@ function bindQueue(c: Conn, ctx: ExtensionContext, ready: (settled: boolean) => 
 	} else if (store.active !== c.sessionId) {
 		recover(fifo.changeSession(store, c.sessionId), false);
 	}
-	queueMicrotask(() => { if (c.drainQueue === drain && ctx.sessionManager.getSessionId() === c.sessionId) drain(); });
+	queueMicrotask(drain);
 }
 
 /** Botsun has the phone's word that these came back (its returned_ack line): the escrow lets them go. */
@@ -3934,6 +3945,7 @@ function main(pi: ExtensionAPI): void {
 			if (!("boundId" in conn)) conn.boundId = conn.sessionId; // a connection from before boundId: its hello's
 			const rehello = helloOnSwitch(conn, info, conn.launch);
 			Object.assign(conn, info);
+			conn.canSteerQueue = () => !!conn && !conn.framing && !pendingCompact(ctx) && !held.length && !afterStop.length && !queuedCompact;
 			bindQueue(conn, ctx, queueReady, invoke, _event.reason);
 			if (rehello) {
 				// Back in its own conversation: a fresh hello, carrying everything below, and nothing of
@@ -3977,6 +3989,7 @@ function main(pi: ExtensionAPI): void {
 		}
 		conn = {
 			clearIconSet, iconSets,
+			canSteerQueue: () => !!conn && !conn.framing && !pendingCompact(ctx) && !held.length && !afterStop.length && !queuedCompact,
 			connected: false, closed: false, delay: retryBase(),
 			busy: false, prompt: null, promptDepth: 0, sessionName, setSessionName, ...info, launch: g[LAUNCH],
 			nonces: new Map(), inject, pendingCompact: () => pendingCompact(ctx), deliver, stop, stopReturning, close, reload, restart, command, commands, models, context, confirm, color, stopJob, sendMessage,
@@ -4463,7 +4476,9 @@ function main(pi: ExtensionAPI): void {
 		const c = conn;
 		conn = undefined;
 		if (!c || c.closed) return;
+		clearTimeout(c.queueWake);
 		c.drainQueue = undefined;
+		c.canSteerQueue = undefined;
 		if (c.queue?.schema === 1 && c.queue.transition) fifo.detach(c.queue.transition);
 		iconSets.changed = undefined;
 		iconSets.cancel();
