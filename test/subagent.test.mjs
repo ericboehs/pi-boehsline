@@ -495,7 +495,25 @@ const echoModel = `
 `;
 const codex = "openai-codex/gpt-6.3-astra";
 
-test("subagent :medium:fast preserves thinking and enables priority", async () => {
+function codexWeek(t, percent) {
+  const file = path.join(process.env.PI_CODING_AGENT_DIR, "usage-cache.json");
+  writeFileSync(file, JSON.stringify({ "codex-window": { windows: [{ label: "week", percent }], fetchedAt: Date.now() } }));
+  t.after(() => rmSync(file, { force: true }));
+}
+
+test("subagent :fast over the weekly threshold runs Standard and explains why", async (t) => {
+  codexWeek(t, 63);
+  const text = await runWithChild(echoModel, { PI_CODEX_FAST: "1", PI_CODEX_FAST_MAX_WEEK: "50" }, undefined, `${codex}:fast`);
+  assert.equal(text, `Fast skipped: Codex week at 63%\n${codex}|unset`);
+});
+
+test("subagent :fast missing weekly usage still enables priority with a note", async () => {
+  const text = await runWithChild(echoModel, { PI_CODEX_FAST: "0" }, undefined, `${codex}:fast`);
+  assert.equal(text, `Fast: usage unknown\n${codex}|1`);
+});
+
+test("subagent :medium:fast preserves thinking and enables priority", async (t) => {
+  codexWeek(t, 0);
   assert.equal(await runWithChild(echoModel, { PI_CODEX_FAST: "0" }, undefined, `${codex}:medium:fast`), `${codex}:medium|1`);
 });
 
@@ -524,6 +542,7 @@ test("background subagent :fast sets priority without a thinking level", async (
   const { command, text } = await backgroundModel(`${codex}:fast`);
   assert.ok(command.includes(`'--model' '${codex}'`));
   assert.match(command, /PI_CODEX_FAST=1 /);
+  assert.match(text, /\[scout\] Fast: usage unknown/);
   assert.doesNotMatch(text, /Warning/);
 });
 

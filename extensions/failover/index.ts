@@ -31,9 +31,7 @@
  * parseModelSpec, cachedSettings.
  */
 
-import { readFileSync, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { statSync } from "node:fs";
 
 import { isContextOverflow } from "@earendil-works/pi-ai";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
@@ -41,6 +39,8 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 import { loadConfig, userConfigPath, type ConfigObject } from "../../lib/config.ts";
 import { oneLine } from "../../lib/text.ts";
+import { readUsageCacheFile, type UsageCache, type UsageCacheEntry } from "../../lib/usage-cache.ts";
+export type { UsageCache, UsageCacheEntry } from "../../lib/usage-cache.ts";
 
 /** The message a failover sends to let the new model pick the work up. */
 export const CONTINUE_TEXT = "continue";
@@ -89,18 +89,6 @@ export interface AssistantSnapshot {
 	stopReason?: string;
 	errorMessage?: string;
 }
-
-/** The parts of provider-usage's cache entries this extension reads. */
-export interface UsageCacheEntry {
-	value?: string;
-	resetMs?: number;
-	resetDate?: string;
-	fetchedAt?: number;
-	quota?: { usedPercent?: number; remaining?: number; resetDate?: string; cycleEnd?: number };
-	windows?: Array<{ label?: string; percent?: number; resets_at?: string }>;
-}
-
-export type UsageCache = Record<string, UsageCacheEntry>;
 
 /**
  * Non-retryable quota/usage-limit wording. Mirrors pi-ai's
@@ -454,21 +442,6 @@ export function resetLabel(resetAt: number, nowMs = Date.now()): string {
 	return at.toDateString() === now.toDateString()
 		? time
 		: `${at.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${time}`;
-}
-
-/** One line, whitespace collapsed, at most `max` characters (an ellipsis counts). */
-
-function usageCachePath(): string {
-	return join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent"), "usage-cache.json");
-}
-
-function readUsageCacheFile(): UsageCache {
-	try {
-		const parsed: unknown = JSON.parse(readFileSync(usageCachePath(), "utf8"));
-		return isPlainObject(parsed) ? (parsed as UsageCache) : {};
-	} catch {
-		return {};
-	}
 }
 
 /** The outside world, so tests can mount the extension without pi's clock or files. */

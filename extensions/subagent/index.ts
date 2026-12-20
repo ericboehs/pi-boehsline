@@ -26,6 +26,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { checkCodexFast } from "../../lib/codex-fast.ts";
 import { activateToolSearch } from "../../lib/tool-search.ts";
 
 const MAX_TASKS = 8;
@@ -466,9 +467,11 @@ function register(pi: ExtensionAPI, description: string) {
 				const raw = job.model ?? agent?.model ?? defaultModel;
 				const model = raw?.replace(/:fast$/, "");
 				const wantsFast = raw !== model && agent !== undefined && !sandboxed(job, agent);
-				const fast = wantsFast && !!model?.startsWith("openai-codex/");
-				const warning = wantsFast && !fast ? "Warning: :fast ignored; requires openai-codex/…" : undefined;
-				return { ...job, model, fast, warning };
+				if (!wantsFast) return { ...job, model, fast: false, note: undefined };
+				const tier = model?.startsWith("openai-codex/")
+					? checkCodexFast()
+					: { fast: false, note: "Warning: :fast ignored; requires openai-codex/…" };
+				return { ...job, model, ...tier };
 			});
 			const sandboxChild = async (job: Job, agent: Agent, childId?: string) => {
 				const { sandboxInvocation } = await import("./sandbox.ts");
@@ -505,8 +508,8 @@ function register(pi: ExtensionAPI, description: string) {
 						lines.push(`[${job.agent}] ${retiredRunner(agent)}`);
 						continue;
 					}
-					const { model, fast, warning } = job;
-					if (warning) lines.push(`[${job.agent}] ${warning}`);
+					const { model, fast, note } = job;
+					if (note) lines.push(`[${job.agent}] ${note}`);
 					let inv: { cmd: string; args: string[] };
 					const title = kids.childTitle(job.title, job.task);
 					let envPrefix = "";
@@ -708,7 +711,7 @@ function register(pi: ExtensionAPI, description: string) {
 						const job = jobs[i];
 						if (!job) return;
 						const result = await runOne(job, i);
-						if (job.warning) result.output = `${job.warning}\n${result.output}`;
+						if (job.note) result.output = `${job.note}\n${result.output}`;
 						results[i] = result;
 						completed++;
 						emit();
