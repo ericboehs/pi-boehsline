@@ -30,7 +30,7 @@
 import { createHash, createPublicKey, randomBytes, randomUUID, verify as verifySignature } from "node:crypto";
 import { execFile, spawn } from "node:child_process";
 import { accessSync, appendFileSync, closeSync, existsSync, chmodSync, constants as fsConstants, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { open, type FileHandle } from "node:fs/promises";
+import { open, readFile, type FileHandle } from "node:fs/promises";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
@@ -1191,6 +1191,11 @@ export function serverLine(c: Conn, line: string): boolean {
 	if (v === 1 && type === "icon_op") return Buffer.byteLength(line) <= 4096 && !!c.iconSets?.answer(msg as Record<string, unknown>);
 	if (v === 1 && type === "icon_draft") return Buffer.byteLength(line) <= 4096 && draftAnswer(c.drafts, msg as Record<string, unknown>);
 	if (v === 1 && type === "features") return applyHostFeatures(c, msg as Record<string, unknown>);
+	if (v === 1 && type === "queue_ack" && c.queue?.schema === 1) {
+		const id = (msg as Record<string, unknown>).id;
+		if (typeof id === "string" && c.queue.dispositions?.delete(id)) c.drainQueue?.();
+		return true;
+	}
 	if (v === 1 && type === "returned_ack") return applyReturnedAck(c, msg as Record<string, unknown>);
 	if (v === 1 && type === "event") return applyEvent(c, msg as Record<string, unknown>);
 	if (v === 1 && isReplyType(type)) return takeReply(c.events ??= newEventState(), msg as Record<string, unknown>);
@@ -2215,7 +2220,7 @@ function queueItem(c: Conn, request: Record<string, unknown>) {
 function queueStamp(c: Conn) {
 	if (c.launch || !c.sessionId || c.queue?.schema !== 1 || c.queue.active !== c.sessionId || !c.drainQueue) return;
 	const { epoch, revision } = fifo.active(c.queue);
-	return { epoch, revision };
+	return { epoch, revision, incarnation: c.queue.incarnation ??= randomUUID() };
 }
 
 function publishQueue(c: Conn): void {
@@ -2224,6 +2229,7 @@ function publishQueue(c: Conn): void {
 	const q = fifo.active(c.queue);
 	reportFeatures(c, false);
 	const frame = (phase: string, data = {}) => write(c, "queue_changed", { session_id: c.sessionId, ...stamp, phase, ...data });
+	for (const [id, event] of c.queue.dispositions ?? []) frame("disposition", { id, ...event });
 	const previous = c.queueBase?.epoch === stamp.epoch ? c.queueBase : undefined;
 	const receipts = c.queue.receipts;
 	const removed = previous ? [...previous.receipts].filter(([key]) => !receipts.has(key)) : [];
@@ -2237,28 +2243,100 @@ function publishQueue(c: Conn): void {
 	c.queueBase = { ...stamp, receipts: new Map(receipts) };
 }
 
-function queueRequest(c: Conn, r: Record<string, unknown>): Record<string, unknown> {
+function validQueueUploads(list: unknown): list is fifo.Upload[] {
+	if (!Array.isArray(list) || !list.length || list.length > 4 || new Set(list.map(d => d?.uid)).size !== list.length) return false;
+	let bytes = 0;
+	for (const d of list) {
+		if (!d || Object.keys(d).length !== 6 || typeof d.uid !== "string" || !/^[a-f0-9]{32}$/.test(d.uid) || typeof d.sha256 !== "string" || !SHA256_HEX.test(d.sha256) || typeof d.name !== "string" || badName(d.name) || !d.name.isWellFormed() || typeof d.mime !== "string" || !Number.isSafeInteger(d.bytes) || d.bytes < 1) return false;
+		if (d.class === "video") {
+			if (!["video/mp4", "video/quicktime"].includes(d.mime) || d.bytes > 512 * 1024 * 1024) return false;
+		} else {
+			bytes += d.bytes;
+			if (bytes > 40 * 1024 * 1024) return false;
+			if (d.class === "image") {
+				if (!/^image\/(jpeg|png|heic|webp|gif)$/.test(d.mime) || Math.ceil(d.bytes / 3) * 4 > 5 * 1024 * 1024) return false;
+			} else if (d.class !== "file" || !/^[a-zA-Z0-9!#$&^_.+-]{1,127}\/[a-zA-Z0-9!#$&^_.+-]{1,127}$/.test(d.mime) || d.bytes > 25 * 1024 * 1024) return false;
+		}
+	}
+	return true;
+}
+
+async function queueAttachment(c: Conn, store: fifo.Store, claim: fifo.Claim, ready: () => boolean): Promise<void> {
+	const { item, queue } = claim;
+	let copies: Saved[] = [];
+	let result: "sent" | "yield" | "failed" | "blocked" = "blocked";
+	try {
+		if (!await hasQueueHold(c, store, item, queue.epoch)) return;
+		const uploads = item.uploads!;
+		const files = uploads.map(d => ({ ...d, path: join(uploadsDir(), `${d.uid}.part`) }));
+		const checked = checkUploads(files);
+		if (!checked || typeof checked === "string") return;
+		const taken = await takeUploads(files, checked.dir);
+		if (typeof taken === "string") return;
+		copies = taken;
+		const images: Image[] = [];
+		const saved: Saved[] = [];
+		for (const [i, d] of uploads.entries()) {
+			if (d.class === "image") images.push({ mime_type: d.mime, data: await readFile(taken[i].path, "base64") });
+			else saved.push({ ...taken[i], upload: d.class === "video" });
+		}
+		const framed = await withFrames(saved, runFile);
+		result = "yield";
+		if (c.closed || c.sessionId !== queue.session || store.active !== queue.session || !queue.items.includes(item) || !ready()) return;
+		result = "failed";
+		const text = framed.notes.length ? `${item.text.trim() ? item.text + "\n\n" : ""}${NOTES_MARK}\n${framed.notes.join("\n\n")}` : item.text;
+		const pics = [...images.map(i => ({ type: "image" as const, mimeType: i.mime_type, data: i.data })), ...framed.frames];
+		c.inject(pics.length ? [...(text.trim() ? [{ type: "text" as const, text }] : []), ...pics] : text, c.busy, { id: item.id, text: item.text, attachments: uploads.length });
+		copies = copies.filter((_, i) => uploads[i].class === "image");
+		result = "sent";
+	} catch {} finally {
+		dropTaken(copies);
+		if (fifo.finish(store, claim, result)) {
+			publishQueue(c);
+			if (result === "yield") c.drainQueue?.();
+		}
+	}
+}
+
+async function hasQueueHold(c: Conn, store: fifo.Store, item: fifo.Item, epoch: string): Promise<boolean> {
+	try {
+		const ledger = JSON.parse(await readFile(join(uploadsDir(), "queue-holds"), "utf8"));
+		return Array.isArray(ledger) && ledger.some(h => h.pid === process.pid && h.incarnation === store.incarnation && h.session === c.sessionId && h.epoch === epoch && h.op === item.pin && h.item === item.id && h.device === item.by && validQueueUploads(h.uploads) && h.uploads.length === item.uploads?.length && h.uploads.every((d: fifo.Upload, i: number) => Object.entries(d).every(([k, v]) => item.uploads![i][k as keyof fifo.Upload] === v)));
+	} catch { return false; }
+}
+
+async function queueRequest(c: Conn, r: Record<string, unknown>): Promise<Record<string, unknown>> {
 	const reject = (status: number) => ({ ok: true, status });
 	const store = c.queue;
 	if (!queueStamp(c) || !store || c.closed) return reject(409);
 	const validId = (s: unknown) => typeof s === "string" && STEER_ID.test(s);
-	const fields = ["type", "sig_v", "nonce", "signature", "device_id", "op", "epoch", "op_id", "attempt_id", "expected", "item_id", "text"];
+	const fields = ["type", "sig_v", "nonce", "signature", "device_id", "op", "epoch", "op_id", "attempt_id", "expected", "item_id", "text", "uploads", "receipt_only"];
+	if ("uploads" in r && (!validQueueUploads(r.uploads) || r.op === "remove" || r.op === "resume")) return reject(400);
 	if (Object.keys(r).some((k) => !fields.includes(k)) || typeof r.op !== "string" || !["enqueue", "edit", "remove", "send_now", "resume"].includes(r.op) ||
 		!validId(r.epoch) || !validId(r.op_id) || !validId(r.attempt_id) || (r.op === "resume" ? "item_id" in r : !validId(r.item_id)) ||
 		!Number.isSafeInteger(r.device_id) || Number(r.device_id) <= 0 || !Number.isSafeInteger(r.expected) || Number(r.expected) < 0 ||
-		(r.op === "enqueue" || r.op === "edit" ? typeof r.text !== "string" || !r.text.trim() || !r.text.isWellFormed() : "text" in r)) return reject(400);
+		(r.op === "enqueue" || r.op === "edit" ? typeof r.text !== "string" || (!r.text.trim() && !r.uploads) || !r.text.isWellFormed() : "text" in r)) return reject(400);
 	if (r.sig_v !== 3) return reject(403);
 	if (typeof r.text === "string" && r.text.length > TEXT_MAX) return reject(413);
 	const m = r as fifo.Mutation;
 	const decision = `queue_${m.op}`;
 	const denied = verifyDevice(c, r, { decision, digest: () => "", v2: { kind: "session", decision, payload: () => fifo.payload(m) } });
 	if (denied) return reject(403);
-	const result = fifo.mutate(store, Number(r.device_id), m, c.canSteerQueue?.() === true);
+	if (m.uploads && !r.receipt_only) {
+		const item = m.op === "enqueue" ? { pin: m.op_id, id: m.item_id!, by: Number(r.device_id), uploads: m.uploads, state: "waiting" as const, text: m.text!, version: 1 } : fifo.active(store).items.find(i => i.id === m.item_id);
+		if (!item || !await hasQueueHold(c, store, item, m.epoch)) r.receipt_only = true;
+		if (c.closed || c.queue !== store || queueStamp(c)?.epoch !== m.epoch) return reject(409);
+	}
+	const result = fifo.mutate(store, Number(r.device_id), m, c.canSteerQueue?.() === true, r.receipt_only === true);
 	if (result.status !== 200) return reject(result.status);
 	const { epoch, revision } = result.receipt;
 	publishQueue(c);
 	if (result.claim) {
 		const { item } = result.claim;
+		if (item.uploads) {
+			void queueAttachment(c, store, result.claim, () => c.canSteerQueue?.() === true);
+			return { ok: true, status: 200, epoch, revision, outcome: "accepted" };
+		}
 		try {
 			const reply = deliverSay(c, item.text, [], [], { clientId: item.id });
 			fifo.finish(store, result.claim, reply instanceof Promise ? "uncertain" : reply.ok ? "sent" : "failed");
@@ -2293,13 +2371,14 @@ function bindQueue(c: Conn, ctx: ExtensionContext, ready: (settled: boolean) => 
 				return;
 			}
 		} catch { pauseQueue(c); return; }
+		if ([...store.dispositions?.values() ?? []].some(d => d.action === "carry")) return;
 		const claim = fifo.gate(store, true);
 		if (!claim) return;
 		publishQueue(c);
 		const { item } = claim;
 		if (fifo.barrier(item)) return invoke(claim);
 		if (item.uploads?.length) {
-			fifo.finish(store, claim, "failed");
+			void queueAttachment(c, store, claim, () => c.drainQueue === drain && !queue.paused && ready(false));
 			return;
 		}
 		if (slashCommand(item.text) && c.command) {
@@ -3203,7 +3282,7 @@ function connect(c: Conn): void {
 /** Stop for good: bye if connected, end the socket, clear timers. */
 function close(c: Conn): void {
 	if (c.closed) return;
-	write(c, "bye");
+	write(c, "bye", { incarnation: c.queue?.incarnation });
 	failIconWait(c, ICON_DISCONNECTED);
 	c.clearIconSet?.();
 	c.iconSets?.enable(false);

@@ -151,6 +151,39 @@ for (const kind of ["new", "fork", "reload"]) test(`queued /${kind} carries the 
 	assert.equal(c.returned, undefined);
 });
 
+for (const mode of ["missing", "corrupt", "accepted", "throw"]) test(`queue pinned photo ${mode}`, async () => {
+	const { m, c, q, srv } = await queueHarness();
+	const { mutate } = await import("../extensions/opt-in/botsun-owner/queue.ts");
+	const dir = mkdtempSync(join(home, "stage-"));
+	process.env.BOTSUN_UPLOADS_DIR = dir;
+	cleanups.push(() => { delete process.env.BOTSUN_UPLOADS_DIR; });
+	const uid = "a".repeat(32);
+	const item = crypto.randomUUID(), op = crypto.randomUUID();
+	const uploads = [{ uid, class: "image", name: "photo.png", mime: "image/png", bytes: 3, sha256: sha("abc") }];
+	writeFileSync(join(dir, "queue-holds"), JSON.stringify([{ pid: process.pid, session: q.session, epoch: q.epoch, incarnation: c.queue.incarnation, item, op, device: 7, uploads, pinned: true }]));
+	if (mode !== "missing") writeFileSync(join(dir, `${uid}.part`), mode === "corrupt" ? "bad" : "abc");
+	let attempts = 0;
+	if (mode === "throw") c.inject = () => { attempts++; throw Error("refused"); };
+	c.hostFeatures = new Set(["model_pages"]);
+	assert.equal(mutate(c.queue, 7, { op: "enqueue", epoch: q.epoch, op_id: op, item_id: item, expected: 0, attempt_id: crypto.randomUUID(), text: "", uploads }, true).status, 200);
+	c.drainQueue();
+	await until(() => q.items[0]?.state !== "claimed");
+	if (mode === "accepted") {
+		assert.deepEqual(m.sent[0].content, [{ type: "image", data: "YWJj", mimeType: "image/png" }]);
+		assert.equal(q.items.length, 0);
+		await until(() => srv.lines.some(l => l.pin === op && l.action === "delivered"));
+		const line = srv.lines.find(l => l.pin === op);
+		down(srv, {v:1,type:"queue_ack",id:line.id});
+		await until(() => c.queue.dispositions.size === 0);
+	} else {
+		assert.equal(m.sent.length, 0);
+		assert.equal(q.paused, true);
+		assert.equal(attempts, mode === "throw" ? 1 : 0);
+		assert.equal(q.items[0].state, mode === "throw" ? "waiting" : "blocked");
+		assert.equal(c.queue.dispositions?.size ?? 0, 0);
+	}
+});
+
 test("queue claims carry only new receipts and the next frame uses that base", async () => {
 	const { c, q, add, srv } = await queueHarness();
 	down(srv, { v: 1, type: "features", features: ["model_pages"] });

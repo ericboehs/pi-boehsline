@@ -6,15 +6,15 @@ export type Mutation = {
 	epoch: string; op_id: string; attempt_id: string; expected: number; item_id?: string; text?: string; uploads?: readonly Upload[];
 };
 export type Item = {
-	id: string; text: string; by: number; uploads?: readonly Upload[]; version: number; state: "waiting" | "claimed" | "blocked";
+	id: string; text: string; by: number; pin?: string; uploads?: readonly Upload[]; version: number; state: "waiting" | "claimed" | "blocked";
 };
 type Receipt = { session: string; epoch: string; device: number; op_id: string; item_id?: string; digest: string; revision: number };
 export type Queue = { session: string; epoch: string; revision: number; paused: boolean; items: Item[]; uncertain?: string };
-export type Store = { schema: 1; active: string; sessions: Map<string, Queue>; receipts: Map<string, Receipt>; transition?: Transition; unsettled?: Set<string> };
+export type Store = { schema: 1; incarnation: string; dispositions?: Map<string, { action: string; item: string; pin: string; device: number }>;  active: string; sessions: Map<string, Queue>; receipts: Map<string, Receipt>; transition?: Transition; unsettled?: Set<string> };
 export type Claim = { queue: Queue; item: Item; now: boolean };
 export type Result = { status: 200; receipt: Receipt; claim?: Claim; removed?: Item } | { status: 409 | 413 };
 const fresh = (session: string): Queue => ({ session, epoch: randomUUID(), revision: 0, paused: false, items: [] });
-export const queueStore = (session: string): Store => ({ schema: 1, active: session, sessions: new Map([[session, fresh(session)]]), receipts: new Map() });
+export const queueStore = (session: string): Store => ({ schema: 1, incarnation: randomUUID(), active: session, sessions: new Map([[session, fresh(session)]]), receipts: new Map() });
 export const active = (store: Store): Queue => store.sessions.get(store.active)!;
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 const descriptors = (list?: readonly Upload[]) => list?.map((a) => `${a.uid} ${a.class} ${hash(a.name)} ${hash(a.mime)} ${a.bytes} ${a.sha256}`).join("\n");
@@ -31,7 +31,7 @@ function room(store: Store, ending?: string): string | undefined {
 	if (ending) pinned.delete(ending);
 	for (const [id, r] of store.receipts) if (!r.item_id || !pinned.has(r.item_id)) return id;
 }
-export function mutate(store: Store, device: number, m: Mutation, safeNow: boolean): Result {
+export function mutate(store: Store, device: number, m: Mutation, safeNow: boolean, receiptOnly = false): Result {
 	const q = active(store);
 	if (store.schema !== 1 || store.transition || q.epoch !== m.epoch) return { status: 409 };
 	const key = `${device}:${q.epoch}:${m.op_id}`;
@@ -43,6 +43,7 @@ export function mutate(store: Store, device: number, m: Mutation, safeNow: boole
 		store.receipts.set(key, prior);
 		return { status: 200, receipt: prior };
 	}
+	if (receiptOnly) return { status: 409 };
 	const index = q.items.findIndex((item) => item.id === m.item_id);
 	const item = q.items[index];
 	if (m.op === "enqueue" || m.op === "resume") {
@@ -59,13 +60,14 @@ export function mutate(store: Store, device: number, m: Mutation, safeNow: boole
 	let claim: Claim | undefined;
 	switch (m.op) {
 		case "enqueue":
-			q.items.push({ id: m.item_id!, text: m.text!, by: device, uploads: m.uploads, version: 1, state: "waiting" });
+			q.items.push({ id: m.item_id!, text: m.text!, by: device, pin: m.uploads ? m.op_id : undefined, uploads: m.uploads, version: 1, state: "waiting" });
 			break;
 		case "edit":
 			item.text = m.text!;
 			item.version++;
 			break;
 		case "remove":
+			dispose(store, item, "discard");
 			q.items.splice(index, 1);
 			break;
 		case "resume":
@@ -86,6 +88,12 @@ export function mutate(store: Store, device: number, m: Mutation, safeNow: boole
 	if (store.receipts.size < 4096) store.receipts.set(key, receipt);
 	return { status: 200, receipt, claim, removed: m.op === "remove" ? item : undefined };
 }
+function dispose(store: Store, item: Item, action: "carry" | "delivered" | "discard"): void {
+	if (!item.pin) return;
+	const pending = store.dispositions ??= new Map();
+	for (const [id, d] of pending) if (d.item === item.id) pending.delete(id);
+	pending.set(randomUUID(), { action, item: item.id, pin: item.pin, device: item.by });
+}
 export function pause(q: Queue): void {
 	if (!q.paused && q.items.length) { q.paused = true; q.revision++; }
 }
@@ -101,6 +109,7 @@ export function gate(store: Store, idle: boolean): Claim | undefined {
 export function finish(store: Store, claim: Claim, result: "sent" | "yield" | "failed" | "blocked" | "uncertain"): boolean {
 	const { queue: q, item } = claim;
 	if (q !== active(store) || item.state !== "claimed" || !q.items.includes(item)) return false;
+	if (result === "sent") dispose(store, item, "delivered");
 	if (result === "sent" || result === "uncertain") q.items.splice(q.items.indexOf(item), 1);
 	else item.state = result === "blocked" ? "blocked" : "waiting";
 	if (result === "uncertain") q.uncertain = item.id;
@@ -113,6 +122,7 @@ export function changeSession(store: Store, target: string): Item[] {
 	const source = active(store);
 	if (source.session === target) return [];
 	delete store.transition;
+	for (const item of source.items) dispose(store, item, "discard");
 	const copies = source.items.filter((i) => i.state !== "claimed");
 	source.items = [];
 	source.paused = false;
@@ -158,6 +168,7 @@ export function drive(store: Store, t: Transition, notify: (returned: Item[]) =>
 			if (target !== source.session) {
 				const next = fresh(target);
 				next.items = source.items.splice(0);
+				for (const item of next.items) dispose(store, item, "carry");
 				next.paused = source.paused;
 				source.paused = false;
 				store.sessions.set(target, next);
