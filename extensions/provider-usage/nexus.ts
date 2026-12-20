@@ -4,7 +4,7 @@ import type { UsageWindowSnapshot } from "../../lib/usage-snapshot.ts";
 function flightText(page: string): string {
   const pieces: string[] = [];
   for (const match of page.matchAll(/self\.__next_f\.push\(\[\s*1\s*,\s*("(?:[^"\\]|\\.)*")\s*\]\)/g)) {
-    try { pieces.push(JSON.parse(match[1])); } catch { /* ignore malformed chunks */ }
+    try { pieces.push(JSON.parse(match[1]!)); } catch { /* ignore malformed chunks */ }
   }
   return pieces.length ? pieces.join("") : page;
 }

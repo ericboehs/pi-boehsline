@@ -249,7 +249,7 @@ test("summarizeUsageCache marks fresh, stale, and missing without treating a hol
   }, NOW);
 
   // One row per driver; a cache hole becomes a missing row, not a zero.
-  assert.equal(rows.length, 12);
+  assert.equal(rows.length, 13);
   assert.equal(row("ollama-usage", {
     "ollama-usage": { value: "$1 / $60 (2%)", commandText: "Included (pro): $1 of $60", fetchedAt: NOW - 30_000 },
   }).status, "fresh");

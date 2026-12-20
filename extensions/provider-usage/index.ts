@@ -1,6 +1,7 @@
 /**
  * All usage/quota chips in one extension: codex, copilot, grok, claude (pi's
- * Anthropic OAuth), cerebras, opencode-go (status-line windows) and baseten,
+ * Anthropic OAuth), cerebras, opencode-go, fireworks-nexus (status-line
+ * windows) and baseten,
  * openrouter, ollama, openai-api, anthropic-api, fireworks (cost-slot chips).
  *
  * Each provider is a Driver: a provider gate, a fetch, and a display mode.
@@ -34,6 +35,7 @@ import { settingsFor } from "../../lib/config.ts";
 import { envOrSecret, readSecret, secretSourceLabel } from "../../lib/secrets.ts";
 import { activateToolSearch } from "../../lib/tool-search.ts";
 import { latestUsage, publishUsage, type ProviderUsageSnapshot, type UsageWindowSnapshot } from "../../lib/usage-snapshot.ts";
+import { nexusDisplay } from "./nexus.ts";
 
 const REQUEST_TIMEOUT_MS = 10_000;
 const SLOW_BILLING_TIMEOUT_MS = 30_000;
@@ -206,9 +208,13 @@ interface Driver {
    *  stretches (observed 9s responses), so it gets a looser leash. */
   timeoutMs?: number;
   command: { name: string; description: string; scopeNote: string };
-  /** Background polls require OAuth unless the billing fetch resolves its own credentials. */
+  /** Background polls require OAuth unless the fetch resolves its own credentials (billing, ownCredential). */
   background?: boolean;
   billing?: boolean;
+  /** Resolves its own credential (a cookie); throws MissingBillingCredential when there is none. */
+  ownCredential?: boolean;
+  /** Minimum background interval; defaults to hourly for billing, else 5 minutes. */
+  backgroundFloorMs?: number;
   isActive(ctx: ExtensionContext): boolean;
   fetch(ctx: ExtensionContext): Promise<UsageDisplay>;
 }
@@ -1752,43 +1758,64 @@ function parseOllamaSettings(html: string, nowMs: number): OllamaUsage {
   return { plan, spent, limit, resetMs, extraBalance, models };
 }
 
-/** Env first, then the secret command (lib/secrets.ts). Silent: no cookie just means no chip. */
 /** Safari keeps cookies in a sandboxed binarycookies file; readable only with
  *  Full Disk Access granted to the host terminal (pi inherits it). The layout
  *  has drifted across macOS versions, so instead of pinning page/record
- *  offsets, locate the NUL-delimited run that identifies the cookie —
- *  "…ollama.com\0__Secure-session\0<path>\0<value>\0" — and validate the
- *  value's shape. Only this one cookie is read; every other cookie in the
- *  file is never interpreted or retained. */
-async function safariOllamaSessionCookie(): Promise<string | undefined> {
-  let data: Buffer;
-  try {
-    data = await readFile(join(homedir(), SAFARI_COOKIES_FILE));
-  } catch {
-    return undefined; // no Full Disk Access, no Safari, or no cookie yet
-  }
-
-  const needle = "__Secure-session\0";
-  let pos = data.indexOf(needle);
-  while (pos !== -1) {
-    // The domain string ends right before the name; path and value follow.
-    const pathEnd = data.indexOf(0, pos + needle.length);
-    const valueEnd = pathEnd === -1 ? -1 : data.indexOf(0, pathEnd + 1);
-    if (valueEnd !== -1) {
-      const value = data.toString("latin1", pathEnd + 1, valueEnd);
-      const domainStart = data.lastIndexOf(0, pos - 2) + 1;
-      const domain = data.toString("latin1", domainStart, pos - 1);
-      // The session is an age-encrypted base64url blob (~412 chars).
-      if (
-        domain.endsWith("ollama.com") &&
-        /^[A-Za-z0-9_=\-]{100,2000}$/.test(value)
-      ) {
-        return value;
+ *  offsets, locate the NUL-delimited run that identifies each cookie —
+ *  "…<domain>\0<name>\0<path>\0<value>\0" — and validate the value's shape.
+ *  Only the named cookies on the domain are read (the first valid record per
+ *  name); every other cookie in the file is never interpreted or retained.
+ *  Exported for the synthetic-blob tests. */
+export function safariCookiesFrom(
+  data: Buffer,
+  domainSuffix: string,
+  names: readonly string[],
+  valid: (value: string, name: string) => boolean,
+): Map<string, string> {
+  const found = new Map<string, string>();
+  for (const name of names) {
+    const needle = `\0${name}\0`;
+    let pos = data.indexOf(needle);
+    while (pos !== -1) {
+      // The domain string ends right before the name; path and value follow.
+      const nameEnd = pos + needle.length;
+      const pathEnd = data.indexOf(0, nameEnd);
+      const valueEnd = pathEnd === -1 ? -1 : data.indexOf(0, pathEnd + 1);
+      if (valueEnd !== -1) {
+        const value = data.toString("latin1", pathEnd + 1, valueEnd);
+        const domainStart = data.lastIndexOf(0, pos - 1) + 1;
+        const domain = data.toString("latin1", domainStart, pos);
+        if (domain.endsWith(domainSuffix) && valid(value, name)) {
+          found.set(name, value);
+          break;
+        }
       }
+      pos = data.indexOf(needle, pos + 1);
     }
-    pos = data.indexOf(needle, pos + needle.length);
   }
-  return undefined;
+  return found;
+}
+
+/** safariCookiesFrom over the live store; empty when it is unreadable. */
+async function safariCookies(
+  domainSuffix: string,
+  names: readonly string[],
+  valid: (value: string, name: string) => boolean,
+): Promise<Map<string, string>> {
+  try {
+    const data = await readFile(join(homedir(), SAFARI_COOKIES_FILE));
+    return safariCookiesFrom(data, domainSuffix, names, valid);
+  } catch {
+    return new Map(); // no Full Disk Access, no Safari, or no cookie yet
+  }
+}
+
+async function safariOllamaSessionCookie(): Promise<string | undefined> {
+  // The session is an age-encrypted base64url blob (~412 chars).
+  const cookies = await safariCookies("ollama.com", ["__Secure-session"], (value) =>
+    /^[A-Za-z0-9_=\-]{100,2000}$/.test(value),
+  );
+  return cookies.get("__Secure-session");
 }
 
 /** Cookie candidates, freshest first: an explicit env override, the live
@@ -2546,6 +2573,131 @@ async function fetchOpenRouter(ctx: ExtensionContext): Promise<UsageDisplay> {
   return { value, commandText: detail.join("\n") };
 }
 
+// ---------- fireworks-nexus ----------
+
+/**
+ * Fireworks Nexus plan meter. The page's RSC payload (`GET /` with `RSC: 1`)
+ * carries `planUsage` (session and monthly `usedPercent`, a percent, not a
+ * fraction) beside the plan labels; nexusDisplay formats it. Auth is the
+ * browser session: `$NEXUS_COOKIE` (a whole Cookie header), else Safari's
+ * nexus.fireworks.ai cookies, else the secret command. A refreshed auth_v2_*
+ * Set-Cookie is kept in this process's memory only; nothing is written to
+ * disk, and cookie values never reach an error or the log.
+ */
+const NEXUS_URL = "https://nexus.fireworks.ai/";
+const COOKIE_ENV_NEXUS = "NEXUS_COOKIE";
+const NEXUS_DOMAIN = "nexus.fireworks.ai";
+const NEXUS_COOKIE_NAMES = [
+  "auth_v2_access_token",
+  "auth_v2_refresh_token",
+  "auth_v2_refresh_client",
+  "auth_v2_id_token",
+  "auth_v2_user_context",
+  "auth_v2_just_logged_in",
+  "nexus_returning",
+  "__stripe_mid",
+] as const;
+const NEXUS_EXPIRED = "Nexus session expired: open nexus.fireworks.ai in Safari";
+/** Scrape drivers poll in the background no more often than this. */
+const SCRAPE_BACKGROUND_MIN_INTERVAL_MS = 15 * 60 * 1000;
+
+/** Refreshed auth_v2_* cookies, this process only. `base` is the source value
+ *  the refresh replaced: once the source changes (a new Safari login), the
+ *  refresh is dropped. `value` undefined means the server cleared it. */
+const nexusJar = new Map<string, { base: string | undefined; value: string | undefined }>();
+
+/** Cookie-header text as an ordered name→value map. */
+function parseCookieHeader(header: string): Map<string, string> {
+  const cookies = new Map<string, string>();
+  for (const part of header.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq <= 0) continue;
+    const name = part.slice(0, eq).trim();
+    if (name) cookies.set(name, part.slice(eq + 1).trim());
+  }
+  return cookies;
+}
+
+/** Env, then Safari, then the secret command: the first that has cookies. */
+async function nexusSourceCookies(): Promise<Map<string, string> | undefined> {
+  const fromEnv = process.env[COOKIE_ENV_NEXUS]?.trim();
+  if (fromEnv) return parseCookieHeader(fromEnv);
+  const fromSafari = await safariCookies(NEXUS_DOMAIN, NEXUS_COOKIE_NAMES, (value) =>
+    /^[^\s;\x00-\x1f\x7f-\xff]{1,8192}$/.test(value),
+  );
+  if (fromSafari.size > 0) return fromSafari;
+  const fromSecret = await readSecret(COOKIE_ENV_NEXUS);
+  return fromSecret ? parseCookieHeader(fromSecret) : undefined;
+}
+
+/** The source cookies with this process's still-current refreshes applied. */
+function nexusCookieHeader(source: Map<string, string>): string {
+  const cookies = new Map(source);
+  for (const [name, refresh] of nexusJar) {
+    if (refresh.base !== source.get(name)) {
+      nexusJar.delete(name);
+      continue;
+    }
+    if (refresh.value === undefined) cookies.delete(name);
+    else cookies.set(name, refresh.value);
+  }
+  return [...cookies].map(([name, value]) => `${name}=${value}`).join("; ");
+}
+
+/** Record auth_v2_* Set-Cookie headers in the in-memory jar. */
+function applyNexusSetCookies(response: Response, source: Map<string, string>, nowMs = Date.now()): void {
+  for (const line of response.headers.getSetCookie?.() ?? []) {
+    const [pair = "", ...attributes] = line.split(";");
+    const eq = pair.indexOf("=");
+    if (eq <= 0) continue;
+    const name = pair.slice(0, eq).trim();
+    if (!name.startsWith("auth_v2_")) continue;
+    const value = pair.slice(eq + 1).trim();
+    let expired = value === "";
+    for (const attribute of attributes) {
+      const [key = "", raw = ""] = attribute.split("=").map((piece) => piece.trim());
+      if (/^max-age$/i.test(key) && Number(raw) <= 0) expired = true;
+      if (/^expires$/i.test(key) && Date.parse(raw) <= nowMs) expired = true;
+    }
+    if (!expired && !/^[^\s;\x00-\x1f\x7f-\xff]{1,8192}$/.test(value)) continue;
+    nexusJar.set(name, { base: source.get(name), value: expired ? undefined : value });
+  }
+}
+
+async function fetchNexus(_ctx: ExtensionContext): Promise<UsageDisplay> {
+  const source = await nexusSourceCookies();
+  // No cookie at all is "signed out": the background gate skips it silently.
+  if (!source || source.size === 0) {
+    throw new MissingBillingCredential(
+      `no Nexus session cookie ($${COOKIE_ENV_NEXUS} env, readable Safari store, or ${secretSourceLabel()})`,
+    );
+  }
+  const response = await fetch(NEXUS_URL, {
+    headers: {
+      cookie: nexusCookieHeader(source),
+      RSC: "1",
+      "user-agent": "pi-fireworks-nexus-window/1.0",
+    },
+    redirect: "manual",
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  }).catch((err) => {
+    // Never echo the request (its headers carry the session).
+    if (err?.name === "TimeoutError") throw new Error(`Nexus request timed out after ${REQUEST_TIMEOUT_MS / 1000}s`);
+    throw new Error("Nexus request failed");
+  });
+  applyNexusSetCookies(response, source);
+  if ((response.status >= 300 && response.status < 400) || response.status === 401 || response.status === 403) {
+    throw new Error(NEXUS_EXPIRED);
+  }
+  if (!response.ok) throw new Error(`Nexus request failed (${response.status})`);
+  const text = await response.text();
+  try {
+    return nexusDisplay(text);
+  } catch {
+    throw new Error(NEXUS_EXPIRED);
+  }
+}
+
 // ---------- drivers ----------
 
 const DRIVERS: Driver[] = [
@@ -2649,6 +2801,23 @@ const DRIVERS: Driver[] = [
     },
     isActive: (ctx) => isProvider(ctx, "opencode-go"),
     fetch: fetchOpencodeGo,
+  },
+  {
+    id: "fireworks-nexus-window",
+    provider: "fireworks-nexus",
+    statusKey: "fireworks-nexus-window",
+    background: true,
+    ownCredential: true,
+    backgroundFloorMs: SCRAPE_BACKGROUND_MIN_INTERVAL_MS,
+    // A full page render per poll: scrape-polite.
+    cacheTtlMs: SCRAPE_CACHE_TTL_MS,
+    command: {
+      name: "fireworks-nexus-window",
+      description: "Refresh the compact Fireworks Nexus plan windows",
+      scopeNote: "Fireworks Nexus usage is only shown for fireworks-nexus models",
+    },
+    isActive: (ctx) => isProvider(ctx, "fireworks-nexus"),
+    fetch: fetchNexus,
   },
   {
     id: "baseten-usage",
@@ -2960,7 +3129,7 @@ async function refreshDriver(
 
 /** `provider-usage` settings in boehsline.json. Minutes; 0 turns one off. */
 export const PROVIDER_USAGE_DEFAULTS = {
-  backgroundPollMinutes: { xai: 30, "openai-api": 60, "anthropic-api": 60, fireworks: 60, baseten: 60 },
+  backgroundPollMinutes: { xai: 30, "openai-api": 60, "anthropic-api": 60, fireworks: 60, baseten: 60, "fireworks-nexus": 15 },
 };
 /** Floor for a configured interval: background polls must never spam an API. */
 const BACKGROUND_MIN_INTERVAL_MS = 5 * 60 * 1000;
@@ -3006,7 +3175,7 @@ export function backgroundPollPlan(settings: unknown): BackgroundPoll[] {
       plan.delete(driver.id);
       continue;
     }
-    const floor = driver.billing ? 60 * 60_000 : BACKGROUND_MIN_INTERVAL_MS;
+    const floor = driver.backgroundFloorMs ?? (driver.billing ? 60 * 60_000 : BACKGROUND_MIN_INTERVAL_MS);
     plan.set(driver.id, { driver, intervalMs: Math.max(floor, n * 60_000) });
   }
   return [...plan.values()];
@@ -3073,8 +3242,10 @@ export async function backgroundPollOnce(
   lockTouchMs = BACKGROUND_LOCK_TOUCH_MS,
   lockHoldMaxMs = BACKGROUND_LOCK_HOLD_MAX_MS,
 ): Promise<BackgroundPollResult> {
-  // Billing fetches resolve their keys once, only when due and under the shared lock.
-  if (!driver.background || (!driver.billing && !oauthSignedIn(ctx, driver.provider))) return "signed-out";
+  // Billing and cookie fetches resolve their credentials once, only when due and under the shared lock.
+  if (!driver.background || (!driver.billing && !driver.ownCredential && !oauthSignedIn(ctx, driver.provider))) {
+    return "signed-out";
+  }
   if (!(await backgroundDue(driver, intervalMs))) return "fresh";
   if (!(await tryAcquireCacheLock())) return "locked";
   // Its path now: the fetch may outlive this call, and the agent dir is read from the environment.
@@ -3253,6 +3424,7 @@ const USAGE_PROVIDER_ALIASES: Record<string, string> = {
   grok: "xai",
   supergrok: "xai",
   opencode: "opencode-go",
+  nexus: "fireworks-nexus",
 };
 
 export function resolveUsageDriver(name: string): Driver | undefined {

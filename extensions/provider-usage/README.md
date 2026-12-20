@@ -11,6 +11,7 @@ Usage and quota chips for your providers, shown by the [footer](../footer/README
 | cerebras | rate-limit windows | `CEREBRAS_API_KEY` |
 | opencode-go | usage windows | `OPENCODE_SESSION_COOKIE` + `OPENCODE_WORKSPACE_ID`, or Safari's cookies |
 | ollama | usage | `OLLAMA_SESSION_COOKIE`, or Safari's cookies |
+| fireworks-nexus (nexus) | Nexus plan session and monthly windows; plan tier and end date in `/fireworks-nexus-window` | `NEXUS_COOKIE` (a whole Cookie header), else Safari's nexus.fireworks.ai cookies, else the secret command. Refreshed auth cookies stay in memory only |
 | openai-api | organization API spend this UTC month, with the organization spend limit | `OPENAI_ADMIN_KEY`; `OPENAI_MONTHLY_BUDGET` overrides the limit |
 | anthropic-api (claude-api) | organization API spend this UTC month, excluding Priority Tier | `ANTHROPIC_ADMIN_KEY`; `ANTHROPIC_API_MONTHLY_BUDGET` sets an optional bar |
 | fireworks | rated account costs this UTC month (including credit-paid usage), with the monthly quota | `FIREWORKS_API_KEY` and `FIREWORKS_ACCOUNT_ID`; `FIREWORKS_MONTHLY_BUDGET` overrides the quota |
@@ -37,7 +38,7 @@ A provider nobody is on would never refresh: its cache entry goes stale, and its
 // 0 turns one off; "openai-codex" and "github-copilot" may be added (minimum 5)
 ```
 
-`openai-api`, `anthropic-api`, `fireworks` and `baseten` also poll hourly by default (minimum 60 minutes). Set the corresponding name to `0` to disable it. Missing credentials skip the poll silently. The admin keys are separate from model credentials; use a secret store. API costs may lag a UTC day or more. If a spend limit is unavailable, the chip still shows dollars.
+`fireworks-nexus` polls every 15 minutes by default (also its minimum); a missing cookie skips the poll silently. `openai-api`, `anthropic-api`, `fireworks` and `baseten` also poll hourly by default (minimum 60 minutes). Set the corresponding name to `0` to disable it. Missing credentials skip the poll silently. The admin keys are separate from model credentials; use a secret store. API costs may lag a UTC day or more. If a spend limit is unavailable, the chip still shows dollars.
 
 Grok, Codex and Copilot require pi's own OAuth sign-ins. Their polls go through pi's auth (`getProviderAuth`), so pi refreshes the token itself. Claude subscription entries are per model family and do not poll in the background.
 

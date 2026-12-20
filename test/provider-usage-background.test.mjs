@@ -44,6 +44,9 @@ function setup(t) {
     calls.push(String(url));
     // A beat of latency so concurrent pollers overlap.
     await new Promise((resolve) => setTimeout(resolve, 20));
+    if (String(url).startsWith("https://nexus.fireworks.ai/")) {
+      return new Response('1:{"planUsage":{"session":{"usedPercent":3},"monthly":{"usedPercent":4}}}');
+    }
     return new Response(JSON.stringify(creditsBody()), { status: 200, headers: { "content-type": "application/json" } });
   };
   t.after(() => {
@@ -88,8 +91,10 @@ test("backgroundPollPlan: xai every 30 minutes, billing hourly, with separate fl
   const plan = backgroundPollPlan(PROVIDER_USAGE_DEFAULTS);
   const billing = ["openai-api-usage", "anthropic-api-usage", "fireworks-usage", "baseten-usage"];
   assert.deepEqual(plan.map((p) => [p.driver.id, p.intervalMs]), [
-    ["grok-window", INTERVAL], ...billing.map(id => [id, 60 * MINUTE]),
+    ["grok-window", INTERVAL], ...billing.map(id => [id, 60 * MINUTE]), ["fireworks-nexus-window", 15 * MINUTE],
   ]);
+  const nexus = backgroundPollPlan({ backgroundPollMinutes: { nexus: 1 } });
+  assert.deepEqual(nexus.map(p => [p.driver.id, p.intervalMs]), [["fireworks-nexus-window", 15 * MINUTE]], "the scrape floor holds");
   const floors = backgroundPollPlan({ backgroundPollMinutes: Object.fromEntries(billing.map(id => [id, 1])) });
   assert.deepEqual(floors.map(p => p.intervalMs), billing.map(() => 60 * MINUTE));
   assert.deepEqual(backgroundPollPlan({ backgroundPollMinutes: { xai: 0 } }), [], "0 turns it off");
@@ -232,8 +237,12 @@ async function fetchesAfterStart(t, ctx, waitFor) {
   process.env = { ...originalEnv };
   t.after(() => { process.env = originalEnv; });
   const env = setup(t);
-  for (const key of ["OPENAI_ADMIN_KEY", "ANTHROPIC_ADMIN_KEY", "FIREWORKS_API_KEY", "FIREWORKS_ACCOUNT_ID", "BASETEN_API_KEY"]) {
-    if (waitFor) process.env[key] = "fake";
+  // The real env's HOME (os.homedir() reads it, not the copy): Nexus must never see the real Safari store.
+  const realHome = originalEnv.HOME;
+  originalEnv.HOME = env.dir;
+  t.after(() => { originalEnv.HOME = realHome; });
+  for (const key of ["OPENAI_ADMIN_KEY", "ANTHROPIC_ADMIN_KEY", "FIREWORKS_API_KEY", "FIREWORKS_ACCOUNT_ID", "BASETEN_API_KEY", "NEXUS_COOKIE"]) {
+    if (waitFor) process.env[key] = key === "NEXUS_COOKIE" ? "auth_v2_access_token=fake" : "fake";
     else delete process.env[key];
   }
   writeFileSync(process.env.BOEHSLINE_CONFIG, JSON.stringify({ secrets: { command: [] } }));
@@ -280,9 +289,9 @@ test("the extension polls xai in the background shortly after session start, and
   assert.deepEqual(await fetchesAfterStart(t, ctxWith("oauth")), { fetches: 1, timers: 2, afterShutdown: 0 });
 });
 
-test("the first sequential tick reaches and caches Baseten after the other billing providers", async t => {
-  const hosts = await fetchesAfterStart(t, ctxWith("oauth"), "baseten-usage");
-  assert.deepEqual([...new Set(hosts)], ["cli-chat-proxy.grok.com", "api.openai.com", "api.anthropic.com", "api.fireworks.ai", "api.baseten.co"]);
+test("the first sequential tick reaches and caches Baseten and Nexus after the other billing providers", async t => {
+  const hosts = await fetchesAfterStart(t, ctxWith("oauth"), "fireworks-nexus-window");
+  assert.deepEqual([...new Set(hosts)], ["cli-chat-proxy.grok.com", "api.openai.com", "api.anthropic.com", "api.fireworks.ai", "api.baseten.co", "nexus.fireworks.ai"]);
 });
 
 test("print mode never starts the background poll", async (t) => {
