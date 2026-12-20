@@ -37,6 +37,7 @@ import { basename, delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { optIn } from "../../../lib/opt-in.ts";
+import * as fifo from "./queue.ts";
 import { ownerName } from "../../../lib/owner-name.ts";
 import { sanitize, sliceChars, squash } from "../../../lib/text.ts";
 import { installRemoteDialogs, originalDialogs, type DialogTool } from "../../../lib/remote-dialogs.ts";
@@ -139,6 +140,8 @@ const P256_SPKI = Buffer.from("3059301306072a8648ce3d020106082a8648ce3d030107034
  * line instead of a bye + hello.
  */
 interface Conn {
+	queue?: fifo.Store;
+	drainQueue?: (settled?: boolean) => void;
 	sock?: Socket;
 	connected: boolean;
 	closed: boolean;
@@ -2170,12 +2173,48 @@ function sendReturned(c: Conn, items: ReturnedSteer[]): void {
 }
 
 /** Into the escrow (Conn.returned, at most RETURNED_MAX) and down to Botsun. */
-export function escrow(c: Conn, out: ReturnedSteer[]): void {
+export function escrow(c: Conn, out: ReturnedSteer[], publish = true): void {
 	if (!out.length) return;
 	const all = (c.returned ??= []);
 	all.push(...out);
 	if (all.length > RETURNED_MAX) all.splice(0, all.length - RETURNED_MAX);
-	sendReturned(c, out);
+	if (publish) sendReturned(c, out);
+}
+
+function pauseQueue(c?: Conn): void {
+	if (c?.queue?.schema === 1) fifo.pause(fifo.active(c.queue));
+}
+
+function bindQueue(c: Conn, ctx: ExtensionContext, ready: (settled: boolean) => boolean, reason?: string): void {
+	if (!c.sessionId) return;
+	const store = c.queue ??= fifo.queueStore(c.sessionId);
+	if (store.schema !== 1) return;
+	const recover = (items: fifo.Item[], publish = true) => escrow(c, items.map((i) => ({
+		id: i.id, by: i.by, text: i.text, attachments: i.uploads?.length ?? 0, at: Date.now(), why: "switched", sessionId: c.sessionId,
+	})), publish);
+	const drain = (settled = false) => {
+		if (c.closed || c.drainQueue !== drain || store.active !== c.sessionId || !fifo.active(store).items.length || !ready(settled)) return;
+		const claim = fifo.gate(store, true);
+		if (!claim) return;
+		const { item } = claim;
+		if (item.uploads?.length || slashCommand(item.text)) {
+			fifo.finish(store, claim, "failed");
+			return;
+		}
+		try {
+			const reply = deliverSay(c, item.text, [], [], { clientId: item.id, noCommands: true });
+			fifo.finish(store, claim, reply instanceof Promise ? "uncertain" : reply.ok ? "sent" : "failed");
+		} catch { fifo.finish(store, claim, "failed"); }
+	};
+	c.drainQueue = drain;
+	const t = store.transition;
+	if (t && t.shutdown && t.kind === reason && !t.started) {
+		t.started = c.sessionId;
+		fifo.drive(store, t, (items) => { recover(items); drain(); });
+	} else if (store.active !== c.sessionId) {
+		recover(fifo.changeSession(store, c.sessionId), false);
+	}
+	queueMicrotask(() => { if (c.drainQueue === drain && ctx.sessionManager.getSessionId() === c.sessionId) drain(); });
 }
 
 /** Botsun has the phone's word that these came back (its returned_ack line): the escrow lets them go. */
@@ -3578,6 +3617,7 @@ function main(pi: ExtensionAPI): void {
 		watchNotices(ctx);
 		const g = globalThis as { [LAUNCH]?: Conn["launch"] };
 		if (!(LAUNCH in g)) g[LAUNCH] = (_event as { reason?: string } | undefined)?.reason === "startup" ? launchOf(info) : null;
+		const queueReady = (settled: boolean) => !!conn && !conn.busy && !conn.framing && !compacting && !queuedCompact && !held.length && !afterStop.length && !promptStarting() && !pendingCompact(ctx) && ctx.isIdle() && (settled || !ctx.hasPendingMessages?.());
 		const sessionName = () => pi.getSessionName();
 		const setSessionName = (name: string) => pi.setSessionName(name);
 		// Eric's own words, as if typed: steer into a running turn, else start one. A busy steer goes to
@@ -3612,6 +3652,7 @@ function main(pi: ExtensionAPI): void {
 		// into its editor on an abort, and the phone's would wait there for Enter at the Mac. They
 		// come back out of the editor (the TUI's own queued and typed text stays) and are returned.
 		const abortTaking = (): string[] => {
+			pauseQueue(conn);
 			const phone = ctx.hasPendingMessages?.() === true ? queuedSteers : [];
 			queuedSteers = [];
 			ctx.abort();
@@ -3720,6 +3761,7 @@ function main(pi: ExtensionAPI): void {
 			if (!("boundId" in conn)) conn.boundId = conn.sessionId; // a connection from before boundId: its hello's
 			const rehello = helloOnSwitch(conn, info, conn.launch);
 			Object.assign(conn, info);
+			bindQueue(conn, ctx, queueReady, _event.reason);
 			if (rehello) {
 				// Back in its own conversation: a fresh hello, carrying everything below, and nothing of
 				// the conversation it left (not running, no prompt open).
@@ -3769,6 +3811,7 @@ function main(pi: ExtensionAPI): void {
 			model: modelOf(ctx),
 		};
 		store[STORE] = conn;
+		bindQueue(conn, ctx, queueReady, _event.reason);
 		connect(conn);
 		listenOwner(conn);
 	});
@@ -4005,7 +4048,11 @@ function main(pi: ExtensionAPI): void {
 	// A steer is never held for a turn's end: it goes to pi at once, as a typed one does, and pi's own
 	// queue owns it from then on (the phone's Stop takes back only what pi's abort drops).
 
+	pi.on("agent_before_settle", (event) => {
+		if (event.outcome === "error") pauseQueue(conn);
+	});
 	pi.on("agent_settled", (event, ctx) => {
+		if (event.aborted) pauseQueue(conn);
 		inputAt = 0;
 		// A settled run has delivered its steers, or an Esc at the keyboard put them in the editor
 		// for Eric there: none is the phone's to take back now.
@@ -4029,7 +4076,9 @@ function main(pi: ExtensionAPI): void {
 			reportContext();
 		}
 		// A /compact the phone sent during the run waited for this end, as typed after the turn would be.
+		const compactWaiting = !!queuedCompact;
 		runQueuedCompact(ctx, released);
+		if (!released && !compactWaiting) conn?.drainQueue?.(true);
 	});
 
 	/**
@@ -4241,6 +4290,8 @@ function main(pi: ExtensionAPI): void {
 		const c = conn;
 		conn = undefined;
 		if (!c || c.closed) return;
+		c.drainQueue = undefined;
+		if (c.queue?.schema === 1 && c.queue.transition) fifo.detach(c.queue.transition);
 		iconSets.changed = undefined;
 		iconSets.cancel();
 		const reason = (event as { reason?: string }).reason;

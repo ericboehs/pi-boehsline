@@ -107,6 +107,52 @@ beforeEach(() => {
 	rmSync(pinDir, { recursive: true, force: true });
 });
 
+async function queueHarness() {
+	const srv = await server();
+	process.env.BOTSUN_OWNER_SOCK = srv.path;
+	const m = await mount();
+	await m.fire("session_start", { reason: "startup" });
+	await until(() => srv.lines.length > 0);
+	const c = globalThis[Symbol.for("botsun-owner.v1")];
+	const { active, mutate, queueStore } = await import("../extensions/opt-in/botsun-owner/queue.ts");
+	c.queue ??= queueStore(c.sessionId);
+	const q = active(c.queue);
+	const add = (text) => mutate(c.queue, 7, { op: "enqueue", epoch: q.epoch, op_id: crypto.randomUUID(), item_id: crypto.randomUUID(), expected: q.revision, attempt_id: crypto.randomUUID(), text }, true);
+	return { m, c, q, add, srv };
+}
+
+test("external session change returns waiting queue items to their origin, never the new FIFO", async () => {
+	const { m, c, q, add, srv } = await queueHarness();
+	add("not for the new session");
+	q.paused = true;
+	await m.fire("session_shutdown", { reason: "new" });
+	const next = await mount({ ctx: { sessionManager: { getSessionId: () => "sid-b", getSessionFile: () => "/tmp/sessions/b.jsonl" } } });
+	await next.fire("session_start", { reason: "new" });
+	assert.equal(q.items.length, 0);
+	assert.equal(c.queue.active, "sid-b");
+	assert.deepEqual(c.queue.sessions.get("sid-b").items, []);
+	await until(() => srv.lines.some((line) => line.type === "returned"));
+	const line = srv.lines.find((line) => line.type === "returned");
+	assert.equal(line.session_id, "sid-b");
+	const [item] = line.steers;
+	assert.deepEqual([item.text, item.by, item.attachments, item.why], ["not for the new session", 7, 0, "switched"]);
+});
+
+for (const outcome of ["error", "aborted"]) test(`a ${outcome} settle pauses queued words across reload`, async () => {
+	const { m, q, c, add } = await queueHarness();
+	add("still waiting");
+	await m.fire("agent_before_settle", { outcome });
+	await m.fire("agent_settled", { aborted: outcome === "aborted" });
+	assert.equal(q.paused, true);
+	await m.fire("session_shutdown", { reason: "reload" });
+	const next = await mount();
+	await next.fire("session_start", { reason: "reload" });
+	assert.equal(c.queue.sessions.get("sid-a"), q);
+	await next.fire("agent_settled", { aborted: false });
+	assert.equal(q.items[0].text, "still waiting");
+	assert.equal(q.paused, true);
+});
+
 test("one ack releases 50 stopped and 32 switched copies after reconnect", async () => {
 	const srv = await server();
 	process.env.BOTSUN_OWNER_SOCK = srv.path;
