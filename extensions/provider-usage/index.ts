@@ -1,7 +1,7 @@
 /**
  * All usage/quota chips in one extension: codex, copilot, grok, claude (pi's
  * Anthropic OAuth), cerebras, opencode-go (status-line windows) and baseten,
- * openrouter, ollama (cost-slot chips).
+ * openrouter, ollama, openai-api, anthropic-api, fireworks (cost-slot chips).
  *
  * Each provider is a Driver: a provider gate, a fetch, and a display mode.
  * The display mode decides where the value lands:
@@ -31,7 +31,7 @@ import { appendFile, mkdir, readFile, rename, rm, stat, utimes, writeFile } from
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { settingsFor } from "../../lib/config.ts";
-import { readSecret, secretSourceLabel } from "../../lib/secrets.ts";
+import { envOrSecret, readSecret, secretSourceLabel } from "../../lib/secrets.ts";
 import { activateToolSearch } from "../../lib/tool-search.ts";
 import { latestUsage, publishUsage, type ProviderUsageSnapshot, type UsageWindowSnapshot } from "../../lib/usage-snapshot.ts";
 
@@ -204,10 +204,9 @@ interface Driver {
    *  stretches (observed 9s responses), so it gets a looser leash. */
   timeoutMs?: number;
   command: { name: string; description: string; scopeNote: string };
-  /** May poll in the background (backgroundPollMinutes) while no session uses
-   *  it: pi's own OAuth sign-in, one cache key. Claude is not: its entry is
-   *  per model family. Key- and cookie-based providers never are. */
+  /** Background polls require OAuth unless the billing fetch resolves its own credentials. */
   background?: boolean;
+  billing?: boolean;
   isActive(ctx: ExtensionContext): boolean;
   fetch(ctx: ExtensionContext): Promise<UsageDisplay>;
 }
@@ -2321,16 +2320,35 @@ function positiveEnvNumber(name: string): number | undefined {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
 }
 
-function budgetPart(total: number, envVar: string): string {
-  const budgetAmount = positiveEnvNumber(envVar);
-  return budgetAmount
+function budgetPart(total: number, envVar: string, fallback = 0): string {
+  const budgetAmount = positiveEnvNumber(envVar) ?? fallback;
+  return budgetAmount > 0
     ? ` / ${formatDollars(budgetAmount)} (${Math.round((total / budgetAmount) * 100)}%)`
     : "";
 }
 
+class MissingBillingCredential extends Error {}
+
+async function billingCredential(name: string): Promise<string> {
+  const value = await envOrSecret(name);
+  if (!value) throw new MissingBillingCredential(`${name} is not set`);
+  return value;
+}
+
+// Never surface response bodies, URLs or header validation errors in logs: a
+// billing endpoint may echo an admin key or account identifier.
+async function billingJson<T>(url: string, headers: Record<string, string>): Promise<T> {
+  const response = await fetch(url, {
+    headers: { accept: "application/json", ...headers },
+    redirect: "error",
+    signal: AbortSignal.timeout(SLOW_BILLING_TIMEOUT_MS),
+  }).catch(() => { throw new Error("billing request failed"); });
+  if (!response.ok) throw new Error(`billing request failed (${response.status})`);
+  return response.json().catch(() => { throw new Error("invalid billing response"); });
+}
+
 async function fetchBaseten(ctx: ExtensionContext): Promise<UsageDisplay> {
-  const apiKey = process.env.BASETEN_API_KEY;
-  if (!apiKey) throw new Error("BASETEN_API_KEY is not set");
+  const apiKey = await billingCredential("BASETEN_API_KEY");
 
   // Dates are normalized to midnight UTC and end must be strictly after
   // start, so end_date is tomorrow (exclusive). A calendar month spans at
@@ -2341,14 +2359,10 @@ async function fetchBaseten(ctx: ExtensionContext): Promise<UsageDisplay> {
     `?start_date=${isoDateUtc(monthStartUtc(now))}` +
     `&end_date=${isoDateUtc(dayAfterUtc(now))}`;
 
-  const usage = (await fetchJson(
-    url,
-    {
-      authorization: `Bearer ${apiKey}`,
-      "user-agent": "pi-baseten-usage/1.0",
-    },
-    SLOW_BILLING_TIMEOUT_MS,
-  )) as BasetenUsageResponse;
+  const usage = await billingJson<BasetenUsageResponse>(url, {
+    authorization: `Bearer ${apiKey}`,
+    "user-agent": "pi-baseten-usage/1.0",
+  });
 
   const sections: Array<[string, UsageSection | null | undefined]> = [
     ["Dedicated", usage.dedicated_usage],
@@ -2387,6 +2401,86 @@ async function fetchBaseten(ctx: ExtensionContext): Promise<UsageDisplay> {
   }
 
   return { value, commandText: detail.join("\n") };
+}
+
+// ---------- organization and account billing ----------
+
+interface CostPage<T> {
+  data: { results: { amount: T }[] }[];
+  has_more?: boolean;
+  next_page?: string;
+}
+
+async function organizationCosts<T>(url: URL, headers: Record<string, string>, dollars: (amount: T) => number) {
+  url.searchParams.set("bucket_width", "1d");
+  url.searchParams.set("limit", "31");
+  const seen = new Set<string>();
+  let total = 0;
+  for (;;) {
+    const page = await billingJson<CostPage<T>>(url.href, headers);
+    for (const bucket of page.data) {
+      for (const result of bucket.results) total += dollars(result.amount);
+    }
+    if (!page.has_more) return total;
+    const cursor = page.next_page;
+    if (!cursor || seen.has(cursor)) throw new Error("invalid billing page cursor");
+    seen.add(cursor);
+    url.searchParams.set("page", cursor);
+  }
+}
+
+function billingDisplay(total: number, budgetEnv: string, limit?: number): UsageDisplay {
+  if (!Number.isFinite(total)) throw new Error("invalid billing total");
+  const value = formatDollars(total) + budgetPart(total, budgetEnv, limit);
+  return { value, commandText: `MTD (UTC month): ${value}\nDaily figures may lag by a UTC day or more.` };
+}
+
+async function fetchOpenAiApi(): Promise<UsageDisplay> {
+  const headers = { authorization: `Bearer ${await billingCredential("OPENAI_ADMIN_KEY")}` };
+  const base = "https://api.openai.com/v1/organization";
+  const url = new URL(`${base}/costs`);
+  url.searchParams.set("start_time", String(monthStartUtc().getTime() / 1000));
+  const total = await organizationCosts<{ value: number }>(url, headers, amount => amount.value);
+  const budget = "OPENAI_MONTHLY_BUDGET";
+  // The limit is optional: a denied or unavailable endpoint must not hide spend.
+  const limit = positiveEnvNumber(budget) ? undefined : await billingJson<{ threshold_amount: number }>(
+    `${base}/spend_limit`, headers,
+  ).catch(() => undefined);
+  return billingDisplay(total, budget, toNumber(limit?.threshold_amount) / 100);
+}
+
+async function fetchAnthropicApi(): Promise<UsageDisplay> {
+  const headers = { "x-api-key": await billingCredential("ANTHROPIC_ADMIN_KEY"), "anthropic-version": "2023-06-01" };
+  const now = new Date();
+  const url = new URL("https://api.anthropic.com/v1/organizations/cost_report");
+  url.searchParams.set("starting_at", monthStartUtc(now).toISOString());
+  url.searchParams.set("ending_at", `${isoDateUtc(dayAfterUtc(now))}T00:00:00Z`);
+  const total = await organizationCosts<string>(url, headers, cents => Number(cents) / 100);
+  return billingDisplay(total, "ANTHROPIC_API_MONTHLY_BUDGET");
+}
+
+interface FireworksSummary {
+  lineItems?: { totalCost: { units?: string; nanos?: number } }[];
+}
+
+async function fetchFireworks(): Promise<UsageDisplay> {
+  const headers = { authorization: `Bearer ${await billingCredential("FIREWORKS_API_KEY")}` };
+  const account = await billingCredential("FIREWORKS_ACCOUNT_ID");
+  const base = `https://api.fireworks.ai/v1/accounts/${encodeURIComponent(account)}`;
+  const now = new Date();
+  const url = new URL(`${base}/billing/summary`);
+  url.searchParams.set("startTime", monthStartUtc(now).toISOString());
+  url.searchParams.set("endTime", `${isoDateUtc(dayAfterUtc(now))}T00:00:00Z`);
+  const summary = await billingJson<FireworksSummary>(url.href, headers);
+  let total = 0;
+  for (const { totalCost } of summary.lineItems ?? []) {
+    total += Number(totalCost.units ?? 0) + (totalCost.nanos ?? 0) / 1e9;
+  }
+  const budget = "FIREWORKS_MONTHLY_BUDGET";
+  const quota = positiveEnvNumber(budget) ? undefined : await billingJson<{ value: number }>(
+    `${base}/quotas/monthly-spend-usd`, headers,
+  ).catch(() => undefined);
+  return billingDisplay(total, budget, toNumber(quota?.value));
 }
 
 // ---------- openrouter ----------
@@ -2552,6 +2646,8 @@ const DRIVERS: Driver[] = [
   {
     id: "baseten-usage",
     provider: "baseten",
+    background: true,
+    billing: true,
     stashKey: STASH_KEY_BASETEN,
     updateEvent: EVENT_BASETEN,
     cacheTtlMs: HOURLY_CACHE_TTL_MS,
@@ -2563,6 +2659,57 @@ const DRIVERS: Driver[] = [
     },
     isActive: (ctx) => isProvider(ctx, "baseten"),
     fetch: fetchBaseten,
+  },
+  {
+    id: "openai-api-usage",
+    provider: "openai-api",
+    stashKey: "__piOpenAiApiUsage",
+    updateEvent: "openai-api-usage:updated",
+    background: true,
+    billing: true,
+    cacheTtlMs: HOURLY_CACHE_TTL_MS,
+    timeoutMs: SLOW_BILLING_TIMEOUT_MS,
+    command: {
+      name: "openai-api-usage",
+      description: "Show OpenAI organization month-to-date API costs",
+      scopeNote: "OpenAI API costs are only shown for openai models",
+    },
+    isActive: ctx => isProvider(ctx, "openai"),
+    fetch: fetchOpenAiApi,
+  },
+  {
+    id: "anthropic-api-usage",
+    provider: "anthropic-api",
+    stashKey: "__piAnthropicApiUsage",
+    updateEvent: "anthropic-api-usage:updated",
+    background: true,
+    billing: true,
+    cacheTtlMs: HOURLY_CACHE_TTL_MS,
+    timeoutMs: SLOW_BILLING_TIMEOUT_MS,
+    command: {
+      name: "anthropic-api-usage",
+      description: "Show Anthropic organization month-to-date API costs",
+      scopeNote: "Anthropic API costs are only shown for non-OAuth anthropic models",
+    },
+    isActive: ctx => ctx.model?.provider === "anthropic" && !ctx.modelRegistry.isUsingOAuth(ctx.model),
+    fetch: fetchAnthropicApi,
+  },
+  {
+    id: "fireworks-usage",
+    provider: "fireworks",
+    stashKey: "__piFireworksUsage",
+    updateEvent: "fireworks-usage:updated",
+    background: true,
+    billing: true,
+    cacheTtlMs: HOURLY_CACHE_TTL_MS,
+    timeoutMs: SLOW_BILLING_TIMEOUT_MS,
+    command: {
+      name: "fireworks-usage",
+      description: "Show Fireworks month-to-date rated account costs",
+      scopeNote: "Fireworks costs are only shown for fireworks models",
+    },
+    isActive: ctx => isProvider(ctx, "fireworks"),
+    fetch: fetchFireworks,
   },
   {
     id: "openrouter-usage",
@@ -2774,6 +2921,7 @@ async function refreshDriver(
       return undefined;
     }
     state.lastFailureMs = Date.now();
+    if (err instanceof MissingBillingCredential && !options.surfaceError) return undefined;
     state.rateLimited = err instanceof Error && isRateLimitError(err);
     if (driver.statusKey && !state.last && !options.allowInactive) {
       safeSetStatus(ctx, driver.statusKey, undefined);
@@ -2804,7 +2952,9 @@ async function refreshDriver(
 // the last attempt (written under the cache lock, success or not) gate it.
 
 /** `provider-usage` settings in boehsline.json. Minutes; 0 turns one off. */
-export const PROVIDER_USAGE_DEFAULTS = { backgroundPollMinutes: { xai: 30 } };
+export const PROVIDER_USAGE_DEFAULTS = {
+  backgroundPollMinutes: { xai: 30, "openai-api": 60, "anthropic-api": 60, fireworks: 60, baseten: 60 },
+};
 /** Floor for a configured interval: background polls must never spam an API. */
 const BACKGROUND_MIN_INTERVAL_MS = 5 * 60 * 1000;
 /** How often a pi checks whether a background poll is due (a file read). */
@@ -2838,15 +2988,21 @@ export interface BackgroundPoll {
 /** Background polls from the settings block: keys are provider names or aliases. */
 export function backgroundPollPlan(settings: unknown): BackgroundPoll[] {
   const minutes = asRecord(asRecord(settings)?.backgroundPollMinutes) ?? {};
-  const plan: BackgroundPoll[] = [];
+  const plan = new Map<string, BackgroundPoll>();
   for (const [name, value] of Object.entries(minutes)) {
     const driver = resolveUsageDriver(name);
-    if (!driver?.background || plan.some((poll) => poll.driver.id === driver.id)) continue;
+    if (!driver?.background) continue;
     const n = asNumber(value);
-    if (n === undefined || n <= 0) continue;
-    plan.push({ driver, intervalMs: Math.max(BACKGROUND_MIN_INTERVAL_MS, n * 60_000) });
+    if (n === undefined) continue;
+    // A user-supplied alias follows the canonical name in merged defaults.
+    if (n <= 0) {
+      plan.delete(driver.id);
+      continue;
+    }
+    const floor = driver.billing ? 60 * 60_000 : BACKGROUND_MIN_INTERVAL_MS;
+    plan.set(driver.id, { driver, intervalMs: Math.max(floor, n * 60_000) });
   }
-  return plan;
+  return [...plan.values()];
 }
 
 function backgroundStampPath(): string {
@@ -2910,7 +3066,8 @@ export async function backgroundPollOnce(
   lockTouchMs = BACKGROUND_LOCK_TOUCH_MS,
   lockHoldMaxMs = BACKGROUND_LOCK_HOLD_MAX_MS,
 ): Promise<BackgroundPollResult> {
-  if (!driver.background || !oauthSignedIn(ctx, driver.provider)) return "signed-out";
+  // Billing fetches resolve their keys once, only when due and under the shared lock.
+  if (!driver.background || (!driver.billing && !oauthSignedIn(ctx, driver.provider))) return "signed-out";
   if (!(await backgroundDue(driver, intervalMs))) return "fresh";
   if (!(await tryAcquireCacheLock())) return "locked";
   // Its path now: the fetch may outlive this call, and the agent dir is read from the environment.
@@ -2956,6 +3113,7 @@ export async function backgroundPollOnce(
     if (backgroundWarned.delete(driver.id)) await logLine(`[${driver.id}] background poll recovered`);
     return "fetched";
   } catch (err) {
+    if (err instanceof MissingBillingCredential) return "signed-out";
     if (!isStaleCtxError(err) && !backgroundWarned.has(driver.id)) {
       backgroundWarned.add(driver.id);
       await logLine(`[${driver.id}] background poll failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -3083,6 +3241,7 @@ const USAGE_PROVIDER_ALIASES: Record<string, string> = {
   openai: "openai-codex",
   codex: "openai-codex",
   claude: "anthropic",
+  "claude-api": "anthropic-api",
   copilot: "github-copilot",
   grok: "xai",
   supergrok: "xai",
@@ -3156,18 +3315,20 @@ export default function providerUsage(pi: ExtensionAPI): void {
     } catch {
       return;
     }
-    for (const { driver, intervalMs } of plan) {
-      const tick = () => {
-        const current = latestCtx;
-        if (current) void backgroundPollOnce(current, driver, intervalMs).catch(dropBackgroundError(driver.id));
-      };
-      const first = setTimeout(tick, BACKGROUND_FIRST_TICK_MS);
-      const every = setInterval(tick, Math.min(intervalMs, BACKGROUND_TICK_MAX_MS));
-      first.unref?.();
-      every.unref?.();
-      backgroundTimers.push(first, every);
-      scheduledBackgroundTimers += 2;
-    }
+    if (!plan.length) return;
+    // Run sequentially: all drivers compete for the same machine-wide lock.
+    const tick = async () => {
+      for (const { driver, intervalMs } of plan) {
+        if (!latestCtx || !backgroundTimers.includes(first)) return;
+        await backgroundPollOnce(latestCtx, driver, intervalMs).catch(dropBackgroundError(driver.id));
+      }
+    };
+    const first = setTimeout(tick, BACKGROUND_FIRST_TICK_MS);
+    const every = setInterval(tick, BACKGROUND_TICK_MAX_MS);
+    first.unref?.();
+    every.unref?.();
+    backgroundTimers.push(first, every);
+    scheduledBackgroundTimers += 2;
   }
 
   function stopBackgroundPolls(): void {

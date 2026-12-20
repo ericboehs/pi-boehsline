@@ -1,7 +1,7 @@
 /**
  * Background polls (backgroundPollMinutes): a provider no session is using
  * still refreshes its shared-cache entry, once per interval machine-wide, and
- * only through pi's OAuth sign-in. fetch is stubbed; nothing leaves the box.
+ * only with credentials. fetch is stubbed; nothing leaves the box.
  */
 
 import assert from "node:assert/strict";
@@ -84,16 +84,21 @@ function ctxWith(auth, extra = {}) {
   };
 }
 
-test("backgroundPollPlan: xai every 30 minutes by default; others only when asked, never faster than 5", () => {
+test("backgroundPollPlan: xai every 30 minutes, billing hourly, with separate floors", () => {
   const plan = backgroundPollPlan(PROVIDER_USAGE_DEFAULTS);
-  assert.deepEqual(plan.map((p) => [p.driver.id, p.intervalMs]), [["grok-window", INTERVAL]]);
+  const billing = ["openai-api-usage", "anthropic-api-usage", "fireworks-usage", "baseten-usage"];
+  assert.deepEqual(plan.map((p) => [p.driver.id, p.intervalMs]), [
+    ["grok-window", INTERVAL], ...billing.map(id => [id, 60 * MINUTE]),
+  ]);
+  const floors = backgroundPollPlan({ backgroundPollMinutes: Object.fromEntries(billing.map(id => [id, 1])) });
+  assert.deepEqual(floors.map(p => p.intervalMs), billing.map(() => 60 * MINUTE));
   assert.deepEqual(backgroundPollPlan({ backgroundPollMinutes: { xai: 0 } }), [], "0 turns it off");
   assert.deepEqual(backgroundPollPlan({}), []);
   const custom = backgroundPollPlan({ backgroundPollMinutes: { grok: 60, codex: 1, anthropic: 30, cerebras: 10, openrouter: 10 } });
   assert.deepEqual(
     custom.map((p) => [p.driver.id, p.intervalMs]),
     [["grok-window", 60 * MINUTE], ["codex-window", 5 * MINUTE]],
-    "aliases resolve, the floor holds, and key/cookie providers and Claude never poll in the background",
+    "aliases resolve, the floor holds, and non-billing key/cookie providers and Claude subscriptions never poll in the background",
   );
 });
 
@@ -224,6 +229,8 @@ test("a fetch hung past the hold cap stops being kept fresh, and its lock is no 
  */
 async function fetchesAfterStart(t, ctx) {
   const env = setup(t);
+  writeFileSync(process.env.BOEHSLINE_CONFIG, JSON.stringify({ secrets: { command: [] } }));
+  ctx.model = { provider: "unrelated", id: "other" };
   env.writeCache(Date.now() - 2 * INTERVAL);
   const handlers = new Map();
   const pi = {

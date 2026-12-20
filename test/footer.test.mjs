@@ -1428,6 +1428,21 @@ test("a usage chip without a percent tail keeps its full form when toggled", asy
   }
 });
 
+test("API spend replaces session cost but never the Claude subscription chip", async () => {
+  for (const [provider, stash] of [["openai", "__piOpenAiApiUsage"], ["anthropic", "__piAnthropicApiUsage"], ["fireworks", "__piFireworksUsage"]]) {
+    const restore = withUsageChip(stash, "$12.34");
+    try {
+      const model = { id: "test", provider, reasoning: false };
+      assert.match((await mount({ model })).plain()[0], /\$12\.34$/);
+      if (provider === "anthropic") {
+        assert.doesNotMatch((await mount({ model, usingOAuth: true })).plain()[0], /\$/);
+      }
+    } finally {
+      restore();
+    }
+  }
+});
+
 test("the session-cost chip stays glance-only", async () => {
   const ui = await mount({
     model: { id: "gpt-5.4", provider: "openai", reasoning: true },

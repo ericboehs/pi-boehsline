@@ -11,6 +11,9 @@ Usage and quota chips for your providers, shown by the [footer](../footer/README
 | cerebras | rate-limit windows | `CEREBRAS_API_KEY` |
 | opencode-go | usage windows | `OPENCODE_SESSION_COOKIE` + `OPENCODE_WORKSPACE_ID`, or Safari's cookies |
 | ollama | usage | `OLLAMA_SESSION_COOKIE`, or Safari's cookies |
+| openai-api | organization API spend this UTC month, with the organization spend limit | `OPENAI_ADMIN_KEY`; `OPENAI_MONTHLY_BUDGET` overrides the limit |
+| anthropic-api (claude-api) | organization API spend this UTC month, excluding Priority Tier | `ANTHROPIC_ADMIN_KEY`; `ANTHROPIC_API_MONTHLY_BUDGET` sets an optional bar |
+| fireworks | rated account costs this UTC month (including credit-paid usage), with the monthly quota | `FIREWORKS_API_KEY` and `FIREWORKS_ACCOUNT_ID`; `FIREWORKS_MONTHLY_BUDGET` overrides the quota |
 | baseten | spend this month | `BASETEN_API_KEY`; `BASETEN_MONTHLY_BUDGET` sets the bar |
 | openrouter | spend | `OPENROUTER_API_KEY`; `OPENROUTER_MONTHLY_BUDGET` sets the bar |
 
@@ -34,6 +37,8 @@ A provider nobody is on would never refresh: its cache entry goes stale, and its
 // 0 turns one off; "openai-codex" and "github-copilot" may be added (minimum 5)
 ```
 
-Only pi's own OAuth sign-ins qualify (Grok, Codex, Copilot); Claude's entry is per model family, and key- or cookie-based providers are never polled in the background. The poll goes through pi's auth (`getProviderAuth`), so pi refreshes the token itself, which keeps the sign-in alive.
+`openai-api`, `anthropic-api`, `fireworks` and `baseten` also poll hourly by default (minimum 60 minutes). Set the corresponding name to `0` to disable it. Missing credentials skip the poll silently. The admin keys are separate from model credentials; use a secret store. API costs may lag a UTC day or more. If a spend limit is unavailable, the chip still shows dollars.
+
+Grok, Codex and Copilot require pi's own OAuth sign-ins. Their polls go through pi's auth (`getProviderAuth`), so pi refreshes the token itself. Claude subscription entries are per model family and do not poll in the background.
 
 One pi on the machine fetches per interval: each checks every 5 minutes (first 15 s after start) and skips when the cache entry is younger than the interval. The winner of the shared fetch lock stamps the attempt in `usage-background.json` before fetching, so a failed refresh or a sign-out is retried at most once per interval machine-wide. Failures are quiet: no UI, one line per streak in `provider-usage.log`, and the cache keeps the last value with its `fetchedAt`. Timers don't keep pi alive, stop at session shutdown, and never start in `-p` or json mode.

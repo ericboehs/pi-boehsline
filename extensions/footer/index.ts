@@ -788,22 +788,13 @@ const HIDE_COST_MODELS = new Set([
 ]);
 
 /**
- * Usage chips written by baseten-usage.ts / openrouter-usage.ts via globalThis
+ * Usage chips written by provider-usage via globalThis
  * stashes (color.ts's contract pattern — an import would be a hard dependency
  * and a missing extension aborts pi's launch). Replaces the session-cost slot:
  * session cost is meaningless against providers that bill monthly in aggregate.
  */
 function usageChip(provider: string | undefined): string | undefined {
-  const stashKey =
-    provider === "baseten" ? "__piBasetenUsage"
-    : provider === "openrouter" ? "__piOpenRouterUsage"
-    : provider === "ollama" ? "__piOllamaUsage"
-    : undefined;
-  if (!stashKey) return undefined;
-  const stash = (globalThis as Record<string, unknown>)[stashKey] as
-    | { value?: unknown }
-    | undefined;
-  const value = stash?.value;
+  const value = budgetStash(provider)?.value;
   return typeof value === "string" && value ? value : undefined;
 }
 
@@ -819,6 +810,9 @@ function budgetStash(provider: string | undefined):
   | undefined {
   const stashKey =
     provider === "baseten" ? "__piBasetenUsage"
+    : provider === "openai" ? "__piOpenAiApiUsage"
+    : provider === "anthropic" ? "__piAnthropicApiUsage"
+    : provider === "fireworks" ? "__piFireworksUsage"
     : provider === "openrouter" ? "__piOpenRouterUsage"
     : provider === "ollama" ? "__piOllamaUsage"
     : undefined;
@@ -2713,7 +2707,7 @@ export default function footerExtension(pi: ExtensionAPI): void {
               chipMode(shown(), "git") === "branch" ? { ...gitState, dirty: false, ahead: false, behind: false } : gitState,
             );
         const statuses = footerData.getExtensionStatuses();
-        const usageValue = usageChip(provider);
+        const usageValue = provider === "anthropic" && hideSessionCost(provider, ctx) ? undefined : usageChip(provider);
         // theme is pi's live proxy, so a light/dark switch repaints with the right pair.
         const lightTheme = theme.appearance === "light";
 
@@ -3268,6 +3262,9 @@ export default function footerExtension(pi: ExtensionAPI): void {
 
   // provider-usage.ts pings these after writing fresh MTD values to their
   // globalThis stashes; without it the chip waits for the next render event.
+  for (const name of ["openai-api", "anthropic-api", "fireworks"]) {
+    pi.events.on(`${name}-usage:updated`, () => repaint?.());
+  }
   pi.events.on("baseten-usage:updated", () => {
     repaint?.();
   });
