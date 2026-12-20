@@ -121,6 +121,36 @@ async function queueHarness() {
 	return { m, c, q, add, srv };
 }
 
+for (const kind of ["new", "fork", "reload"]) test(`queued /${kind} carries the tail only after replacement proof`, async () => {
+	const { m, c, q, add } = await queueHarness();
+	const target = kind === "reload" ? "sid-a" : "sid-b";
+	const manager = { getSessionId: () => target, getSessionFile: () => `/tmp/sessions/${target}.jsonl` };
+	let next;
+	const run = async (options) => {
+		await m.fire("session_shutdown", { reason: kind });
+		next = await mount({ ctx: { sessionManager: manager } });
+		await next.fire("session_start", { reason: kind });
+		assert.equal(next.sent.length, 0);
+		await options?.withSession({ sessionManager: manager });
+		return { cancelled: false };
+	};
+	m.pi.sendUserMessage = (text) => {
+		const [name, args] = text.slice(1).split(" ");
+		void m.commands.get(name).handler(args, {
+			...m.ctx, newSession: run, reload: run,
+			fork: (id, options) => { assert.equal(id, "abcd"); return run(options); },
+			sessionManager: { ...m.ctx.sessionManager, getEntries: () => [{ id: "abcd", type: "message", message: { role: "user" } }] },
+		});
+	};
+	add(kind === "fork" ? "/fork abcd" : `/${kind}`); add("next prompt");
+	c.drainQueue();
+	await until(() => next?.sent.length === 1, 500);
+	assert.equal(next.sent[0].content, "next prompt");
+	assert.equal(c.queue.active, target);
+	assert.equal(q.items.length, 0);
+	assert.equal(c.returned, undefined);
+});
+
 test("a queued model change keeps the head until its result and then starts one prompt", async () => {
 	const { m, c, q, add } = await queueHarness();
 	const model = { provider: "fixture", id: "example" };

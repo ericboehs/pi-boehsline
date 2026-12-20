@@ -35,7 +35,7 @@ import { createConnection, createServer, type Server, type Socket } from "node:n
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { optIn } from "../../../lib/opt-in.ts";
 import * as fifo from "./queue.ts";
 import { ownerName } from "../../../lib/owner-name.ts";
@@ -2185,7 +2185,7 @@ function pauseQueue(c?: Conn): void {
 	if (c?.queue?.schema === 1) fifo.pause(fifo.active(c.queue));
 }
 
-function bindQueue(c: Conn, ctx: ExtensionContext, ready: (settled: boolean) => boolean, reason?: string): void {
+function bindQueue(c: Conn, ctx: ExtensionContext, ready: (settled: boolean) => boolean, invoke: (claim: fifo.Claim) => void, reason?: string): void {
 	if (!c.sessionId) return;
 	const store = c.queue ??= fifo.queueStore(c.sessionId);
 	if (store.schema !== 1) return;
@@ -2197,7 +2197,8 @@ function bindQueue(c: Conn, ctx: ExtensionContext, ready: (settled: boolean) => 
 		const claim = fifo.gate(store, true);
 		if (!claim) return;
 		const { item } = claim;
-		if (item.uploads?.length || fifo.barrier(item)) {
+		if (fifo.barrier(item)) return invoke(claim);
+		if (item.uploads?.length) {
 			fifo.finish(store, claim, "failed");
 			return;
 		}
@@ -3120,11 +3121,12 @@ const BUILTINS = new Set(["settings", "model", "tree", "thinking", "scoped-model
 const THINKING = ["off", "minimal", "low", "medium", "high", "xhigh"];
 /** The command the phone's reload runs through (main); not on the phone's "/" list. */
 export const RELOAD_COMMAND = "botsun-reload";
+const QUEUE_COMMAND = "botsun-queue-transition";
 /**
  * Other commands kept off the phone's "/" list: internal ones another extension dispatches itself
  * (agent-link's reload command), and the icon picker, which needs the keyboard.
  */
-export const PHONE_HIDDEN_COMMANDS: ReadonlySet<string> = new Set([RELOAD_COMMAND, "agent-link-reload", "icon"]);
+export const PHONE_HIDDEN_COMMANDS: ReadonlySet<string> = new Set([RELOAD_COMMAND, QUEUE_COMMAND, "agent-link-reload", "icon"]);
 
 /** "/name args" as a command; a path like /Users/x is not one. Pure for tests. */
 export function slashCommand(text: string): { name: string; args: string } | null {
@@ -3477,6 +3479,16 @@ function main(pi: ExtensionAPI): void {
 	// pi's reload is only on a command's context, and a command sent with expandPromptTemplates runs
 	// with one, as typed: it reloads only with the one-time token the phone's verified reload sent it
 	// with; typed by hand (or sent by anything else) it does nothing.
+	let pendingQueueCommand: { id: string; run: (ctx: ExtensionCommandContext) => Promise<void> } | undefined;
+	pi.registerCommand(QUEUE_COMMAND, {
+		description: "Run a verified queued session change",
+		handler: async (args, ctx) => {
+			const pending = pendingQueueCommand;
+			if (!pending || args !== pending.id) return;
+			pendingQueueCommand = undefined;
+			await pending.run(ctx);
+		},
+	});
 	let reloadToken: string | undefined;
 	pi.registerCommand(RELOAD_COMMAND, {
 		description: "Botsun's Reload from the phone (at the keyboard, use /reload)",
@@ -3643,6 +3655,50 @@ function main(pi: ExtensionAPI): void {
 		const g = globalThis as { [LAUNCH]?: Conn["launch"] };
 		if (!(LAUNCH in g)) g[LAUNCH] = (_event as { reason?: string } | undefined)?.reason === "startup" ? launchOf(info) : null;
 		const queueReady = (settled: boolean) => !!conn && !conn.busy && !conn.framing && !compacting && !queuedCompact && !held.length && !afterStop.length && !promptStarting() && !pendingCompact(ctx) && ctx.isIdle() && (settled || !ctx.hasPendingMessages?.());
+		const invoke = (claim: fifo.Claim) => {
+			const c = conn;
+			const store = c?.queue;
+			if (!store || !c) return;
+			const failed = () => { fifo.finish(store, claim, "failed"); };
+			const cmd = slashCommand(claim.item.text);
+			if (!cmd || cmd.name === "resume" || (cmd.name !== "fork" && cmd.args)) return failed();
+			const id = randomUUID();
+			const live = () => c === conn && !c.closed && c.sessionId === claim.queue.session && claim.item.state === "claimed" && claim.queue.items[0] === claim.item;
+			const timeout = setTimeout(() => {
+				if (pendingQueueCommand?.id !== id) return;
+				pendingQueueCommand = undefined;
+				if (live()) failed();
+			}, HANDOFF_MS);
+			timeout.unref();
+			pendingQueueCommand = { id, run: async (commandCtx) => {
+				clearTimeout(timeout);
+				if (!live()) return;
+				const kind = cmd.name;
+				if (kind !== "fork" && kind !== "new" && kind !== "reload") return failed();
+				let choice = cmd.args;
+				try {
+					if (kind === "fork") {
+						const targets = () => commandCtx.sessionManager.getEntries().filter((entry) => entry.type === "message" && entry.message.role === "user").map((entry) => entry.id);
+						if (!choice) {
+							const entries = targets();
+							if (!entries.length || !commandCtx.hasUI || !commandCtx.ui?.select) return failed();
+							choice = await commandCtx.ui.select("Fork at message", entries, { timeout: 60000 }) ?? "";
+						}
+						if (!live() || !choice || targets().filter((entry) => entry === choice).length !== 1) return failed();
+					}
+					if (!live() || !queueReady(false) || !commandCtx.isIdle() || commandCtx.sessionManager.getSessionId() !== c.sessionId) return failed();
+				} catch { return failed(); }
+				const t = fifo.begin(store, claim, kind, Date.now() + HANDOFF_MS);
+				fifo.drive(store, t, () => {});
+				const withSession = async (replacement: ExtensionCommandContext) => { t.proof = replacement.sessionManager.getSessionId(); };
+				try {
+					const result = kind === "reload" ? await commandCtx.reload() : kind === "new" ? await commandCtx.newSession({ withSession }) : await commandCtx.fork(choice, { withSession });
+					t.record(result?.cancelled ? "cancelled" : "ok");
+				} catch { t.record("threw"); }
+			} };
+			try { pi.sendUserMessage(`/${QUEUE_COMMAND} ${id}`, { expandPromptTemplates: true }); }
+			catch { clearTimeout(timeout); pendingQueueCommand = undefined; failed(); }
+		};
 		const sessionName = () => pi.getSessionName();
 		const setSessionName = (name: string) => pi.setSessionName(name);
 		// Eric's own words, as if typed: steer into a running turn, else start one. A busy steer goes to
@@ -3786,7 +3842,7 @@ function main(pi: ExtensionAPI): void {
 			if (!("boundId" in conn)) conn.boundId = conn.sessionId; // a connection from before boundId: its hello's
 			const rehello = helloOnSwitch(conn, info, conn.launch);
 			Object.assign(conn, info);
-			bindQueue(conn, ctx, queueReady, _event.reason);
+			bindQueue(conn, ctx, queueReady, invoke, _event.reason);
 			if (rehello) {
 				// Back in its own conversation: a fresh hello, carrying everything below, and nothing of
 				// the conversation it left (not running, no prompt open).
@@ -3836,7 +3892,7 @@ function main(pi: ExtensionAPI): void {
 			model: modelOf(ctx),
 		};
 		store[STORE] = conn;
-		bindQueue(conn, ctx, queueReady, _event.reason);
+		bindQueue(conn, ctx, queueReady, invoke, _event.reason);
 		connect(conn);
 		listenOwner(conn);
 	});
