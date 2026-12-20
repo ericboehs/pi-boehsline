@@ -29,6 +29,7 @@ Each extension is a folder under [`extensions/`](extensions) with its own README
 | [canvas](extensions/canvas/README.md) | A live local web page per session for tables, charts, diffs and diagrams | `canvas` tool, `/canvas` |
 | [cd](extensions/cd/README.md) | `/cd <dir>` continues the conversation in another directory, in the same tmux pane | `/cd` |
 | [code-lint](extensions/code-lint/README.md) | Runs your linters after `edit`/`write` and feeds errors back |  |
+| [codex-fast](extensions/codex-fast/README.md) | Toggle priority requests for OpenAI Codex | `/fast` |
 | [color](extensions/color/README.md) | Tints the session's editor border, like Claude Code | `/color` |
 | [compaction](extensions/compaction/README.md) | Cache-replay compaction, and idle compaction before the cache expires | `/idle` |
 | [cursor-focus](extensions/cursor-focus/README.md) | Your terminal's real cursor instead of pi's drawn one |  |

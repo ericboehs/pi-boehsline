@@ -315,7 +315,7 @@ test("the progress filter exits non-zero when the child produced no answer", asy
 });
 
 /** Run one foreground task with process.argv[1] (the child pi script) swapped out. */
-async function runWithChild(script, env = {}, setup) {
+async function runWithChild(script, env = {}, setup, model) {
   const { writeFileSync } = await import("node:fs");
   const file = path.join(mkdtempSync(path.join(tmpdir(), "pi-subagent-child-")), "child.mjs");
   if (script !== undefined) writeFileSync(file, script);
@@ -325,7 +325,7 @@ async function runWithChild(script, env = {}, setup) {
   const h = mount();
   setup?.(h);
   try {
-    return textOf(await h.run({ agent: "scout", task: "look around" }));
+    return textOf(await h.run({ agent: "scout", task: "look around", model }));
   } finally {
     process.argv[1] = saved.argv1;
     for (const k of Object.keys(env)) {
@@ -487,6 +487,61 @@ test("without agent-link the parent is the session's name, and without either it
   await bare.run({ agent: "scout", task: "fix the build", title: "Build fix", background: true });
   assert.match(req.command, /^PI_SUBAGENT_CHILD=1 PI_SUBAGENT_TITLE='Build fix' '/);
   assert.doesNotMatch(req.command, /PI_SUBAGENT_PARENT/);
+});
+
+const echoModel = `
+  const text = process.argv[process.argv.indexOf("--model") + 1] + "|" + (process.env.PI_CODEX_FAST ?? "unset");
+  console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text }] } }));
+`;
+const codex = "openai-codex/gpt-6.3-astra";
+
+test("subagent :medium:fast preserves thinking and enables priority", async () => {
+  assert.equal(await runWithChild(echoModel, { PI_CODEX_FAST: "0" }, undefined, `${codex}:medium:fast`), `${codex}:medium|1`);
+});
+
+test("subagent without :fast does not inherit parent priority", async () => {
+  assert.equal(await runWithChild(echoModel, { PI_CODEX_FAST: "1" }, undefined, codex), `${codex}|unset`);
+});
+
+test("subagent :fast on another provider strips the suffix and warns once", async () => {
+  const text = await runWithChild(echoModel, { PI_CODEX_FAST: "1" }, undefined, "anthropic/haiku:fast");
+  assert.match(text, /^Warning: :fast ignored[^\n]*\nanthropic\/haiku\|unset$/);
+});
+
+async function backgroundModel(model, sandbox = false) {
+  const h = mount();
+  let command;
+  h.onBgStart((r) => {
+    r.accepted = true;
+    command = r.command.split(" | ")[0];
+    r.reply({ id: "test", logPath: "/tmp/test.log" });
+  });
+  const result = await h.run({ tasks: [{ agent: "scout", task: "map", model, sandbox }], background: true });
+  return { command, text: textOf(result) };
+}
+
+test("background subagent :fast sets priority without a thinking level", async () => {
+  const { command, text } = await backgroundModel(`${codex}:fast`);
+  assert.ok(command.includes(`'--model' '${codex}'`));
+  assert.match(command, /PI_CODEX_FAST=1 /);
+  assert.doesNotMatch(text, /Warning/);
+});
+
+test("background subagent :fast warns for another provider and clears inherited priority", async (t) => {
+  const prior = process.env.PI_CODEX_FAST;
+  t.after(() => prior === undefined ? delete process.env.PI_CODEX_FAST : process.env.PI_CODEX_FAST = prior);
+  process.env.PI_CODEX_FAST = "1";
+  const { command, text } = await backgroundModel("anthropic/haiku:fast");
+  assert.match(command, /'--model' 'anthropic\/haiku'/);
+  assert.match(command, /env -u PI_CODEX_FAST /);
+  assert.match(text, /\[scout\] Warning: :fast ignored/);
+});
+
+test("sandbox subagent :fast silently strips the suffix", async () => {
+  const { command, text } = await backgroundModel(`${codex}:fast`, true);
+  assert.ok(command.includes(`'--model' '${codex}'`));
+  assert.doesNotMatch(command, /PI_CODEX_FAST=1/);
+  assert.doesNotMatch(text, /Warning/);
 });
 
 test("a foreground pi child gets the title and parent in its environment", async () => {

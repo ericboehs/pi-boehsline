@@ -180,7 +180,7 @@ const TaskItem = Type.Object({
 	task: Type.String({ description: "Bounded task with concrete deliverable" }),
 	title: titleField,
 	cwd: Type.Optional(Type.String({ description: "Override working directory" })),
-	model: Type.Optional(Type.String({ description: "Model override for this task" })),
+	model: Type.Optional(Type.String({ description: "Model override for this task; append :fast for local openai-codex priority" })),
 	sandbox: sandboxField,
 });
 
@@ -190,7 +190,7 @@ const Params = Type.Object({
 	title: titleField,
 	tasks: Type.Optional(Type.Array(TaskItem, { description: "Parallel tasks (max 8)" })),
 	cwd: Type.Optional(Type.String({ description: "Working dir override (single mode)" })),
-	model: Type.Optional(Type.String({ description: "Child model override, e.g. haiku" })),
+	model: Type.Optional(Type.String({ description: "Child model override, e.g. haiku; append :fast for local openai-codex priority" })),
 	sandbox: sandboxField,
 	background: Type.Optional(
 		Type.Boolean({ description: "Run detached via the bg extension; returns at once, result arrives as a message when done" }),
@@ -393,8 +393,8 @@ function register(pi: ExtensionAPI, description: string) {
 				params.agent && params.task
 					? [{ agent: params.agent, task: params.task, title: params.title, cwd: params.cwd, sandbox: params.sandbox }]
 					: [];
-			const jobs = (params.tasks ?? single) as Job[];
-			if (jobs.length === 0 || jobs.length > MAX_TASKS || (params.tasks && params.agent)) {
+			const requested = (params.tasks ?? single) as Job[];
+			if (requested.length === 0 || requested.length > MAX_TASKS || (params.tasks && params.agent)) {
 				return {
 					content: [{ type: "text" as const, text: `Pass single {agent, task} or {tasks: [...]} (1-${MAX_TASKS}). Agents: ${[...byName.keys()].join(", ") || "none"}.` }],
 					details: { results: [] },
@@ -461,20 +461,27 @@ function register(pi: ExtensionAPI, description: string) {
 			// extensions/subagent/sandbox.ts). Its stdout is the guest pi's JSONL, so everything
 			// below — parsing, the bg filter, the children row, stop — is unchanged.
 			const sandboxed = (job: Job, agent: Agent) => job.sandbox ?? agent.sandbox ?? false;
-			const sandboxChild = async (job: Job, agent: Agent, childId?: string): Promise<{ invocation: { cmd: string; args: string[] }; model?: string } | { error: string }> => {
+			const jobs = requested.map((job) => {
+				const agent = byName.get(job.agent);
+				const raw = job.model ?? agent?.model ?? defaultModel;
+				const model = raw?.replace(/:fast$/, "");
+				const wantsFast = raw !== model && agent !== undefined && !sandboxed(job, agent);
+				const fast = wantsFast && !!model?.startsWith("openai-codex/");
+				const warning = wantsFast && !fast ? "Warning: :fast ignored; requires openai-codex/…" : undefined;
+				return { ...job, model, fast, warning };
+			});
+			const sandboxChild = async (job: Job, agent: Agent, childId?: string) => {
 				const { sandboxInvocation } = await import("./sandbox.ts");
 				const version = (sdk as unknown as { VERSION?: string }).VERSION;
-				const model = job.model ?? agent.model ?? defaultModel;
-				const spec = sandboxInvocation({
+				return sandboxInvocation({
 					cwd: job.cwd ?? ctx.cwd,
 					task: job.task,
 					prompt: systemPrompt(agent.prompt),
 					agent: job.agent,
 					...(childId ? { child: childId } : {}),
-					model,
+					model: job.model,
 					version,
 				});
-				return "error" in spec ? spec : { invocation: spec, model };
 			};
 
 			// Background: hand each child to the bg extension as a shell job (its widget, /bg live
@@ -498,7 +505,8 @@ function register(pi: ExtensionAPI, description: string) {
 						lines.push(`[${job.agent}] ${retiredRunner(agent)}`);
 						continue;
 					}
-					let model = job.model ?? agent.model ?? defaultModel;
+					const { model, fast, warning } = job;
+					if (warning) lines.push(`[${job.agent}] ${warning}`);
 					let inv: { cmd: string; args: string[] };
 					const title = kids.childTitle(job.title, job.task);
 					let envPrefix = "";
@@ -512,8 +520,7 @@ function register(pi: ExtensionAPI, description: string) {
 							lines.push(`[${job.agent}] ${prep.error}`);
 							continue;
 						}
-						inv = prep.invocation;
-						model = prep.model;
+						inv = prep;
 					} else {
 						const args = ["--mode", "json", "-p", "--no-session"];
 						if (model) args.push("--model", model);
@@ -525,7 +532,8 @@ function register(pi: ExtensionAPI, description: string) {
 					}
 					// The filter's sidecar of each turn's calls in full (kids' callsPath): its argument.
 					const callsPath = path.join(os.tmpdir(), `pi-subagent-calls-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.jsonl`);
-					const command = `PI_SUBAGENT_CHILD=1 ${envPrefix}${[inv.cmd, ...inv.args].map(q).join(" ")} | ${q(process.execPath)} -e ${q(PROGRESS_FILTER)} ${q(callsPath)} ${q(childId)}`;
+					const tier = fast ? "PI_CODEX_FAST=1 " : process.env.PI_CODEX_FAST ? "env -u PI_CODEX_FAST " : "";
+					const command = `PI_SUBAGENT_CHILD=1 ${envPrefix}${tier}${[inv.cmd, ...inv.args].map(q).join(" ")} | ${q(process.execPath)} -e ${q(PROGRESS_FILTER)} ${q(callsPath)} ${q(childId)}`;
 					const reply = await new Promise<{ id: string; logPath: string } | { error: string } | null>((resolve) => {
 						const req = {
 							command,
@@ -586,11 +594,11 @@ function register(pi: ExtensionAPI, description: string) {
 				return over > 0 ? `${out.slice(0, OUTPUT_CAP)}\n\n[${over} bytes over cap omitted]` : out;
 			};
 
-			const runOne = async (job: Job, index: number): Promise<Result> => {
+			const runOne = async (job: (typeof jobs)[number], index: number): Promise<Result> => {
 				const agent = byName.get(job.agent);
 				if (!agent) return { agent: job.agent, task: job.task, ok: false, output: `Unknown agent "${job.agent}". Available: ${[...byName.keys()].join(", ")}.` };
 				if (agent.runner) return { agent: job.agent, task: job.task, ok: false, output: retiredRunner(agent) };
-				let model = job.model ?? agent.model ?? defaultModel;
+				const { model, fast } = job;
 				let invocation: { cmd: string; args: string[] };
 				let tmpDir: string | undefined;
 				let childId: string | undefined;
@@ -600,8 +608,7 @@ function register(pi: ExtensionAPI, description: string) {
 					childId = kids.newChildId("pi");
 					const prep = await sandboxChild(job, agent, childId);
 					if ("error" in prep) return { agent: job.agent, task: job.task, ok: false, output: prep.error };
-					invocation = prep.invocation;
-					model = prep.model;
+					invocation = prep;
 				} else {
 					const args = ["--mode", "json", "-p", "--no-session"];
 					if (model) args.push("--model", model);
@@ -627,7 +634,7 @@ function register(pi: ExtensionAPI, description: string) {
 					let killedBy: string | undefined;
 					let spawnError: string | undefined;
 					const exitCode: number = await new Promise((resolve) => {
-						const proc = spawn(invocation.cmd, invocation.args, { cwd: job.cwd ?? ctx.cwd, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, PI_SUBAGENT_CHILD: "1", ...extraEnv } });
+						const proc = spawn(invocation.cmd, invocation.args, { cwd: job.cwd ?? ctx.cwd, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, PI_SUBAGENT_CHILD: "1", PI_CODEX_FAST: fast ? "1" : undefined, ...extraEnv } });
 						let buf = "";
 						const onLine = (line: string) => {
 							if (!line.trim()) return;
@@ -700,7 +707,9 @@ function register(pi: ExtensionAPI, description: string) {
 						const i = next++;
 						const job = jobs[i];
 						if (!job) return;
-						results[i] = await runOne(job, i);
+						const result = await runOne(job, i);
+						if (job.warning) result.output = `${job.warning}\n${result.output}`;
+						results[i] = result;
 						completed++;
 						emit();
 					}
