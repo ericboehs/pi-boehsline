@@ -215,6 +215,36 @@ for (const outcome of ["error", "aborted"]) test(`a ${outcome} settle pauses que
 	assert.equal(q.paused, true);
 });
 
+test("oversized queue and escrow text uses fenced owner-socket pages", async () => {
+	const { m, q, add, srv, c } = await queueHarness();
+	const text = "界".repeat(20000);
+	add(text);
+	q.paused = true;
+	down(srv, { v: 1, type: "features", features: ["model_pages"] });
+	await until(() => srv.lines.some((line) => line.phase === "item"));
+	const stub = srv.lines.find((line) => line.phase === "item");
+	assert.equal(stub.item.stub, true);
+	assert.equal(stub.item.text, undefined);
+	const req = { type: "queue_item", session_id: "sid-a", epoch: q.epoch, revision: q.revision, id: q.items[0].id, version: 1 };
+	assert.equal((await ask({ ...req, revision: 0, page: 0 })).ok, false);
+	const read = async (request) => {
+		let result = "";
+		for (let page = 0; page < 4; page++) {
+			const reply = await ask({ ...request, page });
+			assert.equal(reply.ok, true);
+			assert.ok(Buffer.byteLength(JSON.stringify(reply)) < 48 * 1024);
+			result += reply.text;
+			if (reply.last) break;
+		}
+		return result;
+	};
+	assert.equal(sha(await read(req)), sha(text));
+	m.mod.escrow(c, [{ id: req.id, sessionId: "sid-a", at: Date.now(), text, why: "switched", by: 7, attachments: 0 }]);
+	await until(() => srv.lines.some((line) => line.type === "returned"));
+	assert.equal(srv.lines.find((line) => line.type === "returned").steers[0].stub, true);
+	assert.equal(sha(await read({ type: "queue_item", session_id: "sid-a", escrow_id: req.id })), sha(text));
+});
+
 test("one ack releases 50 stopped and 32 switched copies after reconnect", async () => {
 	const srv = await server();
 	process.env.BOTSUN_OWNER_SOCK = srv.path;
@@ -904,6 +934,7 @@ function signed(key, deviceId, nonce, sessionId, text) {
 function ask(req) {
 	return new Promise((resolve, reject) => {
 		const c = createConnection(join(ownerDir, `${process.pid}.sock`));
+		c.setEncoding("utf8");
 		let buf = "";
 		c.on("data", (d) => { buf += d; });
 		c.on("end", () => resolve(JSON.parse(buf)));

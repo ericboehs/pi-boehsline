@@ -908,6 +908,7 @@ export function handleOwnerRequest(c: Conn, req: unknown, opts: { longerTimeout?
 		// What this version takes, so Botsun can say "reload it" instead of a failed signature.
 		return { nonce: newNonce(c), session_id: c.sessionId, features: featureList(c) };
 	}
+	if (r.type === "queue_item") return queueItem(c, r);
 	if (r.type === "queue_mutate") return queueRequest(c, r);
 	if (r.type === "say_audio") return sayAudio(c, r);
 	if (r.type === "release") return releaseHeld(c, r);
@@ -2169,7 +2170,8 @@ const STEER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
 function sendReturned(c: Conn, items: ReturnedSteer[]): void {
 	for (const s of items) {
 		try {
-			write(c, "returned", { session_id: s.sessionId, steers: [{ id: s.id, text: s.text, at: new Date(s.at).toISOString(), why: s.why, by: s.by, attachments: s.attachments }] });
+			const body = s.why === "switched" ? queueText(s.text) : { text: s.text };
+			write(c, "returned", { session_id: s.sessionId, steers: [{ id: s.id, ...body, at: new Date(s.at).toISOString(), why: s.why, by: s.by, attachments: s.attachments }] });
 		} catch {}
 	}
 }
@@ -2181,6 +2183,30 @@ export function escrow(c: Conn, out: ReturnedSteer[], publish = true): void {
 	all.push(...out);
 	if (all.length > RETURNED_MAX) all.splice(0, all.length - RETURNED_MAX);
 	if (publish) sendReturned(c, out);
+}
+
+function queueText(text: string) {
+	return Buffer.byteLength(JSON.stringify(text)) > 46 * 1024 ? { stub: true } : { text };
+}
+
+function queueItem(c: Conn, request: Record<string, unknown>) {
+	const no = { ok: false };
+	if (!c.sessionId || request.session_id !== c.sessionId || !Number.isInteger(request.page)) return no;
+	const page = Number(request.page);
+	if (page < 0 || page >= 4) return no;
+	let text: string | undefined;
+	if (typeof request.escrow_id === "string") {
+		text = c.returned?.find((s) => s.why === "switched" && s.id === request.escrow_id && s.sessionId === c.sessionId)?.text;
+	} else {
+		const stamp = queueStamp(c);
+		if (!c.queue || !stamp || request.epoch !== stamp.epoch || request.revision !== stamp.revision) return no;
+		text = fifo.active(c.queue).items.find((i) => i.id === request.id && i.version === request.version)?.text;
+	}
+	if (text === undefined) return no;
+	const chars = Array.from(text);
+	const start = page * 7000;
+	if (start >= chars.length) return no;
+	return { ok: true, query: { session_id: c.sessionId, epoch: request.epoch, revision: request.revision, id: request.id, version: request.version, escrow_id: request.escrow_id, page }, text: chars.slice(start, start + 7000).join(""), last: start + 7000 >= chars.length };
 }
 
 function queueStamp(c: Conn) {
@@ -2196,7 +2222,7 @@ function publishQueue(c: Conn): void {
 	reportFeatures(c, false);
 	const frame = (phase: string, data = {}) => write(c, "queue_changed", { session_id: c.sessionId, ...stamp, phase, ...data });
 	frame("begin", { paused: q.paused, count: q.items.length, receipts: c.queue.receipts.size, uncertain: q.uncertain });
-	q.items.forEach(({ id, version, state, text, uploads }, index) => frame("item", { index, item: { id, version, state, text, uploads } }));
+	q.items.forEach(({ id, version, state, text, uploads }, index) => frame("item", { index, item: { id, version, state, ...queueText(text), uploads } }));
 	for (const { device, session, epoch, op_id, revision } of c.queue.receipts.values()) frame("receipt", { receipt: { device, session, epoch, op_id, revision } });
 	frame("end");
 }
@@ -2212,7 +2238,7 @@ function queueRequest(c: Conn, r: Record<string, unknown>): Record<string, unkno
 		!Number.isSafeInteger(r.device_id) || Number(r.device_id) <= 0 || !Number.isSafeInteger(r.expected) || Number(r.expected) < 0 ||
 		(r.op === "enqueue" || r.op === "edit" ? typeof r.text !== "string" || !r.text.trim() || !r.text.isWellFormed() : "text" in r)) return reject(400);
 	if (r.sig_v !== 3) return reject(403);
-	if (typeof r.text === "string" && (r.text.length > TEXT_MAX || Buffer.byteLength(JSON.stringify(r.text)) > 46 * 1024)) return reject(413);
+	if (typeof r.text === "string" && r.text.length > TEXT_MAX) return reject(413);
 	const m = r as fifo.Mutation;
 	const decision = `queue_${m.op}`;
 	const denied = verifyDevice(c, r, { decision, digest: () => "", v2: { kind: "session", decision, payload: () => fifo.payload(m) } });
@@ -2626,6 +2652,7 @@ function listenOwner(c: Conn): void {
 			let req: unknown;
 			try {
 				req = JSON.parse(line);
+				if ((req as { type?: unknown })?.type === "queue_item") sock.setTimeout(0);
 				if ((req as { type?: unknown })?.type === "queue_mutate") {
 					const names = [...line.matchAll(/"(?:[^"\\]|\\.)*"\s*:/g)];
 					if (names.length !== Object.keys(req as object).length) req = undefined;
