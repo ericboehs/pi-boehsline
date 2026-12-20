@@ -52,7 +52,8 @@ import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { appendFile, readFile, readlink, realpath, writeFile, access, lstat, constants } from "node:fs/promises";
 import { homedir, loadavg } from "node:os";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
+import { linkedWorktree } from "../../lib/worktree.ts";
 import { agentDir } from "../../lib/agent-dir.ts";
 import { onFooterTap, publishFooter, publishStatuses } from "../../lib/footer-snapshot.ts";
 
@@ -1600,30 +1601,7 @@ const worktreeRepoCache = new Map<string, string | undefined>();
  */
 export function worktreeRepo(cwd: string): string | undefined {
   if (worktreeRepoCache.has(cwd)) return worktreeRepoCache.get(cwd);
-  let repo: string | undefined;
-  for (let dir = cwd; ; dir = dirname(dir)) {
-    const dotGit = join(dir, ".git");
-    let text: string | undefined;
-    try {
-      text = readFileSync(dotGit, "utf8");
-    } catch (error) {
-      // EISDIR: a main checkout. ENOENT: keep walking up.
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") break;
-    }
-    if (text !== undefined) {
-      const gitDir = text.match(/^gitdir:\s*(.+?)\s*$/m)?.[1];
-      if (!gitDir) break;
-      const absGitDir = resolve(dir, gitDir);
-      try {
-        const common = resolve(absGitDir, readFileSync(join(absGitDir, "commondir"), "utf8").trim());
-        repo = basename(common) === ".git" ? basename(dirname(common)) : basename(common).replace(/\.git$/, "");
-      } catch {
-        // No commondir: a submodule, not a worktree.
-      }
-      break;
-    }
-    if (dirname(dir) === dir) break;
-  }
+  const repo = linkedWorktree(cwd)?.repo;
   worktreeRepoCache.set(cwd, repo);
   return repo;
 }

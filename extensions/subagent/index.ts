@@ -406,6 +406,15 @@ function register(pi: ExtensionAPI, description: string) {
 			// Each child goes on the session's list (lib/children.ts): botsun-owner shows it on
 			// Eric's phone, which can stop it.
 			const kids = await import("../../lib/children.ts");
+			const { linkedWorktree } = await import("../../lib/worktree.ts");
+			const childWorktree = (job: Job) => {
+				try {
+					const root = linkedWorktree(fs.realpathSync(job.cwd ?? ctx.cwd))?.root;
+					return root ? { worktree: root } : {};
+				} catch {
+					return {};
+				}
+			};
 			kids.bindChildren(pi.events);
 			const sessionId = kids.sessionOf(ctx);
 			// A background child's bg:start meta: its completion details then name the tracked child
@@ -535,7 +544,11 @@ function register(pi: ExtensionAPI, description: string) {
 						if (!req.accepted) resolve(null); // no listener: the bg extension isn't loaded
 					});
 					if (reply === null) return noBg;
-					if (!("error" in reply)) kids.trackChild({ kind: "pi", agent: job.agent, task: job.task, title, model, window: windowOf(model), sessionId, id: childId, bg: { ...reply, callsPath } });
+					if (!("error" in reply)) kids.trackChild({
+						kind: "pi", agent: job.agent, task: job.task, title, model, window: windowOf(model), sessionId,
+						...(sandboxed(job, agent) ? {} : childWorktree(job)),
+						id: childId, bg: { ...reply, callsPath },
+					});
 					lines.push("error" in reply ? `[${job.agent}] failed: ${reply.error}` : `[${job.agent}] bg ${reply.id} · log ${reply.logPath}`);
 				}
 				return {
@@ -602,7 +615,11 @@ function register(pi: ExtensionAPI, description: string) {
 					extraEnv = childEnv(kids.childTitle(job.title, job.task));
 				}
 				const own = new AbortController();
-				const child = kids.trackChild({ kind: "pi", agent: job.agent, task: job.task, title: job.title, model, window: windowOf(model), sessionId, ...(childId ? { id: childId } : {}), stop: () => own.abort() });
+				const child = kids.trackChild({
+					kind: "pi", agent: job.agent, task: job.task, title: job.title, model, window: windowOf(model), sessionId,
+					...(sandboxed(job, agent) ? {} : childWorktree(job)),
+					...(childId ? { id: childId } : {}), stop: () => own.abort(),
+				});
 				try {
 					const usage = newTally();
 					let final = "";

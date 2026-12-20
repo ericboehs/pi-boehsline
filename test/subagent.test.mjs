@@ -12,10 +12,11 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { linkedWorktree } from "../lib/worktree.ts";
 
 // Hermetic agent discovery: no user agents/*.md, so only the built-ins exist.
 process.env.PI_CODING_AGENT_DIR = mkdtempSync(path.join(tmpdir(), "pi-agent-subagent-test-"));
@@ -337,6 +338,70 @@ async function runWithChild(script, env = {}, setup) {
 /** A child script that answers one turn with the usage given. */
 const answeringChild = (usage) =>
   `process.stdout.write(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "looked" }]${usage ? `, usage: ${JSON.stringify(usage)}` : ""} } }) + "\\n");`;
+
+function gitFolders(t) {
+  const plain = realpathSync(mkdtempSync(path.join(tmpdir(), "pi-worktree-")));
+  t.after(() => rmSync(plain, { recursive: true, force: true }));
+  const main = path.join(plain, "main");
+  const linked = path.join(plain, "linked");
+  const git = (...args) => execFileSync("git", ["-C", plain, ...args]);
+  git("init", "-q", main);
+  git("-C", main, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "initial", "--allow-empty", "--no-gpg-sign");
+  git("-C", main, "worktree", "add", "-q", "--detach", linked);
+  const nested = path.join(linked, "docs");
+  mkdirSync(nested);
+  const alias = path.join(plain, "alias");
+  symlinkSync(nested, alias);
+  const submodule = path.join(linked, "module");
+  mkdirSync(submodule);
+  const modules = path.join(main, ".git", "modules", "module");
+  mkdirSync(modules, { recursive: true });
+  writeFileSync(path.join(submodule, ".git"), `gitdir: ${modules}\n`);
+  return { plain, main, linked, nested, alias, submodule, missing: path.join(linked, "missing") };
+}
+
+for (const folder of ["main", "plain", "linked", "nested", "submodule"]) {
+  test(`linkedWorktree: ${folder}`, (t) => {
+    const dirs = gitFolders(t);
+    const expected = ["linked", "nested"].includes(folder) ? { root: dirs.linked, repo: "main" } : undefined;
+    assert.deepEqual(linkedWorktree(dirs[folder]), expected);
+  });
+}
+
+for (const background of [false, true]) {
+  for (const folder of ["nested", "main", "plain", "sandbox", "alias", "missing"]) {
+    test(`${background ? "bg" : "fg"} child worktree: ${folder}`, async (t) => {
+      const { listChildren, resetChildren } = await import("../lib/children.ts");
+      resetChildren();
+      t.after(() => resetChildren());
+      const dirs = gitFolders(t);
+      const script = path.join(dirs.plain, "child.mjs");
+      writeFileSync(script, `#!/usr/bin/env node\n${answeringChild()}`, { mode: 0o755 });
+      const saved = { script: process.argv[1], bin: process.env.BOTSUN_BIN };
+      t.after(() => {
+        process.argv[1] = saved.script;
+        if (saved.bin === undefined) delete process.env.BOTSUN_BIN;
+        else process.env.BOTSUN_BIN = saved.bin;
+      });
+      process.argv[1] = process.env.BOTSUN_BIN = script;
+      const h = mount();
+      h.ctx.cwd = folder === "nested" ? dirs.main : dirs.linked;
+      h.onBgStart((req) => {
+        req.accepted = true;
+        req.reply({ id: "job", logPath: path.join(dirs.plain, "log") });
+      });
+      const sandbox = folder === "sandbox";
+      const cwd = sandbox ? dirs.linked : dirs[folder];
+      if (folder === "alias") h.ctx.cwd = cwd;
+      const result = await h.run({ agent: "scout", task: "check folder", background, sandbox, cwd: folder === "alias" ? undefined : cwd });
+      if (!background) assert.equal(result.details.results[0].ok, folder !== "missing", textOf(result));
+      const rows = listChildren();
+      assert.equal(rows.length, 1);
+      if (["nested", "alias"].includes(folder)) assert.equal(rows[0].worktree, dirs.linked);
+      else assert.equal(Object.hasOwn(rows[0], "worktree"), false);
+    });
+  }
+}
 
 test("a spawned pi child gets its window from pi's own models, not from the child", async () => {
   const { listChildren, resetChildren } = await import("../lib/children.ts");

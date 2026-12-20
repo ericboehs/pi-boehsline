@@ -76,7 +76,7 @@ export interface ChildInfo {
 	usage?: ChildUsage;
 	/** The context window of the model it runs, when pi knows that model (a pi child's). */
 	window?: number;
-	/** A Cursor run's worktree. */
+	/** A Cursor run's worktree, or a pi child's linked-worktree root. */
 	worktree?: string;
 	/** The pi session it was started in. */
 	sessionId: string | null;
