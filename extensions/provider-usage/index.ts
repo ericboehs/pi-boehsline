@@ -37,6 +37,8 @@ import { latestUsage, publishUsage, type ProviderUsageSnapshot, type UsageWindow
 
 const REQUEST_TIMEOUT_MS = 10_000;
 const SLOW_BILLING_TIMEOUT_MS = 30_000;
+// Baseten's usage summary can exceed 30s under load, even for a single page.
+const BASETEN_TIMEOUT_MS = 90_000;
 // Providers that update billing data hourly; no point polling faster.
 const HOURLY_CACHE_TTL_MS = 5 * 60 * 1000;
 // HTML scrapes: a full page render per poll, so stay polite.
@@ -2337,12 +2339,15 @@ async function billingCredential(name: string): Promise<string> {
 
 // Never surface response bodies, URLs or header validation errors in logs: a
 // billing endpoint may echo an admin key or account identifier.
-async function billingJson<T>(url: string, headers: Record<string, string>): Promise<T> {
+async function billingJson<T>(url: string, headers: Record<string, string>, timeoutMs = SLOW_BILLING_TIMEOUT_MS): Promise<T> {
   const response = await fetch(url, {
     headers: { accept: "application/json", ...headers },
     redirect: "error",
-    signal: AbortSignal.timeout(SLOW_BILLING_TIMEOUT_MS),
-  }).catch(() => { throw new Error("billing request failed"); });
+    signal: AbortSignal.timeout(timeoutMs),
+  }).catch((err) => {
+    if (err?.name === "TimeoutError") throw new Error(`billing request timed out after ${timeoutMs / 1000}s`);
+    throw new Error("billing request failed");
+  });
   if (!response.ok) throw new Error(`billing request failed (${response.status})`);
   return response.json().catch(() => { throw new Error("invalid billing response"); });
 }
@@ -2362,7 +2367,7 @@ async function fetchBaseten(ctx: ExtensionContext): Promise<UsageDisplay> {
   const usage = await billingJson<BasetenUsageResponse>(url, {
     authorization: `Bearer ${apiKey}`,
     "user-agent": "pi-baseten-usage/1.0",
-  });
+  }, BASETEN_TIMEOUT_MS);
 
   const sections: Array<[string, UsageSection | null | undefined]> = [
     ["Dedicated", usage.dedicated_usage],
@@ -2480,7 +2485,9 @@ async function fetchFireworks(): Promise<UsageDisplay> {
   const quota = positiveEnvNumber(budget) ? undefined : await billingJson<{ value: number }>(
     `${base}/quotas/monthly-spend-usd`, headers,
   ).catch(() => undefined);
-  return billingDisplay(total, budget, toNumber(quota?.value));
+  // Fireworks reports an effectively unlimited quota as 9,999,999 USD.
+  const limit = toNumber(quota?.value);
+  return billingDisplay(total, budget, limit >= 1_000_000 ? undefined : limit);
 }
 
 // ---------- openrouter ----------
@@ -2651,7 +2658,7 @@ const DRIVERS: Driver[] = [
     stashKey: STASH_KEY_BASETEN,
     updateEvent: EVENT_BASETEN,
     cacheTtlMs: HOURLY_CACHE_TTL_MS,
-    timeoutMs: SLOW_BILLING_TIMEOUT_MS,
+    timeoutMs: BASETEN_TIMEOUT_MS,
     command: {
       name: "baseten-usage",
       description: "Show Baseten month-to-date billing usage",
@@ -3062,7 +3069,7 @@ export async function backgroundPollOnce(
   ctx: ExtensionContext,
   driver: Driver,
   intervalMs: number,
-  fetchTimeoutMs = BACKGROUND_FETCH_TIMEOUT_MS,
+  fetchTimeoutMs = Math.max(BACKGROUND_FETCH_TIMEOUT_MS, (driver.timeoutMs ?? 0) + 15_000),
   lockTouchMs = BACKGROUND_LOCK_TOUCH_MS,
   lockHoldMaxMs = BACKGROUND_LOCK_HOLD_MAX_MS,
 ): Promise<BackgroundPollResult> {

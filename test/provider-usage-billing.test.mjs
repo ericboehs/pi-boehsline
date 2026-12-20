@@ -71,6 +71,30 @@ test("Fireworks: sum units and nanos across rated items, use quota", async t => 
   assert.equal(calls[1].url.pathname, "/v1/accounts/example/quotas/monthly-spend-usd");
 });
 
+test("Fireworks: unlimited quotas do not appear as budgets", async t => {
+  setup(t, {}, { value: "9999999" }, {}, { value: 1_000_000 });
+  const driver = resolveUsageDriver("fireworks");
+  assert.equal((await driver.fetch(ctx)).value, "$0.00");
+  assert.equal((await driver.fetch(ctx)).value, "$0.00");
+});
+
+test("Baseten: both the request and background deadline allow a slow summary", async t => {
+  setup(t, {});
+  const deadlines = [];
+  const timeout = AbortSignal.timeout;
+  t.mock.method(AbortSignal, "timeout", ms => {
+    deadlines.push(ms);
+    return timeout(ms);
+  });
+  const schedule = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => {
+    if (ms > 30_000) deadlines.push(ms);
+    return schedule(fn, ms, ...args);
+  });
+  assert.equal(await backgroundPollOnce(ctx, resolveUsageDriver("baseten"), hour), "fetched");
+  assert.deepEqual(deadlines.sort((a, b) => a - b), [90_000, 105_000]);
+});
+
 test("a failed limit request keeps spend; an override takes priority without another lookup", async t => {
   const costs = page({ value: 3 });
   const { calls } = setup(t, costs, new Response(null, { status: 404 }), costs);

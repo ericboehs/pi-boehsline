@@ -227,8 +227,15 @@ test("a fetch hung past the hold cap stops being kept fresh, and its lock is no 
  * Run session_start under fake timers, jump past the first background tick,
  * and count fetches plus live background timers (after start, after shutdown).
  */
-async function fetchesAfterStart(t, ctx) {
+async function fetchesAfterStart(t, ctx, waitFor) {
+  const originalEnv = process.env;
+  process.env = { ...originalEnv };
+  t.after(() => { process.env = originalEnv; });
   const env = setup(t);
+  for (const key of ["OPENAI_ADMIN_KEY", "ANTHROPIC_ADMIN_KEY", "FIREWORKS_API_KEY", "FIREWORKS_ACCOUNT_ID", "BASETEN_API_KEY"]) {
+    if (waitFor) process.env[key] = "fake";
+    else delete process.env[key];
+  }
   writeFileSync(process.env.BOEHSLINE_CONFIG, JSON.stringify({ secrets: { command: [] } }));
   ctx.model = { provider: "unrelated", id: "other" };
   env.writeCache(Date.now() - 2 * INTERVAL);
@@ -257,13 +264,25 @@ async function fetchesAfterStart(t, ctx) {
     mock.timers.reset();
   }
   const deadline = Date.now() + (timers > 0 ? 2_000 : 200);
-  while (env.calls.length === 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+  while (Date.now() < deadline) {
+    if (waitFor ? env.readCache()[waitFor]?.fetchedAt > 0 : env.calls.length > 0) break;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
   await fire("session_shutdown");
+  if (waitFor) {
+    assert.ok(env.readCache()[waitFor]?.fetchedAt > 0);
+    return env.calls.map(url => new URL(url).hostname);
+  }
   return { fetches: env.calls.length, timers, afterShutdown: backgroundTimerCount() - baseline };
 }
 
 test("the extension polls xai in the background shortly after session start, and shutdown clears its timers", async (t) => {
   assert.deepEqual(await fetchesAfterStart(t, ctxWith("oauth")), { fetches: 1, timers: 2, afterShutdown: 0 });
+});
+
+test("the first sequential tick reaches and caches Baseten after the other billing providers", async t => {
+  const hosts = await fetchesAfterStart(t, ctxWith("oauth"), "baseten-usage");
+  assert.deepEqual([...new Set(hosts)], ["cli-chat-proxy.grok.com", "api.openai.com", "api.anthropic.com", "api.fireworks.ai", "api.baseten.co"]);
 });
 
 test("print mode never starts the background poll", async (t) => {
