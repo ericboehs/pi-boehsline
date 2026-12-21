@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { convertToPng, resizeImage } from "@earendil-works/pi-coding-agent";
@@ -273,6 +273,7 @@ async function encodeImage(
 export interface AttachedImagePaths {
 	images: ImageContent[];
 	raws: string[];
+	names: string[];
 }
 
 export async function attachImagePathsWithRaws(
@@ -281,14 +282,16 @@ export async function attachImagePathsWithRaws(
 ): Promise<AttachedImagePaths> {
 	const images: ImageContent[] = [];
 	const raws: string[] = [];
+	const names: string[] = [];
 	for await (const match of imageMatches(text, options)) {
 		const encoded = await encodeImage(match.bytes, match.mime, options.resizeOptions);
 		if (encoded) {
 			images.push(encoded);
 			raws.push(match.raw);
+			names.push(basename(match.path));
 		}
 	}
-	return { images, raws };
+	return { images, raws, names };
 }
 
 export async function attachImagePaths(text: string, options: AttachImagePathsOptions = {}): Promise<ImageContent[]> {
@@ -313,7 +316,10 @@ export default function imagePathsExtension(pi: ExtensionAPI) {
 		if (!attached.images.length) return;
 		if (pending.length >= MAX_PENDING) pending.shift();
 		pending.push({ text: event.text, raws: attached.raws });
-		ctx.ui.notify(`Attached ${attached.images.length} image${attached.images.length === 1 ? "" : "s"} from paths`, "info");
+		ctx.ui.notify(
+			`Attached ${attached.images.length} image${attached.images.length === 1 ? "" : "s"} from paths: ${attached.names.join(", ")}`,
+			"info",
+		);
 		return {
 			action: "transform",
 			text: event.text,
