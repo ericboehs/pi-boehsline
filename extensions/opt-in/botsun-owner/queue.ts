@@ -49,7 +49,8 @@ export function mutate(store: Store, device: number, m: Mutation, safeNow: boole
 	if (m.op === "enqueue" || m.op === "resume") {
 		if (m.expected !== q.revision || item) return { status: 409 };
 	} else if (!item || item.state === "claimed" || item.version !== m.expected) return { status: 409 };
-	if ((m.op === "edit" || m.op === "send_now") && descriptors(item.uploads) !== descriptors(m.uploads)) return { status: 409 };
+	// Past that guard, edit, remove and send_now always have an item (the `item!`s below).
+	if ((m.op === "edit" || m.op === "send_now") && descriptors(item!.uploads) !== descriptors(m.uploads)) return { status: 409 };
 	if (m.op === "enqueue" || m.op === "edit") {
 		if (typeof m.text !== "string" || (!m.text.trim() && !m.uploads?.length) || !m.item_id) return { status: 409 };
 		if (m.text.length > 20000 || (!item && q.items.length >= 32) || q.items.reduce((sum, i) => sum + (i === item ? 0 : Buffer.byteLength(i.text)), Buffer.byteLength(m.text)) > 128 * 1024) return { status: 413 };
@@ -63,12 +64,12 @@ export function mutate(store: Store, device: number, m: Mutation, safeNow: boole
 			q.items.push({ id: m.item_id!, text: m.text!, by: device, pin: m.uploads ? m.op_id : undefined, uploads: m.uploads, version: 1, state: "waiting" });
 			break;
 		case "edit":
-			delete item.failure;
-			item.text = m.text!;
-			item.version++;
+			delete item!.failure;
+			item!.text = m.text!;
+			item!.version++;
 			break;
 		case "remove":
-			dispose(store, item, "discard");
+			dispose(store, item!, "discard");
 			q.items.splice(index, 1);
 			break;
 		case "resume":
@@ -78,8 +79,8 @@ export function mutate(store: Store, device: number, m: Mutation, safeNow: boole
 			break;
 		case "send_now":
 			if (!safeNow || store.unsettled?.size || q.items.some((i) => i.state !== "waiting") || q.items.slice(0, index + 1).some(barrier)) return { status: 409 };
-			item.state = "claimed";
-			claim = { queue: q, item, now: true };
+			item!.state = "claimed";
+			claim = { queue: q, item: item!, now: true };
 			break;
 		default: return { status: 409 };
 	}
@@ -101,8 +102,8 @@ export function pause(q: Queue): void {
 export function gate(store: Store, idle: boolean): Claim | undefined {
 	if (!idle || store.schema !== 1 || store.transition || store.unsettled?.size) return;
 	const q = active(store);
-	if (q.paused || !q.items.length || q.items.some((i) => i.state !== "waiting")) return;
 	const item = q.items[0];
+	if (q.paused || !item || q.items.some((i) => i.state !== "waiting")) return;
 	delete item.failure;
 	item.state = "claimed";
 	q.revision++;

@@ -2288,8 +2288,8 @@ async function queueAttachment(c: Conn, store: fifo.Store, claim: fifo.Claim, re
 		const images: Image[] = [];
 		const saved: Saved[] = [];
 		for (const [i, d] of uploads.entries()) {
-			if (d.class === "image") images.push({ mime_type: d.mime, data: await readFile(taken[i].path, "base64") });
-			else saved.push({ ...taken[i], upload: d.class === "video" });
+			if (d.class === "image") images.push({ mime_type: d.mime, data: await readFile(taken[i]!.path, "base64") });
+			else saved.push({ ...taken[i]!, upload: d.class === "video" });
 		}
 		const framed = await withFrames(saved, runFile);
 		result = "yield";
@@ -2298,7 +2298,7 @@ async function queueAttachment(c: Conn, store: fifo.Store, claim: fifo.Claim, re
 		const text = framed.notes.length ? `${item.text.trim() ? item.text + "\n\n" : ""}${NOTES_MARK}\n${framed.notes.join("\n\n")}` : item.text;
 		const pics = [...images.map(i => ({ type: "image" as const, mimeType: i.mime_type, data: i.data })), ...framed.frames];
 		c.inject(pics.length ? [...(text.trim() ? [{ type: "text" as const, text }] : []), ...pics] : text, c.busy, { id: item.id, text: item.text, attachments: uploads.length });
-		copies = copies.filter((_, i) => uploads[i].class === "image");
+		copies = copies.filter((_, i) => uploads[i]!.class === "image");
 		result = "sent";
 	} catch {} finally {
 		dropTaken(copies);
@@ -2333,7 +2333,7 @@ async function hasQueueHold(c: Conn, store: fifo.Store, item: fifo.Item, epoch: 
 	try {
 		const ledger = JSON.parse(await readFile(join(uploadsDir(), "queue-holds"), "utf8"));
 		if (!Array.isArray(ledger)) return undefined;
-		return ledger.some(h => (!attempt || h.attempt === attempt || h.pinned) && h.pid === process.pid && h.incarnation === store.incarnation && h.session === c.sessionId && h.epoch === epoch && h.op === item.pin && h.item === item.id && h.device === item.by && validQueueUploads(h.uploads) && h.uploads.length === item.uploads?.length && h.uploads.every((d: fifo.Upload, i: number) => Object.entries(d).every(([k, v]) => item.uploads![i][k as keyof fifo.Upload] === v)));
+		return ledger.some(h => (!attempt || h.attempt === attempt || h.pinned) && h.pid === process.pid && h.incarnation === store.incarnation && h.session === c.sessionId && h.epoch === epoch && h.op === item.pin && h.item === item.id && h.device === item.by && validQueueUploads(h.uploads) && h.uploads.length === item.uploads?.length && h.uploads.every((d: fifo.Upload, i: number) => Object.entries(d).every(([k, v]) => item.uploads![i]![k as keyof fifo.Upload] === v)));
 	} catch { return undefined; }
 }
 
@@ -4003,8 +4003,8 @@ function main(pi: ExtensionAPI): void {
 						const matches = sessions.filter(s => s.id === choice);
 						if (matches.length !== 1) return failed("Session not found or ambiguous");
 						const again = (await targets()).filter(s => s.id === choice);
-						if (!live() || again.length !== 1 || matches[0].path !== again[0].path) return failed("Session changed");
-						path = again[0].path;
+						if (!live() || again.length !== 1 || matches[0]!.path !== again[0]!.path) return failed("Session changed");
+						path = again[0]!.path;
 						if (dirname(realpathSync(path)) !== realpathSync(dir) || !lstatSync(path).isFile() || statSync(path).nlink !== 1) return failed("Session inaccessible");
 					}
 					if (kind === "fork") {
