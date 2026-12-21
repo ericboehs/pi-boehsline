@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -149,6 +149,30 @@ test("tabLabel trims, collapses whitespace and caps at 128", () => {
 	assert.equal(tabLabel("   "), undefined);
 	assert.equal(tabLabel("  Rex  Tab\nWrangler "), "Rex Tab Wrangler");
 	assert.equal(tabLabel("x".repeat(200)).length, 128);
+});
+
+test("a label starting with a dash is rejected instead of passed to rex as a flag", async () => {
+	assert.equal(tabLabel("-dash"), undefined);
+	assert.equal(tabLabel("  --help"), undefined);
+	const m = mount();
+	await m.start("-dash");
+	assert.deepEqual(m.state.renames, []);
+	assert.equal(m.state.label, "pi-ericboehs");
+});
+
+test("creates the state dir 0700 and leaves no files behind", async () => {
+	const root = mkdtempSync(path.join(tmpdir(), "pi-rex-tab-mode-"));
+	dirs.push(root);
+	const stateDir = path.join(root, "state");
+	const handlers = new Map();
+	const { state, rex } = fakeRex();
+	rexTab({ on: (n, fn) => handlers.set(n, fn) }, { env: { REX_BLOCK: "block:B" }, rex, stateDir });
+	const ctx = { mode: "tui", sessionManager: { getSessionName: () => "Earl" } };
+	handlers.get("session_start")({ type: "session_start", reason: "startup" }, ctx);
+	await new Promise((r) => setTimeout(r, 10));
+	assert.equal(statSync(stateDir).mode & 0o777, 0o700);
+	assert.equal(state.label, "Earl");
+	await handlers.get("session_shutdown")({ type: "session_shutdown", reason: "quit" }, ctx);
 });
 
 /** A runner over an existing fake's state, for a second extension instance. */

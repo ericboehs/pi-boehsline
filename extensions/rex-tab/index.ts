@@ -14,7 +14,7 @@
 // headless pi runs inherit $REX_BLOCK) it does nothing.
 
 import { execFile, execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -54,6 +54,9 @@ const defaultRex: RexRunner = {
 export function tabLabel(name: string | undefined): string | undefined {
 	const trimmed = name?.replace(/\s+/g, " ").trim();
 	if (!trimmed) return undefined;
+	// Rex parses a positional label that starts with "-" as a flag, and its CLI
+	// does not document "--", so leave such names off the tab.
+	if (trimmed.startsWith("-")) return undefined;
 	return trimmed.length > MAX_LABEL ? trimmed.slice(0, MAX_LABEL) : trimmed;
 }
 
@@ -68,15 +71,25 @@ export default function rexTab(pi: ExtensionAPI, deps: Deps = {}) {
 	let queue: Promise<unknown> = Promise.resolve();
 
 	const stateFile = (windowId: string) => path.join(stateDir, `${windowId.replace(/[^A-Za-z0-9_-]/g, "_")}.json`);
+	const ensureStateDir = () => {
+		mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+		const info = statSync(stateDir);
+		if (!info.isDirectory()) throw new Error("rex-tab state path is not a directory");
+		if (typeof process.getuid === "function" && info.uid !== process.getuid()) {
+			throw new Error("rex-tab state dir is not owned by this user");
+		}
+		chmodSync(stateDir, 0o700);
+	};
 	const load = (windowId: string): Saved | undefined => {
 		try {
+			ensureStateDir();
 			const saved = JSON.parse(readFileSync(stateFile(windowId), "utf8"));
 			if (typeof saved?.original === "string" && typeof saved?.applied === "string") return saved;
 		} catch {}
 		return undefined;
 	};
 	const save = (windowId: string, saved: Saved) => {
-		mkdirSync(stateDir, { recursive: true });
+		ensureStateDir();
 		writeFileSync(stateFile(windowId), JSON.stringify(saved));
 	};
 	const forget = (windowId: string) => rmSync(stateFile(windowId), { force: true });
