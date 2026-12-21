@@ -5,7 +5,7 @@
  * it. Fetchers take a narrow UsageContext the extension's ctx satisfies.
  */
 
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { envOrSecret, readSecret, secretSourceLabel } from "../../lib/secrets.ts";
@@ -96,12 +96,9 @@ export async function fetchJson(
       signal: controller.signal,
     });
     if (!response.ok) {
-      // Include the body so API validation errors (e.g. Baseten's date-range
-      // rules) explain themselves instead of a bare status code.
-      const body = (await response.text().catch(() => "")).trim().slice(0, 200);
-      throw new Error(
-        `usage request failed (${response.status})${body ? `: ${body}` : ""}`,
-      );
+      // Log only the status: some APIs echo part of the key in their error body.
+      await response.body?.cancel().catch(() => {});
+      throw new Error(`usage request failed (${response.status})`);
     }
     return await response.json();
   } finally {
@@ -2050,8 +2047,32 @@ function nexusGet(url: string, key: string): Promise<Response> {
 }
 
 async function nexusJson(response: Response): Promise<unknown> {
-  const text = await response.text().catch(() => "");
-  if (text.length > NEXUS_MAX_BODY_CHARS) throw new Error("invalid Nexus response");
+  const declared = Number(response.headers.get("content-length") ?? "");
+  if (Number.isFinite(declared) && declared > NEXUS_MAX_BODY_CHARS) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error("invalid Nexus response");
+  }
+  let text = "";
+  if (response.body) {
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > NEXUS_MAX_BODY_CHARS) {
+          await reader.cancel().catch(() => {});
+          throw new Error("invalid Nexus response");
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    text = Buffer.concat(chunks).toString("utf8");
+  }
   try {
     return JSON.parse(text);
   } catch {
@@ -2075,8 +2096,19 @@ async function readNexusUser(): Promise<string | undefined> {
 }
 
 async function writeNexusUser(name: string | undefined): Promise<void> {
-  const file = join(agentDirectory(), NEXUS_USER_FILE);
-  await (name === undefined ? rm(file, { force: true }) : writeFile(file, `${JSON.stringify({ name })}\n`)).catch(() => {});
+  const dir = agentDirectory();
+  const file = join(dir, NEXUS_USER_FILE);
+  if (name === undefined) {
+    await rm(file, { force: true }).catch(() => {});
+    return;
+  }
+  const tmp = join(dir, `${NEXUS_USER_FILE}.${process.pid}.${Date.now()}.tmp`);
+  try {
+    await writeFile(tmp, `${JSON.stringify({ name })}\n`, { mode: 0o600 });
+    await rename(tmp, file);
+  } catch {
+    await rm(tmp, { force: true }).catch(() => {});
+  }
 }
 
 /** The key's user resource name, from /verifyApiKey then ListUsers by email. */

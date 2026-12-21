@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { nexusDisplay, nexusOverageNote } from "../extensions/provider-usage/nexus.ts";
 import { backgroundPollOnce, backgroundPollPlan, PROVIDER_USAGE_DEFAULTS, resolveUsageDriver, safariCookiesFrom } from "../extensions/provider-usage/index.ts";
+import { fetchJson } from "../extensions/provider-usage/drivers.ts";
 
 const HOUR = 3_600_000;
 const now = Date.UTC(2030, 0, 1, 12);
@@ -112,6 +113,7 @@ async function setupNexus(t, { key, secretCommand } = {}) {
       if (saved[k] === undefined) delete process.env[k];
       else process.env[k] = saved[k];
     }
+    server.closeAllConnections?.();
     await new Promise(resolve => server.close(resolve));
     rmSync(dir, { recursive: true, force: true });
   });
@@ -229,6 +231,61 @@ test("Nexus background: with a key and no OAuth, the poll fetches and caches the
   assert.equal(JSON.parse(raw)["fireworks-nexus-window"].value, "5H: <1% 1M: 12%");
   assert.ok(!raw.includes("key-fixture"));
   noCookies(env.requests);
+});
+
+test("Nexus fetch: a hanging server times out without echoing the key", async t => {
+  const env = await setupNexus(t, { key: "key-fixture-timeout" });
+  env.routes.set("/verifyApiKey", () => {});
+  const real = AbortSignal.timeout;
+  t.mock.method(AbortSignal, "timeout", (ms) => real(Math.min(ms, 50)));
+  await assert.rejects(driver.fetch(ctx), err => /Nexus request timed out/.test(err.message) && !err.message.includes("key-fixture"));
+  assert.deepEqual(env.paths(), ["/verifyApiKey"]);
+});
+
+test("Nexus fetch: a redirect fails without a second request", async t => {
+  const env = await setupNexus(t, { key: "key-fixture-redirect" });
+  env.routes.set("/verifyApiKey", (_req, res) => {
+    res.statusCode = 302;
+    res.setHeader("location", "/v1/redirected");
+    res.end();
+  });
+  await assert.rejects(driver.fetch(ctx), /Nexus request failed: network/);
+  assert.deepEqual(env.paths(), ["/verifyApiKey"]);
+});
+
+test("Nexus fetch: a non-loopback http override falls back to the default https host", async t => {
+  const env = await setupNexus(t, { key: "key-fixture-override" });
+  process.env.NEXUS_GATEWAY_URL = "http://example.test:1234";
+  const seen = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    seen.push(String(url));
+    throw new Error("stubbed");
+  });
+  await assert.rejects(driver.fetch(ctx), /Nexus request failed: network/);
+  assert.equal(seen.length, 1);
+  assert.ok(seen[0].startsWith("https://api.fireworks.ai/verifyApiKey"), seen[0]);
+});
+
+test("Nexus fetch: an oversized body is rejected by content-length before reading", async t => {
+  const env = await setupNexus(t, { key: "key-fixture-big" });
+  writeFileSync(env.userFile, JSON.stringify({ name: USER }));
+  env.routes.set("/v1/accounts/acct-fixture/users/me-fixture/nexusPlanUsage", (_req, res) => {
+    res.writeHead(200, { "content-type": "application/json", "content-length": String(2 * 1024 * 1024) });
+    res.end("{");
+  });
+  await assert.rejects(driver.fetch(ctx), /invalid Nexus response/);
+});
+
+test("fetchJson logs only the status, never the error body", async t => {
+  const env = await setupNexus(t, { key: "key-fixture-json" });
+  env.routes.set("/verifyApiKey", (_req, res) => {
+    res.statusCode = 500;
+    res.end("body-secret-fixture");
+  });
+  await assert.rejects(
+    fetchJson(`${process.env.NEXUS_GATEWAY_URL}/verifyApiKey`, {}),
+    err => err.message === "usage request failed (500)" && !err.message.includes("body-secret-fixture"),
+  );
 });
 
 test("Nexus: the driver never reads Safari or a NEXUS_COOKIE", async t => {
