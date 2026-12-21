@@ -44,8 +44,14 @@ function setup(t) {
     calls.push(String(url));
     // A beat of latency so concurrent pollers overlap.
     await new Promise((resolve) => setTimeout(resolve, 20));
-    if (String(url).startsWith("https://nexus.fireworks.ai/")) {
-      return new Response('1:{"planUsage":{"session":{"usedPercent":3},"monthly":{"usedPercent":4}}}');
+    if (String(url) === "https://api.fireworks.ai/verifyApiKey") {
+      return new Response(null, { headers: { "x-fireworks-account-id": "acct", "x-fireworks-developer-email": "me@example.test" } });
+    }
+    if (String(url).startsWith("https://api.fireworks.ai/v1/accounts/acct/users?")) {
+      return Response.json({ users: [{ name: "accounts/acct/users/me" }] });
+    }
+    if (String(url).endsWith("/nexusPlanUsage")) {
+      return Response.json({ rollingWindow: { usedPercent: 3 }, monthly: { usedPercent: 4 } });
     }
     return new Response(JSON.stringify(creditsBody()), { status: 200, headers: { "content-type": "application/json" } });
   };
@@ -237,12 +243,12 @@ async function fetchesAfterStart(t, ctx, waitFor) {
   process.env = { ...originalEnv };
   t.after(() => { process.env = originalEnv; });
   const env = setup(t);
-  // The real env's HOME (os.homedir() reads it, not the copy): Nexus must never see the real Safari store.
+  // The real env's HOME (os.homedir() reads it, not the copy): no driver may see the real Safari store.
   const realHome = originalEnv.HOME;
   originalEnv.HOME = env.dir;
   t.after(() => { originalEnv.HOME = realHome; });
-  for (const key of ["OPENAI_ADMIN_KEY", "ANTHROPIC_ADMIN_KEY", "FIREWORKS_API_KEY", "FIREWORKS_ACCOUNT_ID", "BASETEN_API_KEY", "NEXUS_COOKIE"]) {
-    if (waitFor) process.env[key] = key === "NEXUS_COOKIE" ? "auth_v2_access_token=fake" : "fake";
+  for (const key of ["OPENAI_ADMIN_KEY", "ANTHROPIC_ADMIN_KEY", "FIREWORKS_API_KEY", "FIREWORKS_ACCOUNT_ID", "BASETEN_API_KEY", "FIREWORKS_NEXUS_API_KEY"]) {
+    if (waitFor) process.env[key] = "fake";
     else delete process.env[key];
   }
   writeFileSync(process.env.BOEHSLINE_CONFIG, JSON.stringify({ secrets: { command: [] } }));
@@ -291,7 +297,10 @@ test("the extension polls xai in the background shortly after session start, and
 
 test("the first sequential tick reaches and caches Baseten and Nexus after the other billing providers", async t => {
   const hosts = await fetchesAfterStart(t, ctxWith("oauth"), "fireworks-nexus-window");
-  assert.deepEqual([...new Set(hosts)], ["cli-chat-proxy.grok.com", "api.openai.com", "api.anthropic.com", "api.fireworks.ai", "api.baseten.co", "nexus.fireworks.ai"]);
+  assert.deepEqual([...new Set(hosts)], ["cli-chat-proxy.grok.com", "api.openai.com", "api.anthropic.com", "api.fireworks.ai", "api.baseten.co"]);
+  // Nexus (on api.fireworks.ai, with its own key) comes after Baseten.
+  assert.equal(hosts.at(-1), "api.fireworks.ai");
+  assert.ok(hosts.lastIndexOf("api.fireworks.ai") > hosts.indexOf("api.baseten.co"));
 });
 
 test("print mode never starts the background poll", async (t) => {

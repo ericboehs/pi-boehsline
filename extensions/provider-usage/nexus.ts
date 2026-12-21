@@ -1,71 +1,58 @@
 import type { UsageWindowSnapshot } from "../../lib/usage-snapshot.ts";
 
-// Flight records may be raw, or split across JSON strings in Next's script tags.
-function flightText(page: string): string {
-  const pieces: string[] = [];
-  for (const match of page.matchAll(/self\.__next_f\.push\(\[\s*1\s*,\s*("(?:[^"\\]|\\.)*")\s*\]\)/g)) {
-    try { pieces.push(JSON.parse(match[1]!)); } catch { /* ignore malformed chunks */ }
-  }
-  return pieces.length ? pieces.join("") : page;
+/** One window of `nexusPlanUsage`: `usedPercent` is a percent (0.678 is 0.678%),
+ *  and proto3 JSON omits it at zero. `endTime` is the reset. */
+interface PlanWindow { startTime?: unknown; endTime?: unknown; usedPercent?: unknown }
+export interface NexusPlanUsage { monthly?: PlanWindow | null; rollingWindow?: PlanWindow | null; overageStatus?: unknown }
+
+const SIX_HOURS_MS = 6 * 3_600_000;
+
+function timeMs(value: unknown): number | undefined {
+  if (typeof value !== "string" || value.length > 64) return undefined;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : undefined;
 }
 
-// Only consume the object after planUsage, not the rest of the flight record.
-function objectAt(text: string, start: number) {
-  let depth = 0;
-  let quoted = false;
-  for (let i = start; i < text.length; i++) {
-    const ch = text[i];
-    if (quoted && ch === "\\") i++;
-    else if (ch === '"') quoted = !quoted;
-    else if (!quoted && ch === "{") depth++;
-    else if (!quoted && ch === "}" && --depth === 0) {
-      try { return JSON.parse(text.slice(start, i + 1)); } catch { return; }
-    }
-  }
+/** A short note for an overage status worth mentioning; none for ACTIVE or unset. */
+export function nexusOverageNote(status: unknown): string | undefined {
+  if (typeof status !== "string" || !/^[A-Z_]{1,64}$/.test(status)) return undefined;
+  if (status === "OVERAGE_STATUS_ACTIVE" || status === "OVERAGE_STATUS_UNSPECIFIED") return undefined;
+  const word = status.replace(/^OVERAGE_STATUS_/, "").toLowerCase().replace(/_/g, " ");
+  return word === "disabled" ? "overage off" : `overage ${word}`;
 }
 
-interface Meter { usedPercent?: number | string; resetsAtMs?: number }
-
-/** Format a supplied Nexus page without retaining the page or unrelated props. */
-export function nexusDisplay(page: string, now = Date.now()) {
-  const text = flightText(page);
-  for (const match of text.matchAll(/"planUsage"\s*:\s*(?=\{)/g)) {
-    const plan = objectAt(text, match.index + match[0].length);
-    if (!plan?.monthly) continue;
-    const chips: string[] = [];
-    const detail: string[] = [];
-    const windows: UsageWindowSnapshot[] = [];
-    function label(key: string): string | undefined {
-      const literal = text.match(new RegExp(`"${key}"\\s*:\\s*("(?:[^"\\\\]|\\\\.)*")`))?.[1];
-      if (!literal) return;
-      try { return JSON.parse(literal).replace(/[\x00-\x1f\x7f-\x9f]/g, "").slice(0, 100); } catch { return; }
-    }
-    function add(meter: Meter, monthly: boolean) {
-      const used = meter.usedPercent;
-      const pct = used === "<1%" ? 0 : used;
-      if (typeof pct !== "number" || !Number.isFinite(pct) || pct < 0) return false;
-      const fill = used === "<1%" || (pct > 0 && pct < 1) ? "<1%" : `${Math.round(pct)}%`;
-      const reset = meter.resetsAtMs;
-      const date = typeof reset === "number" ? new Date(reset) : undefined;
-      const iso = date && Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
-      // Remaining time can select a column, but cannot tell us elapsed time.
-      const short = reset !== undefined && reset > now && reset - now <= 6 * 3_600_000;
-      const span = monthly ? "1M" : short ? "5H" : "session";
-      const when = iso ?? (monthly ? label("monthlyResetLabel") : undefined);
-      chips.push(`${span}: ${fill}`);
-      detail.push(`${monthly ? "Monthly" : "Session"}: ${fill}${when ? ` · resets ${when}` : ""}`);
-      windows.push({ label: span.toLowerCase(), percent: Math.min(100, Math.round(pct)), ...(iso ? { resets_at: iso } : {}) });
-      return true;
-    }
-    if (plan.session) add(plan.session, false);
-    if (!add(plan.monthly, true)) continue;
-    const tier = label("planTierLabel");
-    const end = label("planEndLabel");
-    const credits = Number(text.match(/"creditsBalanceUsd"\s*:\s*(-?\d+(?:\.\d+)?)/)?.[1]);
-    if (tier) detail.push(`Plan: ${tier}`);
-    if (end) detail.push(`Plan end: ${end}`);
-    if (Number.isFinite(credits)) detail.push(`Credits: $${credits.toFixed(2)}`);
-    return { value: chips.join(" "), commandText: detail.join("\n"), windows };
+/** Format a `nexusPlanUsage` body: rollingWindow is the 5h session, monthly the 1m window. */
+export function nexusDisplay(body: NexusPlanUsage, now = Date.now()) {
+  if (!body || typeof body !== "object" || !body.monthly || typeof body.monthly !== "object") {
+    throw new Error("Nexus usage response had no monthly window");
   }
-  throw new Error("cookie invalid or expired");
+  const chips: string[] = [];
+  const detail: string[] = [];
+  const windows: UsageWindowSnapshot[] = [];
+  function add(meter: PlanWindow, monthly: boolean) {
+    const raw = meter.usedPercent ?? 0;
+    const pct = typeof raw === "string" && raw.trim() !== "" ? Number(raw) : raw;
+    if (typeof pct !== "number" || !Number.isFinite(pct) || pct < 0) return false;
+    const fill = pct > 0 && pct < 1 ? "<1%" : `${Math.round(pct)}%`;
+    const reset = timeMs(meter.endTime);
+    const start = timeMs(meter.startTime);
+    const iso = reset !== undefined ? new Date(reset).toISOString() : undefined;
+    // The window's own length says 5h; without a start, a reset within 6h does.
+    const short = start !== undefined && reset !== undefined
+      ? reset - start <= SIX_HOURS_MS
+      : reset !== undefined && reset > now && reset - now <= SIX_HOURS_MS;
+    const span = monthly ? "1M" : short ? "5H" : "session";
+    chips.push(`${span}: ${fill}`);
+    detail.push(`${monthly ? "Monthly" : "Session"}: ${fill}${iso ? ` · resets ${iso}` : ""}`);
+    windows.push({ label: span.toLowerCase(), percent: Math.min(100, Math.round(pct)), ...(iso ? { resets_at: iso } : {}) });
+    return true;
+  }
+  if (body.rollingWindow && typeof body.rollingWindow === "object") add(body.rollingWindow, false);
+  if (!add(body.monthly, true)) throw new Error("Nexus usage response had no monthly window");
+  const overage = nexusOverageNote(body.overageStatus);
+  if (overage) {
+    chips.push(`(${overage})`);
+    detail.push(`Overage: ${overage.replace(/^overage /, "")}`);
+  }
+  return { value: chips.join(" "), commandText: detail.join("\n"), windows };
 }

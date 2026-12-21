@@ -1,9 +1,9 @@
 // Headless sign-in, Copilot, scrape and Nexus drivers: synthetic auth.json,
-// synthetic Safari cookies and a mocked fetch only. No real sign-ins.
+// synthetic Safari cookies, fake keys and a mocked fetch only. No real sign-ins.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -15,7 +15,9 @@ const CODEX = 'https://chatgpt.com/backend-api/wham/usage';
 const CLAUDE = 'https://api.anthropic.com/api/oauth/usage';
 const GROK = 'https://cli-chat-proxy.grok.com/v1/billing';
 const OPENCODE = 'https://opencode.ai/zen/go/v1/usage';
-const NEXUS = 'https://nexus.fireworks.ai/';
+const NEXUS_VERIFY = 'https://api.fireworks.ai/verifyApiKey';
+const NEXUS_USERS = 'https://api.fireworks.ai/v1/accounts/acct-fixture/users?';
+const NEXUS_USAGE = 'https://api.fireworks.ai/v1/accounts/acct-fixture/users/me-fixture/nexusPlanUsage';
 const SECRET_ENV = /KEY|COOKIE|TOKEN|SECRET|ADMIN|BASETEN|FIREWORKS|OPENCODE|OPENROUTER|NEXUS|OLLAMA/;
 
 function jwt(payload) {
@@ -238,31 +240,51 @@ test('Claude: one request refreshes each family entry pi keeps, filtered per fam
   assert.equal((await run(false)).states['claude-window'], 'fresh');
 });
 
-test('Nexus: Safari cookies stay in memory; an unreadable store is a skip', async t => {
-  const names = ['auth_v2_access_token', 'auth_v2_refresh_token'];
-  const records = Buffer.concat([Buffer.from('cook\0\0\0\x01'), ...names.map(name =>
-    Buffer.concat([Buffer.from([0, 0, 0, 0, 0x38, 0x41, 0xc4, 0x7e]), Buffer.from(`nexus.fireworks.ai\0${name}\0/\0cookie-${name}-fixture\0`, 'latin1')]))]);
-  await t.test('readable synthetic store', async t => {
-    const ctx = fixture(t, { records });
-    ctx.routes.set(NEXUS, () => new Response(`1:{"planUsage":{"session":{"usedPercent":5,"resetsAtMs":${later(60)}},"monthly":{"usedPercent":12}}}`));
+test('Nexus: the API key with no auth.json, from the env or a non-interactive secret command; no key is a skip', async t => {
+  function nexusRoutes(ctx) {
+    ctx.routes.set(NEXUS_VERIFY, () => new Response(null, { headers: { 'x-fireworks-account-id': 'acct-fixture', 'x-fireworks-developer-email': 'me@example.test' } }));
+    ctx.routes.set(NEXUS_USERS, json({ users: [{ name: 'accounts/acct-fixture/users/me-fixture' }] }));
+    ctx.routes.set(NEXUS_USAGE, json({
+      rollingWindow: { startTime: new Date(later(-60)).toISOString(), endTime: new Date(later(240)).toISOString(), usedPercent: 5 },
+      monthly: { endTime: new Date(later(60 * 24 * 20)).toISOString(), usedPercent: 12 },
+    }));
+  }
+  const nexusCalls = ctx => ctx.calls.filter(c => c.url.startsWith('https://api.fireworks.ai/verifyApiKey') || c.url.includes('/users'));
+  await t.test('$FIREWORKS_NEXUS_API_KEY', async t => {
+    const ctx = fixture(t);
+    assert.ok(!existsSync(ctx.authFile));
+    process.env.FIREWORKS_NEXUS_API_KEY = 'nexus-key-env-fixture';
+    nexusRoutes(ctx);
     const { states } = await run();
     assert.equal(states['fireworks-nexus-window'], 'updated');
-    const call = ctx.calls.find(c => c.url === NEXUS);
-    assert.match(call.headers.cookie, /auth_v2_access_token=cookie-auth_v2_access_token-fixture/);
-    const disk = ['usage-cache.json', 'usage-attempts.json'].map(f => readFileSync(join(ctx.dir, f), 'utf8')).join('');
-    assert.ok(!disk.includes('cookie-auth_v2'), 'cookies never written');
-    assert.match(readMap(ctx.file)['fireworks-nexus-window'].value, /12%/);
+    const calls = nexusCalls(ctx);
+    assert.deepEqual(calls.map(c => c.url.split('?')[0]), [NEXUS_VERIFY, NEXUS_USERS.slice(0, -1), NEXUS_USAGE]);
+    for (const call of calls) {
+      assert.equal(call.headers.authorization, 'Bearer nexus-key-env-fixture');
+      assert.equal(call.headers.cookie, undefined);
+    }
+    assert.equal(readMap(ctx.file)['fireworks-nexus-window'].value, '5H: 5% 1M: 12%');
+    const disk = ['usage-cache.json', 'usage-attempts.json', 'nexus-user.json'].map(f => readFileSync(join(ctx.dir, f), 'utf8')).join('');
+    assert.ok(!disk.includes('nexus-key-env-fixture'), 'the key is never written');
   });
-  await t.test('unreadable store (no Full Disk Access)', async t => {
-    const ctx = fixture(t, { records });
-    const store = join(homedir(), SAFARI);
-    chmodSync(store, 0);
-    // The fixture's own after hook (registered first) may already have removed the folder.
-    t.after(() => { if (existsSync(store)) chmodSync(store, 0o600); });
+  await t.test('secret command, stdin closed', async t => {
+    const ctx = fixture(t);
+    const script = join(ctx.dir, 'fake-secret');
+    // Fails unless stdin is closed/non-interactive, as the refresher runs it.
+    writeFileSync(script, '#!/bin/sh\n[ -t 0 ] && exit 1\n[ "$1" = FIREWORKS_NEXUS_API_KEY ] && echo nexus-key-secret-fixture\n', { mode: 0o755 });
+    writeFileSync(process.env.BOEHSLINE_CONFIG, JSON.stringify({ secrets: { command: [script] } }));
+    nexusRoutes(ctx);
+    const { states } = await run();
+    assert.equal(states['fireworks-nexus-window'], 'updated');
+    assert.equal(ctx.calls.find(c => c.url === NEXUS_USAGE).headers.authorization, 'Bearer nexus-key-secret-fixture');
+  });
+  await t.test('no key', async t => {
+    const ctx = fixture(t);
+    nexusRoutes(ctx);
     const { states, reasons } = await run();
     assert.equal(states['fireworks-nexus-window'], 'skipped');
     assert.equal(reasons['fireworks-nexus-window'], 'secret-unavailable');
-    assert.equal(ctx.calls.filter(c => c.url === NEXUS).length, 0);
+    assert.equal(nexusCalls(ctx).length, 0);
   });
 });
 

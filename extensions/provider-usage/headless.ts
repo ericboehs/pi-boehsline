@@ -113,7 +113,7 @@ export const drivers: Record<string, HeadlessDriver> = {
   'grok-window': async env => fetchGrok(contextWith(oauthAccess(env.auth(), 'xai'))),
   'ollama-usage': async () => fetchOllama(contextWith()),
   'opencode-go-window': async env => fetchOpencodeGo(contextWith(literalKey(env.auth(), 'opencode-go'))),
-  // Safari cookies stay in this process's memory; an unreadable store with no other source is a skip.
+  // The Nexus API key from the env, else the secret command (stdin closed, no TTY); no key is a skip.
   'fireworks-nexus-window': async () => fetchNexus(contextWith()),
   'baseten-usage': fetchBaseten,
   'anthropic-api-usage': fetchAnthropicApi,

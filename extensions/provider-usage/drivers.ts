@@ -5,15 +5,13 @@
  * it. Fetchers take a narrow UsageContext the extension's ctx satisfies.
  */
 
-import { readFile, writeFile } from "node:fs/promises";
-import http from "node:http";
-import https from "node:https";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { readSecret, secretSourceLabel } from "../../lib/secrets.ts";
+import { envOrSecret, readSecret, secretSourceLabel } from "../../lib/secrets.ts";
 import type { UsageWindowSnapshot } from "../../lib/usage-snapshot.ts";
 import { usageDirectory } from "../../lib/usage-cache.ts";
-import { nexusDisplay } from "./nexus.ts";
+import { nexusDisplay, type NexusPlanUsage } from "./nexus.ts";
 import { toNumber, formatDollars, MissingBillingCredential } from "./billing.ts";
 
 export const REQUEST_TIMEOUT_MS = 10_000;
@@ -1989,135 +1987,41 @@ export async function fetchOpencodeGo(ctx: UsageContext): Promise<UsageDisplay> 
 // ---------- fireworks-nexus ----------
 
 /**
- * Fireworks Nexus plan meter. The page's RSC payload (`GET /` with `RSC: 1`)
- * carries `planUsage` (session and monthly `usedPercent`, a percent, not a
- * fraction) beside the plan labels; nexusDisplay formats it. Auth is the
- * browser session: `$NEXUS_COOKIE` (a whole Cookie header), else Safari's
- * nexus.fireworks.ai cookies, else the secret command. A refreshed auth_v2_*
- * Set-Cookie is kept in this process's memory only; nothing is written to
- * disk, and cookie values never reach an error or the log.
+ * Fireworks Nexus plan meter, read with the Nexus inference API key: no
+ * browser session. The key is `$FIREWORKS_NEXUS_API_KEY`, else the secret
+ * command. The key's user (`accounts/{a}/users/{u}`) is looked up once
+ * (GET /verifyApiKey for the account and developer email, then ListUsers by
+ * that email) and cached in `nexus-user.json` in the usage dir; the file
+ * holds the resource name only. Then GET …/nexusPlanUsage: `rollingWindow`
+ * is the 5h session, `monthly` the month, `usedPercent` a percent, `endTime`
+ * the reset. The key never reaches an error, the log or the disk.
  */
-const NEXUS_URL = "https://nexus.fireworks.ai/";
-const COOKIE_ENV_NEXUS = "NEXUS_COOKIE";
-const NEXUS_DOMAIN = "nexus.fireworks.ai";
-const NEXUS_COOKIE_NAMES = [
-  "auth_v2_access_token",
-  "auth_v2_refresh_token",
-  "auth_v2_refresh_client",
-  "auth_v2_id_token",
-  "auth_v2_user_context",
-  "auth_v2_just_logged_in",
-  "nexus_returning",
-  "__stripe_mid",
-] as const;
-const NEXUS_EXPIRED = "Nexus session expired: open nexus.fireworks.ai in Safari";
-/** Scrape drivers poll in the background no more often than this. */
+const NEXUS_KEY_ENV = "FIREWORKS_NEXUS_API_KEY";
+const NEXUS_GATEWAY_ENV = "NEXUS_GATEWAY_URL";
+const NEXUS_GATEWAY = "https://api.fireworks.ai";
+const NEXUS_USER_FILE = "nexus-user.json";
+const NEXUS_REJECTED = "Nexus API key rejected";
+const NEXUS_MAX_BODY_CHARS = 1024 * 1024;
+const NEXUS_USER_RE = /^accounts\/([^/\s]{1,256})\/users\/([^/\s]{1,256})$/;
+/** Scrape-polite drivers poll in the background no more often than this. */
 export const SCRAPE_BACKGROUND_MIN_INTERVAL_MS = 15 * 60 * 1000;
 
-/** Refreshed auth_v2_* cookies, this process only. `base` is the source value
- *  the refresh replaced: once the source changes (a new Safari login), the
- *  refresh is dropped. `value` undefined means the server cleared it. */
-const nexusJar = new Map<string, { base: string | undefined; value: string | undefined }>();
+/** A key this process saw rejected, and until when it is not retried. Memory only. */
+let nexusRejected: { key: string; until: number } | undefined;
 
-/** Cookie-header text as an ordered name→value map. */
-function parseCookieHeader(header: string): Map<string, string> {
-  const cookies = new Map<string, string>();
-  for (const part of header.split(";")) {
-    const eq = part.indexOf("=");
-    if (eq <= 0) continue;
-    const name = part.slice(0, eq).trim();
-    if (name) cookies.set(name, part.slice(eq + 1).trim());
+/** `$NEXUS_GATEWAY_URL` (https, or http on loopback: the Nexus CLI's override), else the public API. */
+function nexusGatewayBase(): string {
+  const raw = process.env[NEXUS_GATEWAY_ENV]?.trim();
+  if (!raw) return NEXUS_GATEWAY;
+  try {
+    const url = new URL(raw);
+    const loopback = url.hostname === "127.0.0.1" || url.hostname === "localhost" || url.hostname === "[::1]";
+    if (url.protocol === "https:" || (url.protocol === "http:" && loopback)) return raw.replace(/\/+$/, "");
+  } catch {
+    // An unparseable override falls back to the public API.
   }
-  return cookies;
+  return NEXUS_GATEWAY;
 }
-
-/** A cookie value Node's fetch can send: printable ASCII, no space or `;`. */
-const NEXUS_COOKIE_VALUE_RE = /^[^\s;\x00-\x1f\x7f-\uffff]{1,8192}$/;
-/** An RFC 6265 cookie-name token. */
-const NEXUS_COOKIE_NAME_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,256}$/;
-const nexusCookieOk = (name: string, value: string): boolean =>
-  NEXUS_COOKIE_NAME_RE.test(name) && NEXUS_COOKIE_VALUE_RE.test(value);
-
-/** Env, then Safari, then the secret command: the first that has cookies. */
-async function nexusSourceCookies(): Promise<Map<string, string> | undefined> {
-  const fromEnv = process.env[COOKIE_ENV_NEXUS]?.trim();
-  if (fromEnv) return parseCookieHeader(fromEnv);
-  const fromSafari = await safariCookies(NEXUS_DOMAIN, NEXUS_COOKIE_NAMES, (value) =>
-    NEXUS_COOKIE_VALUE_RE.test(value),
-  );
-  if (fromSafari.size > 0) return fromSafari;
-  const fromSecret = await readSecret(COOKIE_ENV_NEXUS);
-  return fromSecret ? parseCookieHeader(fromSecret) : undefined;
-}
-
-/** The source cookies with this process's still-current refreshes applied.
- *  A cookie fetch would reject (CR/LF, non-ASCII, a pasted `Cookie:` prefix
- *  making a bad name) is dropped rather than failing the whole request. */
-function nexusCookieHeader(source: Map<string, string>): string {
-  const cookies = new Map(source);
-  for (const [name, refresh] of nexusJar) {
-    if (refresh.base !== source.get(name)) {
-      nexusJar.delete(name);
-      continue;
-    }
-    if (refresh.value === undefined) cookies.delete(name);
-    else cookies.set(name, refresh.value);
-  }
-  return [...cookies]
-    .filter(([name, value]) => nexusCookieOk(name, value))
-    .map(([name, value]) => `${name}=${value}`)
-    .join("; ");
-}
-
-/** Response headers Nexus may send: a token refresh sets several multi-KB
- *  JWT cookies at once, past undici's 16 KiB default (UND_ERR_HEADERS_OVERFLOW). */
-const NEXUS_MAX_HEADER_BYTES = 256 * 1024;
-const NEXUS_MAX_BODY_BYTES = 8 * 1024 * 1024;
-
-/** GET over node:https with a larger response-header limit, as a Response.
- *  The fallback when fetch overflows on a refresh's Set-Cookie headers. */
-function getWithLargeHeaders(url: string, headers: Record<string, string>, timeoutMs: number): Promise<Response> {
-  return new Promise((resolve, reject) => {
-    // The driver only passes NEXUS_URL; http: is for the local-server test.
-    const request = (url.startsWith("http:") ? http : https).request(
-      url,
-      { method: "GET", headers, maxHeaderSize: NEXUS_MAX_HEADER_BYTES, signal: AbortSignal.timeout(timeoutMs) },
-      (res) => {
-        const chunks: Buffer[] = [];
-        let size = 0;
-        res.on("data", (chunk: Buffer) => {
-          size += chunk.length;
-          if (size > NEXUS_MAX_BODY_BYTES) res.destroy(Object.assign(new Error("body too large"), { code: "BODY_TOO_LARGE" }));
-          else chunks.push(chunk);
-        });
-        res.on("error", reject);
-        res.on("end", () => {
-          const out = new Headers();
-          const raw = res.rawHeaders;
-          for (let i = 0; i + 1 < raw.length; i += 2) {
-            try {
-              out.append(raw[i] ?? "", raw[i + 1] ?? "");
-            } catch {
-              // A header Headers rejects is skipped; none of them carry the meter.
-            }
-          }
-          const status = res.statusCode ?? 0;
-          const bodyless = status === 204 || status === 205 || status === 304;
-          try {
-            resolve(new Response(bodyless ? null : Buffer.concat(chunks), { status, headers: out }));
-          } catch {
-            reject(Object.assign(new Error("bad response"), { code: "BAD_RESPONSE" }));
-          }
-        });
-      },
-    );
-    request.on("error", reject);
-    request.end();
-  });
-}
-
-/** Swappable for tests, so no test reaches the network. */
-export const nexusTransport = { getWithLargeHeaders };
 
 /** A thrown fetch error as a class of failure, never echoing the request. */
 function nexusRequestError(err: unknown): Error {
@@ -2130,70 +2034,106 @@ function nexusRequestError(err: unknown): Error {
   return new Error(`Nexus request failed: network ${/^[A-Za-z0-9_]{1,64}$/.test(code) ? code : "error"}`);
 }
 
-const isHeadersOverflow = (err: unknown): boolean => {
-  const e = err as { code?: unknown; cause?: { code?: unknown } } | undefined;
-  return e?.cause?.code === "UND_ERR_HEADERS_OVERFLOW" || e?.code === "UND_ERR_HEADERS_OVERFLOW" || e?.code === "HPE_HEADER_OVERFLOW";
-};
+/** GET with the key as a Bearer token: never a cookie, never a followed redirect. */
+function nexusGet(url: string, key: string): Promise<Response> {
+  return fetch(url, {
+    headers: {
+      authorization: `Bearer ${key}`,
+      accept: "application/json",
+      "user-agent": "pi-fireworks-nexus-window/1.0",
+    },
+    redirect: "error",
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  }).catch((err) => {
+    throw nexusRequestError(err);
+  });
+}
 
-/** Record auth_v2_* Set-Cookie headers in the in-memory jar. */
-function applyNexusSetCookies(response: Response, source: Map<string, string>, nowMs = Date.now()): void {
-  for (const line of response.headers.getSetCookie?.() ?? []) {
-    const [pair = "", ...attributes] = line.split(";");
-    const eq = pair.indexOf("=");
-    if (eq <= 0) continue;
-    const name = pair.slice(0, eq).trim();
-    if (!name.startsWith("auth_v2_")) continue;
-    const value = pair.slice(eq + 1).trim();
-    let expired = value === "";
-    for (const attribute of attributes) {
-      const [key = "", raw = ""] = attribute.split("=").map((piece) => piece.trim());
-      if (/^max-age$/i.test(key) && Number(raw) <= 0) expired = true;
-      if (/^expires$/i.test(key) && Date.parse(raw) <= nowMs) expired = true;
-    }
-    if (!NEXUS_COOKIE_NAME_RE.test(name)) continue;
-    if (!expired && !NEXUS_COOKIE_VALUE_RE.test(value)) continue;
-    nexusJar.set(name, { base: source.get(name), value: expired ? undefined : value });
+async function nexusJson(response: Response): Promise<unknown> {
+  const text = await response.text().catch(() => "");
+  if (text.length > NEXUS_MAX_BODY_CHARS) throw new Error("invalid Nexus response");
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error("invalid Nexus response");
   }
+}
+
+/** Remember a rejected key for one background interval, then say so. */
+function nexusReject(key: string): Error {
+  nexusRejected = { key, until: Date.now() + SCRAPE_BACKGROUND_MIN_INTERVAL_MS };
+  return new Error(NEXUS_REJECTED);
+}
+
+async function readNexusUser(): Promise<string | undefined> {
+  try {
+    const parsed = JSON.parse(await readFile(join(agentDirectory(), NEXUS_USER_FILE), "utf8")) as { name?: unknown };
+    return typeof parsed?.name === "string" && NEXUS_USER_RE.test(parsed.name) ? parsed.name : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function writeNexusUser(name: string | undefined): Promise<void> {
+  const file = join(agentDirectory(), NEXUS_USER_FILE);
+  await (name === undefined ? rm(file, { force: true }) : writeFile(file, `${JSON.stringify({ name })}\n`)).catch(() => {});
+}
+
+/** The key's user resource name, from /verifyApiKey then ListUsers by email. */
+async function lookupNexusUser(base: string, key: string): Promise<string> {
+  const verified = await nexusGet(`${base}/verifyApiKey`, key);
+  if (verified.status === 401 || verified.status === 403) throw nexusReject(key);
+  if (!verified.ok) throw new Error(`Nexus request failed (verify ${verified.status})`);
+  await verified.body?.cancel().catch(() => {});
+  const account = (verified.headers.get("x-fireworks-account-id") ?? "").trim().replace(/^accounts\//, "");
+  const email = (verified.headers.get("x-fireworks-developer-email") ?? "").trim();
+  if (!account || !email || /["\\\s/]/.test(account) || /["\\\s]/.test(email)) {
+    throw new Error("Nexus API key has no developer user (a service-account key?)");
+  }
+  const query = new URLSearchParams({ filter: `email="${email}"`, pageSize: "2" });
+  const listed = await nexusGet(`${base}/v1/accounts/${encodeURIComponent(account)}/users?${query}`, key);
+  if (listed.status === 401 || listed.status === 403) throw nexusReject(key);
+  if (!listed.ok) throw new Error(`Nexus request failed (users ${listed.status})`);
+  const body = (await nexusJson(listed)) as { users?: Array<{ name?: unknown }> } | null;
+  const users = Array.isArray(body?.users) ? body.users : [];
+  const name = users
+    .map((user) => user?.name)
+    .find((n): n is string => typeof n === "string" && NEXUS_USER_RE.exec(n)?.[1] === account);
+  if (!name) throw new Error("Nexus API key's user was not found on its account");
+  await writeNexusUser(name);
+  return name;
 }
 
 export async function fetchNexus(_ctx: UsageContext): Promise<UsageDisplay> {
-  const source = await nexusSourceCookies();
-  // No cookie at all is "signed out": the background gate skips it silently.
-  if (!source || source.size === 0) {
-    throw new MissingBillingCredential(
-      `no Nexus session cookie ($${COOKIE_ENV_NEXUS} env, readable Safari store, or ${secretSourceLabel()})`,
+  const key = await envOrSecret(NEXUS_KEY_ENV);
+  // No key at all is "signed out": the background gate skips it silently.
+  if (!key) throw new MissingBillingCredential(`no Nexus API key ($${NEXUS_KEY_ENV} env or ${secretSourceLabel()})`);
+  if (!/^[\x21-\x7e]{1,4096}$/.test(key)) throw new Error("Nexus API key is malformed");
+  // A rejected key is not retried every turn: once per background interval.
+  if (nexusRejected?.key === key && nexusRejected.until > Date.now()) throw new Error(NEXUS_REJECTED);
+  nexusRejected = undefined;
+  const base = nexusGatewayBase();
+  let name = await readNexusUser();
+  let fromCache = name !== undefined;
+  for (;;) {
+    name ??= await lookupNexusUser(base, key);
+    const [, account = "", user = ""] = NEXUS_USER_RE.exec(name) ?? [];
+    const response = await nexusGet(
+      `${base}/v1/accounts/${encodeURIComponent(account)}/users/${encodeURIComponent(user)}/nexusPlanUsage`,
+      key,
     );
-  }
-  const cookie = nexusCookieHeader(source);
-  const headers = { cookie, RSC: "1", "user-agent": "pi-fireworks-nexus-window/1.0" };
-  // Nothing sendable, or a header fetch would reject: say so, without the value.
-  let headerOk = cookie !== "";
-  try {
-    new Headers(headers);
-  } catch {
-    headerOk = false;
-  }
-  if (!headerOk) throw new Error("Nexus request failed: invalid cookie header");
-  // Never echo the request (its headers carry the session).
-  const response = await fetch(NEXUS_URL, {
-    headers,
-    redirect: "manual",
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  }).catch(async (err) => {
-    if (!isHeadersOverflow(err)) throw nexusRequestError(err);
-    return nexusTransport.getWithLargeHeaders(NEXUS_URL, headers, REQUEST_TIMEOUT_MS).catch((retryErr) => {
-      throw nexusRequestError(retryErr);
-    });
-  });
-  applyNexusSetCookies(response, source);
-  if ((response.status >= 300 && response.status < 400) || response.status === 401 || response.status === 403) {
-    throw new Error(NEXUS_EXPIRED);
-  }
-  if (!response.ok) throw new Error(`Nexus request failed (${response.status})`);
-  const text = await response.text();
-  try {
-    return nexusDisplay(text);
-  } catch {
-    throw new Error(NEXUS_EXPIRED);
+    // A cached user from another key (or a since-removed one): look it up again, once.
+    if (fromCache && (response.status === 403 || response.status === 404)) {
+      await response.body?.cancel().catch(() => {});
+      await writeNexusUser(undefined);
+      name = undefined;
+      fromCache = false;
+      continue;
+    }
+    if (response.status === 401 || response.status === 403) throw nexusReject(key);
+    if (response.status === 404) throw new Error("Nexus plan usage not found for this API key's user (404)");
+    if (!response.ok) throw new Error(`Nexus request failed (${response.status})`);
+    return nexusDisplay((await nexusJson(response)) as NexusPlanUsage);
   }
 }
+

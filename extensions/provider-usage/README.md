@@ -11,7 +11,7 @@ Usage and quota chips for your providers, shown by the [footer](../footer/README
 | cerebras | rate-limit windows | `CEREBRAS_API_KEY` |
 | opencode-go | usage windows | `OPENCODE_SESSION_COOKIE` + `OPENCODE_WORKSPACE_ID`, or Safari's cookies |
 | ollama | usage | `OLLAMA_SESSION_COOKIE`, or Safari's cookies |
-| fireworks-nexus (nexus) | Nexus plan session and monthly windows; plan tier and end date in `/fireworks-nexus-window` | `NEXUS_COOKIE` (a whole Cookie header), else Safari's nexus.fireworks.ai cookies, else the secret command. Refreshed auth cookies stay in memory only |
+| fireworks-nexus (nexus) | Nexus plan windows: the rolling 5h session (`5H`) and the month (`1M`), with resets in `/fireworks-nexus-window`; an overage status other than active is a short note, such as `(overage off)` | `FIREWORKS_NEXUS_API_KEY` (the Nexus inference key, the same one `models.json` uses). No browser cookies. Its user name (`accounts/{a}/users/{u}`, no secret) is looked up once and cached in `nexus-user.json` |
 | openai-api | organization API spend this UTC month, with the organization spend limit | `OPENAI_ADMIN_KEY`; `OPENAI_MONTHLY_BUDGET` overrides the limit |
 | anthropic-api (claude-api) | organization API spend this UTC month, excluding Priority Tier | `ANTHROPIC_ADMIN_KEY`; `ANTHROPIC_API_MONTHLY_BUDGET` sets an optional bar |
 | fireworks | rated account costs this UTC month (including credit-paid usage), with the monthly quota | `FIREWORKS_API_KEY` and `FIREWORKS_ACCOUNT_ID`; `FIREWORKS_MONTHLY_BUDGET` overrides the quota |
@@ -38,7 +38,7 @@ A provider nobody is on would never refresh: its cache entry goes stale, and its
 // 0 turns one off; "openai-codex" and "github-copilot" may be added (minimum 5)
 ```
 
-`fireworks-nexus` polls every 15 minutes by default (also its minimum); a missing cookie skips the poll silently. `openai-api`, `anthropic-api`, `fireworks` and `baseten` also poll hourly by default (minimum 60 minutes). Set the corresponding name to `0` to disable it. Missing credentials skip the poll silently. The admin keys are separate from model credentials; use a secret store. API costs may lag a UTC day or more. If a spend limit is unavailable, the chip still shows dollars.
+`fireworks-nexus` polls every 15 minutes by default (also its minimum); a missing key skips the poll silently, and a rejected key (401/403, "Nexus API key rejected") is not retried for 15 minutes. `openai-api`, `anthropic-api`, `fireworks` and `baseten` also poll hourly by default (minimum 60 minutes). Set the corresponding name to `0` to disable it. Missing credentials skip the poll silently. The admin keys are separate from model credentials; use a secret store. API costs may lag a UTC day or more. If a spend limit is unavailable, the chip still shows dollars.
 
 Grok, Codex and Copilot require pi's own OAuth sign-ins. Their polls go through pi's auth (`getProviderAuth`), so pi refreshes the token itself. Claude subscription entries are per model family and do not poll in the background.
 
@@ -52,5 +52,6 @@ One pi on the machine fetches per interval: each checks every 5 minutes (first 1
 - Codex, Claude and Grok use the stored OAuth access token, read once per batch from `<agentDir>/auth.json` without pi's lock. Only `type: "oauth"` with at least 10 minutes left counts (pi refreshes inside 5); anything else, or a half-written file, is skipped. It never writes auth.json, creates `auth.json.lock`, calls a token endpoint or retries after a 401. A skipped sign-in holds nobody back, so pi itself can refresh and fetch.
 - Copilot uses the stored GitHub token (`refresh`, never rotated by pi) against `copilotUsageEndpoint(enterpriseUrl)`.
 - Claude makes one request and rewrites each family entry already in the cache (`claude-window:opus`, ...), else the base key.
-- Ollama, OpenCode Go and Nexus read the same sources as the extension (environment, Safari cookies, secret command); OpenCode Go and OpenRouter also take a literal stored API key, never a `!command` or `$ENV` one. Cookies stay in memory. With no readable source the row is skipped.
+- Ollama and OpenCode Go read the same sources as the extension (environment, Safari cookies, secret command); OpenCode Go and OpenRouter also take a literal stored API key, never a `!command` or `$ENV` one. Cookies stay in memory. With no readable source the row is skipped.
+- Nexus needs no `auth.json`: it reads `$FIREWORKS_NEXUS_API_KEY`, else runs the secret command with stdin closed (no TTY). With no key the row is skipped.
 - Skips carry a fixed reason: `secret-unavailable`, `not-signed-in`, `token-expiring` or `auth-unreadable`.

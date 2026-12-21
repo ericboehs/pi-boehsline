@@ -135,7 +135,7 @@ interface Driver {
   /** Background polls require OAuth unless the fetch resolves its own credentials (billing, ownCredential). */
   background?: boolean;
   billing?: boolean;
-  /** Resolves its own credential (a cookie); throws MissingBillingCredential when there is none. */
+  /** Resolves its own credential (a cookie or key); throws MissingBillingCredential when there is none. */
   ownCredential?: boolean;
   /** Minimum background interval; defaults to hourly for billing, else 5 minutes. */
   backgroundFloorMs?: number;
@@ -404,7 +404,7 @@ const DRIVERS: Driver[] = [
     background: true,
     ownCredential: true,
     backgroundFloorMs: SCRAPE_BACKGROUND_MIN_INTERVAL_MS,
-    // A full page render per poll: scrape-polite.
+    // Up to three API calls per poll: polled as politely as a scrape.
     cacheTtlMs: SCRAPE_CACHE_TTL_MS,
     command: {
       name: "fireworks-nexus-window",
