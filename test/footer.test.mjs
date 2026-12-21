@@ -723,11 +723,11 @@ test("provider-specific model aliases are pinned to exact releases", async () =>
 
 test("each provider's flagship shows as the provider letter alone, still click-to-cycle", async () => {
   for (const [model, expected] of [
-    [{ id: "claude-opus-5-5", provider: "anthropic", reasoning: true }, "a hi"],
-    [{ id: "claude-opus-5.5", provider: "github-copilot", reasoning: true }, "gh hi"],
+    [{ id: "claude-opus-5-6", provider: "anthropic", reasoning: true }, "a hi"],
     [{ id: "grok-4.7", provider: "xai", reasoning: true }, "x hi"],
     // Other releases, and the same id on another provider, keep the model chip.
-    [{ id: "claude-opus-5-5", provider: "github-copilot", reasoning: true }, "gh opus-5-5 hi"],
+    [{ id: "claude-opus-5.5", provider: "github-copilot", reasoning: true }, "gh opus-5.5 hi"],
+    [{ id: "claude-opus-5-5", provider: "anthropic", reasoning: true }, "a opus-5-5 hi"],
     [{ id: "claude-opus-5", provider: "anthropic", reasoning: true }, "a opus-5 hi"],
     [{ id: "grok-4.6", provider: "xai", reasoning: true }, "x grok-4.6 hi"],
   ]) {
@@ -2620,7 +2620,7 @@ test("/footer: Placement is the first row, cycles below → top border left → 
 test("/footer minimal|full|saved switch this session's view without touching footer.json", async () => {
   await withAgentDir(async (dir) => {
     const statuses = new Map([["turn-timer", "3s"], ["claude-billing", "\x1b[31m⚠ Claude extra usage\x1b[39m"]]);
-    const ui = await mount({ statuses, model: { id: "claude-opus-5-5", provider: "anthropic", reasoning: true }, usingOAuth: true });
+    const ui = await mount({ statuses, model: { id: "claude-opus-5-6", provider: "anthropic", reasoning: true }, usingOAuth: true });
     let [main] = await ui.settled(160);
     assert.match(main, /^dotfiles master\* a hi 41\/1m/, "saved: flagship model hidden, no $ on OAuth");
 

@@ -100,9 +100,9 @@ this model starts on: its `modelThinkingLevels` entry, else
 `defaultThinkingLevel`, else pi's `medium` (settings.json, a project's
 `.pi/settings.json` first). Switching away shows it again.
 
-Each provider's current flagship drops the model chip, so the provider letter
-stands for it: `a` is Anthropic's Claude Opus 5.5, `gh` Copilot's Claude Opus
-5.5, and `x` Grok 4.7. Other releases show their model as usual.
+Two providers' current flagships drop the model chip, so the provider letter
+stands for it: `a` is Anthropic's Claude Opus 5.6 and `x` Grok 4.7. Other
+releases and providers (Copilot included) show their model as usual.
 
 When [cursor-agent](../opt-in/cursor-agent/README.md) is enabled, the **Cursor
 spend** chip (`⬡`, a nod to Cursor's cube logo) shows billing-cycle spend,

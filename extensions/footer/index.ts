@@ -660,11 +660,10 @@ export function readChipDefaults(cwd: string): ChipDefaults {
   };
 }
 
-/** Each provider's current flagship: the provider letter alone stands for it,
- *  so the model chip is left out. Exact releases, like shortModel's aliases. */
+/** A provider's current flagship: the provider letter alone stands for it, so
+ *  the model chip is left out. Providers not listed always show it. Exact releases, like shortModel's aliases. */
 const FLAGSHIP_MODELS: Record<string, RegExp> = {
-  anthropic: /^claude-opus-5-5$/i,
-  "github-copilot": /^claude-opus-5\.5$/i,
+  anthropic: /^claude-opus-5-6$/i,
   xai: /^grok-4\.7$/i,
 };
 
@@ -1425,8 +1424,7 @@ function shortModel(model: string | undefined, provider?: string): string {
   // chip; the -free ids would eat the rest of the footer.
   if (/^space-bunny(-free)?$/i.test(base)) return "🪐🐰";
   if (/^cat-jam(-free)?$/i.test(base)) return "🐱🎵";
-  if (provider === "github-copilot" && /^claude-opus-5\.5$/i.test(base)) return "opus";
-  if (provider === "anthropic" && /^claude-opus-5-5$/i.test(base)) return "opus";
+  if (provider === "anthropic" && /^claude-opus-5-6$/i.test(base)) return "opus";
   if (provider === "github-copilot" && /^claude-sonnet-5\.5$/i.test(base)) return "sonn";
   for (const [pattern, replacement] of MODEL_RULES) {
     // Aliased ids render lowercase; unknown ids pass through with their original casing.
