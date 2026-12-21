@@ -8,6 +8,7 @@ import { convertToPng, resizeImage } from "@earendil-works/pi-coding-agent";
 
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 export const MAX_IMAGES = 5;
+const MAX_PENDING = 8;
 
 const IMAGE_MIMES: Record<string, string> = {
 	png: "image/png",
@@ -221,7 +222,7 @@ async function* imageMatches(text: string, options: AttachImagePathsOptions): As
 		try {
 			const info = await handle.stat();
 			if (!info.isFile() || info.size <= 0 || info.size > maxBytes) continue;
-			const buffer = Buffer.alloc(maxBytes + 1);
+			const buffer = Buffer.alloc(info.size + 1);
 			let total = 0;
 			while (total < buffer.length) {
 				const { bytesRead } = await handle.read(buffer, total, buffer.length - total, total);
@@ -310,6 +311,7 @@ export default function imagePathsExtension(pi: ExtensionAPI) {
 			return;
 		}
 		if (!attached.images.length) return;
+		if (pending.length >= MAX_PENDING) pending.shift();
 		pending.push({ text: event.text, raws: attached.raws });
 		ctx.ui.notify(`Attached ${attached.images.length} image${attached.images.length === 1 ? "" : "s"} from paths`, "info");
 		return {
@@ -327,13 +329,13 @@ export default function imagePathsExtension(pi: ExtensionAPI) {
 					.map((block) => block.text)
 					.join("\n")
 			: "";
-		let index = pending.findIndex((item) => item.text === text);
-		if (index === -1) {
-			index = pending.findIndex((item) => item.raws.some((raw) => text.includes(raw)));
-		}
-		if (index === -1) return;
-		const entry = pending.splice(index, 1)[0]!;
+		const entry = pending[0]!;
+		if (entry.text !== text) return;
+		pending.shift();
 		const raws = entry.raws.filter((raw) => text.includes(raw));
 		if (raws.length) pi.appendEntry("image-paths", { raws });
+	});
+	pi.on("agent_end", (_event, ctx) => {
+		if (!ctx.hasPendingMessages()) pending.length = 0;
 	});
 }

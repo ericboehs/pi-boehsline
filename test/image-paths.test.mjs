@@ -305,6 +305,92 @@ test("input handler: records attached raws in a session entry tied to the user m
 	}
 });
 
+test("input handler: a later message naming the same path writes no record after a missed message_end", async () => {
+	const dir = tempDir("stale");
+	try {
+		const path = join(dir, "shot.png");
+		writeFileSync(path, TINY_PNG);
+		const stub = stubPi();
+		imagePaths(stub.pi);
+		const { ctx } = stubCtx();
+		await stub.fire("input", { type: "input", text: `look ${path}`, source: "interactive" }, ctx);
+		await stub.fire(
+			"message_end",
+			{
+				type: "message_end",
+				message: {
+					role: "user",
+					content: [
+						{ type: "text", text: `see ${path}` },
+						{ type: "image", data: "AAAA", mimeType: "image/png" },
+					],
+				},
+			},
+			ctx,
+		);
+		assert.deepEqual(stub.entries, []);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("input handler: agent_end clears stale pending when nothing is queued", async () => {
+	const dir = tempDir("stale-end");
+	try {
+		const path = join(dir, "shot.png");
+		writeFileSync(path, TINY_PNG);
+		const stub = stubPi();
+		imagePaths(stub.pi);
+		const { ctx } = stubCtx({ hasPendingMessages: () => false });
+		const text = `look ${path}`;
+		await stub.fire("input", { type: "input", text, source: "interactive" }, ctx);
+		await stub.fire("agent_end", { type: "agent_end", messages: [] }, ctx);
+		await stub.fire(
+			"message_end",
+			{
+				type: "message_end",
+				message: {
+					role: "user",
+					content: [{ type: "text", text }, { type: "image", data: "AAAA", mimeType: "image/png" }],
+				},
+			},
+			ctx,
+		);
+		assert.deepEqual(stub.entries, []);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("input handler: pending is capped at eight entries", async () => {
+	const dir = tempDir("pending-cap");
+	try {
+		const path = join(dir, "shot.png");
+		writeFileSync(path, TINY_PNG);
+		const stub = stubPi();
+		imagePaths(stub.pi);
+		const { ctx } = stubCtx();
+		for (let i = 0; i < 9; i++) {
+			await stub.fire("input", { type: "input", text: `${i} ${path}`, source: "interactive" }, ctx);
+		}
+		const text = `0 ${path}`;
+		await stub.fire(
+			"message_end",
+			{
+				type: "message_end",
+				message: {
+					role: "user",
+					content: [{ type: "text", text }, { type: "image", data: "AAAA", mimeType: "image/png" }],
+				},
+			},
+			ctx,
+		);
+		assert.deepEqual(stub.entries, []);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test("input handler: only interactive input, keeps text and existing images, notices", async () => {
 	const dir = tempDir("handler");
 	try {
