@@ -352,8 +352,19 @@ test("foreground agent fallback follows CSV order once per model, only for unans
     const execute = h.run;
     h.run = () => execute({ tasks: [{ agent: "retry", model: "override", task: "look" }] });
   });
-  const output = await run('turn("toolUse", null, "working"); turn("error", "429 rate limit")');
+  const output = await run('turn("error", "429 rate limit")');
   assert.match(output, /^fell back from override to second: 429 rate limit\nfell back from second to third:fast: HTTP 503\nWarning: .*\nthird$/);
+  // A provider failure after a tool call must not retry: side effects could happen twice.
+  const afterTool = await run('turn("toolUse", null, "working"); turn("error", "429 rate limit")');
+  assert.doesNotMatch(afterTool, /fell back/);
+  assert.match(afterTool, /429 rate limit/);
+  const afterToolCall = await run(
+    'console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", name: "bash", arguments: { command: "ls" } }] } })); turn("error", "429 rate limit")',
+  );
+  assert.doesNotMatch(afterToolCall, /fell back/);
+  assert.match(afterToolCall, /429 rate limit/);
+  // A bare "404" line in stderr is not a provider failure.
+  assert.equal(await run('console.error("404"); process.exitCode = 1'), "404\n");
   assert.equal(await run('turn("aborted", "quota exceeded")'), "quota exceeded");
   assert.equal(await run('console.error("tool failed"); process.exitCode = 1'), "tool failed\n");
   assert.equal(await run('turn("stop", null, "done"); console.error("overloaded"); process.exitCode = 1'), "done");

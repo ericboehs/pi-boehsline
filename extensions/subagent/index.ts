@@ -261,7 +261,7 @@ type Agent = {
 
 type Job = { agent: string; task: string; title?: string; cwd?: string; model?: string; sandbox?: boolean };
 
-const providerFailure = /\b(?:HTTP(?:\/\d(?:\.\d)?)?\s+|status(?: code)?[: ]+|(?:API )?error[: ]+|^\s*)[45]\d\d\b|\b(?:429|rate[_ -]?limit\w*|(?:insufficient[_ -])?quota|overloaded(?:_error)?|too many requests|service unavailable|connection (?:error|failed|reset|refused|timed out)|fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|model not found|no api key)\b/im;
+const providerFailure = /\b(?:HTTP(?:\/\d(?:\.\d)?)?\s+|status(?: code)?[: ]+|(?:API )?error[: ]+)[45]\d\d\b|\b(?:429|rate[_ -]?limit\w*|(?:insufficient[_ -])?quota|overloaded(?:_error)?|too many requests|service unavailable|connection (?:error|failed|reset|refused|timed out)|fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|model not found|no api key)\b/i;
 
 type Result = { agent: string; task: string; ok: boolean; output: string; usage?: Tally };
 
@@ -648,6 +648,7 @@ function register(pi: ExtensionAPI, description: string) {
 					let final = "";
 					let error = "";
 					let aborted = false;
+					let sawToolCall = false;
 					const stderr: string[] = [];
 					let killedBy: string | undefined;
 					let spawnError: string | undefined;
@@ -669,6 +670,7 @@ function register(pi: ExtensionAPI, description: string) {
 								addUsage(usage, m.usage);
 								aborted = m.stopReason === "aborted";
 								error = m.errorMessage || (m.stopReason === "error" ? "assistant error" : "");
+								if (m.stopReason === "toolUse" || m.content?.some((p) => p.type === "toolCall")) sawToolCall = true;
 								// Tool-turn narration isn't a final answer. Keep any actual answer even on a later error.
 								if (m.stopReason !== "toolUse" && !m.content?.some((p) => p.type === "toolCall")) {
 									for (const p of m.content ?? []) if (p.type === "text" && p.text?.trim()) final = p.text;
@@ -710,7 +712,7 @@ function register(pi: ExtensionAPI, description: string) {
 					}
 					if (!final && (exitCode !== 0 || error || aborted)) {
 						const diagnostic = [error, stderr.join("")].filter(Boolean).join("\n") || (aborted ? "aborted" : `exit ${exitCode}`);
-						const retry = !aborted && !own.signal.aborted && providerFailure.test(diagnostic);
+						const retry = !aborted && !own.signal.aborted && !sawToolCall && providerFailure.test(diagnostic);
 						child.finish("failed", { lastText: diagnostic.slice(-600) });
 						return { agent: job.agent, task: job.task, ok: false, output: diagnostic.slice(-2000), usage, retry };
 					}
