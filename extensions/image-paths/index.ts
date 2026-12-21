@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import type { FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ImageContent } from "@earendil-works/pi-ai";
@@ -17,7 +18,7 @@ const IMAGE_MIMES: Record<string, string> = {
 	heic: "image/heic",
 };
 
-const HEIC_BRANDS = new Set(["heic", "heix", "hevc", "hevx", "heim", "heis", "hevm", "hevs", "mif1", "msf1"]);
+const HEIC_BRANDS = new Set(["heic", "heix", "hevc", "hevx", "heim", "heis", "hevm", "hevs"]);
 const TRAILING_PUNCTUATION = new Set([".", ",", ";", ":", "!", "?"]);
 
 export interface ImagePathToken {
@@ -75,7 +76,7 @@ function startsLocalPath(text: string, index: number): boolean {
 function isBoundary(previous: string | undefined): boolean {
 	if (previous === undefined) return true;
 	if (/\s/.test(previous)) return true;
-	return !/[A-Za-z0-9._/\\~-]/.test(previous) && previous !== '"' && previous !== "'" && previous !== "`";
+	return !/[A-Za-z0-9._/\\~:@-]/.test(previous) && previous !== '"' && previous !== "'" && previous !== "`";
 }
 
 function resolveToken(raw: string, unescape: boolean, home: string): string | null {
@@ -112,8 +113,22 @@ export function imagePathTokens(text: string, home: string = homedir()): ImagePa
 		if (text[i] === "`") {
 			let length = 0;
 			while (text[i + length] === "`") length++;
-			const close = text.indexOf("`".repeat(length), i + length);
-			i = close === -1 ? i + length : close + length;
+			let j = i + length;
+			let close = -1;
+			while (j < text.length) {
+				if (text[j] === "`") {
+					let run = 0;
+					while (text[j + run] === "`") run++;
+					if (run === length) {
+						close = j + length;
+						break;
+					}
+					j += run;
+				} else {
+					j++;
+				}
+			}
+			i = close === -1 ? i + length : close;
 			continue;
 		}
 		const quote = text[i];
@@ -121,8 +136,8 @@ export function imagePathTokens(text: string, home: string = homedir()): ImagePa
 			let j = i + 1;
 			while (j < text.length && text[j] !== quote && text[j] !== "\n") j++;
 			if (text[j] === quote) {
-				const raw = text.slice(i + 1, j);
-				const path = resolveToken(raw, quote === '"', home);
+				const raw = text.slice(i, j + 1);
+				const path = resolveToken(text.slice(i + 1, j), quote === '"', home);
 				if (path) {
 					out.push({ raw, path });
 					i = j + 1;
@@ -146,7 +161,24 @@ export function imagePathTokens(text: string, home: string = homedir()): ImagePa
 				j++;
 			}
 			let end = j;
-			while (end > i && TRAILING_PUNCTUATION.has(text[end - 1]!)) end--;
+			for (;;) {
+				while (end > i && TRAILING_PUNCTUATION.has(text[end - 1]!)) end--;
+				const last = text[end - 1];
+				if (end > i && (last === ")" || last === "]")) {
+					const open = last === ")" ? "(" : "[";
+					let opens = 0;
+					let closes = 0;
+					for (const ch of text.slice(i, end)) {
+						if (ch === open) opens++;
+						else if (ch === last) closes++;
+					}
+					if (closes > opens) {
+						end--;
+						continue;
+					}
+				}
+				break;
+			}
 			const raw = text.slice(i, end);
 			const path = resolveToken(raw, true, home);
 			if (path) {
@@ -170,24 +202,42 @@ export interface ImagePathMatch {
 async function* imageMatches(text: string, options: AttachImagePathsOptions): AsyncGenerator<ImagePathMatch> {
 	const home = options.home ?? homedir();
 	const maxBytes = options.maxBytes ?? MAX_IMAGE_BYTES;
+	const maxImages = options.maxImages ?? MAX_IMAGES;
+	if (maxImages <= 0) return;
+	let yielded = 0;
 	for (const token of imagePathTokens(text, home)) {
+		if (yielded >= maxImages) break;
 		const mime = imageMimeForPath(token.path);
 		if (!mime) continue;
-		let info: fs.Stats;
+		let handle: FileHandle;
 		try {
-			info = await fs.promises.stat(token.path);
+			handle = await fs.promises.open(
+				token.path,
+				fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOCTTY,
+			);
 		} catch {
 			continue;
 		}
-		if (!info.isFile() || info.size <= 0 || info.size > maxBytes) continue;
-		let bytes: Buffer;
 		try {
-			bytes = await fs.promises.readFile(token.path);
+			const info = await handle.stat();
+			if (!info.isFile() || info.size <= 0 || info.size > maxBytes) continue;
+			const buffer = Buffer.alloc(maxBytes + 1);
+			let total = 0;
+			while (total < buffer.length) {
+				const { bytesRead } = await handle.read(buffer, total, buffer.length - total, total);
+				if (bytesRead === 0) break;
+				total += bytesRead;
+			}
+			if (total > maxBytes) continue;
+			const bytes = buffer.subarray(0, total);
+			if (!matchesMagicBytes(mime, bytes)) continue;
+			yielded++;
+			yield { path: token.path, raw: token.raw, mime, bytes };
 		} catch {
 			continue;
+		} finally {
+			await handle.close().catch(() => {});
 		}
-		if (bytes.length > maxBytes || !matchesMagicBytes(mime, bytes)) continue;
-		yield { path: token.path, raw: token.raw, mime, bytes };
 	}
 }
 
@@ -219,28 +269,71 @@ async function encodeImage(
 	return { type: "image", data: resized.data, mimeType: resized.mimeType };
 }
 
-export async function attachImagePaths(text: string, options: AttachImagePathsOptions = {}): Promise<ImageContent[]> {
-	const maxImages = options.maxImages ?? MAX_IMAGES;
+export interface AttachedImagePaths {
+	images: ImageContent[];
+	raws: string[];
+}
+
+export async function attachImagePathsWithRaws(
+	text: string,
+	options: AttachImagePathsOptions = {},
+): Promise<AttachedImagePaths> {
 	const images: ImageContent[] = [];
+	const raws: string[] = [];
 	for await (const match of imageMatches(text, options)) {
-		if (images.length >= maxImages) break;
 		const encoded = await encodeImage(match.bytes, match.mime, options.resizeOptions);
-		if (encoded) images.push(encoded);
+		if (encoded) {
+			images.push(encoded);
+			raws.push(match.raw);
+		}
 	}
-	return images;
+	return { images, raws };
+}
+
+export async function attachImagePaths(text: string, options: AttachImagePathsOptions = {}): Promise<ImageContent[]> {
+	return (await attachImagePathsWithRaws(text, options)).images;
 }
 
 export default function imagePathsExtension(pi: ExtensionAPI) {
+	const pending: { text: string; raws: string[] }[] = [];
 	pi.on("input", async (event, ctx) => {
 		if (event.source !== "interactive") return;
-		let images: ImageContent[];
+		const remaining = MAX_IMAGES - (event.images?.length ?? 0);
+		if (remaining <= 0) return;
+		let attached: AttachedImagePaths;
 		try {
-			images = await attachImagePaths(event.text, { resizeOptions: ctx.model?.inputLimits?.images?.resize });
+			attached = await attachImagePathsWithRaws(event.text, {
+				resizeOptions: ctx.model?.inputLimits?.images?.resize,
+				maxImages: remaining,
+			});
 		} catch {
 			return;
 		}
-		if (!images.length) return;
-		ctx.ui.notify(`Attached ${images.length} image${images.length === 1 ? "" : "s"} from paths`, "info");
-		return { action: "transform", text: event.text, images: [...(event.images ?? []), ...images] };
+		if (!attached.images.length) return;
+		pending.push({ text: event.text, raws: attached.raws });
+		ctx.ui.notify(`Attached ${attached.images.length} image${attached.images.length === 1 ? "" : "s"} from paths`, "info");
+		return {
+			action: "transform",
+			text: event.text,
+			images: [...(event.images ?? []), ...attached.images],
+		};
+	});
+	pi.on("message_end", (event) => {
+		if (event.message.role !== "user" || !pending.length) return;
+		const content = event.message.content;
+		const text = Array.isArray(content)
+			? content
+					.filter((block) => block.type === "text")
+					.map((block) => block.text)
+					.join("\n")
+			: "";
+		let index = pending.findIndex((item) => item.text === text);
+		if (index === -1) {
+			index = pending.findIndex((item) => item.raws.some((raw) => text.includes(raw)));
+		}
+		if (index === -1) return;
+		const entry = pending.splice(index, 1)[0]!;
+		const raws = entry.raws.filter((raw) => text.includes(raw));
+		if (raws.length) pi.appendEntry("image-paths", { raws });
 	});
 }

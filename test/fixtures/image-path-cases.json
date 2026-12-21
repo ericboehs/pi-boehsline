@@ -1,0 +1,50 @@
+[
+  {
+    "name": "absolute, tilde, quotes, escaped spaces, and remote hosts",
+    "text": "look at /tmp/shot.png, \"~/My Shots/a b.png\", '/tmp/c d.jpg', /tmp/e\\ f.gif. and http://x/y.png or //host/a.png or /tmp/a.txt",
+    "home": "/Users/erictest",
+    "tokens": ["/tmp/shot.png", "/Users/erictest/My Shots/a b.png", "/tmp/c d.jpg", "/tmp/e f.gif"],
+    "raws": ["/tmp/shot.png", "\"~/My Shots/a b.png\"", "'/tmp/c d.jpg'", "/tmp/e\\ f.gif"],
+    "hidden": "look at , , , . and http://x/y.png or //host/a.png or /tmp/a.txt"
+  },
+  {
+    "name": "line-start backtick, tilde, and indented fences",
+    "text": "```\n/tmp/fenced.png\n```\n/tmp/real.png\n~~~\n/tmp/tilde.png\n~~~\n   ```\n   /tmp/indented.png\n   ```\n/tmp/final.png",
+    "home": "/home/x",
+    "tokens": ["/tmp/real.png", "/tmp/final.png"],
+    "raws": ["/tmp/real.png", "/tmp/final.png"],
+    "hidden": "```\n/tmp/fenced.png\n```\n~~~\n/tmp/tilde.png\n~~~\n   ```\n   /tmp/indented.png\n   ```"
+  },
+  {
+    "name": "exact backtick runs",
+    "text": "`x`` /tmp/a.png ```",
+    "home": "/home/x",
+    "tokens": ["/tmp/a.png"],
+    "raws": ["/tmp/a.png"],
+    "hidden": "`x`` ```"
+  },
+  {
+    "name": "closed inline code span",
+    "text": "inline `/tmp/a.png` then /tmp/real.png",
+    "home": "/home/x",
+    "tokens": ["/tmp/real.png"],
+    "raws": ["/tmp/real.png"],
+    "hidden": "inline `/tmp/a.png` then"
+  },
+  {
+    "name": "balanced and unbalanced brackets",
+    "text": "(see /tmp/a.png) and [look /tmp/b.jpg]",
+    "home": "/home/x",
+    "tokens": ["/tmp/a.png", "/tmp/b.jpg"],
+    "raws": ["/tmp/a.png", "/tmp/b.jpg"],
+    "hidden": "(see ) and [look ]"
+  },
+  {
+    "name": "remote host and user@host paths are not local",
+    "text": "scp host:/tmp/a.png and user@host:/tmp/b.png and mailto:x@/tmp/c.png then /tmp/real.png",
+    "home": "/home/x",
+    "tokens": ["/tmp/real.png"],
+    "raws": ["/tmp/real.png"],
+    "hidden": "scp host:/tmp/a.png and user@host:/tmp/b.png and mailto:x@/tmp/c.png then"
+  }
+]

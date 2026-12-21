@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -7,6 +8,7 @@ import { crc32, deflateSync } from "node:zlib";
 
 import imagePaths, {
 	attachImagePaths,
+	attachImagePathsWithRaws,
 	imageMimeForPath,
 	imagePathFiles,
 	imagePathTokens,
@@ -86,12 +88,13 @@ test("path tokens: absolute, tilde, quotes and escaped spaces; no URLs or hosts"
 	);
 });
 
-test("path tokens: backticks and code fences are skipped", () => {
-	const text = "inline `/tmp/a.png` and ```\n/tmp/fenced.png\n``` then /tmp/real.png";
-	assert.deepEqual(
-		imagePathTokens(text, "/home/x").map((token) => token.path),
-		["/tmp/real.png"],
-	);
+test("path tokens: shared parser cases", () => {
+	const cases = JSON.parse(readFileSync(new URL("./fixtures/image-path-cases.json", import.meta.url), "utf8"));
+	for (const item of cases) {
+		const tokens = imagePathTokens(item.text, item.home);
+		assert.deepEqual(tokens.map((token) => token.path), item.tokens, item.name);
+		assert.deepEqual(tokens.map((token) => token.raw), item.raws, item.name);
+	}
 });
 
 test("magic bytes must match the image extension", () => {
@@ -104,6 +107,7 @@ test("magic bytes must match the image extension", () => {
 	assert.equal(matchesMagicBytes("image/webp", Buffer.from("RIFFxxxxWEBP")), true);
 	assert.equal(matchesMagicBytes("image/webp", Buffer.from("RIFFxxxxAVI ")), false);
 	assert.equal(matchesMagicBytes("image/heic", Buffer.from([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63])), true);
+	assert.equal(matchesMagicBytes("image/heic", Buffer.from([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x69, 0x66, 0x31])), false);
 	assert.equal(matchesMagicBytes("image/heic", Buffer.from([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32])), false);
 	assert.equal(imageMimeForPath("/tmp/A.JPEG"), "image/jpeg");
 	assert.equal(imageMimeForPath("/tmp/a.svg"), null);
@@ -171,6 +175,36 @@ test("attach: size cap skips files over the limit", async () => {
 	}
 });
 
+test("attach: FIFO and /dev/zero symlink resolve fast with no attachment", { timeout: 3000 }, async () => {
+	const dir = tempDir("special");
+	try {
+		const fifo = join(dir, "x.png");
+		execFileSync("mkfifo", [fifo]);
+		symlinkSync("/dev/zero", join(dir, "z.png"));
+		const started = Date.now();
+		const images = await attachImagePaths(`${fifo}\n${join(dir, "z.png")}`);
+		assert.deepEqual(images, []);
+		assert.ok(Date.now() - started < 2000, "did not block");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("attach: records only the raw tokens that were attached", async () => {
+	const dir = tempDir("raws");
+	try {
+		const real = join(dir, "real.png");
+		writeFileSync(real, TINY_PNG);
+		writeFileSync(join(dir, "fake.png"), "not an image");
+		const quoted = `'${real}'`;
+		const attached = await attachImagePathsWithRaws(`${quoted} ${join(dir, "fake.png")}`);
+		assert.equal(attached.images.length, 1);
+		assert.deepEqual(attached.raws, [quoted]);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test("attach: resize uses the model's inputLimits.images.resize", async () => {
 	const dir = tempDir("resize");
 	try {
@@ -197,6 +231,75 @@ test("input handler: passes the model's inputLimits.images.resize", async () => 
 		assert.equal(result[0].images.length, 1);
 		const size = dimensions(Buffer.from(result[0].images[0].data, "base64"));
 		assert.ok(size.width <= 8 && size.height <= 8, `${size.width}x${size.height}`);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("input handler: the five-image cap counts pasted images", async () => {
+	const dir = tempDir("pasted-cap");
+	try {
+		const paths = [];
+		for (let i = 0; i < 2; i++) {
+			const path = join(dir, `shot-${i}.png`);
+			writeFileSync(path, TINY_PNG);
+			paths.push(path);
+		}
+		const existing = (count) =>
+			Array.from({ length: count }, (_, i) => ({ type: "image", data: "AAAA", mimeType: "image/png", i }));
+		const stub = stubPi();
+		imagePaths(stub.pi);
+		const { ctx, notes } = stubCtx();
+		const result = await stub.fire(
+			"input",
+			{ type: "input", text: paths.join("\n"), images: existing(4), source: "interactive" },
+			ctx,
+		);
+		assert.equal(result[0].images.length, 5);
+		assert.equal(result[0].images.filter((image) => image.data === "AAAA").length, 4);
+		assert.deepEqual(notes, [["info", "Attached 1 image from paths"]]);
+
+		const full = stubCtx();
+		const none = await stub.fire(
+			"input",
+			{ type: "input", text: paths.join("\n"), images: existing(5), source: "interactive" },
+			full.ctx,
+		);
+		assert.equal(none[0], undefined);
+		assert.deepEqual(full.notes, []);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("input handler: records attached raws in a session entry tied to the user message", async () => {
+	const dir = tempDir("record");
+	try {
+		const path = join(dir, "shot.png");
+		writeFileSync(path, TINY_PNG);
+		const stub = stubPi();
+		imagePaths(stub.pi);
+		const { ctx } = stubCtx();
+		const text = `look ${path}`;
+		await stub.fire("input", { type: "input", text, source: "interactive" }, ctx);
+		await stub.fire(
+			"message_end",
+			{ type: "message_end", message: { role: "assistant", content: [{ type: "text", text }] } },
+			ctx,
+		);
+		assert.deepEqual(stub.entries, []);
+		await stub.fire(
+			"message_end",
+			{ type: "message_end", message: { role: "user", content: [{ type: "text", text }, { type: "image", data: "AAAA", mimeType: "image/png" }] } },
+			ctx,
+		);
+		assert.deepEqual(stub.entries, [{ type: "custom", customType: "image-paths", data: { raws: [path] } }]);
+		await stub.fire(
+			"message_end",
+			{ type: "message_end", message: { role: "user", content: [{ type: "text", text: "other" }] } },
+			ctx,
+		);
+		assert.equal(stub.entries.length, 1);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
