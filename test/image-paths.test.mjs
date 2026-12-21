@@ -257,7 +257,7 @@ test("input handler: the five-image cap counts pasted images", async () => {
 		);
 		assert.equal(result[0].images.length, 5);
 		assert.equal(result[0].images.filter((image) => image.data === "AAAA").length, 4);
-		assert.deepEqual(notes, [["info", "Attached 1 image from paths"]]);
+		assert.deepEqual(notes, [["info", "Attached 1 image from paths: shot-0.png"]]);
 
 		const full = stubCtx();
 		const none = await stub.fire(
@@ -405,12 +405,12 @@ test("input handler: only interactive input, keeps text and existing images, not
 		assert.equal(result[0].text, `look ${path}`);
 		assert.equal(result[0].images.length, 2);
 		assert.equal(result[0].images[0], existing);
-		assert.deepEqual(notes, [["info", "Attached 1 image from paths"]]);
+		assert.deepEqual(notes, [["info", "Attached 1 image from paths: shot.png"]]);
 
 		const second = stubCtx();
 		const two = await stub.fire("input", { type: "input", text: `${path}\n${path}`, source: "interactive" }, second.ctx);
 		assert.equal(two[0].images.length, 2);
-		assert.deepEqual(second.notes, [["info", "Attached 2 images from paths"]]);
+		assert.deepEqual(second.notes, [["info", "Attached 2 images from paths: shot.png, shot.png"]]);
 
 		const rpcNotes = stubCtx();
 		const rpc = await stub.fire("input", { type: "input", text: `look ${path}`, source: "rpc" }, rpcNotes.ctx);
