@@ -23,7 +23,7 @@ const usage = "Expected provider/id[:thinking], e.g. openai-codex/gpt-6.3-astra:
 const parentOnly = "Only the parent session can switch a running local subagent";
 const tooOld = "that session is too old for this";
 const timeout = 3000;
-type Result = { status: "refused" | "queued" | "applied"; reason: string };
+type Result = { status: "refused" | "queued" | "applied" | "sent, not confirmed"; reason: string };
 type Frame = { action: string; req_id: string; from: string; model?: string; nonce?: string; status?: string; reason?: string };
 type Request = { sock: string; id: string; model: string };
 
@@ -37,7 +37,7 @@ type Self = () => {
 export class ModelControl {
   private pi: ExtensionAPI;
   private self: Self;
-  private waiting = new Map<string, { sock: string; model: string; answer: (r: Result) => void }>();
+  private waiting = new Map<string, { sock: string; model: string; sent: boolean; answer: (r: Result) => void }>();
   private challenge?: Request & { nonce: string; expires: number };
   private queued?: Request;
 
@@ -77,19 +77,17 @@ export class ModelControl {
   private request(sock: string, model: string): Promise<Result> {
     const id = randomUUID();
     return new Promise((resolve) => {
-      let queued = false;
       const answer = (result: Result) => {
-        if (result.status === "queued") { queued = true; return; }
+        if (result.status === "queued") return;
         clearTimeout(timer);
         this.waiting.delete(id);
         resolve(result);
       };
       const timer = setTimeout(() => {
-        this.waiting.delete(id);
-        resolve(queued ? { status: "queued", reason: `${model} at the next turn, if any; check list to confirm` }
+        answer(this.waiting.get(id)?.sent ? { status: "sent, not confirmed", reason: "check the list" }
           : { status: "refused", reason: tooOld });
       }, timeout);
-      this.waiting.set(id, { sock, model, answer });
+      this.waiting.set(id, { sock, model, sent: false, answer });
       this.send(sock, "model", id, { model }).catch(() => answer({ status: "refused", reason: "could not reach it" }));
     });
   }
@@ -106,7 +104,11 @@ export class ModelControl {
     if (action === "model_result" || action === "model_challenge") {
       if (!waiter || waiter.sock !== sock) return;
       if (action === "model_challenge") {
-        if (model === waiter.model && typeof nonce === "string") await this.send(sock, "model_confirm", id, { nonce });
+        if (model === waiter.model && typeof nonce === "string") {
+          // Delivery may race the deadline, even before the queued reply arrives.
+          waiter.sent = true;
+          await this.send(sock, "model_confirm", id, { nonce });
+        }
       } else if (frame.status === "refused" || frame.status === "queued" || frame.status === "applied") {
         waiter.answer({ status: frame.status, reason: String(frame.reason || "").replace(/[\p{Cc}\p{Cf}]/gu, " ").slice(0, 300) });
       }
@@ -146,6 +148,10 @@ export class ModelControl {
     this.queued = undefined;
     const { provider, id, thinking } = parseModel(req.model)!;
     try {
+      // The launching session may have exited or changed while this turn waited.
+      const peers = (await listClaudeSessions()).filter((p) => p.sock === req.sock);
+      const peer = peers[0];
+      if (peers.length !== 1 || peer?.entrypoint !== "pi" || `${peer.pid}:${peer.sessionId}` !== this.self().parentId) return;
       const target = available(ctx, req.model);
       if (target && await this.pi.setModel(target)) {
         if (thinking) this.pi.setThinkingLevel(thinking);

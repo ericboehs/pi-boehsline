@@ -29,6 +29,7 @@ const SUITE = [
   "packages/agent-link/test/hosts.mjs",
   "packages/agent-link/test/mentions.mjs",
   "packages/agent-link/test/model.mjs",
+  "packages/agent-link/test/package.mjs",
   "packages/agent-link/test/naming.mjs",
   "packages/agent-link/test/relay-cli.mjs",
   "packages/agent-link/test/relay.mjs",

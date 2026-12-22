@@ -41,6 +41,8 @@
     "index.ts",
     "claude-protocol.ts",
     "mentions.ts",
+    "model.ts",
+    "tool-search.ts",
     "reload.ts",
     "delivery.ts",
     "hosts.ts",

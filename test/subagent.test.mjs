@@ -322,7 +322,11 @@ test("the progress filter exits non-zero when the child produced no answer", asy
 });
 
 /** Run one foreground task with process.argv[1] (the child pi script) swapped out. */
-async function runWithChild(script, env = {}, setup, model) {
+async function runWithChild(...args) {
+  return textOf(await childResult(...args));
+}
+
+async function childResult(script, env = {}, setup, model) {
   const { writeFileSync } = await import("node:fs");
   const file = path.join(mkdtempSync(path.join(tmpdir(), "pi-subagent-child-")), "child.mjs");
   if (script !== undefined) writeFileSync(file, script);
@@ -332,7 +336,7 @@ async function runWithChild(script, env = {}, setup, model) {
   const h = mount();
   setup?.(h);
   try {
-    return textOf(await h.run({ agent: "scout", task: "look around", model }));
+    return await h.run({ agent: "scout", task: "look around", model });
   } finally {
     process.argv[1] = saved.argv1;
     for (const k of Object.keys(env)) {
@@ -625,6 +629,21 @@ test("a foreground child's answer names the model that finished after a switch",
   `);
   assert.equal(out, "Finished with p/new\nanswer");
 });
+
+for (const killed of [false, true]) {
+  test(`a switched foreground child's ${killed ? "mid-call termination" : "failure"} names the actual model`, async () => {
+    const result = await childResult(`
+      const emit = (type, model, extra) => console.log(JSON.stringify({ type, message: { role: "assistant", provider: "p", model, ...extra } }));
+      emit("message_end", "old", { stopReason: "toolUse" });
+      emit("message_start", "new");
+      if (${killed}) process.kill(process.pid, "SIGTERM");
+      else emit("message_end", "new", { stopReason: "error", errorMessage: "provider failed" });
+    `);
+    assert.equal(textOf(result), `Finished with p/new\n${killed ? "[killed by SIGTERM]" : "provider failed"}`);
+    assert.deepEqual(result.details.results, [{ agent: "scout", ok: false, model: "p/new" }]);
+    assert.equal(result.details.turns, killed ? 1 : 2);
+  });
+}
 
 test("a foreground pi child gets the title and parent in its environment", async () => {
   const text = await runWithChild(

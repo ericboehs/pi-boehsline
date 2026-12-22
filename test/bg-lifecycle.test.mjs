@@ -493,7 +493,8 @@ test("bg:start meta joins the completion details; failed and stopped jobs say so
     return { ...(await reply), task: h.children.at(-1) };
   };
   const meta = { kind: "subagent", child_id: "p-0123456789", agent: "scout", task: "count the files", model: "a/b" };
-  const ok = await start({ meta: { ...meta, id: "forged", status: "succeeded", cwd: "/elsewhere" } });
+  const ok = await start({ tailLines: 1000, tailMaxChars: 24 * 1024, meta: { ...meta, id: "forged", status: "succeeded", cwd: "/elsewhere" } });
+  writeFileSync(ok.task.logPath, "Finished with new/model\n── result\n" + "long answer line repeated here\n".repeat(1100));
   h.emit("subagent:model", { id: ok.id, child_id: meta.child_id, model: "new/model" });
   h.emit("subagent:model", { id: ok.id, child_id: "another", model: "wrong/model" });
   t.mock.timers.tick(4_000);
@@ -502,7 +503,8 @@ test("bg:start meta joins the completion details; failed and stopped jobs say so
     id: ok.id, v: 1, kind: "subagent", name: "sa:scout", named: true, status: "failed", exit_code: 3, seconds: 4, cwd: dir,
     child_id: "p-0123456789", agent: "scout", task: "count the files", model: "new/model",
   }, "meta's own keys join; it never replaces id, status or cwd");
-  assert.match(h.sent[0].message.content, /^\[bg \w+\] `subagent scout: x` exited 3 after 4s\n/, "the message text is unchanged");
+  assert.match(h.sent[0].message.content, /^\[bg \w+\] `subagent scout: x` exited 3 after 4s\nFinished with new\/model\nlog:/);
+  assert.doesNotMatch(h.sent[0].message.content, /── result/, "the log's model label and result marker were truncated");
 
   t.mock.method(process, "kill", () => true);
   const stopped = await start({ meta: { kind: "cursor" }, });

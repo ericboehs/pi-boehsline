@@ -27,7 +27,7 @@ import {
 import path from "node:path";
 import { appendFileSync, existsSync, mkdirSync, renameSync, writeFileSync, unlinkSync } from "node:fs";
 import type { Server } from "node:net";
-import { activateToolSearch } from "../../lib/tool-search.ts";
+import { activateToolSearch } from "./tool-search.ts";
 import {
   ReloadController, RELOAD_COMMAND, RELOAD_REPLY_TIMEOUT_MS, IDLE_TARGETS, BULK_COOLDOWN_MS,
   claimBulkReload, describeOutcome, outcomeFromFrame, parseReloadArgs, sharedReloadState, type ReloadOutcome,

@@ -35,7 +35,7 @@ test("a real --mode json -p child switches between requests without losing histo
       if (first) {
         // Hold the first response open: no turn boundary yet.
         switchResult = await call({ action: "model", to: "*children", message: "fixture/second:high" });
-        assert.match(switchResult.content[0].text, /queued/);
+        assert.match(switchResult.content[0].text, /sent, not confirmed: check the list/);
         assert.match((await call({ action: "list" })).content[0].text, /fixture\/first/);
       } else listing = await call({ action: "list" });
       res.writeHead(200, { "Content-Type": "text/event-stream" });

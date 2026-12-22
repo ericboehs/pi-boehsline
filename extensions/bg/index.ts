@@ -1953,8 +1953,11 @@ export default function (pi: ExtensionAPI) {
 		// a multi-line command would otherwise mangle the header.
 		const oneLine = maskDiffSecrets((job.summary ?? job.command).replace(/\s+/g, " ").trim());
 		const command = oneLine.length > 80 ? `${oneLine.slice(0, 79)}…` : oneLine;
+		const model = job.meta?.kind === "subagent" && typeof job.meta.model === "string"
+			? job.meta.model.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim() : "";
 		const header =
 			`[bg ${job.id}] ${job.named && !job.summary ? `${job.name} · ` : ""}\`${command}\` ${outcome}${when}\n` +
+			(model ? `Finished with ${model}\n` : "") +
 			`log: ${job.logPath} (${lines} line${lines === 1 ? "" : "s"})`;
 		// Report what was actually included, not the configured cap: a capped tail
 		// otherwise reads as if the job started partway through.

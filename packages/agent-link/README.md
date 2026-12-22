@@ -167,8 +167,8 @@ configuration and login. The current call finishes normally. At the next
 `turn_start` pi selects the model and applies the requested thinking level
 (clamped to what it supports). No restart, injected prompt or extra turn.
 
-`applied` names the actual selection. `queued` after three seconds means a turn
-hasn't confirmed it yet. Check `list` for the current model; a run that ends
+`applied` names the actual selection. `sent, not confirmed` after three seconds means
+the switch could still take effect. Check `list` for the current model; a run that ends
 without another turn won't switch. A refusal leaves the old model in place.
 If a child is too old it needs a new run. Update both extensions in the parent
 before launching children. The real CLI integration test uses a local fixture

@@ -676,13 +676,14 @@ function register(pi: ExtensionAPI, description: string) {
 								return;
 							}
 							child.piEvent(ev);
-							const m = ev.type === "message_end" ? ev.message : undefined;
-							if (m?.role === "assistant") {
-								if (m.provider && m.model) {
-									const next = kids.clean(`${m.provider}/${m.model}`, 80);
-									switched ||= !!actual && actual !== next;
-									actual = next;
-								}
+							const m = ev.message;
+							if (m?.role !== "assistant") return;
+							if ((ev.type === "message_start" || ev.type === "message_end") && m.provider && m.model) {
+								const next = kids.clean(`${m.provider}/${m.model}`, 80);
+								switched ||= !!actual && actual !== next;
+								actual = next;
+							}
+							if (ev.type === "message_end") {
 								usage.turns++;
 								addUsage(usage, m.usage);
 								aborted = m.stopReason === "aborted";
@@ -721,20 +722,20 @@ function register(pi: ExtensionAPI, description: string) {
 					});
 					// Couldn't start, or killed mid-run (abort, OOM, timeout): not ok, even
 					// with a partial reply, which is kept so the work isn't lost.
+					const prefix = switched ? `Finished with ${actual}\n` : "";
 					if (spawnError || killedBy) {
 						const why = spawnError ? `could not start pi: ${spawnError}` : child.stopping ? "stopped from Botsun" : `killed by ${killedBy}`;
 						child.finish(signal?.aborted ? "stopped" : "failed", { lastText: final || why });
 						const partial = final ? `${final}\n\n` : "";
-						return { agent: job.agent, task: job.task, ok: false, output: `${partial}[${why}]${stderr.length ? `\n${stderr.join("").slice(-2000)}` : ""}`, usage };
+						return { agent: job.agent, task: job.task, ok: false, model: actual, output: `${prefix}${partial}[${why}]${stderr.length ? `\n${stderr.join("").slice(-2000)}` : ""}`, usage };
 					}
 					if (!final && (exitCode !== 0 || error || aborted)) {
 						const diagnostic = [error, stderr.join("")].filter(Boolean).join("\n") || (aborted ? "aborted" : `exit ${exitCode}`);
 						const retry = !aborted && !own.signal.aborted && !sawToolCall && providerFailure.test(diagnostic);
 						child.finish("failed", { lastText: diagnostic.slice(-600) });
-						return { agent: job.agent, task: job.task, ok: false, output: diagnostic.slice(-2000), usage, retry };
+						return { agent: job.agent, task: job.task, ok: false, model: actual, output: prefix + diagnostic.slice(-2000), usage, retry };
 					}
 					child.finish("done", { lastText: final });
-					const prefix = switched ? `Finished with ${actual}\n` : "";
 					return { agent: job.agent, task: job.task, ok: true, output: capped(prefix + (final || "(no output)")), usage, model: actual };
 				} finally {
 					child.finish("failed"); // an exception above: never left running

@@ -28,7 +28,7 @@ async function peer(name, parent, mode = "json", old = false) {
   }, () => state);
   servers.push(await bindSocket(sock, (frame) => {
     state.frames.push(frame);
-    if (!old) void control.receive(frame);
+    if (!old && !state.hold?.(frame)) void control.receive(frame);
   }));
   await registerPeer({ pid, sessionId: "session", sockPath: sock, name, cwd: home, subagent: !!parent,
     parent: parent?.name, parentId: old ? undefined : parent?.identity });
@@ -94,6 +94,33 @@ test("unknown, missing login, rejected selection and ended run leave model and t
     assert.equal((await answer).isError, true);
     assert.deepEqual([child.state.model, child.state.thinking], ["old", "off"]);
   }
+});
+
+for (const delay of ["confirmation", "acknowledgement"]) {
+  test(`delayed ${delay} leaves a sent switch unconfirmed, never refused`, async (t) => {
+    const parent = await peer(`Parent-${delay}`), child = await peer(`Child-${delay}`, parent);
+    const receiver = delay === "confirmation" ? child : parent;
+    receiver.state.hold = (f) => f.action === "model_confirm" || f.status === "queued";
+    // Advance only the parent's timer, not the child's later challenge expiration (Date.now).
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const result = parent.control.targets(child.name, "p/new");
+    await until(() => receiver.frames.some(receiver.state.hold));
+    t.mock.timers.tick(3000);
+    assert.deepEqual(await result, { isError: false, text: `${child.name}: sent, not confirmed: check the list` });
+    await receiver.control.receive(receiver.frames.find(receiver.state.hold));
+    await child.turn();
+    assert.equal(child.state.model, "new");
+  });
+}
+
+test("replacing the session at the same live parent socket discards a queued switch", async () => {
+  const parent = await peer("Before"), child = await peer("After", parent);
+  const result = parent.control.targets(child.name, "p/new:high");
+  await until(() => parent.frames.some((f) => f.status === "queued"));
+  await registerPeer({ pid: Number(parent.identity.split(":")[0]), sessionId: "replacement", sockPath: parent.sock, name: parent.name, cwd: home });
+  await child.turn();
+  assert.deepEqual([child.state.model, child.state.thinking], ["old", "off"]);
+  assert.match((await result).text, /sent, not confirmed/);
 });
 
 test("a pre-model session answers nothing; bounded plain refusal", { timeout: 5000 }, async () => {
