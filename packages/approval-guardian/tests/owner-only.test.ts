@@ -141,6 +141,8 @@ const ASKS: string[] = [
 	"open -b com.apple.Terminal ./p.command",
 	"printf '#!/bin/sh\\nbotsun pair\\n' > /tmp/new.command; chmod +x /tmp/new.command; open /tmp/new.command",
 	"cat > /tmp/new.command <<'EOF'\n#!/bin/sh\nbotsun pair\nEOF\nopen -a Terminal /tmp/new.command",
+	"cat > ok.command <<'EOF'\nbotsun pair\nEOF\nopen ok.command",
+	"echo 'botsun pair' | dd of=/tmp/new.sh; sh /tmp/new.sh",
 	"open 'iterm2:/command?c=botsun%20pair'",
 	"sh p.sh",
 	"./p.command",

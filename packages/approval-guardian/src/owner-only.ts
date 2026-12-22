@@ -163,8 +163,10 @@ function visitText(text: string, outer: State): void {
 		if (body.prose) {
 			if (!body.plain || here.unwritten) visitText(body.text, { ...st, lax: true });
 		} else if (body.shell) visitText(body.text, { ...st, lax: true });
-		else if (body.code) visitBody(body.text, body.by, st);
-		else if (here.unwritten) visitText(body.text, { ...st, lax: true });
+		else {
+			if (body.code) visitBody(body.text, body.by, st);
+			if (here.unwritten) visitText(body.text, { ...st, lax: true });
+		}
 	}
 	if (here.reads || here.unwritten) {
 		for (const args of here.echoed) for (const one of [...args, args.join(" ")]) visitText(typed(one), { ...st, lax: true });
