@@ -20,6 +20,9 @@ import { homedir, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, matchesGlob, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
+/** Which devices pi trusts (botsun-owner's pins.json): an agent that writes it needs no pairing. */
+const PINS_PATH = "~/.local/state/pi-botsun-owner";
+
 /** Home-relative unless absolute. Configurable as `deny.paths` (global replaces, project adds). */
 export const DEFAULT_DENY_PATHS: readonly string[] = [
 	"~/.ssh",
@@ -31,6 +34,7 @@ export const DEFAULT_DENY_PATHS: readonly string[] = [
 	// are settings Botsun work edits.
 	"~/.config/botsun/host.env",
 	"~/.config/botsun/ios-devices",
+	PINS_PATH,
 	"~/.netrc",
 	"~/.docker/config.json",
 	"~/.kube",
@@ -346,7 +350,7 @@ export function denyToolPath(toolName: string, input: Record<string, unknown>, c
 
 // ── bash ──────────────────────────────────────────────────────────────────────
 
-interface Word {
+export interface Word {
 	/** As the shell passes it on: quotes removed, unquoted `\x` → `x`. */
 	value: string;
 	/** True when any part was quoted or escaped. */
@@ -370,8 +374,8 @@ function backtickClose(text: string, i: number): number {
 	return -1;
 }
 /** Simple commands that read stdin (piped or redirected): a reader there has no implicit cwd. */
-const STDIN = new WeakSet<Word[]>();
-const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"]);
+export const STDIN = new WeakSet<Word[]>();
+export const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"]);
 // Programs that take a heredoc as text (a file's contents, a commit message), never run it.
 // Programs whose input may name a file (SQL's \\i, a manifest's hostPath): only a deny root written
 // out in it counts, not a home-relative name.
@@ -660,7 +664,20 @@ function arithmeticCloses(command: string, i: number): boolean {
  * resolved as paths or globs. A body fed to `cat`/`tee` with nothing piped on is data (a file
  * being written); any other receiver (an interpreter, a shell, a pipe) runs it as code.
  */
-type Body = { id: number; text: string; code: boolean; shell: boolean; paths?: boolean; mentions?: boolean; live?: boolean; prose?: boolean };
+type Body = {
+	id: number;
+	text: string;
+	code: boolean;
+	shell: boolean;
+	paths?: boolean;
+	mentions?: boolean;
+	live?: boolean;
+	prose?: boolean;
+	/** The command that reads it, then each stage it is piped on to (for owner-only.ts). */
+	by: Word[][];
+	/** Fail-closed only for expansions that close before the tag (`cat > "$(pwd)/x" <<'EOF'`): really data. */
+	plain: boolean;
+};
 let bodySeq = 0;
 
 interface HeredocStart {
@@ -1001,8 +1018,10 @@ export function splitHeredocs(command: string): { rest: string; bodies: Body[] }
 			if (/\|\s*$/.test(after)) pipeline += ` ${lines[j + 1] ?? ""}`;
 			let stageXargs = false;
 			let stageSources = false;
+			const by = [last];
 			const stages = pipeline.split(/\|(?!\|)/).slice(1).map((seg) => {
 				const words = simpleCommands(seg)[0] ?? [];
+				by.push(words);
 				const k = programIndex(words);
 				if (k > 0 && words.slice(0, k).some((w) => basename(w.value) === "xargs")) stageXargs = true;
 				const prog = k >= 0 ? basename(words[k]!.value) : "";
@@ -1023,15 +1042,19 @@ export function splitHeredocs(command: string): { rest: string; bodies: Body[] }
 			// The one shape agents write all the time stays data: `…"$(cat <<'EOF'` alone on its line,
 			// closed by a line starting with `)`.
 			const rawBefore = line.slice(0, m.index);
+			const inCase = lines.slice(0, i + 1).some((l) => /(?:^|[\s;&|(`])case(?:\s|$)/.test(l));
 			const unsure =
 				enteredOpen ||
 				/\$\(|`|\$\{|\$\[|\(\(|\$'/.test(rawBefore) ||
-				lines.slice(0, i + 1).some((l) => /(?:^|[\s;&|(`])case(?:\s|$)/.test(l));
+				inCase;
 			const commitShape =
 				new RegExp(`^[^$\`]*?"?\\$\\(\\s*(?:cat|tee)\\s+<<-?\\s*(['"]?)${escapeRe(tag)}\\1\\s*$`).test(line.replace(/\u0002\d+\u0002/g, "")) &&
 				/^\s*\)/.test(lines[j + 1] ?? "");
 			const failClosed = unsure && !(commitShape && !enteredOpen);
-			bodies.push({ id: ids[k]!, text: body.join("\n"), code: code || sourcesStdin || failClosed, shell: shell || failClosed, paths: readsPaths, mentions: text && !failClosed, live, prose: failClosed && !shell });
+			const plain =
+				failClosed && !enteredOpen && !inCase && !code && !shell &&
+				!/\$\(|`|\$\{|\$\[|\(\(|\$'|<</.test(rawBefore.replace(/\$\{\w+\}|\$\([^()`'"$]*\)/g, ""));
+			bodies.push({ id: ids[k]!, text: body.join("\n"), code: code || sourcesStdin || failClosed, shell: shell || failClosed, paths: readsPaths, mentions: text && !failClosed, live, prose: failClosed && !shell, by, plain });
 			i = j; // the closing tag line is dropped too
 		}
 	}
@@ -1047,7 +1070,7 @@ const USER = (() => {
 })();
 
 /** `~`, `~me`, `$HOME`, `${HOME}`, `$USER`/`$LOGNAME` written out, wherever they appear in a word. */
-function expandWord(value: string, vars?: Map<string, string>, base?: string): string {
+export function expandWord(value: string, vars?: ReadonlyMap<string, string | null>, base?: string): string {
 	let v = value;
 	// `${HOME:?}`, `${HOME%/}`, `${HOME:-x}`: still home, as far as a path goes.
 	v = v.replace(/\$\{HOME[:%#?=+\-/^,@][^}]*\}/g, "${HOME}");
@@ -1358,7 +1381,7 @@ function findFilterReaches(words: Word[], at: number, root: Root): boolean {
 }
 
 /** The commands inside live `$(…)` and backticks (pass Word.live: single quotes already masked). */
-function substitutions(live: string): string[] {
+export function substitutions(live: string): string[] {
 	const out: string[] = [];
 	for (let i = 0; i < live.length; i++) {
 		if (live[i] === "`") {
@@ -1785,5 +1808,6 @@ export function secretCommandIn(command: string, config: SecretCommandConfig): s
 
 /** What the model and the user are told. */
 export function denyReason(hit: DenyHit): string {
-	return `Blocked by Approval Guardian's deny list: ${hit.why} (${hit.target} holds secrets). No reviewer can approve this; do not retry or work around it. If the user needs it, they can run /approval-guardian bypass themselves.`;
+	const what = hit.target === PINS_PATH ? "says which devices pi trusts" : "holds secrets";
+	return `Blocked by Approval Guardian's deny list: ${hit.why} (${hit.target} ${what}). No reviewer can approve this; do not retry or work around it. If the user needs it, they can run /approval-guardian bypass themselves.`;
 }

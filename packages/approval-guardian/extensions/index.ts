@@ -4,6 +4,7 @@ import type {
 	ExtensionContext,
 	SessionShutdownEvent,
 	SessionStartEvent,
+	ToolCallEvent,
 } from "@earendil-works/pi-coding-agent";
 import { isToolCallEventType } from "@earendil-works/pi-coding-agent";
 import { denyBashCommand, denyReason, denyToolPath } from "../src/hard-deny.ts";
@@ -29,6 +30,15 @@ import {
 	buildGuardianSystemPrompt,
 	buildPrivateDataReviewSystemPrompt,
 } from "../src/policy.ts";
+import {
+	findOwnerOnly,
+	OWNER_NO,
+	OWNER_YES,
+	ownerMissingReason,
+	ownerNoReason,
+	ownerQuestion,
+	pinDirReason,
+} from "../src/owner-only.ts";
 import {
 	formatReviewResult,
 	rejectionReason,
@@ -56,7 +66,7 @@ import {
 	toolCallBatchInfo,
 } from "../src/tool-actions.ts";
 import { openGuardianSettings } from "../src/settings-menu.ts";
-import { lockAllowedToolInput } from "../src/tool-input-lock.ts";
+import { lockAllowedToolInput, lockReviewedToolInput } from "../src/tool-input-lock.ts";
 
 export {
 	guardianHealth,
@@ -145,6 +155,12 @@ function persistTemporaryBypass(
 		return;
 	}
 	Reflect.deleteProperty(globalThis, TEMPORARY_BYPASS_PROCESS_SLOT);
+}
+
+/** The shell command a call carries: bash's, or that of another tool that takes one. */
+function commandOf(input: unknown): string | undefined {
+	const { command, cmd } = (input ?? {}) as { command?: unknown; cmd?: unknown };
+	return typeof command === "string" ? command : typeof cmd === "string" ? cmd : undefined;
 }
 
 export interface ApprovalGuardianBypassControlRequest {
@@ -524,6 +540,24 @@ export default function approvalGuardian(
 				ctx.ui.notify(`Approval Guardian blocked ${event.toolName}: ${denied.why} (${denied.target} is on the deny list).`, "error");
 				return { block: true, reason: denyReason(denied) };
 			}
+			// Commands only the owner may allow (owner-only.ts). Without a dialog they are refused here;
+			// with one, the owner is asked last, once nothing else stops the call.
+			const command = commandOf(event.input);
+			const ownerOnly = command === undefined ? {} : findOwnerOnly(command, ctx.cwd);
+			if (ownerOnly.refuse) {
+				ctx.ui.notify(`Approval Guardian blocked ${event.toolName}: it sets ${ownerOnly.refuse}.`, "error");
+				return { block: true, reason: pinDirReason(ownerOnly.refuse) };
+			}
+			if (ownerOnly.ask && !(ctx.hasUI && ctx.mode === "tui")) {
+				ctx.ui.notify(`Approval Guardian blocked ${event.toolName}. Run ${ownerOnly.ask} yourself in a terminal.`, "error");
+				return { block: true, reason: ownerMissingReason(ownerOnly.ask) };
+			}
+			const askOwner = async () => {
+				if (!ownerOnly.ask || command === undefined) return;
+				if (await ownerSaysYes(event, ownerQuestion(ownerOnly.ask, command, ownerOnly.unsure), ctx)) return;
+				reviewBatches.record(batch.id, true);
+				return { block: true, reason: ownerNoReason(ownerOnly.ask) };
+			};
 			const action = actionFromToolCall(
 				event,
 				ctx.cwd,
@@ -531,16 +565,17 @@ export default function approvalGuardian(
 				directoryScanCache,
 				config.secretCommands,
 			);
-			if (!action) return;
+			if (!action && !ownerOnly.ask) return;
 
 			if (circuitBreaker.isOpen()) {
 				const result: GuardianReviewResult = {
 					kind: "circuit-open",
 					message: "Repeated adverse Guardian outcomes reached the per-turn limit.",
 				};
-				ctx.ui.notify(formatReviewResult(result, action), "error");
+				ctx.ui.notify(formatReviewResult(result, action ?? { tool: event.toolName, payload: { command }, cwd: ctx.cwd }), "error");
 				return { block: true, reason: rejectionReason(result) };
 			}
+			if (!action) return await askOwner(); // review is off for this tool; the owner's yes isn't
 
 			const reviewed = await reviewAction(action, config, ctx);
 			// Bypass may be activated while reviewer inference is in flight. The
@@ -557,7 +592,7 @@ export default function approvalGuardian(
 			}
 			if (result.kind === "allowed") {
 				ctx.ui.notify(formatReviewResult(result, action), "info");
-				return;
+				return await askOwner();
 			}
 
 			if (result.kind === "denied") {
@@ -585,6 +620,20 @@ export default function approvalGuardian(
 		);
 		if (batch.isLast) finishReviewBatch(batch.id, ctx);
 	});
+
+	/** The owner's own yes, for the exact input that then runs. Esc, an abort or an error is a no. */
+	async function ownerSaysYes(
+		event: ToolCallEvent,
+		question: string,
+		ctx: ExtensionContext,
+	): Promise<boolean> {
+		try {
+			lockReviewedToolInput(event);
+			return (await ctx.ui.select(question, [OWNER_NO, OWNER_YES], { signal: ctx.signal })) === OWNER_YES;
+		} catch {
+			return false;
+		}
+	}
 
 	async function reviewAction(
 		action: GuardianAction,
