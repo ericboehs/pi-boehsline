@@ -36,6 +36,8 @@ export interface ClaudePeer {
   subagent?: boolean;
   /** The agent-link name of the session that started this subagent. */
   parent?: string;
+  parentId?: string;
+  model?: string;
   /** Runs in print mode (`pi -p`, `--mode json`): it takes messages only while its run lasts. */
   printMode?: boolean;
   /** A relay holding one cross-host call: it speaks the protocol, it is not a session. */
@@ -111,6 +113,8 @@ export async function listClaudeSessions(opts: { excludeSock?: string } = {}): P
       nameSource: typeof s.nameSource === "string" ? s.nameSource : undefined,
       ...(s.subagent === true && { subagent: true }),
       ...(typeof s.parent === "string" && s.parent && { parent: s.parent }),
+      ...(typeof s.parentId === "string" && { parentId: s.parentId }),
+      ...(typeof s.model === "string" && { model: s.model }),
       ...(s.printMode === true && { printMode: true }),
       ...(s.relay === true && { relay: true }),
       sock,
@@ -540,7 +544,7 @@ async function writeEntry(file: string, entry: unknown): Promise<void> {
 export async function registerPeer(o: {
   pid: number; sessionId?: string; name: string; cwd: string; sockPath: string; status?: string;
   startedAt?: number; nameSource?: string;
-  subagent?: boolean; parent?: string; printMode?: boolean; relay?: boolean;
+  subagent?: boolean; parent?: string; parentId?: string; model?: string; printMode?: boolean; relay?: boolean;
 }): Promise<void> {
   await mkdir(CLAUDE_REGISTRY, { recursive: true }).catch(() => {});
   const entry = {
@@ -561,6 +565,8 @@ export async function registerPeer(o: {
     // Ours, not Claude's: other agent-links label and route by them.
     ...(o.subagent && { subagent: true }),
     ...(o.subagent && o.parent && { parent: o.parent }),
+    ...(o.parentId && { parentId: o.parentId }),
+    ...(o.model && { model: o.model }),
     ...(o.printMode && { printMode: true }),
     ...(o.relay && { relay: true }),
   };

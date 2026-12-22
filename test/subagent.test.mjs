@@ -220,6 +220,13 @@ test("the progress filter prints a line per turn, a usage banner, then the answe
   );
 });
 
+test("the filter reports actual model changes and finishes with the last model", async () => {
+  const { out } = await timedFilter(["old", "new"].map(model => ({ type: "message_end", message: {
+    role: "assistant", provider: "p", model, content: [{ type: "text", text: "answer" }],
+  } })));
+  assert.match(out, /· using p\/old[\s\S]+· using p\/new[\s\S]+Finished with p\/new\n── result/);
+});
+
 async function timedFilter(events, step = 0) {
   const h = mount();
   let command;
@@ -491,6 +498,7 @@ test("a child that can't start reports why", async () => {
 test("a background pi child is told its title and whose subagent it is, for agent-link", async () => {
   const h = mount();
   h.state.whoami = "Parent Session";
+  h.ctx.sessionManager = { getSessionId: () => "boss-id" };
   let req;
   h.onBgStart((r) => {
     r.accepted = true;
@@ -498,6 +506,7 @@ test("a background pi child is told its title and whose subagent it is, for agen
     r.reply({ id: "ee11ff", logPath: "/tmp/pi-bg-test/ee11ff.log" });
   });
   await h.run({ agent: "scout", task: "map it", title: "Pill face + Esc", background: true });
+  assert.ok(req.command.includes(`PI_SUBAGENT_PARENT_ID='${process.pid}:boss-id' `));
   assert.ok(req.command.startsWith("PI_SUBAGENT_CHILD=1 PI_SUBAGENT_TITLE='Pill face + Esc' PI_SUBAGENT_PARENT='Parent Session' "), req.command.slice(0, 120));
 });
 
@@ -606,6 +615,15 @@ test("sandbox subagent :fast silently strips the suffix", async () => {
   assert.ok(command.includes(`'--model' '${codex}'`));
   assert.doesNotMatch(command, /PI_CODEX_FAST=1/);
   assert.doesNotMatch(text, /Warning/);
+});
+
+test("a foreground child's answer names the model that finished after a switch", async () => {
+  const out = await runWithChild(`
+    for (const model of ["old", "new"]) console.log(JSON.stringify({ type: "message_end", message: {
+      role: "assistant", provider: "p", model, content: [{ type: "text", text: "answer" }],
+    } }));
+  `);
+  assert.equal(out, "Finished with p/new\nanswer");
 });
 
 test("a foreground pi child gets the title and parent in its environment", async () => {

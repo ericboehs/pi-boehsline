@@ -180,6 +180,7 @@ interface LogSlot {
 }
 
 interface Rec extends ChildInfo {
+	windowOf?: ChildStart["windowOf"];
 	stop?: () => void;
 	bg?: BgSource;
 	/** A stop was asked (from the phone): its end is "stopped" whatever its exit. */
@@ -410,7 +411,7 @@ function scheduleSweep(): void {
 
 function info(c: Rec): ChildInfo {
 	const {
-		stop: _stop, bg: _bg, stopping: _stopping, log: _log, logBytes: _logBytes, seq: _seq, live: _live, open: _open,
+		stop: _stop, bg: _bg, windowOf: _windowOf, stopping: _stopping, log: _log, logBytes: _logBytes, seq: _seq, live: _live, open: _open,
 		cursorSeen: _cursorSeen, cursorDone: _cursorDone, ...rest
 	} = c;
 	return { ...rest, tail: [...c.tail], ...(c.usage ? { usage: { ...c.usage } } : {}) };
@@ -674,6 +675,7 @@ export interface ChildStart {
 	model?: string;
 	/** The context window of its model (modelWindow), when known. */
 	window?: number;
+	windowOf?: (model: string) => number | undefined;
 	sessionId: string | null;
 	worktree?: string;
 	/** Aborts a foreground child (its own AbortController). */
@@ -759,6 +761,7 @@ export function trackChild(start: ChildStart): ChildHandle {
 		title: childTitle(start.title, start.task),
 		...(start.model ? { model: clean(start.model, 80) } : {}),
 		...(start.window ? { window: start.window } : {}),
+		windowOf: start.windowOf,
 		state: "running",
 		startedAt: Date.now(),
 		turns: 0,
@@ -896,7 +899,15 @@ function failTail(rec: Rec, label: string): void {
 // ---- a pi child's JSON events (pi --mode json)
 
 type Part = { type?: string; text?: string; thinking?: string; redacted?: boolean; id?: string; name?: string; arguments?: Record<string, unknown> };
-type PiMessage = { role?: string; content?: Part[] | string; usage?: Record<string, unknown> };
+function actualModel(rec: Rec, value: string) {
+	const model = clean(value, 80);
+	if (!model || rec.model === model) return;
+	rec.model = model;
+	rec.window = rec.windowOf?.(model);
+	if (rec.bg) store().events?.emit("subagent:model", { id: rec.bg.id, child_id: rec.id, model });
+}
+
+type PiMessage = { provider?: string; model?: string; role?: string; content?: Part[] | string; usage?: Record<string, unknown> };
 type PiEvent = {
 	type?: string;
 	toolCallId?: string;
@@ -940,6 +951,10 @@ class PiParser {
 		if (!raw || typeof raw !== "object") return;
 		const ev = raw as PiEvent;
 		const rec = this.rec;
+		const msg = ev.message;
+		if ((ev.type === "message_start" || ev.type === "message_end") && msg?.role === "assistant" && msg.provider && msg.model) {
+			actualModel(rec, `${msg.provider}/${msg.model}`);
+		}
 		switch (ev.type) {
 			case "turn_start":
 				rec.activity = THINKING;
@@ -1052,6 +1067,7 @@ function piLogLine(rec: Rec, line: string): void {
 		rec.lastText = cleanText(bg.resultLines.join("\n"));
 		return;
 	}
+	if (line.startsWith("· using ")) return actualModel(rec, line.slice(8));
 	const banner = PI_RESULT.exec(line);
 	if (banner) {
 		bg.result = true;

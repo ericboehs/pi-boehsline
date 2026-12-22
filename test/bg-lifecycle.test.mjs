@@ -494,11 +494,13 @@ test("bg:start meta joins the completion details; failed and stopped jobs say so
   };
   const meta = { kind: "subagent", child_id: "p-0123456789", agent: "scout", task: "count the files", model: "a/b" };
   const ok = await start({ meta: { ...meta, id: "forged", status: "succeeded", cwd: "/elsewhere" } });
+  h.emit("subagent:model", { id: ok.id, child_id: meta.child_id, model: "new/model" });
+  h.emit("subagent:model", { id: ok.id, child_id: "another", model: "wrong/model" });
   t.mock.timers.tick(4_000);
   ok.task.exit(3);
   assert.deepEqual(h.sent[0].message.details, {
     id: ok.id, v: 1, kind: "subagent", name: "sa:scout", named: true, status: "failed", exit_code: 3, seconds: 4, cwd: dir,
-    child_id: "p-0123456789", agent: "scout", task: "count the files", model: "a/b",
+    child_id: "p-0123456789", agent: "scout", task: "count the files", model: "new/model",
   }, "meta's own keys join; it never replaces id, status or cwd");
   assert.match(h.sent[0].message.content, /^\[bg \w+\] `subagent scout: x` exited 3 after 4s\n/, "the message text is unchanged");
 

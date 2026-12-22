@@ -2310,6 +2310,16 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	// ---- event bus: other extensions start jobs through bg.ts ---------------
+	// The progress filter sees the actual provider/model, including mid-run switches.
+	pi.events.on("subagent:model", (data) => {
+		const change = data as { id?: string; child_id?: string; model?: string } | undefined;
+		const job = change?.id && jobs.get(change.id);
+		if (!job || job.meta?.kind !== "subagent" || !change?.child_id || job.meta.child_id !== change.child_id) return;
+		if (typeof change.model !== "string" || !change.model) return;
+		job.meta = cleanJobMeta({ ...job.meta, model: change.model });
+		persist(job);
+	});
+
 	pi.events.on("bg:list", (data) => {
 		const req = data as { includeQuiet?: boolean; reply?: (jobs: unknown) => void } | undefined;
 		req?.reply?.(snapshot(req.includeQuiet));

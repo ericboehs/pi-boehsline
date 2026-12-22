@@ -150,6 +150,7 @@ function sessionRow(peer: ClaudePeer) {
     ...(peer.sessionId && { sessionId: peer.sessionId }),
     ...(peer.subagent && { subagent: true }),
     ...(peer.parent && { parent: peer.parent }),
+    ...(peer.model && { model: peer.model }),
     ...(peer.printMode && { printMode: true }),
   };
 }

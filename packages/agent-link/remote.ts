@@ -52,6 +52,7 @@ export interface RemoteSession {
   status: string;
   entrypoint?: string;
   subagent?: boolean;
+  model?: string;
   parent?: string;
   printMode?: boolean;
 }
@@ -190,6 +191,7 @@ export async function listHosts(config: HostsConfig, opts: { timeoutMs?: number;
         name, host, cwd: remoteText(row.cwd, MAX_REMOTE_CWD) || "?", status: remoteText(row.status, 32) || "unknown",
         ...(typeof row.pid === "number" && { pid: row.pid }),
         ...(typeof row.entrypoint === "string" && { entrypoint: remoteText(row.entrypoint, 16) }),
+        ...(typeof row.model === "string" && { model: remoteText(row.model, 256) }),
         ...(row.subagent === true && { subagent: true }),
         ...(typeof row.parent === "string" && { parent: remoteText(row.parent, MAX_REMOTE_NAME) }),
         ...(row.printMode === true && { printMode: true }),

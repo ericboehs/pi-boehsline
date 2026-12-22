@@ -29,6 +29,7 @@ pi-agent-link does pi↔Claude.
   - `agent-link({ action: "ask", to, message })` — send and block until the reply, returned as the tool result
   - `agent-link({ action: "reply", message })` — answer the sole pending inbound ask (`to` disambiguates)
   - `agent-link({ action: "pending" })` — list unanswered inbound asks
+  - `agent-link({ action: "model", to, message: "provider/id:high" })` — [switch a running child](#switch-a-running-child) without restarting it.
   - `agent-link({ action: "reload", to })` — reload another pi session (pi's `/reload`);
     `to: "*idle"` reloads every idle one, no `to` reloads this session after the response.
     See [Remote reload](#remote-reload)
@@ -149,6 +150,29 @@ entry has `subagent: true` and `parent`. It's reachable by its title, by its han
 unique prefix of it) or by the label copied from the list. agent-link answers the
 subagent extension's synchronous `agent-link:whoami` event (on `pi.events`) with
 this session's name, which is how the parent's name gets to the child.
+
+### Switch a running child
+
+From the session that started the task:
+
+```js
+agent-link({ action: "model", to: "Fix flaky test", message: "openai-codex/gpt-6.3-astra:medium" })
+agent-link({ action: "model", to: "*children", message: "openai-codex/gpt-6.3-astra" })
+```
+
+Use an exact `provider/id` with an optional pi thinking level (not `:fast`).
+Only the caller's own local pi subagents are eligible, not interactive sessions,
+other people's children, SSH targets or sandbox workers. The child checks its own
+configuration and login. The current call finishes normally. At the next
+`turn_start` pi selects the model and applies the requested thinking level
+(clamped to what it supports). No restart, injected prompt or extra turn.
+
+`applied` names the actual selection. `queued` after three seconds means a turn
+hasn't confirmed it yet. Check `list` for the current model; a run that ends
+without another turn won't switch. A refusal leaves the old model in place.
+If a child is too old it needs a new run. Update both extensions in the parent
+before launching children. The real CLI integration test uses a local fixture
+provider: `node --test packages/agent-link/test/model-live.mjs` from the repo root.
 
 ## Remote reload
 

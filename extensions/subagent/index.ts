@@ -53,7 +53,7 @@ const u = { input: 0, cached: 0, output: 0, cost: 0 };
 // a peer's frame names the sender, and that name is the peer's text.
 const short = (s, n) => { s = String(s ?? "").replace(/[\\p{Cc}\\p{Cf}]+/gu, " ").replace(/\\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
 const started = Date.now(), slow = [], timed = [];
-let now = started, modelStart, pending, model = 0, tools = 0;
+let now = started, modelStart, pending, model = 0, tools = 0, selected = "";
 const duration = ms => Math.round(ms / 1000) + "s";
 const label = ({name, arguments: a}) => name + " " + (a.command ?? a.path ?? a.pattern ?? a.url ?? "");
 const flush = () => {
@@ -92,6 +92,11 @@ const archive = () => {
 const onLine = (line) => {
   let ev; try { ev = JSON.parse(line); } catch { return; }
   now = typeof ev.timestamp === "number" ? ev.timestamp : Date.now();
+  if ((ev.type === "message_start" || ev.type === "message_end") && ev.message?.role === "assistant" && ev.message.provider && ev.message.model) {
+    const actual = short(ev.message.provider + "/" + ev.message.model, 256);
+    if (actual !== selected) console.log("· using " + actual);
+    selected = actual;
+  }
   if (ev.type === "message_start" && ev.message?.role === "assistant") {
     flush();
     modelStart = now;
@@ -156,6 +161,7 @@ process.stdin.on("end", () => {
   console.log("timing: tools " + duration(tools) + ", model " + duration(model) + ", other " + duration(Math.max(0, now - started - tools - model)));
   for (const c of slow) console.log("slow: " + duration(c.ms) + " " + c.label);
   const k = (n) => n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n);
+  if (selected) console.log("Finished with " + selected);
   console.log("── result · " + turns + " turns · " + k(u.input) + " in (" + k(u.cached) + " cached) / " + k(u.output) + " out" + (last ? " · " + k(last) + " ctx" : "") + (u.cost ? " · $" + u.cost.toFixed(4) : "") + " ──");
   console.log(final || "(no output)");
   process.exitCode = final ? 0 : 1;
@@ -263,7 +269,7 @@ type Job = { agent: string; task: string; title?: string; cwd?: string; model?: 
 
 const providerFailure = /\b(?:HTTP(?:\/\d(?:\.\d)?)?\s+|status(?: code)?[: ]+|(?:API )?error[: ]+)[45]\d\d\b|\b(?:429|rate[_ -]?limit\w*|(?:insufficient[_ -])?quota|overloaded(?:_error)?|too many requests|service unavailable|connection (?:error|failed|reset|refused|timed out)|fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|model not found|no api key)\b/i;
 
-type Result = { agent: string; task: string; ok: boolean; output: string; usage?: Tally };
+type Result = { agent: string; task: string; ok: boolean; output: string; usage?: Tally; model?: string };
 
 // Zero-setup fallback agents so the tool works before any agents/*.md exist.
 const BUILTINS: Record<string, Omit<Agent, "name">> = {
@@ -452,7 +458,11 @@ function register(pi: ExtensionAPI, description: string) {
 					/* no agent-link */
 				}
 				const parent = kids.clean(req.name || pi.getSessionName?.() || "", 60);
-				return { PI_SUBAGENT_TITLE: title, ...(parent ? { PI_SUBAGENT_PARENT: parent } : {}) };
+				return {
+					PI_SUBAGENT_TITLE: title,
+					...(parent && { PI_SUBAGENT_PARENT: parent }),
+					...(parent && sessionId && { PI_SUBAGENT_PARENT_ID: `${process.pid}:${sessionId}` }),
+				};
 			};
 
 			const piInvocation = (args: string[]) => {
@@ -569,7 +579,7 @@ function register(pi: ExtensionAPI, description: string) {
 					});
 					if (reply === null) return noBg;
 					if (!("error" in reply)) kids.trackChild({
-						kind: "pi", agent: job.agent, task: job.task, title, model, window: windowOf(model), sessionId,
+						kind: "pi", agent: job.agent, task: job.task, title, model, window: windowOf(model), windowOf, sessionId,
 						...(sandboxed(job, agent) ? {} : childWorktree(job)),
 						id: childId, bg: { ...reply, callsPath },
 					});
@@ -640,7 +650,7 @@ function register(pi: ExtensionAPI, description: string) {
 				}
 				const own = new AbortController();
 				const child = kids.trackChild({
-					kind: "pi", agent: job.agent, task: job.task, title: job.title, model, window: windowOf(model), sessionId,
+					kind: "pi", agent: job.agent, task: job.task, title: job.title, model, window: windowOf(model), windowOf, sessionId,
 					...(sandboxed(job, agent) ? {} : childWorktree(job)),
 					...(childId ? { id: childId } : {}), stop: () => own.abort(),
 				});
@@ -649,6 +659,8 @@ function register(pi: ExtensionAPI, description: string) {
 					let error = "";
 					let aborted = false;
 					let sawToolCall = false;
+					let actual: string | undefined;
+					let switched = false;
 					const stderr: string[] = [];
 					let killedBy: string | undefined;
 					let spawnError: string | undefined;
@@ -657,7 +669,7 @@ function register(pi: ExtensionAPI, description: string) {
 						let buf = "";
 						const onLine = (line: string) => {
 							if (!line.trim()) return;
-							let ev: { type?: string; message?: { role?: string; stopReason?: string; errorMessage?: string; content?: { type: string; text?: string }[]; usage?: UsageLike } };
+							let ev: { type?: string; message?: { role?: string; provider?: string; model?: string; stopReason?: string; errorMessage?: string; content?: { type: string; text?: string }[]; usage?: UsageLike } };
 							try {
 								ev = JSON.parse(line);
 							} catch {
@@ -666,6 +678,11 @@ function register(pi: ExtensionAPI, description: string) {
 							child.piEvent(ev);
 							const m = ev.type === "message_end" ? ev.message : undefined;
 							if (m?.role === "assistant") {
+								if (m.provider && m.model) {
+									const next = kids.clean(`${m.provider}/${m.model}`, 80);
+									switched ||= !!actual && actual !== next;
+									actual = next;
+								}
 								usage.turns++;
 								addUsage(usage, m.usage);
 								aborted = m.stopReason === "aborted";
@@ -717,7 +734,8 @@ function register(pi: ExtensionAPI, description: string) {
 						return { agent: job.agent, task: job.task, ok: false, output: diagnostic.slice(-2000), usage, retry };
 					}
 					child.finish("done", { lastText: final });
-					return { agent: job.agent, task: job.task, ok: true, output: capped(final || "(no output)"), usage };
+					const prefix = switched ? `Finished with ${actual}\n` : "";
+					return { agent: job.agent, task: job.task, ok: true, output: capped(prefix + (final || "(no output)")), usage, model: actual };
 				} finally {
 					child.finish("failed"); // an exception above: never left running
 					if (tmpDir) fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
@@ -779,7 +797,7 @@ function register(pi: ExtensionAPI, description: string) {
 			const { turns, ...tokens } = total;
 			return {
 				content: [{ type: "text" as const, text }],
-				details: { results: results.map((r) => ({ agent: r.agent, ok: r.ok })), turns },
+				details: { results: results.map((r) => ({ agent: r.agent, ok: r.ok, ...(r.model && { model: r.model }) })), turns },
 				...(turns > 0
 					? { usage: { ...tokens, totalTokens: tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite } }
 					: {}),

@@ -33,6 +33,7 @@ import {
   claimBulkReload, describeOutcome, outcomeFromFrame, parseReloadArgs, sharedReloadState, type ReloadOutcome,
 } from "./reload.ts";
 import { randomUUID } from "node:crypto";
+import { ModelControl } from "./model.ts";
 import {
   ACK_CONVERSATION, ACK_FIELD, CONVERSATION_WAIT_MS, Inbox, Outbox, describeLate, describeSend,
   messageText, printModeRefusal, refMarker, type Outcome,
@@ -84,6 +85,8 @@ export default function piMeshExtension(pi: ExtensionAPI) {
   // task title, marked as whose it is, and keeps that name for its whole run.
   const subagentTitle = process.env.PI_SUBAGENT_CHILD ? (process.env.PI_SUBAGENT_TITLE || "").trim() : "";
   const subagentParent = subagentTitle ? (process.env.PI_SUBAGENT_PARENT || "").trim() : "";
+  const parentId = subagentParent ? process.env.PI_SUBAGENT_PARENT_ID || "" : "";
+  const currentModel = (ctx: ExtensionContext) => subagentTitle && ctx.model ? `${ctx.model.provider}/${ctx.model.id}:${pi.getThinkingLevel()}` : undefined;
   const isPrintMode = (ctx?: ExtensionContext) => ctx?.mode === "print" || ctx?.mode === "json";
 
   // Derived names come from the directory, so every pi in one checkout wants
@@ -191,6 +194,7 @@ export default function piMeshExtension(pi: ExtensionAPI) {
   const remoteRows = (): ClaudePeer[] => remotePeers.map((r) => ({
     name: remoteLabel(r.name, r.host), cwd: r.cwd, status: r.status, sock: "", host: r.host,
     ...(r.entrypoint && { entrypoint: r.entrypoint }),
+    ...(r.model && { model: r.model }),
     ...(r.pid !== undefined && { pid: r.pid }),
     ...(r.subagent && { subagent: true, ...(r.parent && { parent: r.parent }) }),
     ...(r.printMode && { printMode: true }),
@@ -342,7 +346,16 @@ export default function piMeshExtension(pi: ExtensionAPI) {
     return { text: `"${res.target!.name}": ${describeOutcome(outcome)}`, isError: outcome.status === "refused" };
   }
 
+  const models = new ModelControl(pi, () => ({
+    sock: sockPath, name: selfName, identity: `${pid}:${lastCtx?.sessionManager.getSessionId()}`,
+    parent: subagentParent, parentId, ctx: lastCtx, running: runActive,
+  }));
+
   function onFrame(frame: any): void {
+    if (frame?.type === "control" && ["model", "model_challenge", "model_confirm", "model_result"].includes(frame.action)) {
+      void models.receive(frame).catch(() => dbg("model control failed"));
+      return;
+    }
     if (frame?.type === "control" && frame.action === "reload") { onReloadRequest(frame); return; }
     if (frame?.type === "control" && frame.action === "reload_result") {
       const waiter = typeof frame.req_id === "string" ? reloadWaiters.get(frame.req_id) : undefined;
@@ -546,7 +559,7 @@ export default function piMeshExtension(pi: ExtensionAPI) {
       peerStatus = "idle";
       await registerPeer({
         pid, sessionId, name: selfName, cwd, sockPath, status: peerStatus, startedAt, nameSource,
-        subagent: !!subagentTitle, parent: subagentParent || undefined, printMode: isPrintMode(ctx),
+        subagent: !!subagentTitle, parent: subagentParent || undefined, parentId, model: currentModel(ctx), printMode: isPrintMode(ctx),
       });
       // session_shutdown cleans up a normal exit; this catches a hard one.
       // Once per process: a reload builds a new instance, and the path is the same.
@@ -582,7 +595,11 @@ export default function piMeshExtension(pi: ExtensionAPI) {
     lastCtx = ctx;
     // Already running (/new, /resume, /fork in the same process): refresh the
     // mirrored sessionFile so psst follows the switch.
-    if (started) syncSummaryFile();
+    if (started) {
+      syncSummaryFile();
+      await starting;
+      await updatePeer(pid, { sessionId: ctx.sessionManager.getSessionId() }).catch(() => {});
+    }
     void ensureStarted(ctx, (event as { reason?: string })?.reason);
     installAutocomplete(ctx);
   });
@@ -594,7 +611,7 @@ export default function piMeshExtension(pi: ExtensionAPI) {
     if (req && typeof req === "object" && selfName) (req as { name?: string }).name = selfName;
   });
   pi.on("before_agent_start", async (event) => {
-    const prompt = event.prompt || "";
+    const prompt = "prompt" in event ? event.prompt : "";
     if (!prompt || isInboundPeerPrompt(prompt)) return;
     const peers = await cachedPeers().catch(() => []);
     if (!peers.length) return;
@@ -613,7 +630,9 @@ export default function piMeshExtension(pi: ExtensionAPI) {
     await ensureStarted(ctx);
     // Catch a name that landed after session_start (e.g. --name applied late).
     if (!fresh) await applyName(pi.getSessionName() ?? undefined);
+    await models.turn(ctx);
     await setPeerStatus("thinking");
+    if (subagentTitle && ctx.model) await updatePeer(pid, { model: currentModel(ctx) }).catch(() => {});
   });
   pi.on("session_info_changed", async (event, ctx) => {
     lastCtx = ctx;
@@ -647,6 +666,7 @@ export default function piMeshExtension(pi: ExtensionAPI) {
   pi.on("agent_settled", async (event, ctx) => {
     lastCtx = ctx;
     runActive = false;
+    await models.settled();
     // pi drains queued steers before a run settles, so one still waiting was
     // lost (an interrupted run puts it back in the editor). A print-mode run
     // is over for good: nothing it was sent will be read now.
@@ -753,10 +773,10 @@ export default function piMeshExtension(pi: ExtensionAPI) {
   const PARAMS = Type.Object({
     action: Type.Union([
       Type.Literal("list"), Type.Literal("send"), Type.Literal("ask"),
-      Type.Literal("reply"), Type.Literal("pending"), Type.Literal("reload"),
-    ], { description: "list sessions; send fire-and-forget; ask and wait; reply to a pending ask; list pending asks; reload a session (pi's /reload)" }),
+      Type.Literal("reply"), Type.Literal("pending"), Type.Literal("reload"), Type.Literal("model"),
+    ], { description: "list sessions; send fire-and-forget; ask and wait; reply to a pending ask; list pending asks; reload a session (pi's /reload); model switches your own local subagent or *children" }),
     to: Type.Optional(Type.String({ description: `Target name or id, or name@host for a session on another host; optional to disambiguate reply. For reload: omit to reload this session after the response, or "${IDLE_TARGETS}" ("${IDLE_TARGETS}@host") for every idle session` })),
-    message: Type.Optional(Type.String({ description: "Message text for send, ask, or reply" })),
+    message: Type.Optional(Type.String({ description: "Message text for send, ask, or reply; provider/id[:thinking] for model" })),
     force: Type.Optional(Type.Boolean({ description: "reload only: reload even if the target has unsent text in its editor" })),
   });
 
@@ -771,6 +791,7 @@ export default function piMeshExtension(pi: ExtensionAPI) {
       "(address those as name@host: list, send, ask and wait, " +
       "reply to a pending ask, list pending asks, or reload a session). When the user writes @name " +
       "(for example @foo), that addresses a live session — use this tool, not read. " +
+      "Switch your own local subagent's model at its next turn with action model, to its name or *children, message provider/id[:thinking]. " +
       "To reload a session (pi's /reload, e.g. after extension changes) use action \"reload\": " +
       "sending the text \"/reload\" does nothing, the receiving model can't run slash commands.",
     promptSnippet: "Message other agent sessions on this machine or another host. @name (or @name@host) in the user prompt addresses a live session (use this tool, not read).",
@@ -780,7 +801,7 @@ export default function piMeshExtension(pi: ExtensionAPI) {
       if (params.action === "list") {
         const { rows, offline, empty, configError } = await listAll(excludeSock, signal);
         const all = [...rows, ...remoteRows()];
-        const lines = all.map((r) => `- ${listLabel(r, all)}  -  ${r.cwd}  -  ${r.status}`);
+        const lines = all.map((r) => `- ${listLabel(r, all)}  -  ${r.cwd}  -  ${r.status}${r.model ? `  -  ${r.model}` : ""}`);
         const notes = hostLines(offline, empty);
         const hosts = hostStates(offline, empty);
         const config = configError ? `hosts.json: ${configError}` : "";
@@ -791,6 +812,7 @@ export default function piMeshExtension(pi: ExtensionAPI) {
         const sessions = all.map((r) => ({
           name: r.name, pid: r.pid, cwd: r.cwd, status: r.status, entrypoint: r.entrypoint,
           ...(r.host && { host: r.host }),
+          ...(r.model && { model: r.model }),
           ...(r.subagent && { subagent: true, parent: r.parent }),
           ...(r.printMode && { printMode: true }),
         }));
@@ -822,6 +844,13 @@ export default function piMeshExtension(pi: ExtensionAPI) {
       const message = String(params.message ?? "");
       if (!message) return text("Error: 'message' is required.", true);
 
+      if (params.action === "model") {
+        await starting;
+        if (!started) return text("Error: agent-link is not running.", true);
+        if (splitRemote(to)) return text("Error: model requires a local subagent.", true);
+        const result = await models.targets(to, message);
+        return text(result.text, result.isError);
+      }
       if (params.action === "reply") {
         let targetEntry: [string, PendingReply] | undefined;
         const remote = to ? splitRemote(to) : undefined;
@@ -1024,7 +1053,7 @@ export default function piMeshExtension(pi: ExtensionAPI) {
     }
     const all = [...rows, ...remoteRows()];
     const notes = hostLines(offline, empty);
-    const reachable = all.length ? `Reachable: ${all.map((r) => `${listLabel(r, all)} [${r.status}]`).join(", ")}` : "No live Claude sessions found.";
+    const reachable = all.length ? `Reachable: ${all.map((r) => `${listLabel(r, all)} [${r.status}]${r.model ? ` ${r.model}` : ""}`).join(", ")}` : "No live Claude sessions found.";
     ctx.ui.notify([reachable, ...notes].join("\n"), "info");
   }
 }

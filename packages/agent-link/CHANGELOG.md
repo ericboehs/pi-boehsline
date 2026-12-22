@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- `model` lets a parent switch its own local pi children at their next turn without restarting. Use a title or `*children` and `provider/id[:thinking]`. Lists now include the current subagent model.
+
 ### Fixed
 - A receipt's `reason` is the receiver's text, and it reaches the sender's model in
   the tool result and in a late notice. It is now shown as what it is: one line,

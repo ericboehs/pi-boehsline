@@ -57,6 +57,21 @@ function bus({ kill = true, killed = true } = {}) {
 	};
 }
 
+test("the running list and completion metadata follow actual child models", () => {
+	const events = bus();
+	bindChildren(events);
+	const start = { kind: "pi", agent: "worker", task: "check", sessionId: "s", model: "p/old", window: 100, windowOf: (m) => m === "p/new" ? 200 : undefined };
+	const fg = trackChild(start);
+	fg.piEvent({ type: "message_start", message: { role: "assistant", provider: "p", model: "new" } });
+	assert.deepEqual([one(fg.id).model, one(fg.id).window], ["p/new", 200]);
+	const logPath = join(dir, "switch.log");
+	writeFileSync(logPath, "· using p/new\n");
+	const bg = trackChild({ ...start, bg: { id: "job", logPath } });
+	pollOnce();
+	assert.deepEqual([one(bg.id).model, one(bg.id).window], ["p/new", 200]);
+	assert.deepEqual(events.emitted.find(([name]) => name === "subagent:model")?.[1], { id: "job", child_id: bg.id, model: "p/new" });
+});
+
 test("a foreground pi child's JSON events: turns, the tool it runs, its text, usage, masked", () => {
 	const c = trackChild({ kind: "pi", agent: "scout", task: "look at the widget", model: "anthropic/claude", window: 200_000, sessionId: "s-1" });
 	const seen = [];

@@ -28,6 +28,17 @@ permissions, please read this before enabling it broadly.
   and are not authenticated; they are used for routing and display only. Do not rely on
   them for trust decisions.
 
+## Subagent model selection
+
+A model change can send conversation history to a different provider. Only a local
+print-mode child with `PI_SUBAGENT_PARENT` and `PI_SUBAGENT_PARENT_ID` accepts it.
+The latter pins the launching PID and pi session ID. The display name is not
+unique. The child challenges the registered parent socket with a fresh nonce;
+the parent confirms only an outstanding request for that child and model.
+No relay verb, chat injection or interactive-session prompt is involved. This
+protects against stray frames, not a malicious process with access to the same
+user's files and sockets. Only request a switch with the user's authorization.
+
 ## Remote reload
 
 A `reload` control frame asks a pi session to run pi's `/reload`. It never reaches
