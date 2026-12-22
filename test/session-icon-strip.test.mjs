@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { crc32, deflateSync, inflateSync } from "node:zlib";
 import sessionIcon from "../extensions/session-icon/index.ts";
-import { hostFrames, hostStripsDir, takeStrip } from "../lib/botsun-icons.ts";
+import { hostFrames, hostStripsDir, takeStrip, terminalDrawsIcons } from "../lib/botsun-icons.ts";
 import { stubPi } from "./helpers/stub-pi.mjs";
 
 const tmp = mkdtempSync(join(tmpdir(), "session-icon-strip-"));
@@ -253,4 +253,21 @@ test("only a plain file of a strip's exact size is read", async () => {
 	assert.equal(await read(good), null, "a symlink");
 	assert.equal(await read(strip(hosted("wide"), 7, { frames: FRAMES + 1 })), null, "wider than a strip");
 	assert.equal(await read(strip(hosted("bomb"), 7, { extra: 1 })), null, "more data than its size needs");
+});
+
+test("the picture is drawn in terminals that can show it, Rex too", () => {
+	const saved = { TERM_PROGRAM: process.env.TERM_PROGRAM, TERM: process.env.TERM, KITTY_WINDOW_ID: process.env.KITTY_WINDOW_ID };
+	delete process.env.KITTY_WINDOW_ID;
+	process.env.TERM = "xterm-256color";
+	try {
+		for (const [name, can] of [["rex", true], ["ghostty", true], ["WezTerm", true], ["Apple_Terminal", false], ["trex", false]]) {
+			process.env.TERM_PROGRAM = name;
+			assert.equal(terminalDrawsIcons(), can, name);
+		}
+	} finally {
+		for (const [key, value] of Object.entries(saved)) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+	}
 });

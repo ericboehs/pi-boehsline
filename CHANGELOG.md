@@ -4,6 +4,7 @@
 
 ### Added
 
+- session-icon: the picture shows in Rex too, not only in Ghostty, Kitty and WezTerm.
 - session-icon, botsun-owner: custom icons show beside the session's name, and the icon moves while the agent works. Botsun's `icons` line now names the picture its host drew of the look (`strip`), which is drawn first, then the export's, then the dot. A pick on the phone or a redraw shows at once. `/icon` lists custom icons by label and sets `custom.<slug>`. Pictures are cut at 64 px instead of 32. A picture is read only from Botsun's own folder, as a plain file of a strip's exact size. After a `/reload` the new code reads the connection the old code opened, and the first `/reload` onto this version reconnects once. An `icons` line for a session pi has left is ignored, and so is a pick answered after pi moved on. The answer to a pick made with Botsun away is always announced, so picking the same look again keeps its picture. Custom icons whose labels collide are listed with their ids. Tests: `test/session-icon-strip.test.mjs`, `test/botsun-owner-custom-icon.test.mjs`.
 - subagent: background logs show turn and model timing, a wall-time split and the five slowest calls. Private per-child JSONL traces are retained for 14 days under `~/.pi/agent/subagent-calls/`.
 

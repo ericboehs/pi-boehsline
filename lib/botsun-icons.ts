@@ -196,10 +196,10 @@ export function placeholderRow(id: number, row: number, cols: number): string {
 /** Whether the picker can be drawn: a terminal that can, and Botsun's export to draw from. */
 export const canDrawIcons = (): boolean => existsSync(join(iconsDir(), "manifest.json")) && terminalDrawsIcons();
 
-/** Whether this terminal draws Kitty images through placeholders: Ghostty, Kitty or WezTerm, in tmux or not. */
+/** Whether this terminal draws Kitty images through placeholders: Ghostty, Kitty, WezTerm or Rex, in tmux or not. */
 export function terminalDrawsIcons(): boolean {
 	if (process.env.BOTSUN_ICON_IMAGES === "0") return false;
-	const kittyish = (s: string | undefined) => /ghostty|kitty|wezterm/i.test(s ?? "");
+	const kittyish = (s: string | undefined) => /ghostty|kitty|wezterm|\brex\b/i.test(s ?? "");
 	if (process.env.TMUX) {
 		try {
 			const r = spawnSync("tmux", ["display-message", "-p", "#{client_termname} #{client_termtype}"], { encoding: "utf8", timeout: 1000 });
