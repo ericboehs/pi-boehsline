@@ -45,8 +45,8 @@ import { canonicalAnswer, canonicalAnswerV2, invalidAnswer, onPromptsChange, ope
 import { messageV2, messageV3, validHost, validScope } from "../../../lib/signing-v2.ts";
 import { checkPin, isPinsError, pin, ratchet, shortFingerprint, signVersionOf, type KeyKind } from "./pins.ts";
 import { pickIcon } from "../../../lib/icon-picker.ts";
-import { catalogOfLooks, ICON_DISCONNECTED, ICON_EVENT, ICON_NO_CATALOG, iconCompletions, iconLineFields, lookOf, looksOf, parseIconArgs, takeCatalog, takeLookNotes, type IconCatalog, type IconReply } from "../../../lib/icon-catalog.ts";
-import { localCatalog, saveLookNotes } from "../../../lib/botsun-icons.ts";
+import { catalogOfLooks, ICON_DISCONNECTED, ICON_EVENT, ICON_NO_CATALOG, iconCompletions, iconLineFields, lookOf, looksOf, parseIconArgs, takeCatalog, takeLookNotes, withCustom, withoutCustom, type IconCatalog, type IconReply } from "../../../lib/icon-catalog.ts";
+import { localCatalog, saveLookNotes, takeStrip, type HostStrip } from "../../../lib/botsun-icons.ts";
 import { onIconPick, onIconSuggestion, provideIconCatalog, type IconPick, type IconSuggestion, type NamingCatalog } from "../../../lib/icon-suggestion.ts";
 import { markRemoteSubmit, onStashChange, pushStash, stashStack, takeStash } from "../../../lib/stash-store.ts";
 import { latestFooter, latestStatuses, onFooterChange, onStatusesChange, tapFooter, type FooterChip, type FooterStatus } from "../../../lib/footer-snapshot.ts";
@@ -150,6 +150,9 @@ interface Conn {
 	queueBase?: { epoch: string; revision: number; receipts: fifo.Store["receipts"] };
 	canSteerQueue?: () => boolean;
 	sock?: Socket;
+	/** Reads a line from Botsun: the current instance's serverLine, so a /reload's code reads the socket
+	 * the one before it opened. Missing on a connection from before this field (see renew). */
+	line?: (c: Conn, line: string) => boolean;
 	connected: boolean;
 	closed: boolean;
 	retryTimer?: ReturnType<typeof setTimeout>;
@@ -242,7 +245,7 @@ interface Conn {
 	color?: { claim: () => ColorClaim | null; set: (spec: string, at: number) => boolean };
 	/** The icon catalog Botsun sent, and the look it last said this session has. #22 reads icon. */
 	icons?: IconCatalog;
-	icon?: { look: string | null; color: string | null };
+	icon?: SessionLook;
 	/** What each look draws, from Botsun's looks lines (#21's auto-name picks by it), and the pages
 	 * of a set still arriving: a set is published only on its last page, so it never reads half. */
 	iconNotes?: Record<string, string>;
@@ -250,11 +253,11 @@ interface Conn {
 	drafts?: Drafts;
 	clearIconSet?: () => void;
 	iconSets?: IconSets;
-	iconWait?: { id: string; timer: ReturnType<typeof setTimeout>; resolve: (reply: IconReply) => void };
+	iconWait?: { id: string; timer: ReturnType<typeof setTimeout>; resolve: (reply: IconReply) => void; held?: boolean };
 	/** A /icon pick made before pi wrote the session file (a new session, before its first
 	 * message): Botsun only takes an icon from a pi whose file names the session, so it goes once
 	 * the file is there. Drawn already; `before` is what a refusal puts back. */
-	iconPending?: { request: { kind: "clear" } | { kind: "set"; look: string; color?: string }; before?: { look: string | null; color: string | null } };
+	iconPending?: { request: { kind: "clear" } | { kind: "set"; look: string; color?: string }; before?: SessionLook };
 	/** auto-session-name's look for this session, held until Botsun can take it (flushSuggestion). */
 	iconSuggested?: IconSuggestion;
 	/** A /icon pick is being announced (setIcon): what that announcement sets off is not a suggestion. */
@@ -1272,18 +1275,22 @@ function applyColor(c: Conn, msg: Record<string, unknown>): boolean {
 	return ok;
 }
 
-/** Botsun's icon catalog, and the look it says this session has. A bad catalog is ignored. */
+/** Botsun's icon catalog, and the look it says this session has. A bad catalog is ignored, and so is a
+ * line for a session pi has left (an older Botsun doesn't say whose it is). */
 function applyIcons(c: Conn, msg: Record<string, unknown>): boolean {
+	if (msg.session_id !== undefined && msg.session_id !== c.sessionId) return false;
 	const catalog = takeCatalog(msg);
 	if (!catalog) return false;
 	c.icons = catalog;
-	const look = lookOf(msg, catalog);
+	const said = lookOf(msg, iconsOf(c));
+	const strip = said?.look ? takeStrip(msg.strip) : undefined;
+	const look = said && strip ? { ...said, strip } : said;
 	if (look && c.iconPending) {
 		// A pick made while Botsun was away is newer than what it has: kept as what a refusal puts
 		// back, not announced, and sent now.
 		c.iconPending.before = look;
 		c.icon = look;
-	} else if (look) setIcon(c, look);
+	} else if (look) announceIcon(c, look);
 	flushPending(c);
 	flushSuggestion(c);
 	return true;
@@ -1297,11 +1304,27 @@ const SESSION_ICON_QUERY = "session-icon:query";
 // footer avatar at once instead of on its next poll.
 let iconBus: ExtensionAPI["events"] | undefined;
 
-/** This session's look, as Botsun said or a /icon pick expects it, announced when it changes. */
-function setIcon(c: Conn, look: { look: string | null; color: string | null }): void {
-	const same = c.icon?.look === look.look && c.icon?.color === look.color;
+/** A session's look, with the picture Botsun drew of it when its icons line named one. */
+type SessionLook = { look: string | null; color: string | null; strip?: HostStrip };
+
+/** What Botsun offers: its icons line, with the custom looks its icon_sets pages add. */
+function iconsOf(c: Conn): IconCatalog | undefined {
+	return c.icons && withCustom(c.icons, c.iconSets?.catalog?.members);
+}
+
+/** This session's look as a /icon pick or its answer has it. Only an icons line names a picture, and
+ * Botsun doesn't repeat one that reads the same, so the same look keeps the picture it has. */
+function setIcon(c: Conn, look: SessionLook, always = false): void {
+	const strip = look.strip ?? (c.icon?.look === look.look && c.icon.color === look.color ? c.icon.strip : undefined);
+	announceIcon(c, strip ? { ...look, strip } : look, always);
+}
+
+/** This session's look, announced when it (or its picture) changes. A held pick's outcome always is: the
+ * footer drew the pick without its picture, and applyIcons kept Botsun's look without a word. */
+function announceIcon(c: Conn, look: SessionLook, always = false): void {
+	const same = c.icon?.look === look.look && c.icon?.color === look.color && c.icon?.strip?.path === look.strip?.path;
 	c.icon = look;
-	if (same) return;
+	if (same && !always) return;
 	try { iconBus?.emit?.(ICON_EVENT, { ...look }); } catch {}
 }
 
@@ -1342,8 +1365,8 @@ function applyIconReply(c: Conn, msg: Record<string, unknown>): boolean {
 	c.iconWait = undefined;
 	clearTimeout(wait.timer);
 	if (msg.ok === true) {
-		const look = lookOf(msg, c.icons) ?? { look: null, color: null };
-		setIcon(c, look);
+		const look = lookOf(msg, iconsOf(c)) ?? { look: null, color: null };
+		setIcon(c, look, wait.held);
 		wait.resolve({ ok: true, ...look, unset: msg.unset === true, cleared: msg.cleared === true });
 	} else {
 		wait.resolve({ ok: false, error: cleanError(msg.error) });
@@ -1368,7 +1391,7 @@ function failIconWait(c: Conn, error: string): void {
  */
 function namingCatalogFor(c: Conn | undefined): NamingCatalog | null {
 	if (!c || c.closed || !c.connected || !c.icons) return null;
-	const looks = looksOf(c.icons).map((id) => {
+	const looks = looksOf(withoutCustom(c.icons)).map((id) => {
 		const about = c.iconNotes?.[id];
 		return about ? { id, about } : { id };
 	});
@@ -1401,7 +1424,8 @@ export function pickIconLine(c: Conn | undefined, pick: IconPick): boolean {
 	let request: { kind: "clear" } | { kind: "set"; look: string; color?: string };
 	if (!pick.look) request = { kind: "clear" };
 	else {
-		if (c.icons && !looksOf(c.icons).includes(pick.look)) return false;
+		const icons = iconsOf(c);
+		if (icons && !looksOf(icons).includes(pick.look)) return false;
 		const color = pick.color && (!c.icons || c.icons.colors.includes(pick.color)) ? pick.color : undefined;
 		request = color ? { kind: "set", look: pick.look, color } : { kind: "set", look: pick.look };
 	}
@@ -1422,14 +1446,16 @@ function flushPending(c: Conn | undefined, onRefused?: (error: string) => void):
 	if (!c.sessionId || c.boundId !== c.sessionId) return;
 	if (!c.sessionFile || !existsSync(c.sessionFile)) return;
 	c.iconPending = undefined;
-	if (pending.request.kind === "set" && c.icons && !looksOf(c.icons).includes(pending.request.look)) {
-		setIcon(c, pending.before ?? { look: null, color: null });
+	const icons = iconsOf(c);
+	if (pending.request.kind === "set" && icons && !looksOf(icons).includes(pending.request.look)) {
+		setIcon(c, pending.before ?? { look: null, color: null }, true);
 		onRefused?.("unknown look");
 		return;
 	}
-	void sendIcon(c, pending.request).then((reply) => {
-		if (reply.ok) return;
-		setIcon(c, pending.before ?? { look: null, color: null });
+	const asked = c.sessionId;
+	void sendIcon(c, pending.request, {}, true).then((reply) => {
+		if (reply.ok || c.sessionId !== asked) return;
+		setIcon(c, pending.before ?? { look: null, color: null }, true);
 		onRefused?.(reply.error ?? "Botsun refused the icon");
 	});
 }
@@ -1476,7 +1502,8 @@ function announcePick(c: Conn, request: { kind: "clear" } | { kind: "set"; look:
 
 /** What /icon picks from with Botsun away: the catalog it last sent, else its export on this Mac. */
 function offlineIconCatalog(c: Conn | undefined): IconCatalog | null {
-	if (c?.icons) return c.icons;
+	const said = c && iconsOf(c);
+	if (said) return said;
 	const local = localCatalog();
 	return local ? catalogOfLooks(local.looks.map((l) => l.id), local.colors) : null;
 }
@@ -1505,8 +1532,9 @@ async function iconOffline(pi: ExtensionAPI, ctx: ExtensionContext, c: Conn, par
 		return;
 	}
 	const current = sessionLook(pi, c);
+	const asked = c.sessionId;
 	const request = parsed.kind === "pick" ? await pickIcon(ctx, catalog, current) : parsed;
-	if (!request) return;
+	if (!request || c.sessionId !== asked) return;
 	if (request.kind === "set" && !looksOf(catalog).includes(request.look)) {
 		ctx.ui.notify("unknown look", "error");
 		return;
@@ -1540,7 +1568,7 @@ export function sessionIcon(): { look: string | null; color: string | null } | n
 	return c.icon ?? null;
 }
 
-function sendIcon(c: Conn, req: { kind: "clear" } | { kind: "set"; look: string; color?: string }, extra: Record<string, unknown> = {}): Promise<IconReply> {
+function sendIcon(c: Conn, req: { kind: "clear" } | { kind: "set"; look: string; color?: string }, extra: Record<string, unknown> = {}, held = false): Promise<IconReply> {
 	if (!c.connected || !c.sock) return Promise.resolve({ ok: false, error: ICON_DISCONNECTED });
 	const id = randomBytes(8).toString("hex");
 	return new Promise((resolve) => {
@@ -1549,7 +1577,7 @@ function sendIcon(c: Conn, req: { kind: "clear" } | { kind: "set"; look: string;
 			resolve({ ok: false, error: "Botsun didn't answer" });
 		}, ICON_WAIT_MS);
 		timer.unref();
-		c.iconWait = { id, timer, resolve };
+		c.iconWait = { id, timer, resolve, held };
 		write(c, "icon", { id, ...iconLineFields(req), ...extra });
 	});
 }
@@ -3202,6 +3230,8 @@ function featureList(c: Conn): string[] {
 		// This pi picks a look with a session's name (#21) and wants what each draws with it: the host
 		// answers with its looks pages (OwnerSessions' LOOK_NOTES).
 		"look_notes",
+		// Its auto-name leaves the custom looks alone (withoutCustom), so the host may list them all.
+		"custom_looks",
 		// This pi sends a catalogue in pages (sendModels) when the host says it appends them: the host
 		// answers this with its own features line (OwnerSessions' HOST_FEATURES).
 		"model_pages",
@@ -3364,7 +3394,7 @@ function connect(c: Conn): void {
 		let nl;
 		while ((nl = buf.indexOf("\n")) >= 0) {
 			if (!skipping && Buffer.byteLength(buf.slice(0, nl)) <= SERVER_LINE_MAX) {
-				try { serverLine(c, buf.slice(0, nl)); } catch {} // an uncaught throw in a socket handler ends pi
+				try { c.line?.(c, buf.slice(0, nl)); } catch {} // an uncaught throw in a socket handler ends pi
 			}
 			skipping = false;
 			buf = buf.slice(nl + 1);
@@ -3377,17 +3407,39 @@ function connect(c: Conn): void {
 	sock.on("error", (err) => debug(`socket error: ${(err as NodeJS.ErrnoException).code ?? err.message}`));
 	sock.on("close", () => {
 		if (c.sock !== sock) return;
-		c.sock = undefined;
-		c.connected = false;
-		c.sandboxToken = undefined; // Botsun revoked it with the connection: the next hello gets a new one
-		c.hostFeatures = undefined;
-		failIconWait(c, ICON_DISCONNECTED);
-		c.clearIconSet?.();
-		c.iconSets?.enable(false);
-		failDrafts(c.drafts);
-		if (c.events) failRequests(c.events);
+		disconnected(c);
 		scheduleRetry(c);
 	});
+}
+
+function disconnected(c: Conn): void {
+	c.sock = undefined;
+	c.connected = false;
+	c.sandboxToken = undefined; // Botsun revoked it with the connection: the next hello gets a new one
+	c.hostFeatures = undefined;
+	failIconWait(c, ICON_DISCONNECTED);
+	c.clearIconSet?.();
+	c.iconSets?.enable(false);
+	failDrafts(c.drafts);
+	if (c.events) failRequests(c.events);
+}
+
+/** A new socket for a connection whose own is read by an older version's code, which no /reload can
+ * replace (Conn.line came later). The hello that follows says everything again, and is answered so. */
+function renew(c: Conn): void {
+	clearTimeout(c.retryTimer);
+	c.retryTimer = undefined;
+	c.delay = retryBase();
+	const old = c.sock;
+	disconnected(c);
+	if (old) endSocket(old);
+	connect(c);
+}
+
+function endSocket(sock: Socket): void {
+	try { sock.end(); } catch {}
+	// end() waits on the peer; don't let a stuck server hold the fd.
+	setTimeout(() => sock.destroy(), 1_000).unref();
 }
 
 /** Stop for good: bye if connected, end the socket, clear timers. */
@@ -3410,11 +3462,7 @@ function close(c: Conn): void {
 	c.sock = undefined;
 	c.connected = false;
 	c.sandboxToken = undefined;
-	if (sock) {
-		try { sock.end(); } catch {}
-		// end() waits on the peer; don't let a stuck server hold the fd.
-		setTimeout(() => sock.destroy(), 1_000).unref();
-	}
+	if (sock) endSocket(sock);
 	closeOwner(c);
 	if (store[STORE] === c) delete store[STORE];
 }
@@ -3709,6 +3757,11 @@ function main(pi: ExtensionAPI): void {
 	iconBus = pi.events;
 	// Subagent children are not Eric's sessions.
 	if (process.env.PI_SUBAGENT_CHILD === "1") return;
+	pi.events?.on("botsun:icon-query", (data: unknown) => {
+		const { sessionId, reply } = (data ?? {}) as { sessionId?: unknown; reply?: unknown };
+		const c = store[STORE];
+		if (typeof reply === "function" && c?.icon && !c.closed && c.sessionId === sessionId) reply({ ...c.icon });
+	});
 
 	let conn: Conn | undefined;
 	activateToolSearch(pi);
@@ -3812,7 +3865,7 @@ function main(pi: ExtensionAPI): void {
 	// catalog, never a list kept here. Hidden from the phone's command list (phoneCommands).
 	pi.registerCommand("icon", {
 		description: "Set this session's icon (on Botsun's Home too, now or when it's back)",
-		getArgumentCompletions: (prefix) => iconCompletions(prefix, conn?.connected ? conn.icons ?? null : offlineIconCatalog(conn)),
+		getArgumentCompletions: (prefix) => iconCompletions(prefix, conn?.connected ? iconsOf(conn) ?? null : offlineIconCatalog(conn)),
 		handler: async (args, ctx) => {
 			if (!conn) {
 				ctx.ui.notify(ICON_DISCONNECTED, "error");
@@ -3831,8 +3884,11 @@ function main(pi: ExtensionAPI): void {
 				await iconOffline(pi, ctx, conn, parsed);
 				return;
 			}
-			const request = parsed.kind === "pick" ? await pickIcon(ctx, conn.icons, conn.icon) : parsed;
-			if (!request) return;
+			// A pick is for the session it was asked in: pi may have moved on (the phone's /new) by the time
+			// the picker or Botsun answers, and this ctx is stale then. `conn` is gone once this copy shut down.
+			const asked = conn.sessionId;
+			const request = parsed.kind === "pick" ? await pickIcon(ctx, iconsOf(conn), conn.icon) : parsed;
+			if (!request || !conn || conn.sessionId !== asked) return;
 			// A pick (or automatic) of the user's own: a held suggestion doesn't go after it.
 			conn.iconSuggested = undefined;
 			if (!conn.connected) {
@@ -3855,6 +3911,7 @@ function main(pi: ExtensionAPI): void {
 			announcePick(conn, request, before);
 			const reply = await sendIcon(conn, request);
 			debug(`icon answer in ${Date.now() - sentAt} ms`);
+			if (!conn || conn.sessionId !== asked) return;
 			if (!reply.ok) {
 				setIcon(conn, before ?? { look: null, color: null });
 				ctx.ui.notify(reply.error ?? "Botsun refused the icon", "error");
@@ -4178,9 +4235,15 @@ function main(pi: ExtensionAPI): void {
 				conn.iconPending = undefined;
 				conn.iconSuggested = undefined;
 			}
+			const left = info.sessionId !== conn.sessionId;
 			if (!("boundId" in conn)) conn.boundId = conn.sessionId; // a connection from before boundId: its hello's
 			const rehello = helloOnSwitch(conn, info, conn.launch);
 			Object.assign(conn, info);
+			// Once the new session's id is in, so whoever waits sees that pi has moved.
+			if (left) failIconWait(conn, "pi moved to another session");
+			const unread = !conn.line;
+			conn.line = serverLine;
+			if (unread) renew(conn);
 			conn.canSteerQueue = () => !!conn && !conn.framing && !pendingCompact(ctx) && !held.length && !afterStop.length && !queuedCompact;
 			bindQueue(conn, ctx, queueReady, invoke, _event.reason);
 			if (rehello) {
@@ -4226,7 +4289,7 @@ function main(pi: ExtensionAPI): void {
 		conn = {
 			clearIconSet, iconSets,
 			canSteerQueue: () => !!conn && !conn.framing && !pendingCompact(ctx) && !held.length && !afterStop.length && !queuedCompact,
-			connected: false, closed: false, delay: retryBase(),
+			line: serverLine, connected: false, closed: false, delay: retryBase(),
 			busy: false, prompt: null, promptDepth: 0, sessionName, setSessionName, ...info, launch: g[LAUNCH],
 			nonces: new Map(), inject, pendingCompact: () => pendingCompact(ctx), deliver, stop, stopReturning, close, reload, restart, command, commands, models, context, confirm, color, stopJob, sendMessage,
 			events: newEventState(),

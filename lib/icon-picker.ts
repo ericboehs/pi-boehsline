@@ -7,7 +7,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Key, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { canDrawIcons, frameFor, iconsDir, kittyBlinking, kittyDelete, placeholderRow } from "./botsun-icons.ts";
-import { looksOf, type IconCatalog } from "./icon-catalog.ts";
+import { labelOf, looksOf, type IconCatalog } from "./icon-catalog.ts";
 
 // The strips and the Kitty graphics are lib/botsun-icons.ts (the footer avatar draws them too).
 
@@ -54,7 +54,7 @@ export async function pickDrawn(ctx: ExtensionContext, title: string, items: Pic
 			let query = "";
 			let selected = Math.max(0, items.findIndex((i) => i.value === initial));
 			let top = 0; // first grid row shown
-			const shown = () => (query ? items.filter((i) => i.value.includes(query) || i.label.includes(query)) : items);
+			const shown = () => (query ? items.filter((i) => i.value.includes(query) || i.label.toLowerCase().includes(query)) : items);
 			const send = (look: string, color: string, id: number) => {
 				if (sent.has(id)) return;
 				sent.add(id);
@@ -187,19 +187,21 @@ export async function pickIcon(ctx: ExtensionContext, catalog: IconCatalog | nul
 		const keep = current?.color && catalog.colors.includes(current.color) ? current.color
 			: sessionColor && catalog.colors.includes(sessionColor) ? sessionColor
 			: catalog.colors.includes("gray") ? "gray" : catalog.colors[0];
-		const lookItems: PickItem[] = [...looks.map((l) => ({ value: l, label: l, look: l, color: keep })), { value: "automatic", label: "automatic" }];
+		const lookItems: PickItem[] = [...looks.map((l) => ({ value: l, label: labelOf(catalog, l), look: l, color: keep })), { value: "automatic", label: "automatic" }];
 		const look = await pickDrawn(ctx, "Session icon", lookItems, current?.look ?? undefined);
 		if (look === undefined) return;
 		if (look === "automatic") return { kind: "clear" };
 		const colorItems: PickItem[] = [...catalog.colors.map((c) => ({ value: c, label: c, look, color: c })), { value: "keep color", label: "keep color", look, color: keep }];
-		const color = await pickDrawn(ctx, `Icon color: ${look}`, colorItems, keep);
+		const color = await pickDrawn(ctx, `Icon color: ${labelOf(catalog, look)}`, colorItems, keep);
 		if (color === undefined) return;
 		if (color === "keep color") return { kind: "set", look };
 		return { kind: "set", look, color };
 	}
-	const look = await ctx.ui.select("Session icon", [...looks, "automatic"]);
-	if (look === undefined) return;
-	if (look === "automatic") return { kind: "clear" };
+	const called = new Map(looks.map((l) => [labelOf(catalog, l), l]));
+	const picked = await ctx.ui.select("Session icon", [...called.keys(), "automatic"]);
+	if (picked === undefined) return;
+	if (picked === "automatic") return { kind: "clear" };
+	const look = called.get(picked) ?? picked;
 	const color = await ctx.ui.select("Icon color", [...catalog.colors, "keep color"]);
 	if (color === undefined) return;
 	if (color === "keep color") return { kind: "set", look };

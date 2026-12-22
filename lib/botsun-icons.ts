@@ -9,10 +9,10 @@
  * cells pi-tui lays out like any other text.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { constants, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { open, readFile, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { deflate, inflate } from "node:zlib";
 import { agentDir } from "./agent-dir.ts";
@@ -30,6 +30,8 @@ export interface Manifest {
 	frame?: { width?: number; height?: number };
 	idle_index?: number;
 	blink_indexes?: number[];
+	busy_index?: number;
+	busy_frames?: number;
 }
 
 export function manifest(dir: string): Manifest | null {
@@ -51,8 +53,9 @@ export async function stripFrame(png: Buffer, frame: number, size: number): Prom
 	return (await stripFrames(png, [frame], size))?.[0] ?? null;
 }
 
-/** Several frames of a strip, in the order asked, from one decode (null if any is out of range). */
-export async function stripFrames(png: Buffer, frames: number[], size: number): Promise<{ w: number; h: number; rgba: Buffer }[] | null> {
+/** Several frames of a strip, in the order asked, from one decode: null if any is out of range, or if
+ * the strip isn't `whole` in size when that is given. Its data never inflates past what its size needs. */
+export async function stripFrames(png: Buffer, frames: number[], size: number, whole?: { width: number; height: number }): Promise<{ w: number; h: number; rgba: Buffer }[] | null> {
 	if (png.length < 33 || png.readUInt32BE(0) !== 0x89504e47) return null;
 	let off = 8;
 	let width = 0;
@@ -71,9 +74,10 @@ export async function stripFrames(png: Buffer, frames: number[], size: number): 
 		off += 12 + len;
 	}
 	if (!width || !height || !idat.length) return null;
-	const raw = await inflateAsync(Buffer.concat(idat));
-	const stride = width * 4;
+	if (whole && (width !== whole.width || height !== whole.height)) return null;
 	if (!frames.length || frames.some((f) => !Number.isInteger(f) || f < 0 || (f + 1) * size > width) || size > height) return null;
+	const stride = width * 4;
+	const raw = await inflateAsync(Buffer.concat(idat), { maxOutputLength: height * (stride + 1) });
 	const need = (Math.max(...frames) + 1) * size * 4; // bytes of each row to restore: up to the last frame's right edge
 	const prev = Buffer.alloc(need);
 	const cur = Buffer.alloc(need);
@@ -162,11 +166,18 @@ function kittyData(keys: string, z: Buffer): string {
  * 50 ms), then the open eyes for restMs, looping. No blink frames: a still picture.
  */
 export function kittyBlinking(id: number, w: number, h: number, idle: Buffer, blinks: Buffer[], cols: number, rows: number, restMs: number): string {
-	let seq = kittyTransmit(id, w, h, idle, cols, rows);
-	if (!blinks.length) return seq;
-	const shut = [...blinks, ...blinks.slice(0, -1).reverse()];
-	shut.forEach((f, n) => (seq += kittyData(`a=f,f=32,o=z,s=${w},v=${h},i=${id},z=${n === blinks.length - 1 ? 90 : 50},q=2`, f)));
-	seq += apc(`a=a,i=${id},r=1,z=${Math.round(restMs)},q=2`); // the open eyes' own gap
+	const shut = [...blinks, ...blinks.slice(0, -1).reverse()].map((f, n): [Buffer, number] => [f, n === blinks.length - 1 ? 90 : 50]);
+	return kittyLoop(id, w, h, [[idle, restMs], ...shut], cols, rows);
+}
+
+/** Frames, each shown for its own ms, looping forever. One frame: a still picture. */
+export function kittyLoop(id: number, w: number, h: number, frames: [Buffer, number][], cols: number, rows: number): string {
+	const [first, ...rest] = frames;
+	if (!first) return "";
+	let seq = kittyTransmit(id, w, h, first[0], cols, rows);
+	if (!rest.length) return seq;
+	for (const [f, ms] of rest) seq += kittyData(`a=f,f=32,o=z,s=${w},v=${h},i=${id},z=${Math.round(ms)},q=2`, f);
+	seq += apc(`a=a,i=${id},r=1,z=${Math.round(first[1])},q=2`); // the first frame's own gap
 	return seq + apc(`a=a,i=${id},s=3,v=1,q=2`); // loop forever
 }
 
@@ -182,10 +193,12 @@ export function placeholderRow(id: number, row: number, cols: number): string {
 	return `\x1b[38;2;${(id >> 16) & 255};${(id >> 8) & 255};${id & 255}m${cells}\x1b[39m`;
 }
 
+/** Whether the picker can be drawn: a terminal that can, and Botsun's export to draw from. */
+export const canDrawIcons = (): boolean => existsSync(join(iconsDir(), "manifest.json")) && terminalDrawsIcons();
+
 /** Whether this terminal draws Kitty images through placeholders: Ghostty, Kitty or WezTerm, in tmux or not. */
-export function canDrawIcons(): boolean {
+export function terminalDrawsIcons(): boolean {
 	if (process.env.BOTSUN_ICON_IMAGES === "0") return false;
-	if (!existsSync(join(iconsDir(), "manifest.json"))) return false;
 	const kittyish = (s: string | undefined) => /ghostty|kitty|wezterm/i.test(s ?? "");
 	if (process.env.TMUX) {
 		try {
@@ -199,29 +212,84 @@ export function canDrawIcons(): boolean {
 
 // ── Frames, cut once ──────────────────────────────────────────────────────────
 
-export type Frames = { w: number; h: number; z: Buffer; blinks: Buffer[] };
+/** A strip's frames, zlib'd: at rest, its blink, and (when asked for) its busy loop, a frame every busyMs. */
+export type Frames = { w: number; h: number; z: Buffer; blinks: Buffer[]; busy: Buffer[]; busyMs: number };
 const frameCache = new Map<string, Promise<Frames | null>>();
 
-/** A look's idle frame (and its blink frames) in a color, shrunk to at most px and zlib'd, or null. */
-export function frameFor(dir: string, look: string, color: string, px: number): Promise<Frames | null> {
+async function cutFrames(png: Buffer, m: Manifest | null, px: number, busyMs: number, withBusy: boolean, whole?: { width: number; height: number }): Promise<Frames | null> {
+	const size = m?.frame?.width ?? 128;
+	const idle = m?.idle_index ?? 0;
+	const blinkAt = (m?.blink_indexes ?? []).filter((i) => Number.isInteger(i) && i >= 0).slice(0, 4);
+	const busyAt = withBusy && m?.busy_index ? Array.from({ length: Math.min(BUSY_MAX, m.busy_frames ?? 0) }, (_, i) => m.busy_index! + i) : [];
+	const all = await stripFrames(png, [idle, ...blinkAt, ...busyAt], size, whole);
+	const imgs = all ?? (await stripFrames(png, [idle], size, whole));
+	if (!imgs) return null;
+	const smalls = imgs.map((img) => shrink(img, px));
+	const z = await Promise.all(smalls.map((img) => deflateAsync(img.rgba)));
+	return { w: smalls[0]!.w, h: smalls[0]!.h, z: z[0]!, blinks: z.slice(1, 1 + blinkAt.length), busy: z.slice(1 + blinkAt.length), busyMs };
+}
+
+const BUSY_MAX = 60;
+const BUSY_MS = 120;
+
+const gap = (ms: unknown): number => (typeof ms === "number" && Number.isFinite(ms) ? Math.min(2000, Math.max(40, Math.round(ms))) : BUSY_MS);
+
+/** A look's frames in a color from Botsun's export, shrunk to at most px, or null. */
+export function frameFor(dir: string, look: string, color: string, px: number, withBusy = false): Promise<Frames | null> {
 	const m = manifest(dir);
-	const key = `${dir}/${look}/${color}/${px}@${m?.revision ?? ""}`;
+	const key = `${dir}/${look}/${color}/${px}/${withBusy}@${m?.revision ?? ""}`;
 	let p = frameCache.get(key);
 	if (!p) {
 		p = (async () => {
-			if (!/^[a-z0-9.]{1,40}$/.test(look) || !/^[a-z]{1,20}$/.test(color)) return null;
+			if (!m || !/^[a-z0-9.]{1,40}$/.test(look) || !/^[a-z]{1,20}$/.test(color)) return null;
 			const png = await readFile(join(dir, look, `${color}.png`));
-			const blinkAt = (m?.blink_indexes ?? []).filter((i) => Number.isInteger(i) && i >= 0).slice(0, 4);
-			const imgs = (await stripFrames(png, [m?.idle_index ?? 0, ...blinkAt], m?.frame?.width ?? 128))
-				?? (await stripFrames(png, [m?.idle_index ?? 0], m?.frame?.width ?? 128));
-			if (!imgs) return null;
-			const smalls = imgs.map((img) => shrink(img, px));
-			const z = await Promise.all(smalls.map((img) => deflateAsync(img.rgba)));
-			return { w: smalls[0]!.w, h: smalls[0]!.h, z: z[0]!, blinks: z.slice(1) };
+			const entry = (m.looks as Record<string, { frame_ms?: unknown } | undefined> | undefined)?.[look];
+			return cutFrames(png, m, px, gap(entry?.frame_ms), withBusy);
 		})().catch(() => null);
 		frameCache.set(key, p);
 	}
 	return p;
+}
+
+/** The picture Botsun's host drew of a session's look, in the export's strip layout. */
+export interface HostStrip {
+	path: string;
+	frameMs: number;
+}
+
+const HOST_LAYOUT: Manifest = { frame: { width: 128, height: 128 }, idle_index: 0, blink_indexes: [1, 2], busy_index: 3, busy_frames: 24 };
+const HOST_SIZE = { width: 27 * 128, height: 128 };
+const HOST_STRIP_MAX = 4 * 1024 * 1024;
+/** What the host calls a strip: its renderer's version, the drawing's sha256, the color and the pace. */
+const HOST_STRIP_NAME = /^\d{1,4}-[0-9a-f]{64}-[a-z]{1,20}-\d{1,5}\.png$/;
+
+/** The one folder Botsun's host draws into, and so the only one a strip is read from. */
+export const hostStripsDir = (): string => join(homedir(), ".local/share/botsun/icon-strips");
+
+/** An icons line's strip field, checked; undefined for anything else. */
+export function takeStrip(raw: unknown): HostStrip | undefined {
+	if (!raw || typeof raw !== "object") return undefined;
+	const { path, frame_ms: ms } = raw as { path?: unknown; frame_ms?: unknown };
+	if (typeof path !== "string" || path !== join(hostStripsDir(), basename(path)) || !HOST_STRIP_NAME.test(basename(path))) return undefined;
+	return { path, frameMs: gap(ms) };
+}
+
+/** The host's strip as frames, or null when it isn't there or isn't a plain file of a strip's size
+ * (the caller falls back). O_NONBLOCK: opening a pipe left under that name doesn't wait for a writer. */
+export async function hostFrames(strip: HostStrip, px: number): Promise<Frames | null> {
+	let file: FileHandle | undefined;
+	try {
+		file = await open(strip.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+		const info = await file.stat();
+		if (!info.isFile() || info.size > HOST_STRIP_MAX) return null;
+		const png = Buffer.alloc(info.size);
+		const { bytesRead } = await file.read(png, 0, png.length, 0);
+		return await cutFrames(png.subarray(0, bytesRead), HOST_LAYOUT, px, strip.frameMs, true, HOST_SIZE);
+	} catch {
+		return null;
+	} finally {
+		await file?.close().catch(() => {});
+	}
 }
 
 // ── Picking a look with no Botsun ─────────────────────────────────────────────

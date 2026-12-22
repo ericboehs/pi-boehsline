@@ -19,6 +19,8 @@ export interface IconCatalog {
 	shapes: string[];
 	sets: Record<string, string[]>;
 	colors: string[];
+	/** What a custom look is called, by its id ("custom.earl": "Earl"). */
+	labels?: Record<string, string>;
 }
 
 export type IconArgs =
@@ -87,18 +89,53 @@ export function looksOf(catalog: IconCatalog): string[] {
 	return out;
 }
 
+const CUSTOM = "custom";
+const SLUG = /^[a-z][a-z0-9]{0,31}$/;
+const LABEL_BAD = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+
+/** The catalog with the custom looks and labels its icon_sets pages hold: a line has room for only some. */
+export function withCustom(catalog: IconCatalog, members: { slug: string; label: string }[] | undefined): IconCatalog {
+	const slugs = new Set(catalog.sets[CUSTOM] ?? []);
+	const labels: Record<string, string> = Object.create(null);
+	for (const { slug, label } of members ?? []) {
+		if (!SLUG.test(slug)) continue;
+		slugs.add(slug);
+		const clean = label.replace(LABEL_BAD, "").trim();
+		if (clean) labels[`${CUSTOM}.${slug}`] = clean;
+	}
+	return slugs.size ? { ...catalog, sets: { ...catalog.sets, [CUSTOM]: [...slugs] }, labels } : catalog;
+}
+
+/** Everything but the custom looks: what a session may be dressed in without being asked. */
+export function withoutCustom(catalog: IconCatalog): IconCatalog {
+	const { [CUSTOM]: _custom, ...sets } = catalog.sets;
+	return { ...catalog, sets };
+}
+
+/** What the picker calls a look: a custom one's label, else its id. The label has the id after it when it's
+ * another's too, or reads as another look with its id does, so no two looks are ever called the same. */
+export function labelOf(catalog: IconCatalog, look: string): string {
+	const label = catalog.labels?.[look];
+	if (!label) return look;
+	const taken = label === "automatic" || Object.entries(catalog.labels!).some(([id, other]) => id !== look && (other === label || label === `${other} (${id})`)) || looksOf(catalog).includes(label);
+	return taken ? `${label} (${look})` : label;
+}
+
 export function iconCompletions(prefix: string, catalog: IconCatalog | null): { value: string; label: string; description?: string }[] {
 	const typed = prefix.trimStart();
 	const looks = catalog ? looksOf(catalog) : [];
 	const shapes = new Set(catalog?.shapes ?? []);
+	const custom = (v: string) => v.startsWith(`${CUSTOM}.`);
+	const called = (v: string) => (catalog ? labelOf(catalog, v) : v);
 	// Still on the first token (no space yet): looks, plus auto and off, which need no catalog.
 	if (!typed.includes(" ")) {
 		const token = typed.toLowerCase();
-		const items = [...looks, "auto", "off"].filter((v) => v.startsWith(token));
+		const starts = (v: string) => v.startsWith(token) || (custom(v) && (v.slice(CUSTOM.length + 1).startsWith(token) || called(v).toLowerCase().startsWith(token)));
+		const items = [...looks, "auto", "off"].filter(starts);
 		return items.map((value) => ({
 			value,
-			label: value,
-			description: value === "auto" || value === "off" ? "clear the icon" : shapes.has(value) ? "shape" : "character",
+			label: called(value),
+			description: value === "auto" || value === "off" ? "clear the icon" : shapes.has(value) ? "shape" : custom(value) ? value : "character",
 		}));
 	}
 	const parts = typed.split(/\s+/);

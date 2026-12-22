@@ -9,8 +9,8 @@
  *   - a look the user set ("session-icon:set"): an /icon made with Botsun away, or /auto-name run
  *     by hand. It replaces whatever the session had. botsun-owner holds such a pick itself and says
  *     so (held: true), which counts as offered, so a refusal's own look isn't sent back as it.
- *   - botsun-owner's "botsun:icon" ({look, color}): what Botsun says is saved, a /icon pick, or a
- *     suggestion Botsun took. Botsun's word wins, with one exception: a look picked here that
+ *   - botsun-owner's "botsun:icon" ({look, color, strip?}): what Botsun says is saved, a /icon pick,
+ *     or a suggestion Botsun took. Botsun's word wins, with one exception: a look picked here that
  *     Botsun has never had (picked offline, then pi restarted) is offered to it again when it says
  *     "automatic", rather than lost; a look the user set that Botsun hasn't taken yet is offered
  *     to it whenever it says otherwise. Each is offered once a run: a refusal stands.
@@ -22,13 +22,14 @@
  *
  * The look is kept in the session (a custom entry, never sent to the model), so a resumed session
  * shows it again without Botsun. It's drawn with Kitty graphics placeholders (Ghostty, Kitty,
- * WezTerm; tmux too) from Botsun's exported strips, 2 cells wide, blinking like the phone's avatar;
- * elsewhere, or for a look the export doesn't have, a dot in the look's color. PI_SESSION_ICON=0
- * turns the drawing off (the look is still kept).
+ * WezTerm; tmux too), 2 cells wide, from the strip Botsun's host drew of it (custom looks have only
+ * that one), else from Botsun's export: moving while the agent works, else blinking like the phone's
+ * avatar. Elsewhere, or with no strip yet, it's a dot in the look's color. PI_SESSION_ICON=0 turns
+ * the drawing off (the look is still kept).
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { canDrawIcons, frameFor, iconsDir, kittyBlinking, kittyDelete, localCatalog, placeholderRow } from "../../lib/botsun-icons.ts";
+import { frameFor, hostFrames, iconsDir, kittyBlinking, kittyDelete, kittyLoop, localCatalog, placeholderRow, takeStrip, terminalDrawsIcons, type Frames, type HostStrip } from "../../lib/botsun-icons.ts";
 import { enabled } from "../../lib/config.ts";
 // /icon's parsing and picker, shared with botsun-owner's /icon so the two read the same.
 import { catalogOfLooks, iconCompletions, looksOf, parseIconArgs, type IconCatalog } from "../../lib/icon-catalog.ts";
@@ -40,6 +41,7 @@ export const SUGGEST_EVENT = "session-icon:suggest";
 export const SET_EVENT = "session-icon:set";
 export const QUERY_EVENT = "session-icon:query";
 const BOTSUN_ICON_EVENT = "botsun:icon";
+const BOTSUN_QUERY_EVENT = "botsun:icon-query";
 const BADGE_EVENT = "footer:name-badge";
 
 const LOOK_ID = /^[a-z0-9_-]{1,40}(\.[a-z0-9_-]{1,40})?$/;
@@ -69,6 +71,12 @@ export function takeLook(raw: unknown): Look | null {
 	const out: Look = { look, color: look ? color : null };
 	if (source === "auto" || source === "pick" || source === "botsun") out.source = source;
 	return out;
+}
+
+/** The picture a look event names, checked. */
+function stripOf(data: unknown): HostStrip | undefined {
+	const raw = (data as { strip?: { path?: unknown; frameMs?: unknown } } | null)?.strip;
+	return raw ? takeStrip({ path: raw.path, frame_ms: raw.frameMs }) : undefined;
 }
 
 /** The look this branch last kept, or null when it never had one. */
@@ -104,14 +112,16 @@ export function botsunOwnsIcon(): boolean {
 }
 
 const BADGE_COLS = 2;
-const BADGE_PX = 32;
+const BADGE_PX = 64;
 
 export default function (pi: ExtensionAPI) {
 	let current: Look | null = null;
 	let sessionId: string | undefined;
 	let hasUI = false;
-	let drawable: boolean | undefined; // canDrawIcons(), asked once (it may ask tmux)
-	let imageId: number | undefined;
+	let drawable: boolean | undefined; // terminalDrawsIcons(), asked once (it may ask tmux)
+	let strip: HostStrip | undefined; // the picture Botsun drew of the current look
+	let shown: { frames: Frames; idle: number; busy?: number } | undefined; // the images sent
+	let working = false;
 	let drawSeq = 0;
 	// Looks offered to Botsun this run ("look/color/source"): each once, so a refusal stands.
 	const offered = new Set<string>();
@@ -122,9 +132,22 @@ export default function (pi: ExtensionAPI) {
 	const badge = (text: string) => {
 		try { pi.events?.emit?.(BADGE_EVENT, { text }); } catch {}
 	};
-	const dropImage = () => {
-		if (imageId !== undefined) write(kittyDelete(imageId));
-		imageId = undefined;
+	const dropImages = (old: typeof shown) => {
+		if (old) write(kittyDelete(old.idle));
+		if (old?.busy !== undefined) write(kittyDelete(old.busy));
+		if (old === shown) shown = undefined;
+	};
+	const newId = () => 0x100000 + Math.floor(Math.random() * 0xeffff);
+
+	/** The badge for what the agent is doing; its busy loop is sent the first time it works. */
+	const place = () => {
+		if (!shown) return;
+		const { frames } = shown;
+		if (working && frames.busy.length && shown.busy === undefined) {
+			shown.busy = newId();
+			write(kittyLoop(shown.busy, frames.w, frames.h, frames.busy.map((f) => [f, frames.busyMs]), BADGE_COLS, 1));
+		}
+		badge(placeholderRow(working && shown.busy !== undefined ? shown.busy : shown.idle, 0, BADGE_COLS));
 	};
 
 	async function draw(): Promise<void> {
@@ -132,28 +155,35 @@ export default function (pi: ExtensionAPI) {
 		if (!hasUI || process.env.PI_SESSION_ICON === "0") return;
 		const look = current?.look;
 		if (!look) {
-			dropImage();
+			dropImages(shown);
 			badge("");
 			return;
 		}
 		const color = current?.color ?? null;
-		drawable ??= canDrawIcons();
-		const frames = drawable && color ? await frameFor(iconsDir(), look, color, BADGE_PX) : null;
+		drawable ??= terminalDrawsIcons();
+		let frames = drawable && strip ? await hostFrames(strip, BADGE_PX) : null;
+		if (drawable && !frames && color) frames = await frameFor(iconsDir(), look, color, BADGE_PX, true);
 		if (seq !== drawSeq) return; // a newer look got here first
-		dropImage();
+		const old = shown;
 		if (!frames) {
+			dropImages(old);
 			badge(dotBadge(color));
 			return;
 		}
-		const id = 0x100000 + Math.floor(Math.random() * 0xeffff);
-		imageId = id;
-		write(kittyBlinking(id, frames.w, frames.h, frames.z, frames.blinks, BADGE_COLS, 1, 3000 + Math.random() * 3000));
-		badge(placeholderRow(id, 0, BADGE_COLS));
+		shown = { frames, idle: newId() };
+		write(kittyBlinking(shown.idle, frames.w, frames.h, frames.z, frames.blinks, BADGE_COLS, 1, 3000 + Math.random() * 3000));
+		place();
+		dropImages(old);
 	}
 
-	/** Take a look as the session's: kept in the session when it changed, then drawn. */
-	function set(next: Look): void {
-		if (current?.look === next.look && current?.color === next.color && current?.source === next.source) return;
+	/** Take a look (and Botsun's picture of it) as the session's: kept in the session when it changed, then drawn. */
+	function set(next: Look, picture?: HostStrip): void {
+		const redrawn = strip?.path !== picture?.path;
+		strip = picture;
+		if (current?.look === next.look && current?.color === next.color && current?.source === next.source) {
+			if (redrawn) void draw();
+			return;
+		}
 		const had = current;
 		current = next;
 		// A first word of "automatic" for a session that never had a look is nothing to keep.
@@ -168,7 +198,23 @@ export default function (pi: ExtensionAPI) {
 		try { sessionId = ctx.sessionManager.getSessionId?.() || undefined; } catch { sessionId = undefined; }
 		try { current = lookFromBranch(ctx.sessionManager.getBranch?.() ?? []); } catch { current = null; }
 		offered.clear();
+		strip = undefined;
+		working = false;
+		// After a /reload Botsun has nothing new to say: botsun-owner still holds the picture it named.
+		try { pi.events?.emit?.(BOTSUN_QUERY_EVENT, { sessionId, reply: (v: unknown) => {
+			const held = takeLook(v);
+			if (held?.look && held.look === current?.look && held.color === current.color) strip = stripOf(v);
+		} }); } catch {}
 		void draw();
+	});
+
+	pi.on("agent_start", () => {
+		working = true;
+		place();
+	});
+	pi.on("agent_end", () => {
+		working = false;
+		place();
 	});
 
 	pi.events.on(SUGGEST_EVENT, (data: unknown) => {
@@ -201,7 +247,7 @@ export default function (pi: ExtensionAPI) {
 				if (suggestIcon({ ...offer, look: current.look })) return;
 			}
 		}
-		set({ ...look, source: "botsun" });
+		set({ ...look, source: "botsun" }, look.look ? stripOf(data) : undefined);
 	});
 
 	pi.events.on(SET_EVENT, (data: unknown) => {
@@ -265,7 +311,7 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_shutdown", () => {
 		drawSeq++;
-		dropImage();
+		dropImages(shown);
 		badge("");
 	});
 }
