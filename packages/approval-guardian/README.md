@@ -81,6 +81,14 @@ In the global `approval-guardian.json` a list replaces the defaults; in a truste
 
 Secret CLIs are a softer case: `security find-generic-password -w`, `gh auth token`, `op read`, `op item`, `op inject`, `op run`, `op signin`, `op document` and `op vault` (direct, piped, in `$(…)` or `sh -c`) are reviewed as a private-data read, so they need the user's explicit authorization, even with bash review off. `secretCommands.patterns` and `secretCommands.allow` (default allow: `fnox`) configure it; a project may add patterns but not exemptions.
 
+## Owner-only commands (Boehsline)
+
+`botsun pair` and `botsun setup` need the owner's own yes: pi trusts the device that uses the code they draw at once. The reviewer still reviews the call, then a dialog shows the command, with the refusal as its first choice. Esc, an abort or an error is a no, and three in a row end the turn as reviewer denials do. In a session without a dialog (a subagent, print, JSON or RPC mode) the call is refused before the reviewer, and the model is told to say "Run botsun pair yourself in a terminal." This holds with bash review off too, and isn't configurable. `/approval-guardian bypass` turns it off with everything else.
+
+What runs counts, not what is only named: any path to `botsun`, any flags, inside `sh -c`, `ssh`, `sudo`, `env`, `script`, `expect`, a one-liner that starts programs, and a terminal the agent opens or types into (tmux, rex, screen, `osascript`, `open -a Terminal`, a `*.command` file). Shell scripts it runs or opens are read. `botsun $x` asks, since it can't be read. `grep 'botsun pair'`, a commit message or a doc being written doesn't ask. Like the deny list it is best effort: it stops a careless agent, not a program built to hide the call (a renamed copy, a word put together at run time, keys typed over several calls).
+
+A command that sets `BOTSUN_OWNER_PIN_DIR` is refused outright, and `~/.local/state/pi-botsun-owner` (which devices pi trusts) is on the deny list. A global `deny.paths` replaces the defaults, so add the folder there if you set one.
+
 ## Private-data rules
 
 The classifier targets common credential and private-data locations without attempting to be a full DLP system.
