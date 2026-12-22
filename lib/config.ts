@@ -152,18 +152,18 @@ function stringList(value: Json | undefined): string[] {
 	return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
 }
 
-/** The merged config. Pass `user` to skip reading the file (tests). */
-export function loadConfig(user: ConfigObject = readUserConfig().config): BoehslineConfig {
+/** The merged config. Pass `user` to skip reading the file (tests), and `env` to leave out $BOEHSLINE_ENABLE. */
+export function loadConfig(user: ConfigObject = readUserConfig().config, env: NodeJS.ProcessEnv = process.env): BoehslineConfig {
 	let merged: ConfigObject = {};
 	for (const config of sources().values()) {
 		const { enable: _ignored, ...settings } = config;
 		merged = merge(merged, settings);
 	}
 	merged = merge(merged, user);
-	return { ...merged, enable: [...new Set([...stringList(user.enable), ...envEnable()])] };
+	return { ...merged, enable: [...new Set([...stringList(user.enable), ...envEnable(env)])] };
 }
 
-function envEnable(env: NodeJS.ProcessEnv = process.env): string[] {
+function envEnable(env: NodeJS.ProcessEnv): string[] {
 	return (env.BOEHSLINE_ENABLE ?? "").split(",").map((s) => s.trim()).filter(Boolean);
 }
 

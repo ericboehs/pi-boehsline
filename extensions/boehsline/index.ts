@@ -5,7 +5,8 @@
  *                              it closes), apply default keybindings, show config.
  *                              Without a UI, the same as text.
  *   /boehsline enable <name>   turn an opt-in extension on (writes boehsline.json, reloads)
- *   /boehsline disable <name>  turn it off
+ *   /boehsline disable <name>  turn it off, or remove a name that isn't installed
+ *                              from boehsline.json. Any other unknown name is refused.
  *   /boehsline config          the merged config, and where each layer comes from
  *   /boehsline defaults [--force]   show Boehsline's keybindings as a diff against
  *                              yours, then merge them after you confirm (only keys
@@ -31,6 +32,7 @@ import {
 } from "@earendil-works/pi-tui";
 import { loadConfig, optIns, readUserConfig, setEnabled, sources, userConfigPath } from "../../lib/config.ts";
 import { changes, diffText, planDefaults, readFlat, unresolvedConflicts } from "../../lib/defaults.ts";
+import { closestName, oneLine } from "../../lib/text.ts";
 
 const DEFAULT_KEYBINDINGS = new URL("../../defaults/keybindings.json", import.meta.url);
 const keybindingsPath = () => join(getAgentDir(), "keybindings.json");
@@ -75,6 +77,71 @@ async function applyDefaults(ctx: ExtensionCommandContext, force: boolean, reloa
 	await ctx.reload();
 }
 
+/** Names in boehsline.json's enable list that no installed opt-in has. */
+const staleNames = () => loadConfig(readUserConfig().config, {}).enable.filter((n) => !optIns().has(n));
+
+function missingText(): string | undefined {
+	const missing = loadConfig().enable.filter((n) => !optIns().has(n));
+	if (missing.length) return `Enabled but not found: ${missing.join(", ")} (/boehsline disable <name> removes one)`;
+}
+
+/** The subcommand, and the rest of the line as one name: a stray word after a name makes it unknown, not ignored. */
+function splitArgs(args: string): { sub: string; name: string } {
+	const [, sub = "", name = ""] = /^\s*(\S*)\s*([\s\S]*)$/.exec(args) ?? [];
+	return { sub, name: name.trim() };
+}
+
+/**
+ * Suggestions for /boehsline. While pi shows a list, Enter only accepts the
+ * suggestion, so text that is already complete gets none and runs on the first
+ * Enter. That holds for a name that also starts a longer one (watch, watchers):
+ * the list is back at the next letter. Exported for tests.
+ */
+export function completions(prefix: string): AutocompleteItem[] {
+	const { sub, name } = splitArgs(prefix);
+	if (/\s/.test(prefix)) {
+		if (sub !== "enable" && sub !== "disable") return [];
+		const stale = sub === "disable" ? staleNames() : [];
+		// Every known name counts, listed or not: `enable watch` with watch already on must not become watchers.
+		if (optIns().has(name) || stale.includes(name)) return [];
+		return [
+			...[...optIns().values()].filter((x) => (sub === "enable" ? !x.on : x.on)),
+			...stale.map((n) => ({ name: n, description: "not installed: remove it from boehsline.json" })),
+		]
+			.filter((x) => x.name.startsWith(name))
+			.map((x) => ({ value: `${sub} ${x.name}`, label: x.name, description: x.description }));
+	}
+	if (sub === "config" || sub === "defaults") return [];
+	return ["enable", "disable", "config", "defaults"]
+		.filter((s) => s.startsWith(sub))
+		.map((s) => ({ value: `${s} `, label: s }));
+}
+
+/** /boehsline enable|disable <name>. An unknown name writes nothing and doesn't reload, so its message stays up. */
+async function setOptIn(ctx: ExtensionCommandContext, name: string, on: boolean): Promise<void> {
+	const { error } = readUserConfig();
+	if (error) return ctx.ui.notify(`Not touching a broken config: ${error}`, "error");
+	const known = optIns().has(name);
+	const stale = staleNames();
+	const shown = oneLine(name, 80);
+	if (!known && (on || !stale.includes(name))) {
+		const near = closestName(name, [...optIns().keys(), ...(on ? [] : stale)]);
+		const lines = [`No opt-in extension named "${shown}", so nothing changed.`];
+		lines.push(near ? `Did you mean ${near}? /boehsline ${on ? "enable" : "disable"} ${near}` : "/boehsline lists them.");
+		if (stale.includes(name)) lines.push(`It is in ${userConfigPath()}; /boehsline disable ${shown} removes it.`);
+		return ctx.ui.notify(lines.join("\n"), "warning");
+	}
+	try {
+		setEnabled(name, on);
+	} catch (err) {
+		return ctx.ui.notify((err as Error).message, "error");
+	}
+	// Nothing was loaded under that name, so there is nothing to reload.
+	if (!known) return ctx.ui.notify(`Removed "${shown}" from ${userConfigPath()}. It isn't an installed opt-in extension.`, "info");
+	ctx.ui.notify(`${on ? "Enabled" : "Disabled"} ${name}. Reloading…`, "info");
+	await ctx.reload();
+}
+
 function statusText(pi?: ExtensionAPI): string {
 	const lines: string[] = [];
 	const known = [...optIns().values()].sort((a, b) => a.name.localeCompare(b.name));
@@ -82,8 +149,8 @@ function statusText(pi?: ExtensionAPI): string {
 	if (known.length === 0) lines.push("  (none installed yet)");
 	for (const x of known) lines.push(`  ${x.on ? "●" : "○"} ${x.name.padEnd(18)} ${x.description}`);
 
-	const enabledButMissing = loadConfig().enable.filter((n) => !optIns().has(n));
-	if (enabledButMissing.length) lines.push(`  Enabled but not found: ${enabledButMissing.join(", ")}`);
+	const missing = missingText();
+	if (missing) lines.push(`  ${missing}`);
 
 	if (pi) {
 		lines.push("", "Bundled packages:");
@@ -252,8 +319,8 @@ async function menu(pi: ExtensionAPI, ctx: ExtensionCommandContext): Promise<voi
 			const lines = ["", theme.fg("dim", `Boehsline ${VERSION} · Config: ${userConfigPath()} · Sources: ${src.length ? src.join(", ") : "none"}`)];
 			const { error } = readUserConfig();
 			if (error) lines.push(theme.fg("warning", `⚠ ${error}`));
-			const missing = loadConfig().enable.filter((n) => !optIns().has(n));
-			if (missing.length) lines.push(theme.fg("warning", `Enabled but not found: ${missing.join(", ")}`));
+			const missing = missingText();
+			if (missing) lines.push(theme.fg("warning", missing));
 			if (toggles.size) lines.push(theme.fg("warning", `● ${toggles.size} change${toggles.size === 1 ? "" : "s"}: saved and reloaded when you close`));
 			return lines;
 		};
@@ -331,34 +398,15 @@ export default function boehsline(pi: ExtensionAPI): void {
 
 	pi.registerCommand("boehsline", {
 		description: "Boehsline: a menu to toggle opt-in extensions, apply default keybindings, show config",
-		getArgumentCompletions: (prefix: string): AutocompleteItem[] => {
-			const [sub = "", name = ""] = prefix.split(/\s+/);
-			if (prefix.includes(" ") && (sub === "enable" || sub === "disable")) {
-				return [...optIns().values()]
-					.filter((x) => (sub === "enable" ? !x.on : x.on) && x.name.startsWith(name))
-					.map((x) => ({ value: `${sub} ${x.name}`, label: x.name, description: x.description }));
-			}
-			return ["enable", "disable", "config", "defaults"]
-				.filter((s) => s.startsWith(sub))
-				.map((s) => ({ value: `${s} `, label: s }));
-		},
+		getArgumentCompletions: completions,
 		handler: async (args, ctx) => {
-			const [sub, name] = (args ?? "").trim().split(/\s+/);
+			const { sub, name } = splitArgs(args ?? "");
 			if (!sub) return ctx.hasUI ? menu(pi, ctx) : ctx.ui.notify(statusText(pi), "info");
 			if (sub === "config") return ctx.ui.notify(configText(), "info");
 			if (sub === "defaults") return applyDefaults(ctx, name === "--force");
 			if (sub === "enable" || sub === "disable") {
 				if (!name) return ctx.ui.notify(`Usage: /boehsline ${sub} <name>`, "warning");
-				const on = sub === "enable";
-				if (!optIns().has(name)) ctx.ui.notify(`"${name}" isn't an installed opt-in extension; writing it anyway.`, "warning");
-				try {
-					setEnabled(name, on);
-				} catch (err) {
-					return ctx.ui.notify((err as Error).message, "error");
-				}
-				ctx.ui.notify(`${on ? "Enabled" : "Disabled"} ${name}. Reloading…`, "info");
-				await ctx.reload();
-				return;
+				return setOptIn(ctx, name, sub === "enable");
 			}
 			ctx.ui.notify(`Unknown subcommand "${sub}".\n\n${statusText(pi)}`, "warning");
 		},

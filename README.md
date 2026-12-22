@@ -145,9 +145,11 @@ Some extensions are off until you turn them on:
 ```
 /boehsline                  list opt-in extensions and whether each is on
 /boehsline enable <name>    turn one on (writes ~/.pi/agent/boehsline.json, then reloads)
-/boehsline disable <name>
+/boehsline disable <name>   turn one off, or remove a name that isn't installed from the file
 /boehsline config           the merged config, and where each value came from
 ```
+
+A name that isn't an installed opt-in extension is refused: nothing is written, and the closest match is suggested.
 
 Settings come from three layers, each overriding the one before:
 

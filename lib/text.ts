@@ -7,6 +7,8 @@
  *
  * oneLine: any value as one line (whitespace runs, newlines included, become one space),
  * cut to `max` characters with "…" counted in.
+ *
+ * closestName: the name a mistyped one most likely meant, or undefined when none is near.
  */
 
 export function textOf(content: unknown, sep = "\n"): string {
@@ -48,4 +50,29 @@ export function oneLine(value: unknown, max: number): string {
 		.replace(/\s+/g, " ")
 		.trim();
 	return text.length > max ? `${text.slice(0, Math.max(0, max - 1))}…` : text;
+}
+
+/** Single-character edits (insert, delete, replace) between two strings. */
+function editDistance(a: string, b: string): number {
+	let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+	for (let i = 1; i <= a.length; i++) {
+		const next = [i];
+		for (let j = 1; j <= b.length; j++)
+			next.push(Math.min((row[j] ?? 0) + 1, (next[j - 1] ?? 0) + 1, (row[j - 1] ?? 0) + (a[i - 1] === b[j - 1] ? 0 : 1)));
+		row = next;
+	}
+	return row[b.length] ?? 0;
+}
+
+/** Near: one starts with the other (`botsun-owner/reload`), or about a third of the letters differ. Case is ignored. */
+export function closestName(typed: string, names: Iterable<string>): string | undefined {
+	const want = typed.toLowerCase();
+	let best: { name: string; distance: number } | undefined;
+	for (const name of names) {
+		const have = name.toLowerCase();
+		const distance = editDistance(want, have);
+		const near = want.startsWith(have) || have.startsWith(want) || distance <= Math.max(2, Math.floor(want.length / 3));
+		if (near && (!best || distance < best.distance)) best = { name, distance };
+	}
+	return best?.name;
 }

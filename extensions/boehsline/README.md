@@ -13,10 +13,12 @@ Subcommands do the same without the menu:
 
 ```text
 /boehsline enable <name>        turn an opt-in on (writes boehsline.json, reloads)
-/boehsline disable <name>       turn it off
+/boehsline disable <name>       turn it off, or remove a name that isn't installed
 /boehsline config               merged config, then each source, then your file
 /boehsline defaults [--force]   merge defaults/keybindings.json into keybindings.json
 ```
+
+`enable` and `disable` refuse a name that isn't an installed opt-in: nothing is written, pi doesn't reload, and the message suggests the closest name. If such a name is already in `boehsline.json` it does nothing, the menu lists it as "Enabled but not found", and `/boehsline disable <name>` removes it.
 
 `defaults` only adds keys you haven't set; `--force` also replaces yours. Both writes go through a symlink rather than replacing it, so a dotfiles-managed file stays linked.
 
