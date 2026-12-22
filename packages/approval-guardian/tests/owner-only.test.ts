@@ -29,6 +29,7 @@ writeFileSync(join(repo, "p.scpt.txt"), 'tell application "iTerm" to create wind
 writeFileSync(join(repo, "ok.command"), "#!/bin/sh\n# botsun pair\necho 'Run botsun pair yourself'\nbotsun status\n", { mode: 0o755 });
 writeFileSync(join(repo, "wrap.sh"), "#!/bin/sh\nexec botsun \"$@\"\n", { mode: 0o755 });
 writeFileSync(join(repo, "notes.md"), "botsun pair\n");
+writeFileSync(join(repo, "large.sh"), "botsun pair\n".padEnd(512 * 1024 + 1));
 
 const { findOwnerOnly, ownerQuestion } = await import("../src/owner-only.ts");
 const { DEFAULT_DENY_CONFIG, denyBashCommand, denyReason, denyToolPath } = await import("../src/hard-deny.ts");
@@ -51,6 +52,9 @@ const ASKS: string[] = [
 	"botsun pair --link --no-wait",
 	"botsun setup --yes --pair",
 	"botsun --yes setup",
+	'botsun --host "$H" setup',
+	'botsun --host "$H" "$VERB"',
+	'botsun --yes "$VERB"',
 	"bin/botsun pair --label gfew",
 	"./target/release/botsun pair",
 	"~/.local/bin/botsun pair",
@@ -105,7 +109,11 @@ const ASKS: string[] = [
 	"ruby -e 'system(\"botsun\", \"pair\")'",
 	"node -e 'require(\"child_process\").spawn(\"botsun\", [\"pair\"])'",
 	"osascript -e 'tell application \"Terminal\" to do script \"botsun pair\"'",
+	`swift -e 'import Foundation; let p = Process(); p.executableURL = URL(fileURLWithPath: "/bin/sh"); p.arguments = ["-c", "botsun pair"]; try p.run()'`,
 	// Another machine, another terminal.
+	"kitty @ launch botsun pair",
+	"rex run -- FOO=1 botsun setup",
+	"rex split botsun pair",
 	"ssh gfew botsun pair",
 	"ssh -t -p 22 gfew 'cd x && ~/.local/bin/botsun pair'",
 	"ssh gfew -t \"sh -c 'botsun setup'\"",
@@ -153,6 +161,7 @@ const ASKS: string[] = [
 const RUNS: string[] = [
 	"botsun device list",
 	"botsun status",
+	'botsun --host "$H" status',
 	"botsun",
 	"botsun --help",
 	"botsun help pair",
@@ -181,6 +190,7 @@ const RUNS: string[] = [
 	"ssh gfew 'cat > notes.md' <<'EOF'\nbotsun pair\nEOF",
 	"python3 - <<'EOF'\np='README.md'\ns=open(p).read()\ns=s.replace('botsun-pair', 'botsun pair')\nopen(p,'w').write(s)\nEOF",
 	"sed -i '' 's/botsun setup/botsun pair/' README.md",
+	`node -e 'const p=process.argv[1]; fs.writeFileSync(p, fs.readFileSync(p,"utf8").replace("botsun pair", "botsun pair --link"))' README.md`,
 	"# botsun pair\nls",
 	"ls bin/botsun; cat pair.md",
 	"which botsun; man pair",
@@ -192,6 +202,8 @@ const RUNS: string[] = [
 	"cd ~/Code/github.com/ericboehs/botsun && bin/build",
 	// A terminal, but not to pair.
 	"rex run -- botsun status",
+	'rex run -- npx vitest -t "botsun pair"',
+	'rex run -- bin/test --name "botsun pair"',
 	"rex run --label 'botsun pair' -- npm test",
 	"rex window new 'botsun pair'",
 	"rex split -- less notes.md",
@@ -200,6 +212,7 @@ const RUNS: string[] = [
 	"open notes.md",
 	"open -a Marked notes.md",
 	"open -a Terminal .",
+	"sh large.sh",
 	"open ok.command",
 	"./wrap.sh status",
 	"osascript -e 'display notification \"botsun pair is done\"'",

@@ -34,6 +34,8 @@ Direct user shell commands entered with `!`/`!!` do not pass through the agent `
 
 `src/owner-only.ts` finds `botsun pair` and `botsun setup` in `bash` commands, and in the top-level `command` or `cmd` string of any other tool. Order in the `tool_call` hook: bypass, deny list, `BOTSUN_OWNER_PIN_DIR` (refused), no dialog (`ctx.hasUI` false or a mode other than `tui`: refused), open circuit, reviewer when the call is reviewed at all, and last the owner's dialog. The input is frozen before the dialog opens, so what was shown is what runs. Anything but the yes option blocks the call and counts as an adverse outcome for the circuit breaker. A bypass turned on while the reviewer is still working lets the call go with no question, like every other call; one turned on while the dialog is open leaves the question to be answered.
 
+The guard checks script paths synchronously and reads only regular files up to 512 KiB. An unresponsive network mount can stall pi even during the file metadata check.
+
 ## Review levels
 
 - `always`: review every matching action.

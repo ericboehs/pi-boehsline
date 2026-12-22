@@ -86,7 +86,7 @@ const INTERPRETERS = /^(?:python[\d.]*|ruby|node|nodejs|deno|bun|tsx|ts-node|per
 const BACKTICK_RUNS = /^(?:ruby|irb|perl|php)$/;
 /** Code that starts programs. Other code only holds the words (a script editing a doc). */
 const STARTS_PROGRAMS =
-	/subprocess|child_process|pexpect|popen|open3|%x|\bqx\b|\bpty\b|\bspawn(?:Sync|v\w*|l\w*)?\b|\bexec(?:v\w*|l\w*|File|Sync|FileSync)?\b|\bsystem\b\s*[("'[%]|\bBun\.\$|\bDeno\.Command\b|\bProcess\b/i;
+	/subprocess|child_process|pexpect|popen|open3|%x|\bqx\b|\bpty\b|\bspawn(?:Sync|v\w*|l\w*)?\b|\bexec(?:v\w*|l\w*|File|Sync|FileSync)?\b|\bsystem\b\s*[("'[%]|\bBun\.\$|\bDeno\.Command\b/i;
 const SETS_PIN_DIR = new RegExp(`${PIN_DIR}['"\`]?\\s*\\]?\\s*(?:=(?![=~])|:|,)`);
 const TERMINALS = new Set(["rex", "screen", "zellij", "kitty", "kitten", "wezterm", "alacritty", "ghostty", "cmux", "wrangle"]);
 const TERMINAL_APP = /terminal|iterm|rex|ghostty|kitty|wezterm|alacritty|warp|hyper|tabby/i;
@@ -98,6 +98,7 @@ const TMUX_RUNS = new Set([
 ]);
 const TMUX_TYPES = new Set(["send-keys", "send", "set-buffer", "setb"]);
 const TMUX_LOADS = new Set(["load-buffer", "loadb"]);
+const TERMINAL_SUBCOMMANDS = new Set(["@", "launch", "spawn", "new-tab", "new-window", "run", "split"]);
 const TYPES = new Set(["send", "stuff", "write-chars", "send-text", "type"]);
 const SSH = new Set(["ssh", "autossh", "slogin", "mosh"]);
 const SSH_VALUES = "BbcDEeFIiJLlmOoPpQRSWw";
@@ -246,6 +247,11 @@ function visitVerb(args: string[], st: State): "other" | "none" | "found" {
 			if (st.strict && rest.some((r, k) => !r.startsWith("-") && !(rest[k - 1] ?? "").startsWith("-"))) return "other"; // a sentence
 			ask(st, VERBS.has(a) ? a : "pair", !VERBS.has(a));
 			return "found";
+		}
+		// --host takes a value even when it's dynamic. Don't guess for switches like --yes.
+		if (args[i - 1] === "--host") {
+			afterFlag = false;
+			continue;
 		}
 		if (unknown(a) && !st.loose) {
 			ask(st, "pair", true);
@@ -483,13 +489,16 @@ function visitTerminal(name: string, args: string[], st: State, here: Here, pipe
 				if (/=.*\s/.test(a)) visitText(a.slice(a.indexOf("=") + 1), { ...st, lax: true });
 				continue;
 			}
-			if (ASSIGN.test(a)) visitText(a.slice(a.indexOf("=") + 1), { ...st, lax: true }); // `rex do … data='…'`
+			if (ASSIGN.test(a) || TERMINAL_SUBCOMMANDS.has(a)) continue;
 			visitArgv([a, ...from.slice(k + 1)], st, here);
-			if (READERS.has(nameOf(a)) || SHELLS.has(nameOf(a))) break;
+			break;
 		}
 	};
 	if (name === "rex" && ["do", "api"].includes(verb)) {
-		for (const a of words) if (/[\s('"]/.test(a)) visitCode("rex", a, st);
+		for (const a of words) {
+			if (ASSIGN.test(a)) visitText(typed(a.slice(a.indexOf("=") + 1)), { ...st, lax: true }); // `rex do … data='…'`
+			if (/[\s('"]/.test(a)) visitCode("rex", a, st);
+		}
 		run(words.slice(verbAt + 1));
 		return;
 	}
@@ -594,7 +603,7 @@ function literals(code: string): Literal[] {
 function visitCode(lang: string, code: string, outer: State): void {
 	if (SETS_PIN_DIR.test(code)) outer.found.refuse = PIN_DIR;
 	const st: State = { ...outer, strict: true, lax: true, tcl: false };
-	const runs = lang === "osascript" || lang === "rex" || STARTS_PROGRAMS.test(code);
+	const runs = lang === "osascript" || lang === "rex" || STARTS_PROGRAMS.test(code) || /\bProcess\s*\(/.test(code);
 	const found = literals(code);
 	const here: Here = { echoed: [], reads: false, unwritten: false, typed: "", written: new Set() };
 	let list: string[] = [];
