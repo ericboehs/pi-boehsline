@@ -60,7 +60,7 @@ const ASKS: string[] = [
 	'botsun --host "$H" setup',
 	'botsun --host "$H" "$VERB"',
 	'botsun --yes "$VERB"',
-	"bin/botsun pair --label gfew",
+	"bin/botsun pair --label buildbox",
 	"./target/release/botsun pair",
 	"~/.local/bin/botsun pair",
 	'"$HOME/.local/bin/botsun" setup',
@@ -86,12 +86,12 @@ const ASKS: string[] = [
 	"cat <(botsun pair)",
 	"> /tmp/out botsun pair",
 	// Wrappers.
-	"sudo -u eric botsun pair",
+	"sudo -u alice botsun pair",
 	"env -u PI_MODEL -u CLAUDECODE botsun pair",
 	"env -i HOME=$HOME botsun pair",
 	"nohup botsun pair &",
 	"timeout 60 botsun pair",
-	"su - eric -c 'botsun pair'",
+	"su - alice -c 'botsun pair'",
 	"find . -name botsun -exec {} pair \\;",
 	"script -q /dev/null botsun pair",
 	"script -qc 'botsun pair' /dev/null",
@@ -119,17 +119,17 @@ const ASKS: string[] = [
 	"kitty @ launch botsun pair",
 	"rex run -- FOO=1 botsun setup",
 	"rex split botsun pair",
-	"ssh gfew botsun pair",
-	"ssh -t -p 22 gfew 'cd x && ~/.local/bin/botsun pair'",
-	"ssh gfew -t \"sh -c 'botsun setup'\"",
-	"ssh gfew <<'EOF'\nbotsun pair\nEOF",
+	"ssh buildbox botsun pair",
+	"ssh -t -p 22 buildbox 'cd x && ~/.local/bin/botsun pair'",
+	"ssh buildbox -t \"sh -c 'botsun setup'\"",
+	"ssh buildbox <<'EOF'\nbotsun pair\nEOF",
 	"tmux new-window -d -t code: 'botsun pair'",
 	"tmux split-window -h botsun pair",
 	"tmux respawn-pane -k -t %3 'env -u PI_MODEL botsun pair'",
 	"tmux send-keys -t code:1 'botsun pair' Enter",
 	"tmux send-keys -t code:1 C-u botsun Space pair Enter",
 	"tmux new-session -d \\; send-keys 'botsun setup' C-m",
-	"ssh gfew 'tmux new-window -d \"botsun pair > /tmp/out\"'",
+	"ssh buildbox 'tmux new-window -d \"botsun pair > /tmp/out\"'",
 	"rex run --label Pair -- botsun pair",
 	"rex send -b 12 'botsun pair'",
 	"screen -S x -X stuff 'botsun pair\\n'",
@@ -197,7 +197,7 @@ const RUNS: string[] = [
 	"botsun session start --name pair",
 	"botsun call status",
 	"for v in status doctor; do botsun $v; done",
-	"ssh gfew botsun status",
+	"ssh buildbox botsun status",
 	"tmux new-window 'botsun status'",
 	"tmux rename-window 'botsun pair'",
 	"tmux new-window -n 'botsun pair' 'vim notes.md'",
@@ -205,8 +205,8 @@ const RUNS: string[] = [
 	"grep -rn botsun setup docs",
 	"rg -n \"botsun (pair|setup)\" README.md | head",
 	"sudo -n grep -r botsun pair",
-	"ssh gfew grep -r botsun pair",
-	"ssh gfew \"grep -rn 'botsun pair' notes\"",
+	"ssh buildbox grep -r botsun pair",
+	"ssh buildbox \"grep -rn 'botsun pair' notes\"",
 	"git grep -n -- botsun pair",
 	"git commit -m \"botsun pair trusts the device\"",
 	"git commit -m \"$(cat <<'EOF'\nfeat: pairing is trust\n\nbotsun pair\nEOF\n)\"",
@@ -216,7 +216,7 @@ const RUNS: string[] = [
 	"echo botsun pair >> notes.md",
 	"cat > docs/pairing.md <<'EOF'\n# Pairing\n\nbotsun pair --link\nEOF",
 	"cat > \"$(git rev-parse --show-toplevel)/docs/x.md\" <<'EOF'\nbotsun pair\nEOF",
-	"ssh gfew 'cat > notes.md' <<'EOF'\nbotsun pair\nEOF",
+	"ssh buildbox 'cat > notes.md' <<'EOF'\nbotsun pair\nEOF",
 	"python3 - <<'EOF'\np='README.md'\ns=open(p).read()\ns=s.replace('botsun-pair', 'botsun pair')\nopen(p,'w').write(s)\nEOF",
 	"sed -i '' 's/botsun setup/botsun pair/' README.md",
 	`node -e 'const p=process.argv[1]; fs.writeFileSync(p, fs.readFileSync(p,"utf8").replace("botsun pair", "botsun pair --link"))' README.md`,
@@ -228,7 +228,7 @@ const RUNS: string[] = [
 	"bin/setup",
 	"make pair",
 	"bluetoothctl pair AA:BB",
-	"cd ~/Code/github.com/ericboehs/botsun && bin/build",
+	"cd ~/src/botsun && bin/build",
 	// A terminal, but not to pair.
 	"rex run -- botsun status",
 	'rex run -- npx vitest -t "botsun pair"',
@@ -288,7 +288,7 @@ test("a command that moves pi's pin folder is refused; naming the variable isn't
 		"tmux set-environment -g BOTSUN_OWNER_PIN_DIR /tmp/p",
 		"launchctl setenv BOTSUN_OWNER_PIN_DIR /tmp/p",
 		"sh -c 'BOTSUN_OWNER_PIN_DIR=/tmp/p pi'",
-		"ssh gfew 'BOTSUN_OWNER_PIN_DIR=/tmp/p pi'",
+		"ssh buildbox 'BOTSUN_OWNER_PIN_DIR=/tmp/p pi'",
 		"python3 -c \"import os; os.environ['BOTSUN_OWNER_PIN_DIR'] = '/tmp/p'; os.system('pi')\"",
 		"node -e 'process.env.BOTSUN_OWNER_PIN_DIR = \"/tmp/p\"'",
 	]) {
@@ -413,7 +413,7 @@ test("a dialog: only the owner's yes runs it, and the refusal is the first choic
 test("no dialog: refused before the reviewer, saying what to do", async () => {
 	for (const [mode, hasUI] of [["json", false], ["print", false], ["rpc", true], ["tui", false]] as const) {
 		const none = gate({ mode, hasUI, answer: 1 });
-		const result = await none.call({ command: "ssh gfew botsun pair" });
+		const result = await none.call({ command: "ssh buildbox botsun pair" });
 		assert.equal(result?.block, true, mode);
 		assert.match(result?.reason ?? "", /Run botsun pair yourself in a terminal/);
 		assert.equal(none.seen.reviews, 0);
