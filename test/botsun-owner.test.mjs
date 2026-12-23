@@ -4212,6 +4212,41 @@ test("v3 queue binds text, nonce and host; accepted retries never add a second p
 	assert.deepEqual(m.sent.map((s) => s.content), ["queued"]);
 });
 
+for (const type of ["stop", "queue_mutate"]) for (const kind of ["used", "expired", "other session"]) test(`v3 ${type} refuses a nonce that is ${kind}`, async () => {
+	const key = phoneKey();
+	writeKeysWithHost({ 7: key.raw.toString("base64") });
+	const m = await owner();
+	let aborts = 0;
+	m.ctx.isIdle = () => false;
+	m.ctx.abort = () => aborts++;
+	const c = globalThis[Symbol.for("botsun-owner.v1")];
+	const { active, payload } = await import("../extensions/opt-in/botsun-owner/queue.ts");
+	const request = (nonce, scope) => {
+		if (type === "stop") return { type, device_id: 7, sig_v: 3, nonce, signature: signV3(key, nonce, "session", "stop", "stop", { scope }) };
+		const q = active(c.queue);
+		const change = { op: "enqueue", epoch: q.epoch, op_id: crypto.randomUUID(), attempt_id: crypto.randomUUID(), item_id: crypto.randomUUID(), expected: q.revision, text: "queued" };
+		return { type, device_id: 7, sig_v: 3, nonce, ...change, signature: signV3(key, nonce, "session", "queue_enqueue", payload(change), { scope }) };
+	};
+	const taken = (reply) => (type === "stop" ? reply.ok === true : reply.status === 200);
+	const { nonce } = await ask({ type: "nonce" });
+	let scope = "sid-a";
+	if (kind === "used") assert.ok(taken(await ask(request(nonce, scope))));
+	if (kind === "expired") c.nonces.set(nonce, Date.now() - 1);
+	if (kind === "other session") {
+		scope = "sid-b";
+		m.ctx.sessionManager = { ...m.ctx.sessionManager, getSessionId: () => scope };
+		await m.fire("session_start", { reason: "new" });
+	}
+	const before = [aborts, active(c.queue).revision, m.sent.length];
+	const refused = await ask(request(nonce, scope));
+	assert.equal(taken(refused), false);
+	if (type === "stop") assert.equal(refused.error, "nonce is expired or used");
+	else assert.equal(refused.status, 403);
+	assert.deepEqual([aborts, active(c.queue).revision, m.sent.length], before);
+	const fresh = await ask({ type: "nonce" });
+	assert.ok(taken(await ask(request(fresh.nonce, scope))), "a fresh one works");
+});
+
 test("v3: verifies against owner-keys.json's host; a signature for another host, or as v2, is refused", async () => {
 	const key = phoneKey();
 	writeKeysWithHost({ 7: key.raw.toString("base64") });

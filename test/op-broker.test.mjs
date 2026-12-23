@@ -662,6 +662,25 @@ test("the extension: a card in the session, then the daemon's value through the 
 	await until(() => openPrompts().length === 1);
 	openPrompts()[0].answer([{ picks: [], text: "sure" }]);
 	assert.equal((await typed).code, 1);
+
+	// A Stop ends the turn, not the card: it stays open, grants nothing and never says yes.
+	const turn = new AbortController();
+	ctx.signal = turn.signal;
+	const reads = calls(fake).length;
+	let ended = false;
+	const stopped = runShim(["item", "get", "Rubygems", "--otp", "--vault", "Personal"], env).finally(() => (ended = true));
+	await until(() => openPrompts().length === 1);
+	turn.abort();
+	await stub.fire("agent_end", { messages: [] }, ctx);
+	await new Promise((r) => setTimeout(r, 100));
+	assert.equal(openPrompts().length, 1, "the card outlives the turn");
+	assert.equal(ended, false, "and nobody has answered it");
+	assert.equal(calls(fake).length, reads, "nothing was read");
+	await stub.commands.get("op-broker").handler("", ctx);
+	assert.doesNotMatch(notes.at(-1)[1], /rubygems/i, "no grant");
+	openPrompts()[0].answer([{ picks: [3] }]);
+	assert.equal((await stopped).code, 1);
+	delete ctx.signal;
 	ctx.ui.select = keyboard; // back to the keyboard's picks
 
 	await stub.commands.get("op-broker").handler("", ctx);

@@ -441,6 +441,25 @@ test("a dialog: only the owner's yes runs it, and the refusal is the first choic
 	assert.equal(other.seen.questions.length, 0);
 });
 
+test("a Stop while the question is open counts as no", async () => {
+	const stopped = gate({ answer: 1 });
+	const turn = new AbortController();
+	let closed = false;
+	const ctx = stopped.ctx as unknown as { signal: AbortSignal; ui: { select: unknown } };
+	ctx.signal = turn.signal;
+	ctx.ui.select = (_title: string, _choices: string[], options?: { signal?: AbortSignal }) => new Promise((resolve) => {
+		options?.signal?.addEventListener("abort", () => {
+			closed = true;
+			resolve(undefined);
+		});
+		setImmediate(() => turn.abort());
+		setTimeout(() => resolve(undefined), 1000).unref();
+	});
+	const result = await stopped.call({ command: "botsun pair" });
+	assert.equal(closed, true, "the turn's end closes the question");
+	assert.equal(result?.block, true);
+});
+
 test("no dialog: refused before the reviewer, saying what to do", async () => {
 	for (const [mode, hasUI] of [["json", false], ["print", false], ["rpc", true], ["tui", false]] as const) {
 		const none = gate({ mode, hasUI, answer: 1 });
