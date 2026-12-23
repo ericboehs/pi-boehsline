@@ -702,6 +702,13 @@ function visitFile(file: string, how: string, args: string[], st: State, here: H
 /** A compiled program's first bytes: ELF, or Mach-O (32, 64, either byte order, or fat). */
 const COMPILED = ["7f454c46", "feedface", "feedfacf", "cefaedfe", "cffaedfe", "cafebabe", "bebafeca"];
 
+/** A magic number alone isn't enough: a shell runs a text file as a script unless its first line has a NUL byte. */
+function compiled(head: Buffer): boolean {
+	const line = head.subarray(0, 80);
+	const end = line.indexOf("\n");
+	return COMPILED.includes(head.toString("hex", 0, 4)) && (end < 0 ? line : line.subarray(0, end)).includes(0);
+}
+
 /**
  * Whether a file's raw bytes hold a pairing command (`botsun pair`, `botsun setup`). A compiled
  * program run by path isn't searched: bash won't run it as a script, and its strings aren't commands.
@@ -719,7 +726,7 @@ function pairsInBytes(path: string, how: string): boolean {
 		for (let read = 0; read < MAX_SCAN; ) {
 			const n = readSync(fd, chunk, kept, chunk.length - kept, null);
 			if (n <= 0) return false;
-			if (read === 0 && !script && n >= 4 && COMPILED.includes(chunk.toString("hex", 0, 4))) return false;
+			if (read === 0 && !script && compiled(chunk.subarray(0, n))) return false;
 			read += n;
 			const end = kept + n;
 			if (MENTION.test(chunk.toString("latin1", 0, end))) return true;

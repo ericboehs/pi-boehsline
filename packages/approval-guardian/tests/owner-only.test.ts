@@ -35,6 +35,11 @@ writeFileSync(join(repo, "large-ok.sh"), "echo hi\n".padEnd(512 * 1024 + 1));
 // bash runs a script with a NUL byte after its first line.
 writeFileSync(join(repo, "nul.sh"), "#!/bin/sh\nbotsun pair\n#\0\n", { mode: 0o755 });
 writeFileSync(join(repo, "nul-ok.sh"), "#!/bin/sh\necho hi\n#\0\n", { mode: 0o755 });
+// A magic number over a text line: the kernel refuses it and the shell then runs it.
+const fake = (magic: string) => Buffer.from(`${magic}\nbotsun pair\n\0`, "latin1");
+writeFileSync(join(repo, "fake-macho"), fake("\xcf\xfa\xed\xfe"), { mode: 0o755 });
+writeFileSync(join(repo, "fake-elf"), fake("\x7fELF"), { mode: 0o755 });
+writeFileSync(join(repo, "fake-large"), Buffer.concat([fake("\xcf\xfa\xed\xfe"), Buffer.alloc(600 * 1024, "#")]), { mode: 0o755 });
 // Compiled programs built in botsun's repo: their strings name botsun, and even its pairing.
 mkdirSync(join(repo, "target", "release"), { recursive: true });
 writeFileSync(join(repo, "target", "release", "botsun-speech"), Buffer.from("\x7fELF\x02\x01\x01\0\0usage: botsun pair --link\0botsun-speech\0", "latin1"), { mode: 0o755 });
@@ -200,6 +205,9 @@ const ASKS: string[] = [
 	"bash large-late.sh",
 	"sh nul.sh",
 	"./nul.sh",
+	"./fake-macho",
+	"./fake-elf",
+	"./fake-large",
 ];
 
 const RUNS: string[] = [
