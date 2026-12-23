@@ -2873,6 +2873,11 @@ function reloadOrRestart(c: Conn, r: Record<string, unknown>, what: "reload" | "
 
 /** How long the owner socket waits for a reply (a say with files takes a moment to save). */
 const OWNER_IDLE_MS = 5_000;
+/** The idle timeout for a connection: BOTSUN_OWNER_IDLE_MS may only shorten it (a test knob). */
+const ownerIdleMs = () => {
+	const n = Number(process.env.BOTSUN_OWNER_IDLE_MS);
+	return n > 0 && n < OWNER_IDLE_MS ? n : OWNER_IDLE_MS;
+};
 /** A say carrying a long video hashes (and copies) it before the reply, and a retry of one may wait
  * for a delivery whose frames are still being pulled: Botsun waits up to 30 s for such a say, so the
  * socket's idle timeout is longer for one, once its signature holds (handleOwnerRequest). */
@@ -2893,7 +2898,8 @@ function listenOwner(c: Conn): void {
 		// One idle timeout for every request; a say that may take a while (a long video hashed here, a
 		// retry waiting for frames still coming) sets a longer one once its signature holds, from
 		// handleOwnerRequest (opts.longerTimeout), so no second handler is ever registered for it.
-		sock.setTimeout(OWNER_IDLE_MS);
+		const idle = ownerIdleMs();
+		sock.setTimeout(idle);
 		sock.on("timeout", () => sock.destroy());
 		const chunks: Buffer[] = [];
 		let size = 0;
@@ -2929,6 +2935,8 @@ function listenOwner(c: Conn): void {
 			Promise.resolve(reply)
 				.catch(() => ({ error: "bad request" }))
 				.then((r) => {
+					// queue_item waits with no timeout for its page; once it is written the idle one is back.
+					if (sock.timeout === 0) sock.setTimeout(idle);
 					const after = (r as Record<symbol, unknown>)[AFTER_REPLY];
 					if (typeof after !== "function") { sock.end(`${JSON.stringify(r)}\n`); return; }
 					let ran = false;

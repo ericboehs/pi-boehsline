@@ -1210,6 +1210,27 @@ test("a signed reply goes in as Eric's message; the nonce is single use", async 
 	assert.equal(m.sent.length, 1);
 });
 
+test("a queue_item request gets the idle timeout back once its reply is written", async () => {
+	await owner();
+	process.env.BOTSUN_OWNER_IDLE_MS = "100";
+	cleanups.push(() => { delete process.env.BOTSUN_OWNER_IDLE_MS; });
+	// A client that keeps its end open after the reply: the owner socket must still hang up.
+	const closed = await new Promise((resolve) => {
+		const c = createConnection({ path: join(ownerDir, `${process.pid}.sock`), allowHalfOpen: true });
+		let reply = "";
+		c.setEncoding("utf8");
+		c.on("data", (d) => { reply += d; });
+		c.on("error", () => {});
+		// Half-closed, it only learns the owner side is gone by writing to it.
+		let poke;
+		c.on("end", () => { poke = setInterval(() => c.write("\n"), 100); });
+		const timer = setTimeout(() => { c.destroy(); resolve(false); }, 2000);
+		c.on("close", () => { clearTimeout(timer); clearInterval(poke); resolve(reply.length > 0); });
+		c.write(`${JSON.stringify({ type: "queue_item", session_id: "sid-a" })}\n`);
+	});
+	assert.equal(closed, true);
+});
+
 test("while busy the reply steers into the running turn", async () => {
 	const key = phoneKey();
 	writeKeys({ 7: key.raw.toString("base64") });
