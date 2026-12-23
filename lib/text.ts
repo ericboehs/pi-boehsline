@@ -64,14 +64,18 @@ function editDistance(a: string, b: string): number {
 	return row[b.length] ?? 0;
 }
 
-/** Near: one starts with the other (`botsun-owner/reload`), or about a third of the letters differ. Case is ignored. */
+/**
+ * Near: one starts with the other (`botsun-owner/reload`) and the shorter has at least three letters,
+ * or about a third of the letters differ (one, for a name under six). Case is ignored.
+ */
 export function closestName(typed: string, names: Iterable<string>): string | undefined {
 	const want = typed.toLowerCase();
 	let best: { name: string; distance: number } | undefined;
 	for (const name of names) {
 		const have = name.toLowerCase();
 		const distance = editDistance(want, have);
-		const near = want.startsWith(have) || have.startsWith(want) || distance <= Math.max(2, Math.floor(want.length / 3));
+		const prefix = Math.min(want.length, have.length) >= 3 && (want.startsWith(have) || have.startsWith(want));
+		const near = prefix || distance <= Math.max(1, Math.floor(want.length / 3));
 		if (near && (!best || distance < best.distance)) best = { name, distance };
 	}
 	return best?.name;

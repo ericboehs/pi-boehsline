@@ -157,4 +157,11 @@ test("closestName: nearest wins, nothing near is undefined", () => {
 	assert.equal(closestName("wach", ["watchers", "watch"]), "watch");
 	assert.equal(closestName("meeting", ["omlx", "update"]), undefined);
 	assert.equal(closestName("x", []), undefined);
+	// A short name: no prefix rule, and at most one edit.
+	assert.equal(closestName("w", ["watch"]), undefined);
+	assert.equal(closestName("ab", ["xy"]), undefined);
+	assert.equal(closestName("abcd", ["abxy"]), undefined);
+	assert.equal(closestName("wat", ["watch"]), "watch");
+	assert.equal(closestName("watchers-extra", ["watchers"]), "watchers");
+	assert.equal(closestName("x", ["xy"]), "xy");
 });
