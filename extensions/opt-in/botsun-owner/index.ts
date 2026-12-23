@@ -29,7 +29,7 @@
 
 import { createHash, createPublicKey, randomBytes, randomUUID, verify as verifySignature } from "node:crypto";
 import { execFile, spawn } from "node:child_process";
-import { accessSync, appendFileSync, closeSync, existsSync, chmodSync, constants as fsConstants, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { accessSync, appendFileSync, closeSync, existsSync, chmodSync, constants as fsConstants, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { open, readFile, type FileHandle } from "node:fs/promises";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { homedir, tmpdir } from "node:os";
@@ -2436,21 +2436,35 @@ function pauseQueue(c?: Conn): void {
 /** How old a reaping guard may get before it counts as left behind: it is held for a moment. */
 const GUARD_STALE_MS = 5_000;
 
-/** Take the reaping guard. One left by a pi killed while holding it (its pid gone, or old) is reaped. */
-function takeGuard(guard: string): void {
+/**
+ * Take the reaping guard. One left by a pi killed while holding it (its pid gone, or old) is reaped:
+ * renamed to a name of this pi's own first, so two reapers can't both act on it, then checked again.
+ * A live guard caught that way (another pi reaped and took it in between) is put back.
+ * `decided` is a test hook: it runs once this pi has judged the guard stale.
+ */
+export function takeGuard(guard: string, decided?: () => void): void {
 	const take = () => writeFileSync(guard, String(process.pid), { flag: "wx", mode: 0o600 });
 	try { return take(); } catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
 	}
-	let stale = Date.now() - statSync(guard).mtimeMs > GUARD_STALE_MS;
-	const pid = Number(readFileSync(guard, "utf8"));
-	// This pi holds it only inside this synchronous call, so its own pid there is left over too.
-	if (pid === process.pid) stale = true;
-	else if (!stale && Number.isSafeInteger(pid) && pid > 0) {
-		try { process.kill(pid, 0); } catch (probe) { stale = (probe as NodeJS.ErrnoException).code === "ESRCH"; }
-	}
-	if (!stale) throw new Error("reaping");
-	unlinkSync(guard);
+	const stale = (file: string) => {
+		if (Date.now() - statSync(file).mtimeMs > GUARD_STALE_MS) return true;
+		const pid = Number(readFileSync(file, "utf8"));
+		// This pi holds it only inside this synchronous call, so its own pid there is left over too.
+		if (pid === process.pid) return true;
+		if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+		try { process.kill(pid, 0); return false; } catch (probe) { return (probe as NodeJS.ErrnoException).code === "ESRCH"; }
+	};
+	if (!stale(guard)) throw new Error("reaping");
+	decided?.();
+	const mine = `${guard}.${process.pid}.${randomBytes(4).toString("hex")}`;
+	renameSync(guard, mine);
+	try {
+		if (!stale(mine)) {
+			try { linkSync(mine, guard); } catch {}
+			throw new Error("reaping");
+		}
+	} finally { unlinkSync(mine); }
 	take();
 }
 

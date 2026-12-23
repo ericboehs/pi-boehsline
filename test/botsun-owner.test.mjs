@@ -699,6 +699,25 @@ test("cleanName refuses control characters and direction marks, trims and caps",
 	assert.equal(cleanName("Café ☕ 日本"), "Café ☕ 日本", "other text is kept");
 });
 
+test("two pis reaping one stale guard: the later one doesn't take the guard the first just took", async () => {
+	process.env.BOEHSLINE_ENABLE = "botsun-owner";
+	const { takeGuard } = await import(`../extensions/opt-in/botsun-owner/index.ts?g=${Math.random()}`);
+	const dir = mkdtempSync(join(tmpdir(), "guard-"));
+	const guard = join(dir, "active-x.reaping");
+	writeFileSync(guard, "2147483647"); // left by a killed pi
+	// Between this pi judging it stale and reaping it, another pi reaps it and takes a guard of its own.
+	const other = String(process.ppid);
+	assert.throws(() => takeGuard(guard, () => { rmSync(guard); writeFileSync(guard, other); }), /reaping/);
+	assert.equal(readFileSync(guard, "utf8"), other, "the other pi's guard is still there");
+	assert.deepEqual(readdirSync(dir), ["active-x.reaping"], "nothing left behind");
+	// With no one in between, a stale guard is reaped and taken.
+	writeFileSync(guard, "2147483647");
+	takeGuard(guard);
+	assert.equal(readFileSync(guard, "utf8"), String(process.pid));
+	assert.deepEqual(readdirSync(dir), ["active-x.reaping"]);
+	rmSync(dir, { recursive: true, force: true });
+});
+
 test("reconnect resends hello with the current state", async () => {
 	let srv = await server();
 	const path = srv.path;
