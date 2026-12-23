@@ -255,6 +255,15 @@ export async function resolveTarget(nameOrId: string, opts: { excludeSock?: stri
     if (handlePfx.length > 1) return ambiguous(handlePfx);
   }
 
+  // A long name is cut short with "…" (a subagent is named after its title): the whole title, or
+  // the name cut anywhere else, still finds it, as long as only one session fits.
+  const uncut = (name: string) => name.replace(/\s*(…|\.\.\.)$/, "");
+  const wanted = uncut(nameOrId);
+  const cut = rows.filter((r) => r.name?.endsWith("…") &&
+    (wanted.startsWith(uncut(r.name)) || (wanted !== nameOrId && r.name.startsWith(wanted))));
+  if (cut.length === 1) return { target: cut[0] };
+  if (cut.length > 1) return ambiguous(cut);
+
   return { error: `no live Claude session matches "${nameOrId}"`, candidates: rows.map((r) => peerLabel(r, rows)) };
 }
 

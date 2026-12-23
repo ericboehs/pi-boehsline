@@ -141,3 +141,17 @@ test("dedupe moves the newer duplicates and leaves everything else alone", () =>
 });
 
 test.after(() => { for (const s of servers) s.close(); });
+
+test("a name cut short with … is found by its whole title or another cut of it", async () => {
+  await peer({ pid: 900020, name: "Let Eric drag chats into his own order when Group…", startedAt: 20 });
+  const title = "Let Eric drag chats into his own order when Group by Status is off";
+  for (const asked of [title, `${title}…`, "Let Eric drag chats into his own order when Group by Status...", "Let Eric drag chats…"]) {
+    assert.equal((await resolveTarget(asked)).target?.pid, 900020, asked);
+  }
+  assert.match((await resolveTarget("Let Eric sleep")).error, /no live Claude session/);
+  assert.match((await resolveTarget(title, { exact: true })).error, /no session named/);
+
+  await peer({ pid: 900021, name: "Let Eric drag chats into his own order when Group by…", startedAt: 21 });
+  assert.match((await resolveTarget(title)).error, /matches 2 live sessions/, "two that fit are not guessed between");
+  assert.equal((await resolveTarget("Let Eric drag chats into his own order when Group…")).target.pid, 900020, "the exact name wins");
+});
