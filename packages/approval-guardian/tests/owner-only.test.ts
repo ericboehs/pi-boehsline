@@ -35,6 +35,12 @@ writeFileSync(join(repo, "large-ok.sh"), "echo hi\n".padEnd(512 * 1024 + 1));
 // bash runs a script with a NUL byte after its first line.
 writeFileSync(join(repo, "nul.sh"), "#!/bin/sh\nbotsun pair\n#\0\n", { mode: 0o755 });
 writeFileSync(join(repo, "nul-ok.sh"), "#!/bin/sh\necho hi\n#\0\n", { mode: 0o755 });
+// Compiled programs built in botsun's repo: their strings name botsun, and even its pairing.
+mkdirSync(join(repo, "target", "release"), { recursive: true });
+writeFileSync(join(repo, "target", "release", "botsun-speech"), Buffer.from("\x7fELF\x02\x01\x01\0\0usage: botsun pair --link\0botsun-speech\0", "latin1"), { mode: 0o755 });
+writeFileSync(join(repo, "target", "release", "relay-tests"), Buffer.from("\xcf\xfa\xed\xfe\0\0Run botsun setup first\0", "latin1"), { mode: 0o755 });
+// Not compiled, but only names botsun: no pairing command in it.
+writeFileSync(join(repo, "bin", "data-tool"), "#!/bin/sh\nbotsun status\n#\0\n", { mode: 0o755 });
 
 const { findOwnerOnly, ownerQuestion } = await import("../src/owner-only.ts");
 const { DEFAULT_DENY_CONFIG, denyBashCommand, denyReason, denyToolPath } = await import("../src/hard-deny.ts");
@@ -252,6 +258,9 @@ const RUNS: string[] = [
 	"xargs -I{} sh -c 'ls {}' <<< 'docs'",
 	"sh large-ok.sh",
 	"sh nul-ok.sh",
+	"./target/release/botsun-speech --help",
+	"cd target/release && ./relay-tests",
+	"bin/data-tool",
 	"open ok.command",
 	"./wrap.sh status",
 	"osascript -e 'display notification \"botsun pair is done\"'",

@@ -657,8 +657,9 @@ function visitFile(file: string, how: string, args: string[], st: State, here: H
 	if (here.written.has(path)) here.unwritten = true;
 	// `ln -s …/botsun /tmp/b && /tmp/b pair`
 	if (here.unwritten && how === "run" && st.mentions && VERBS.has(verb)) ask(st, "pair", true);
-	// There but not read (too big, a NUL byte, unreadable): bash may still run it, so its bytes are searched.
-	if (size !== undefined && !here.written.has(path) && (text === undefined || text.includes("\0")) && namesBotsun(path, how)) ask(st, "pair", true);
+	// There but not read (too big, a NUL byte, unreadable): bash may still run it, so its bytes are searched
+	// for a pairing command. A compiled program run by path isn't.
+	if (size !== undefined && !here.written.has(path) && (text === undefined || text.includes("\0")) && pairsInBytes(path, how)) ask(st, "pair", true);
 	if (text === undefined || text.includes("\0") || st.files.has(path)) return;
 	st.files.add(path);
 	const shebang = /^#!.*/.exec(text)?.[0] ?? "";
@@ -669,10 +670,19 @@ function visitFile(file: string, how: string, args: string[], st: State, here: H
 	else if (/\b(?:ba|z|da|k|fi)?sh\b/.test(shebang) || (!shebang && (how === "shell" || SCRIPT_FILE.test(path)))) visitText(text, inner);
 }
 
-/** Whether a file's raw bytes name botsun. One that can't be searched counts when run as a script. */
-function namesBotsun(path: string, how: string): boolean {
-	const needle = Buffer.from("botsun");
-	const chunk = Buffer.alloc(64 * 1024 + needle.length);
+/** A compiled program's first bytes: ELF, or Mach-O (32, 64, either byte order, or fat). */
+const COMPILED = ["7f454c46", "feedface", "feedfacf", "cefaedfe", "cffaedfe", "cafebabe", "bebafeca"];
+
+/**
+ * Whether a file's raw bytes hold a pairing command (`botsun pair`, `botsun setup`). A compiled
+ * program run by path isn't searched: bash won't run it as a script, and its strings aren't commands.
+ * One that can't be searched counts when run as a script.
+ */
+function pairsInBytes(path: string, how: string): boolean {
+	const script = how !== "run" || SCRIPT_FILE.test(path);
+	// Room for a MENTION across two chunks: the name, a few flags and the verb.
+	const overlap = 256;
+	const chunk = Buffer.alloc(64 * 1024 + overlap);
 	let fd: number | undefined;
 	try {
 		fd = openSync(path, "r");
@@ -680,17 +690,16 @@ function namesBotsun(path: string, how: string): boolean {
 		for (let read = 0; read < MAX_SCAN; ) {
 			const n = readSync(fd, chunk, kept, chunk.length - kept, null);
 			if (n <= 0) return false;
+			if (read === 0 && !script && n >= 4 && COMPILED.includes(chunk.toString("hex", 0, 4))) return false;
 			read += n;
 			const end = kept + n;
-			// Case-insensitive, as MENTION is: ASCII letters folded to lower case.
-			for (let k = kept; k < end; k++) if (chunk[k]! >= 0x41 && chunk[k]! <= 0x5a) chunk[k] = chunk[k]! | 0x20;
-			if (chunk.subarray(0, end).indexOf(needle) >= 0) return true;
-			kept = Math.min(needle.length - 1, end);
+			if (MENTION.test(chunk.toString("latin1", 0, end))) return true;
+			kept = Math.min(overlap, end);
 			chunk.copy(chunk, 0, end - kept, end);
 		}
-		return how === "shell" || SCRIPT_FILE.test(path);
+		return script;
 	} catch {
-		return how === "shell" || SCRIPT_FILE.test(path);
+		return script;
 	} finally {
 		if (fd !== undefined) closeSync(fd);
 	}
