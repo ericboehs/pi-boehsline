@@ -236,6 +236,24 @@ test("input handler: passes the model's inputLimits.images.resize", async () => 
 	}
 });
 
+test("input handler: the notice shows file names without control or direction characters", async () => {
+	const dir = tempDir("unsafe-name");
+	try {
+		const path = join(dir, "red\u001b[31m\u202eshot.png");
+		writeFileSync(path, TINY_PNG);
+		const stub = stubPi();
+		imagePaths(stub.pi);
+		const { ctx, notes } = stubCtx();
+		const result = await stub.fire("input", { type: "input", text: `'${path}'`, source: "interactive" }, ctx);
+		assert.equal(result[0].images.length, 1);
+		assert.equal(notes.length, 1);
+		assert.doesNotMatch(notes[0][1], /[\u001b\u202e]/);
+		assert.match(notes[0][1], /from paths: red ?\[31mshot\.png$/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test("input handler: the five-image cap counts pasted images", async () => {
 	const dir = tempDir("pasted-cap");
 	try {

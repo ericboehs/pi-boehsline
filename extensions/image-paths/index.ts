@@ -5,6 +5,7 @@ import { basename, join } from "node:path";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { convertToPng, resizeImage } from "@earendil-works/pi-coding-agent";
+import { oneLine, sanitize } from "../../lib/text.ts";
 
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 export const MAX_IMAGES = 5;
@@ -317,7 +318,7 @@ export default function imagePathsExtension(pi: ExtensionAPI) {
 		if (pending.length >= MAX_PENDING) pending.shift();
 		pending.push({ text: event.text, raws: attached.raws });
 		ctx.ui.notify(
-			`Attached ${attached.images.length} image${attached.images.length === 1 ? "" : "s"} from paths: ${attached.names.join(", ")}`,
+			`Attached ${attached.images.length} image${attached.images.length === 1 ? "" : "s"} from paths: ${attached.names.map((name) => oneLine(sanitize(name), 80)).join(", ")}`,
 			"info",
 		);
 		return {
