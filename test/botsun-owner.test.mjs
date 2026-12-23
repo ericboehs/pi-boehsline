@@ -6,7 +6,7 @@
  * agent-link registry (~/.claude/sessions) never touch the real ones.
  */
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -191,7 +191,7 @@ test("queue reload releases a claimed barrier before its handler runs", async ()
 	assert.equal(q.items.length, 2);
 });
 
-for (const scenario of ["target", "picker", "occupied", "cancel", "dead", "late", "competing"]) test(`queued resume ${scenario}`, async () => {
+for (const scenario of ["target", "picker", "occupied", "cancel", "dead", "stuck", "old", "late", "competing"]) test(`queued resume ${scenario}`, async () => {
 	const { SessionManager } = await import("@earendil-works/pi-coding-agent");
 	const { m, c, q, add } = await queueHarness();
 	const target = crypto.randomUUID();
@@ -201,7 +201,14 @@ for (const scenario of ["target", "picker", "occupied", "cancel", "dead", "late"
 	assert.equal((await SessionManager.list(m.ctx.cwd, root))[0].id, target);
 	const lock = join(ownerDir, `active-${sha(target)}`);
 	if (scenario === "occupied") writeFileSync(lock, String(process.ppid));
-	if (scenario === "dead") writeFileSync(lock, "2147483647");
+	if (scenario === "dead" || scenario === "stuck" || scenario === "old") writeFileSync(lock, "2147483647");
+	// A pi killed while reaping left its guard behind: a dead pid's guard is reaped too.
+	if (scenario === "stuck") writeFileSync(`${lock}.reaping`, "2147483647");
+	// One whose pid lives on (reused) is reaped once it is older than a guard is ever held.
+	if (scenario === "old") {
+		writeFileSync(`${lock}.reaping`, String(process.ppid));
+		utimesSync(`${lock}.reaping`, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
+	}
 	let next, picks = 0, calls = 0;
 	m.pi.sendUserMessage = (text) => {
 		const [name, args] = text.slice(1).split(" ");

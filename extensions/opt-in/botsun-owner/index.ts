@@ -2433,6 +2433,27 @@ function pauseQueue(c?: Conn): void {
 	}
 }
 
+/** How old a reaping guard may get before it counts as left behind: it is held for a moment. */
+const GUARD_STALE_MS = 5_000;
+
+/** Take the reaping guard. One left by a pi killed while holding it (its pid gone, or old) is reaped. */
+function takeGuard(guard: string): void {
+	const take = () => writeFileSync(guard, String(process.pid), { flag: "wx", mode: 0o600 });
+	try { return take(); } catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+	}
+	let stale = Date.now() - statSync(guard).mtimeMs > GUARD_STALE_MS;
+	const pid = Number(readFileSync(guard, "utf8"));
+	// This pi holds it only inside this synchronous call, so its own pid there is left over too.
+	if (pid === process.pid) stale = true;
+	else if (!stale && Number.isSafeInteger(pid) && pid > 0) {
+		try { process.kill(pid, 0); } catch (probe) { stale = (probe as NodeJS.ErrnoException).code === "ESRCH"; }
+	}
+	if (!stale) throw new Error("reaping");
+	unlinkSync(guard);
+	take();
+}
+
 function acquireSession(id: string): string | undefined {
 	const path = join(ownerDir(), `active-${sha256hex(id)}`);
 	try {
@@ -2441,7 +2462,7 @@ function acquireSession(id: string): string | undefined {
 		try { create(); } catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "EEXIST") return;
 			const guard = `${path}.reaping`;
-			writeFileSync(guard, String(process.pid), { flag: "wx", mode: 0o600 });
+			takeGuard(guard);
 			try {
 				const pid = Number(readFileSync(path, "utf8"));
 				if (!Number.isSafeInteger(pid) || pid <= 0) return;
