@@ -12,7 +12,7 @@
  * osascript, `open -a Terminal x.command`). Shell scripts it runs or opens are read too. What can't
  * be read (`botsun $x`) asks. Best effort: a determined program can hide it, a careless agent can't.
  */
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { basename, matchesGlob, resolve } from "node:path";
 import { canonical, expandWord, SHELLS, simpleCommands, splitHeredocs, STDIN, substitutions, UNBALANCED, type Word } from "./hard-deny.ts";
 
@@ -64,6 +64,8 @@ interface Here {
 const MAX_DEPTH = 8;
 const MAX_STEPS = 20_000;
 const MAX_FILE = 512 * 1024;
+/** How much of a script too big (or too binary) to read is still searched for botsun's name. */
+const MAX_SCAN = 64 * 1024 * 1024;
 const ASSIGN = /^([A-Za-z_][A-Za-z0-9_]*)\+?=/;
 const KEYWORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "coproc", "function"]);
 
@@ -544,16 +546,24 @@ function visitFile(file: string, how: string, args: string[], st: State, here: H
 	const path = resolve(st.base, file);
 	const verb = args.find((a) => !a.startsWith("-")) ?? "";
 	let text: string | undefined;
+	let size: number | undefined;
 	try {
 		const stat = statSync(path);
 		if (!stat.isFile()) return;
-		if (stat.size <= MAX_FILE) text = readFileSync(path, "utf8");
+		size = stat.size;
 	} catch {
 		here.unwritten = true;
+	}
+	if (size !== undefined && size <= MAX_FILE) {
+		try {
+			text = readFileSync(path, "utf8");
+		} catch {}
 	}
 	if (here.written.has(path)) here.unwritten = true;
 	// `ln -s …/botsun /tmp/b && /tmp/b pair`
 	if (here.unwritten && how === "run" && st.mentions && VERBS.has(verb)) ask(st, "pair", true);
+	// There but not read (too big, a NUL byte, unreadable): bash may still run it, so its bytes are searched.
+	if (size !== undefined && !here.written.has(path) && (text === undefined || text.includes("\0")) && namesBotsun(path, how)) ask(st, "pair", true);
 	if (text === undefined || text.includes("\0") || st.files.has(path)) return;
 	st.files.add(path);
 	const shebang = /^#!.*/.exec(text)?.[0] ?? "";
@@ -562,6 +572,33 @@ function visitFile(file: string, how: string, args: string[], st: State, here: H
 	else if (how === "osascript" || /\bosascript\b/.test(shebang)) visitCode("osascript", text, inner);
 	else if (/\.terminal$/i.test(path)) visitText(text.replace(/<[^>]*>/g, "\n"), inner);
 	else if (/\b(?:ba|z|da|k|fi)?sh\b/.test(shebang) || (!shebang && (how === "shell" || SCRIPT_FILE.test(path)))) visitText(text, inner);
+}
+
+/** Whether a file's raw bytes name botsun. One that can't be searched counts when run as a script. */
+function namesBotsun(path: string, how: string): boolean {
+	const needle = Buffer.from("botsun");
+	const chunk = Buffer.alloc(64 * 1024 + needle.length);
+	let fd: number | undefined;
+	try {
+		fd = openSync(path, "r");
+		let kept = 0;
+		for (let read = 0; read < MAX_SCAN; ) {
+			const n = readSync(fd, chunk, kept, chunk.length - kept, null);
+			if (n <= 0) return false;
+			read += n;
+			const end = kept + n;
+			// Case-insensitive, as MENTION is: ASCII letters folded to lower case.
+			for (let k = kept; k < end; k++) if (chunk[k]! >= 0x41 && chunk[k]! <= 0x5a) chunk[k] = chunk[k]! | 0x20;
+			if (chunk.subarray(0, end).indexOf(needle) >= 0) return true;
+			kept = Math.min(needle.length - 1, end);
+			chunk.copy(chunk, 0, end - kept, end);
+		}
+		return how === "shell" || SCRIPT_FILE.test(path);
+	} catch {
+		return how === "shell" || SCRIPT_FILE.test(path);
+	} finally {
+		if (fd !== undefined) closeSync(fd);
+	}
 }
 
 function visitTcl(text: string, st: State): void {

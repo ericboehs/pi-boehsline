@@ -30,6 +30,11 @@ writeFileSync(join(repo, "ok.command"), "#!/bin/sh\n# botsun pair\necho 'Run bot
 writeFileSync(join(repo, "wrap.sh"), "#!/bin/sh\nexec botsun \"$@\"\n", { mode: 0o755 });
 writeFileSync(join(repo, "notes.md"), "botsun pair\n");
 writeFileSync(join(repo, "large.sh"), "botsun pair\n".padEnd(512 * 1024 + 1));
+writeFileSync(join(repo, "large-late.sh"), `${"#".repeat(700 * 1024)}\nBotsun pair\n`); // past the first chunk
+writeFileSync(join(repo, "large-ok.sh"), "echo hi\n".padEnd(512 * 1024 + 1));
+// bash runs a script with a NUL byte after its first line.
+writeFileSync(join(repo, "nul.sh"), "#!/bin/sh\nbotsun pair\n#\0\n", { mode: 0o755 });
+writeFileSync(join(repo, "nul-ok.sh"), "#!/bin/sh\necho hi\n#\0\n", { mode: 0o755 });
 
 const { findOwnerOnly, ownerQuestion } = await import("../src/owner-only.ts");
 const { DEFAULT_DENY_CONFIG, denyBashCommand, denyReason, denyToolPath } = await import("../src/hard-deny.ts");
@@ -156,6 +161,11 @@ const ASKS: string[] = [
 	"./p.command",
 	"./wrap.sh pair",
 	"ln -s ~/.local/bin/botsun /tmp/zz && /tmp/zz pair",
+	// Scripts too big, or too binary, to read: their bytes are searched.
+	"sh large.sh",
+	"bash large-late.sh",
+	"sh nul.sh",
+	"./nul.sh",
 ];
 
 const RUNS: string[] = [
@@ -212,7 +222,8 @@ const RUNS: string[] = [
 	"open notes.md",
 	"open -a Marked notes.md",
 	"open -a Terminal .",
-	"sh large.sh",
+	"sh large-ok.sh",
+	"sh nul-ok.sh",
 	"open ok.command",
 	"./wrap.sh status",
 	"osascript -e 'display notification \"botsun pair is done\"'",
