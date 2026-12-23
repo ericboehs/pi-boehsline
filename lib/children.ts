@@ -1067,7 +1067,11 @@ function piLogLine(rec: Rec, line: string): void {
 		rec.lastText = cleanText(bg.resultLines.join("\n"));
 		return;
 	}
-	if (line.startsWith("· using ")) return actualModel(rec, line.slice(8));
+	// The filter's own line, before the result banner (above): `provider/model`, nothing else.
+	if (line.startsWith("· using ")) {
+		if (/^[^\s/]+\/\S+$/.test(line.slice(8))) actualModel(rec, line.slice(8));
+		return;
+	}
 	const banner = PI_RESULT.exec(line);
 	if (banner) {
 		bg.result = true;

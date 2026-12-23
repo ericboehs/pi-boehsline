@@ -72,6 +72,19 @@ test("the running list and completion metadata follow actual child models", () =
 	assert.deepEqual(events.emitted.find(([name]) => name === "subagent:model")?.[1], { id: "job", child_id: bg.id, model: "p/new" });
 });
 
+test("a background child's log sets its model only with a provider/model line before the result", () => {
+	const start = { kind: "pi", agent: "worker", task: "check", sessionId: "s", model: "p/old", window: 100, windowOf: () => undefined };
+	const logPath = join(dir, "spoof.log");
+	writeFileSync(logPath, "· using p/new model\n· using nothing\n· using /x\n");
+	const bg = trackChild({ ...start, bg: { id: "spoof", logPath } });
+	pollOnce();
+	assert.equal(one(bg.id).model, "p/old");
+	writeFileSync(logPath, "· using p/vendor/new\n── result · 1 turns · 1k in (0 cached) / 1k out ──\n· using p/after\n");
+	const late = trackChild({ ...start, bg: { id: "late", logPath } });
+	pollOnce();
+	assert.equal(one(late.id).model, "p/vendor/new");
+});
+
 test("a foreground pi child's JSON events: turns, the tool it runs, its text, usage, masked", () => {
 	const c = trackChild({ kind: "pi", agent: "scout", task: "look at the widget", model: "anthropic/claude", window: 200_000, sessionId: "s-1" });
 	const seen = [];
