@@ -79,6 +79,8 @@ const WRAPPERS: Record<string, number> = {
 };
 /** PowerShell: `-c`, `-Command` and its other prefixes. */
 const PWSH = /^(?:pwsh|powershell)(?:\.exe)?$/;
+/** Shells hard-deny doesn't list: busybox's own (`busybox ash`, Alpine's `/bin/ash`), and other small ones. */
+const MORE_SHELLS = new Set(["ash", "hush", "mksh", "yash"]);
 /** ssh options whose value is a command, run here or on the host. */
 const SSH_COMMANDS = /^\s*(?:ProxyCommand|LocalCommand|KnownHostsCommand|RemoteCommand)\s*(?:=\s*|\s+)([^]*)$/i;
 /** git config whose value is a command git runs. */
@@ -191,7 +193,7 @@ function visitBody(text: string, by: Word[][], st: State): void {
 		// `ssh host 'cat > notes.md'`: the remote command reads it.
 		const names = (at >= 0 ? [...args.slice(0, at), ...afterHost(args.slice(at)).join(" ").split(/[\s;&|]+/)] : args).map(nameOf);
 		if (at >= 0 && !afterHost(args.slice(at)).length) names.push("sh");
-		if (names.some((n) => SHELLS.has(n) || PWSH.test(n) || n === "busybox" || RUNS_STDIN.has(n) || TERMINALS.has(n) || n === "tmux" || n === "xargs")) visitText(typed(text), { ...st, lax: true });
+		if (names.some((n) => SHELLS.has(n) || MORE_SHELLS.has(n) || PWSH.test(n) || n === "busybox" || RUNS_STDIN.has(n) || TERMINALS.has(n) || n === "tmux" || n === "xargs")) visitText(typed(text), { ...st, lax: true });
 		if (names.includes("expect")) visitTcl(text, st);
 		const lang = names.find((n) => INTERPRETERS.test(n));
 		if (lang) visitCode(lang, text, st);
@@ -363,7 +365,7 @@ function visitArgv(all: string[], st: State, here: Here, piped?: string[]): void
 		const file = args[1];
 		if (!file || file === "-" || file === "/dev/stdin") readsStdin(here, st, piped);
 		else visitFile(file, "shell", args.slice(2), st, here);
-	} else if (SHELLS.has(name)) visitShell(args, st, here, piped);
+	} else if (SHELLS.has(name) || MORE_SHELLS.has(name)) visitShell(args, st, here, piped);
 	else if (SSH.has(name)) {
 		const remote = afterHost(args);
 		if (remote.length) visitText(remote.join(" "), st);
@@ -495,7 +497,7 @@ function visitPwsh(args: string[], st: State, here: Here, piped?: string[]): voi
 
 /**
  * git only takes words as text, except: `-c alias.x='!cmd'` and config that names a program,
- * `rebase --exec`, `bisect run` and `submodule foreach`.
+ * `rebase --exec`, `difftool --extcmd`, `bisect run` and `submodule foreach`.
  */
 function visitGit(args: string[], st: State, here: Here): void {
 	let k = 1;
@@ -523,6 +525,14 @@ function visitGit(args: string[], st: State, here: Here): void {
 			else if (a.startsWith("--exec=")) visitText(a.slice(7), st);
 			else if (/^-[^-]*x./.test(a)) visitText(a.slice(a.indexOf("x") + 1), st);
 			else if (/^-[^-]*x$/.test(a)) visitText(rest[++j] ?? "", st);
+		}
+	} else if (sub === "difftool") {
+		for (let j = 0; j < rest.length; j++) {
+			const a = rest[j]!;
+			if (a === "--") break;
+			if (a === "--extcmd" || a === "-x") visitText(rest[++j] ?? "", st);
+			else if (a.startsWith("--extcmd=")) visitText(a.slice(9), st);
+			else if (/^-x./.test(a)) visitText(a.slice(2), st);
 		}
 	} else if (sub === "bisect" && rest[0] === "run") visitArgv(rest.slice(1), st, here);
 	else if (sub === "submodule" && rest.includes("foreach")) {
