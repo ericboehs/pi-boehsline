@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. This project uses [semantic versioning](https://semver.org/); before `1.0.0`, minor versions may include intentional compatibility changes.
 
+## Unreleased
+
+### Fixed
+
+- A quoted Gradle test filter such as `--tests '*Ring*'` no longer counts as a private-data read just because its wildcard matches `keyrings`.
+
 ## 0.9.0
 
 ### Added

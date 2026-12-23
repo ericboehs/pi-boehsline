@@ -57,7 +57,10 @@ function wordsReferencePrivateData(words: ShellWord[], cwd: string, allowProse: 
 			isPrivateDataAncestor(variant, cwd),
 		),
 	);
-	for (const { text: token, value, quoted } of words) {
+	// ssh, xargs and loops can expand a quoted word later.
+	const filtersStayLiteral = allowProse && !shellValues.some((word) => /^(?:.*\/)?(?:ssh|xargs|for)$/.test(word));
+	for (const [index, { text: token, value, quoted, bareGlob }] of words.entries()) {
+		if (filtersStayLiteral && quoted && !bareGlob && isRingTestFilter(words[index - 1]?.value, value)) continue;
 		// `--exclude=.env`, `--exclude-dir=.bundle`: a plain exclusion value never
 		// reads. A token carrying whitespace, shell operators, `$`, or `..` (a
 		// quoted script passed to eval/sh -c) is still scanned.
@@ -147,6 +150,14 @@ function isPrivateDataAncestor(word: string, cwd: string): boolean {
 	);
 }
 
+// Gradle's `--tests '*Ring*'`: a quoted name filter, never a path, yet its
+// wildcard matches the private name `keyrings`. Nothing else is relaxed: not
+// with a wildcard outside the quotes (`*"ring"*` expands), and not in a
+// command that invokes a shell, ssh, xargs or a loop.
+function isRingTestFilter(flag: string | undefined, value: string): boolean {
+	return flag === "--tests" && /^[\w.]*\*+rings?\*+[\w.]*$/i.test(value);
+}
+
 export function looksLikePrivateGlob(glob: string): boolean {
 	return pathPatternReferencesPrivateData(glob);
 }
@@ -213,6 +224,8 @@ interface ShellWord {
 	value: string;
 	/** True when any part of the word was single- or double-quoted. */
 	quoted: boolean;
+	/** True when a `*`, `?` or `[` stood outside quotes, so the shell expands it. */
+	bareGlob?: boolean;
 }
 
 /**
@@ -350,9 +363,11 @@ function shellEvidenceWords(command: string): ShellWord[] {
 	let current = "";
 	let value = "";
 	let quoted = false;
+	let bareGlob = false;
 	let quote: "'" | '"' | undefined;
 	const flush = () => {
-		if (current) tokens.push({ text: current, value, quoted });
+		if (current) tokens.push({ text: current, value, quoted, bareGlob });
+		bareGlob = false;
 		current = "";
 		value = "";
 		quoted = false;
@@ -400,6 +415,7 @@ function shellEvidenceWords(command: string): ShellWord[] {
 			else add(`\\${next}`, shellValue);
 			continue;
 		}
+		if (/[*?[]/.test(character)) bareGlob = true;
 		add(character);
 	}
 	flush();
