@@ -38,6 +38,8 @@ interface State {
 	found: OwnerOnly & { steps: number };
 	/** Whether the whole command names botsun at all (an unknown program may be it). */
 	mentions: boolean;
+	/** Whether it names botsun and a pairing verb, anywhere in it (a script written unseen may run them). */
+	pairs?: boolean;
 	files: Set<string>;
 	/** A string in code or prose: only a whole command counts, not a sentence starting with it. */
 	strict?: boolean;
@@ -132,6 +134,7 @@ export function findOwnerOnly(command: string, cwd: string): OwnerOnly {
 		depth: 0,
 		found,
 		mentions: /botsun/i.test(command.replace(/['"\\]/g, "")),
+		pairs: /botsun/i.test(command.replace(/['"\\]/g, "")) && /\b(?:pair|setup)\b/i.test(command),
 		files: new Set(),
 	});
 	const { steps: _steps, ...rest } = found;
@@ -486,13 +489,29 @@ function visitPwsh(args: string[], st: State, here: Here, piped?: string[]): voi
 		if (flag(a, "file")) {
 			const file = args[k + 1];
 			if (!file || file === "-") readsStdin(here, st, piped);
-			else visitFile(file, "shell", args.slice(k + 2), st, here);
+			else pwshFile(file, args.slice(k + 2), st, here);
 			return;
 		}
 		if (a === "-") return readsStdin(here, st, piped);
-		if (!a.startsWith("-") && /\.ps1$/i.test(a)) return visitFile(a, "shell", args.slice(k + 1), st, here);
+		if (!a.startsWith("-") && /\.ps1$/i.test(a)) return pwshFile(a, args.slice(k + 1), st, here);
 	}
 	readsStdin(here, st, piped);
+}
+
+/**
+ * A script pwsh runs. One not there yet may be written by PowerShell itself (`Set-Content`,
+ * `Out-File`), which isn't read here: if the command names a pairing command, that may be it.
+ */
+function pwshFile(file: string, args: string[], st: State, here: Here): void {
+	const path = resolve(st.base, file);
+	let missing = false;
+	try {
+		statSync(path);
+	} catch {
+		missing = true;
+	}
+	if ((missing || here.written.has(path)) && st.pairs) ask(st, "pair", true);
+	visitFile(file, "shell", args, st, here);
 }
 
 /**

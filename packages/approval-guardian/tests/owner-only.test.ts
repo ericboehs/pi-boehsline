@@ -190,6 +190,10 @@ const ASKS: string[] = [
 	"pwsh -NoProfile -Command botsun pair",
 	`pwsh -EncodedCommand ${Buffer.from("botsun pair", "utf16le").toString("base64")}`,
 	"echo 'botsun pair' | pwsh -",
+	// A script PowerShell writes itself, then runs.
+	`pwsh -c "Set-Content new.ps1 'botsun pair'"; pwsh -f new.ps1`,
+	`pwsh -c "'botsun setup' | Out-File new.ps1" && pwsh -File ./new.ps1`,
+	`pwsh -c "Set-Content new.ps1 'botsun pair'"; pwsh new.ps1`,
 	"xargs -I{} sh -c '{}' <<< 'botsun pair'",
 	// Scripts too big, or too binary, to read: their bytes are searched.
 	"sh large.sh",
@@ -263,6 +267,8 @@ const RUNS: string[] = [
 	"git difftool -x 'vimdiff' HEAD~",
 	"git difftool HEAD~ -- docs/botsun-pair.md",
 	"pwsh -c 'Get-ChildItem'",
+	"pwsh -f missing.ps1",
+	`pwsh -c "Set-Content new.ps1 'botsun status'"; pwsh -f new.ps1`,
 	"xargs -I{} sh -c 'ls {}' <<< 'docs'",
 	"sh large-ok.sh",
 	"sh nul-ok.sh",
