@@ -61,6 +61,16 @@ test("bulk selects only this session's children, even with duplicate parent name
   assert.equal((await parent.control.targets("C", "p/new")).isError, true);
 });
 
+test("two quick switches to one child: one challenge, the other refused as pending", async () => {
+  const parent = await peer("Quick"), child = await peer("G", parent);
+  parent.state.hold = () => true;
+  const frame = (id) => ({ type: "control", action: "model", req_id: id, model: "p/new", from: `uds:${parent.sock}` });
+  await Promise.all([child.control.receive(frame("one")), child.control.receive(frame("two"))]);
+  await until(() => parent.frames.length === 2);
+  assert.deepEqual(parent.frames.map((f) => f.action).sort(), ["model_challenge", "model_result"]);
+  assert.equal(parent.frames.find((f) => f.action === "model_result").reason, "a switch is pending");
+});
+
 test("a namesake, forged from, wrong nonce, and interactive target cannot switch models", async () => {
   const parent = await peer("Same"), other = await peer("Same");
   const child = await peer("D", parent), tui = await peer("Human", parent, "tui");
