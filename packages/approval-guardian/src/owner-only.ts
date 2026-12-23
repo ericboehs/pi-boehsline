@@ -75,8 +75,14 @@ const WRAPPERS: Record<string, number> = {
 	stdbuf: 0, setsid: 0, unbuffer: 0, script: 1, watch: 0, exec: 0, command: 0, builtin: 0, xargs: 0, parallel: 0,
 	flock: 1, arch: 0, launchctl: 2, "systemd-run": 0, direnv: 2, su: 2, trap: 0, dtach: 1, abduco: 1, chroot: 1,
 	npx: 0, bunx: 0, uvx: 0, xcrun: 0, strace: 0, lldb: 0, bundle: 1, uv: 1, poetry: 1, pipenv: 1, mise: 2, asdf: 1,
-	rbenv: 1, pnpm: 1, yarn: 1, fnox: 1, op: 1,
+	rbenv: 1, pnpm: 1, yarn: 1, fnox: 1, op: 1, busybox: 0,
 };
+/** PowerShell: `-c`, `-Command` and its other prefixes. */
+const PWSH = /^(?:pwsh|powershell)(?:\.exe)?$/;
+/** ssh options whose value is a command, run here or on the host. */
+const SSH_COMMANDS = /^\s*(?:ProxyCommand|LocalCommand|KnownHostsCommand|RemoteCommand)\s*(?:=\s*|\s+)([^]*)$/i;
+/** git config whose value is a command git runs. */
+const GIT_RUNS = /^(?:core\.(?:sshcommand|pager|editor|fsmonitor|askpass)|sequence\.editor|diff\.external|pager\.[^=]+|gpg\.(?:\w+\.)?program|(?:diff|merge)tool\.[^=]+\.cmd|filter\.[^=]+\.(?:clean|smudge|process))$/i;
 const TCL_WRAPPERS = new Set(["spawn", "send", "exp_send", "exec", "system"]);
 /** Programs that only take words as text: nothing after them is a command. */
 const READERS = new Set([
@@ -185,7 +191,7 @@ function visitBody(text: string, by: Word[][], st: State): void {
 		// `ssh host 'cat > notes.md'`: the remote command reads it.
 		const names = (at >= 0 ? [...args.slice(0, at), ...afterHost(args.slice(at)).join(" ").split(/[\s;&|]+/)] : args).map(nameOf);
 		if (at >= 0 && !afterHost(args.slice(at)).length) names.push("sh");
-		if (names.some((n) => SHELLS.has(n) || RUNS_STDIN.has(n) || TERMINALS.has(n) || n === "tmux" || n === "xargs")) visitText(typed(text), { ...st, lax: true });
+		if (names.some((n) => SHELLS.has(n) || PWSH.test(n) || n === "busybox" || RUNS_STDIN.has(n) || TERMINALS.has(n) || n === "tmux" || n === "xargs")) visitText(typed(text), { ...st, lax: true });
 		if (names.includes("expect")) visitTcl(text, st);
 		const lang = names.find((n) => INTERPRETERS.test(n));
 		if (lang) visitCode(lang, text, st);
@@ -362,7 +368,10 @@ function visitArgv(all: string[], st: State, here: Here, piped?: string[]): void
 		const remote = afterHost(args);
 		if (remote.length) visitText(remote.join(" "), st);
 		else readsStdin(here, st, piped);
-	} else if (RUNS_STDIN.has(name)) readsStdin(here, st, piped);
+		visitSshOptions(args.slice(0, args.length - remote.length), st);
+	} else if (PWSH.test(name)) visitPwsh(args, st, here, piped);
+	else if (name === "git") visitGit(args, st, here);
+	else if (RUNS_STDIN.has(name)) readsStdin(here, st, piped);
 	else if (name in WRAPPERS || (st.tcl && TCL_WRAPPERS.has(name))) visitWrapper(name, args, st, here, piped);
 	else if (name === "tmux") visitTmux(args, st, here, piped);
 	else if (TERMINALS.has(name)) visitTerminal(name, args, st, here, piped);
@@ -430,9 +439,95 @@ function visitWrapper(name: string, args: string[], st: State, here: Here, piped
 		if (!sub.length) continue;
 		if (name === "xargs" || name === "parallel") {
 			if (isOwnerProgram(sub[0]!, st) && visitVerb(sub.slice(1), st) === "none") ask(st, "pair", true); // the pipe names it
-			if (SHELLS.has(nameOf(sub[0]!))) here.reads = true;
+			// `xargs -I{} sh -c '{}' <<< 'botsun pair'`: the input is the script.
+			if (SHELLS.has(nameOf(sub[0]!))) {
+				here.reads = true;
+				readsStdin(here, st, piped);
+			}
 		}
 		visitArgv(sub, st, here, piped);
+	}
+}
+
+/** ssh's own options: `-o ProxyCommand=…` runs a command here, `-o RemoteCommand=…` there. */
+function visitSshOptions(args: string[], st: State): void {
+	const values = SSH_VALUES + (nameOf(args[0] ?? "") === "autossh" ? "M" : "");
+	for (let k = 1; k < args.length; k++) {
+		const a = args[k]!;
+		if (!a.startsWith("-") || a.startsWith("--")) continue;
+		const at = [...a].findIndex((c, i) => i > 0 && values.includes(c));
+		if (at < 0) continue;
+		const value = at === a.length - 1 ? (args[++k] ?? "") : a.slice(at + 1);
+		if (a[at] !== "o") continue;
+		const command = SSH_COMMANDS.exec(value)?.[1];
+		if (command) visitText(command.replace(/%%/g, "%"), st);
+	}
+}
+
+/** PowerShell: `-Command …` (the rest of the line), `-EncodedCommand` (base64 UTF-16), a script, or stdin. */
+function visitPwsh(args: string[], st: State, here: Here, piped?: string[]): void {
+	const flag = (a: string, long: string, min = 1) => /^[-/]\w+$/.test(a) && a.length - 1 >= min && long.startsWith(a.slice(1).toLowerCase());
+	for (let k = 1; k < args.length; k++) {
+		const a = args[k]!;
+		if (flag(a, "command")) {
+			const rest = args.slice(k + 1);
+			if (rest[0] === "-") readsStdin(here, st, piped);
+			else visitText(rest.join(" "), st);
+			return;
+		}
+		if (/^[-/](?:e|ec)$/i.test(a) || (a.length > 3 && flag(a, "encodedcommand"))) {
+			const text = Buffer.from(args[k + 1] ?? "", "base64").toString("utf16le");
+			visitText(text, st);
+			if (unknown(args[k + 1] ?? "") && st.mentions) ask(st, "pair", true);
+			return;
+		}
+		if (flag(a, "file")) {
+			const file = args[k + 1];
+			if (!file || file === "-") readsStdin(here, st, piped);
+			else visitFile(file, "shell", args.slice(k + 2), st, here);
+			return;
+		}
+		if (a === "-") return readsStdin(here, st, piped);
+		if (!a.startsWith("-") && /\.ps1$/i.test(a)) return visitFile(a, "shell", args.slice(k + 1), st, here);
+	}
+	readsStdin(here, st, piped);
+}
+
+/**
+ * git only takes words as text, except: `-c alias.x='!cmd'` and config that names a program,
+ * `rebase --exec`, `bisect run` and `submodule foreach`.
+ */
+function visitGit(args: string[], st: State, here: Here): void {
+	let k = 1;
+	for (; k < args.length && args[k]!.startsWith("-"); k++) {
+		const a = args[k]!;
+		if (a === "-C" || a === "--git-dir" || a === "--work-tree" || a === "--namespace" || a === "--config-env") k++;
+		else if (a === "-c") {
+			const setting = args[++k] ?? "";
+			const eq = setting.indexOf("=");
+			if (eq < 0) continue;
+			const key = setting.slice(0, eq);
+			const value = setting.slice(eq + 1);
+			if (/^alias\./i.test(key)) {
+				if (value.trimStart().startsWith("!")) visitText(value.trimStart().slice(1), st);
+			} else if (GIT_RUNS.test(key) || (/^credential\./i.test(key) && value.trimStart().startsWith("!"))) visitText(value.replace(/^\s*!/, ""), st);
+		}
+	}
+	const sub = args[k];
+	const rest = args.slice(k + 1);
+	if (sub === "rebase") {
+		for (let j = 0; j < rest.length; j++) {
+			const a = rest[j]!;
+			if (a === "--") break;
+			if (a === "--exec" || a === "-x") visitText(rest[++j] ?? "", st);
+			else if (a.startsWith("--exec=")) visitText(a.slice(7), st);
+			else if (/^-[^-]*x./.test(a)) visitText(a.slice(a.indexOf("x") + 1), st);
+			else if (/^-[^-]*x$/.test(a)) visitText(rest[++j] ?? "", st);
+		}
+	} else if (sub === "bisect" && rest[0] === "run") visitArgv(rest.slice(1), st, here);
+	else if (sub === "submodule" && rest.includes("foreach")) {
+		const words = rest.slice(rest.indexOf("foreach") + 1).filter((a) => !a.startsWith("--"));
+		if (words.length) visitText(words.join(" "), st);
 	}
 }
 
