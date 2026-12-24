@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
-const dir = mkdtempSync(join(tmpdir(), "pi-stash-store-"));
+const root = mkdtempSync(join(tmpdir(), "pi-stash-store-"));
+const dir = join(root, "agent");
 process.env.PI_CODING_AGENT_DIR = dir;
-after(() => rmSync(dir, { recursive: true, force: true }));
+after(() => rmSync(root, { recursive: true, force: true }));
 
 const { moveStash, pushStash, stashChanged, stashStack, takeOwn, takeStash } = await import("../lib/stash-store.ts");
 
