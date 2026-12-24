@@ -207,6 +207,7 @@ test("a held timer past its misfire is dropped at the first message, with the us
 
 for (const [name, setup, reason] of [
   ["the wake is gone", (s) => claimed(s, {}, { wakes: {} }), undefined],
+  ["the wake is another chat's", (s) => claimed(s, { sessionId: "other" }), "wake-gone"],
   ["the wake already failed", (s) => claimed(s, { outcome: { reason: "no-start", at: NOW } }), "no-start"],
   ["the switch went off", (s) => { claimed(s); switchOn(false); }, "switch-off"],
   ["the switch file is gone", (s) => { claimed(s); rmSync(timerWakeSwitchPath()); }, "switch-off"],
@@ -261,7 +262,7 @@ for (const [name, extension] of [
   });
 }
 
-test("a woken pi leaves when another has the chat, or when it can't tell, and changes neither file", async (t) => {
+{
   const other = process.ppid;
   const record = (session, fields = {}) => writeFileSync(lifecyclePath(session.id), JSON.stringify({
     v: 1, sessionFile: session.file, cwd: session.cwd, host: hostname(), pid: other, pidStart: processStart(other),
@@ -283,9 +284,7 @@ test("a woken pi leaves when another has the chat, or when it can't tell, and ch
     "a malformed entry": (s) => index({ [s.id]: { ...entry(s), count: "one" } }),
   };
   const read = (path) => { try { return readFileSync(path, "utf8"); } catch (error) { return error.code; } };
-  for (const [name, setup] of Object.entries(cases)) {
-    newProcess();
-    rmSync(indexPath(), { recursive: true, force: true });
+  for (const [name, setup] of Object.entries(cases)) test(`a woken pi leaves and changes neither file: ${name}`, async (t) => {
     const session = makeSession();
     saveTimers(session, [once("mine")]);
     claimed(session);
@@ -298,8 +297,8 @@ test("a woken pi leaves when another has the chat, or when it can't tell, and ch
     assert.deepEqual([read(lifecyclePath(session.id)), read(indexPath())], before, name);
     assert.deepEqual(pi.delivered, [], name);
     assert.match(outcome(), name === "opened by hand during boot" || name === "held in the index" ? /^open-elsewhere$/ : /^cannot-tell$/, name);
-  }
-});
+  });
+}
 
 test("a woken pi leaves when ps fails for a live holder", async (t) => {
   const session = makeSession();
