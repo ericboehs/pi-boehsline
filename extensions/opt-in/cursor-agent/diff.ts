@@ -75,7 +75,12 @@ interface GitOpts {
 
 /** git in `cwd`, unable to run what the repo's config names. */
 async function git(cwd: string, args: string[], opts: GitOpts = {}): Promise<GitOut> {
-	const config = async (argv: string[]) => (await spawnGit(cwd, "config", argv, { env: opts.env, timeoutMs: opts.timeoutMs })).stdout;
+	const config = async (argv: string[]) => {
+		const out = await spawnGit(cwd, "config", argv, { env: opts.env, timeoutMs: opts.timeoutMs });
+		// A filter named past the cut would stay on.
+		if (out.truncated) throw new Error("git config said too much");
+		return out.stdout;
+	};
 	return spawnGit(cwd, args[0] ?? "", await prepareGit(args, config), opts);
 }
 

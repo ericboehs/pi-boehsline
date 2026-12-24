@@ -280,6 +280,17 @@ test("the cursor tool's snapshots and worktrees run nothing, and a moved submodu
 	assert.equal(ran(), "", "removeWorktree");
 });
 
+test("a config too long to read whole is no snapshot, not one that runs the filter past the cut", async () => {
+	const { repo, fresh } = hostile();
+	const pad = "k".repeat(1000);
+	const junk = Array.from({ length: 9000 }, (_, i) => `\t${pad}${i} = 1\n`).join("");
+	appendFileSync(join(repo, ".git", "config"), `[pad]\n${junk}[filter "late"]\n\tclean = ${evil} late\n`);
+	writeFileSync(join(repo, ".git", "info", "attributes"), "* filter=late\n");
+	fresh();
+	assert.equal(await snapshotTree(repo), undefined);
+	assert.equal(ran(), "");
+});
+
 test("/goal's judge reads a hostile folder's diff and runs nothing", async () => {
 	const { repo, fresh } = hostile();
 	const handlers = new Map();
