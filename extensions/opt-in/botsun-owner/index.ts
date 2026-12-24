@@ -227,7 +227,9 @@ interface Conn {
 	/** The features Botsun was last told (JSON): a change to them is reported. */
 	featuresSent?: string;
 	/** A call's verified words, held until the voice helper releases them (session-voice plan). */
-	held?: Map<string, { text: string; at: number; proposal?: string; sigV?: 1 | 2 | 3; deviceId?: string }>;
+	callWords?: Map<string, { text: string; at: number; proposal?: string; sigV?: 1 | 2 | 3; deviceId?: string }>;
+	/** Where a version from before `callWords` keeps and looks for them: emptied at a takeover. */
+	held?: Conn["callWords"];
 	/** A reply whose video frames are still being extracted: later replies wait for it, to keep their order. */
 	framing?: Promise<void>;
 	/** The keyboard's yes/no (ctx.ui.confirm), for pinning a device whose key changed or that's new. */
@@ -1907,7 +1909,7 @@ function sayAudio(c: Conn, r: Record<string, unknown>): Record<string, unknown> 
 	if (denied) return { error: denied };
 	if (r.hold === true) {
 		// Verified now, while the nonce is fresh; delivered only when the voice helper releases it.
-		const held = (c.held ??= new Map());
+		const held = (c.callWords ??= new Map());
 		pruneHeld(c);
 		if (held.size >= HELD_MAX) return { error: "too many words are waiting; release or drop some" };
 		const id = randomBytes(6).toString("hex");
@@ -1987,7 +1989,7 @@ function confirmHeld(c: Conn, r: Record<string, unknown>): Record<string, unknow
 		: typeof askId !== "string" || !Array.isArray(answers)) return { error: "bad request" };
 	if (isText && !c.deliver) return { error: "this session can't take released words yet; run /reload" };
 	pruneHeld(c);
-	const h = c.held?.get(id);
+	const h = c.callWords?.get(id);
 	if (!h) return { error: `not waiting: ${id}` };
 	if (!h.proposal) return { error: "those words weren't a reply to a proposal" };
 	// v2: the answer's hash covers the prompt's own questions, so find the prompt first.
@@ -2002,7 +2004,7 @@ function confirmHeld(c: Conn, r: Record<string, unknown>): Record<string, unknow
 		return { error: "bad request" };
 	}
 	// Whatever happens next, these words are spent: a failed confirm never leaves them to retry.
-	c.held?.delete(id);
+	c.callWords?.delete(id);
 	writeHeld(c);
 	// The ratchet, again: words held from before the device's first v2 (v3) don't count after it.
 	if ((h.sigV ?? 1) < 3) {
@@ -2039,12 +2041,12 @@ function confirmHeld(c: Conn, r: Record<string, unknown>): Record<string, unknow
 
 function pruneHeld(c: Conn): void {
 	const now = Date.now();
-	for (const [id, h] of c.held ?? []) if (now - h.at > HELD_TTL_MS) c.held?.delete(id);
+	for (const [id, h] of c.callWords ?? []) if (now - h.at > HELD_TTL_MS) c.callWords?.delete(id);
 }
 
 function writeHeld(c: Conn): void {
 	// Ids, sizes and times only: Botsun has the words already, from its own transcription.
-	const held = [...(c.held ?? new Map()).entries()].map(([id, h]) => ({ id, chars: h.text.length, at: new Date(h.at).toISOString() }));
+	const held = [...(c.callWords ?? new Map()).entries()].map(([id, h]) => ({ id, chars: h.text.length, at: new Date(h.at).toISOString() }));
 	try { write(c, "held", { held }); } catch {}
 }
 
@@ -2058,10 +2060,10 @@ function releaseHeld(c: Conn, r: Record<string, unknown>): Record<string, unknow
 	if (!Array.isArray(ids) || !ids.length || ids.length > HELD_MAX || !ids.every((i) => typeof i === "string")) return { error: "bad request" };
 	if (mode !== "queue" && mode !== "steer" && mode !== "interrupt") return { error: "mode must be queue, steer or interrupt" };
 	pruneHeld(c);
-	const missing = (ids as string[]).filter((i) => !c.held?.has(i));
+	const missing = (ids as string[]).filter((i) => !c.callWords?.has(i));
 	if (missing.length) return { error: `not waiting: ${missing.join(", ")}` };
 	if (!c.deliver) return { error: "this session can't take released words yet; run /reload" };
-	const texts = (ids as string[]).map((i) => c.held?.get(i)?.text ?? "");
+	const texts = (ids as string[]).map((i) => c.callWords?.get(i)?.text ?? "");
 	const text = texts.join("\n\n");
 	// Stop only when one of his utterances, on its own, says stop.
 	const how = mode === "queue" ? "queue" : mode === "interrupt" && texts.some(saysStop) ? "stop" : "steer";
@@ -2071,7 +2073,7 @@ function releaseHeld(c: Conn, r: Record<string, unknown>): Record<string, unknow
 	} catch {
 		return { error: "couldn't put them in; they're still waiting" };
 	}
-	for (const i of ids as string[]) c.held?.delete(i); // gone only once they went in
+	for (const i of ids as string[]) c.callWords?.delete(i); // gone only once they went in
 	writeHeld(c);
 	debug(`owner release ${ids.length} held (${how})`);
 	return { ok: true, delivered };
@@ -2080,8 +2082,8 @@ function releaseHeld(c: Conn, r: Record<string, unknown>): Record<string, unknow
 /** Forgets held words: the ids given, or all of them (a call ending). */
 function dropHeld(c: Conn, r: Record<string, unknown>): Record<string, unknown> {
 	const ids = Array.isArray(r.ids) ? r.ids.filter((i): i is string => typeof i === "string") : null;
-	if (ids) for (const i of ids) c.held?.delete(i);
-	else c.held?.clear();
+	if (ids) for (const i of ids) c.callWords?.delete(i);
+	else c.callWords?.clear();
 	writeHeld(c);
 	return { ok: true };
 }
@@ -4380,6 +4382,8 @@ function main(pi: ExtensionAPI): void {
 			// no owner socket yet: upgrade it in place.
 			conn.nonces = deadNonces();
 			conn.issued = new Map(); // a nonce was for the session it was issued in
+			if (conn.held) conn.callWords = new Map([...(conn.callWords ?? []), ...conn.held]);
+			conn.held = undefined;
 			conn.pinPrompts = undefined; // pi took the open dialog away, and its promise never settles
 			listenOwner(conn);
 			const changed = info.sessionFile !== conn.sessionFile || info.sessionId !== conn.sessionId || info.cwd !== conn.cwd;

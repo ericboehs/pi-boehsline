@@ -382,12 +382,12 @@ test("between shutdown and start nothing signed is taken, and no nonce is given 
 	const say = phone();
 	const a = await first(srv, "A");
 	const old = await nonce();
-	held().held = new Map([["w1", { text: "call words", at: Date.now() }]]);
+	held().callWords = new Map([["w1", { text: "call words", at: Date.now() }]]);
 	await a.stop("reload");
 	assert.equal((await ask(say(old, "hi", ID))).error, "nonce is expired or used");
 	assert.equal((await ask({ type: "nonce" })).error, "this session has no id yet");
 	assert.match((await ask({ type: "release", ids: ["w1"], mode: "queue" })).error, /can't take released words yet/);
-	assert.equal(held().held.size, 1, "the call's words still wait");
+	assert.equal(held().callWords.size, 1, "the call's words still wait");
 	assert.equal(a.sent.length, 0);
 	const b = await mount("B");
 	await b.start("reload");
