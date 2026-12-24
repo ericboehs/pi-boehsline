@@ -5,16 +5,30 @@
  * discards each one.
  */
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, rmdirSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, rmdirSync, rmSync, statSync, utimesSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { prepareGit, safeGitEnv } from "../../../lib/safe-git.ts";
+import { addAll } from "./submodules.ts";
 
 export const WORKTREE_ROOT = join(homedir(), ".cursor", "worktrees");
 
-/** Runs git in `cwd`, optionally feeding `input` on stdin; rejects with stderr on a non-zero exit. */
-export function git(cwd: string, args: string[], opts: { input?: string; env?: Record<string, string> } = {}): Promise<string> {
+interface GitOpts {
+	input?: string;
+	env?: Record<string, string>;
+}
+
+/**
+ * Runs git in `cwd`, unable to run what the repo's config names, optionally
+ * feeding `input` on stdin; rejects with stderr on a non-zero exit.
+ */
+export async function git(cwd: string, args: string[], opts: GitOpts = {}): Promise<string> {
+	return spawnGit(cwd, args[0] ?? "", await prepareGit(args, (argv) => spawnGit(cwd, "config", argv, { env: opts.env })), opts);
+}
+
+function spawnGit(cwd: string, name: string, args: string[], opts: GitOpts): Promise<string> {
 	return new Promise((done, fail) => {
-		const env = opts.env ? { ...process.env, ...opts.env } : process.env;
+		const env = safeGitEnv(opts.env);
 		// stdin only when there is input: git can exit before reading it (a missing
 		// dir fails at once), and ending a closed pipe throws EPIPE on Linux.
 		const proc = spawn("git", ["-C", cwd, ...args], { stdio: [opts.input === undefined ? "ignore" : "pipe", "pipe", "pipe"], env });
@@ -30,7 +44,7 @@ export function git(cwd: string, args: string[], opts: { input?: string; env?: R
 		proc.on("close", (code) => {
 			clearTimeout(timer);
 			if (code === 0) done(Buffer.concat(out).toString());
-			else fail(new Error(Buffer.concat(err).toString().trim() || `git ${args[0]} exited with code ${code}`));
+			else fail(new Error(Buffer.concat(err).toString().trim() || `git ${name} exited with code ${code}`));
 		});
 		if (proc.stdin) {
 			proc.stdin.on("error", () => {}); // git's exit code says what went wrong
@@ -117,8 +131,17 @@ export async function applyToRepo(wt: CursorWorktree): Promise<{ files: number }
 	let patch: string;
 	try {
 		const env = { GIT_INDEX_FILE: index };
-		await git(wt.path, ["read-tree", "HEAD"], { env });
-		await git(wt.path, ["add", "-A"], { env });
+		// A copy of its index, times kept: files git knows are unchanged are not read again. Filters are off
+		// (lib/safe-git.ts), so an LFS file read again would look changed.
+		const real = (await git(wt.path, ["rev-parse", "--path-format=absolute", "--git-path", "index"])).trim();
+		if (existsSync(real)) {
+			const st = statSync(real);
+			copyFileSync(real, index);
+			utimesSync(index, st.atime, st.mtime);
+		} else {
+			await git(wt.path, ["read-tree", "HEAD"], { env });
+		}
+		await addAll((cwd, args) => git(cwd, args, { env }), wt.path, "-A");
 		patch = await git(wt.path, ["diff", "--cached", "--binary", base], { env });
 	} finally {
 		rmSync(scratch, { recursive: true, force: true });
