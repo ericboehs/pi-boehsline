@@ -15,7 +15,8 @@ a pointer here.
 
 ## Rolling it out to running sessions
 
-pi loads extensions at startup, so restart the other pi sessions after a merge:
+pi loads extensions at startup and on `/reload`. For a change to botsun-owner alone, `/reload` in each session is
+enough. For the rest, restart the other pi sessions after a merge:
 
 ```sh
 for p in $(pi-restart-all --dry-run | grep -oE '%[0-9]+' | grep -vx "$TMUX_PANE"); do

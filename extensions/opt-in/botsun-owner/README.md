@@ -72,6 +72,8 @@ section: agent-link's folder-derived name isn't the session's own, so it names n
 
 Each session also listens on its own socket, `~/.local/state/botsun/owner/<pid>.sock` (`$BOTSUN_OWNER_DIR`), for Botsun's requests. A request first takes a single-use `nonce`; the phone signs it with its device key, and the session verifies it against `~/.local/state/botsun/owner-keys.json` (`$BOTSUN_OWNER_KEYS`) and its own key pins (below) before acting.
 
+**After a `/reload`** (or `/new`, `/resume`, `/fork`) the new code answers this socket, reads Botsun's and reconnects; nothing of the old code stays on either, so a changed check needs no restart. Both sockets stay open and keep their files: no `bye`, no second `hello`. Nonces from before are refused. A message still on its way in (a long video) goes in once, through the new code, and a retry of one already in is a `duplicate`. While pi loads the new code a signed request is refused ("nonce is expired or used"). If pi moved to another conversation, or no new code started within 10 s, words that were waiting go back to the phone on a `returned` line. Tests: `test/botsun-owner-reload.test.mjs`.
+
 **Signing v1** (no `sig_v`): `botsun-decide-v1\n<device>\n<nonce>\nsession\n<session id>\n<decision>\n<sha256>`.
 
 **Signing v2** (`sig_v: 2`; the nonce reply's `features` include `sign_v2` and `ask_v2`): `botsun-sign-v2\n<device>\n<nonce>\n<kind>\n<scope>\n<decision>\n<sha256(payload)>`, built by `lib/signing-v2.ts` and pinned to Botsun's `Botsun::Signing` by `test/fixtures/signing-v2.json` (a byte-identical copy of Botsun's vectors). The scope is the session id. Per request:

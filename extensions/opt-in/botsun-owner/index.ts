@@ -137,7 +137,8 @@ const P256_SPKI = Buffer.from("3059301306072a8648ce3d020106082a8648ce3d030107034
  * One connection per process, kept on globalThis: /new, /resume, /fork and
  * /reload tear this extension instance down and load a fresh one, but it's the
  * same pid, so the connection carries over and the server gets a `session`
- * line instead of a bye + hello.
+ * line instead of a bye + hello. The new instance puts its own listeners on
+ * both sockets (listenOwner, takeSocket), so no older version's code stays on them.
  */
 interface Conn {
 	queue?: fifo.Store;
@@ -153,6 +154,9 @@ interface Conn {
 	/** Reads a line from Botsun: the current instance's serverLine, so a /reload's code reads the socket
 	 * the one before it opened. Missing on a connection from before this field (see renew). */
 	line?: (c: Conn, line: string) => boolean;
+	unread?: { text: string; skipping: boolean; cut?: boolean };
+	answer?: typeof answerLine;
+	waiting?: Parameters<Conn["inject"]>[];
 	connected: boolean;
 	closed: boolean;
 	retryTimer?: ReturnType<typeof setTimeout>;
@@ -179,8 +183,11 @@ interface Conn {
 	models?: () => PhoneModel[];
 	/** Context use now ({tokens, window, percent}); read lazily. */
 	context?: () => PhoneContext | null;
-	/** The owner socket (T2) and its outstanding nonces (value: expiry ms). */
+	/** The owner socket (T2) and its outstanding nonces (`issued`, value: expiry ms). `nonces` is where a
+	 * version from before `issued` looks, for a request on a connection it accepted before the /reload:
+	 * always empty, and it takes none (deadNonces). */
 	server?: Server;
+	issued?: Map<string, number>;
 	nonces: Map<string, number>;
 	/** Sends a user message through the current extension instance's pi: a busy one goes in as a steer
 	 * at once, as one typed at the keyboard does. `steer.id` is the phone's client_id for it (a say's,
@@ -728,11 +735,15 @@ function deviceKey(deviceId: string, kind: "decide" | "call" = "decide"): { key:
 
 function takeNonce(c: Conn, nonce: string): boolean {
 	const now = Date.now();
-	for (const [n, exp] of c.nonces) if (exp <= now) c.nonces.delete(n);
-	const exp = c.nonces.get(nonce);
-	c.nonces.delete(nonce);
+	const issued = (c.issued ??= new Map());
+	for (const [n, exp] of issued) if (exp <= now) issued.delete(n);
+	const exp = issued.get(nonce);
+	issued.delete(nonce);
 	return exp !== undefined && exp > now;
 }
+
+const deadNonces = (): Map<string, number> =>
+	Object.assign(new Map<string, number>(), { set: () => { throw new Error("this session was reloaded"); } });
 
 /**
  * Unsigned, and the oldest is evicted past NONCES_MAX: any local process running as Eric can
@@ -742,8 +753,9 @@ function takeNonce(c: Conn, nonce: string): boolean {
  */
 function newNonce(c: Conn): string {
 	const nonce = randomBytes(24).toString("base64url");
-	c.nonces.set(nonce, Date.now() + NONCE_TTL_MS);
-	while (c.nonces.size > NONCES_MAX) c.nonces.delete(c.nonces.keys().next().value as string);
+	const issued = (c.issued ??= new Map());
+	issued.set(nonce, Date.now() + NONCE_TTL_MS);
+	while (issued.size > NONCES_MAX) issued.delete(issued.keys().next().value as string);
 	return nonce;
 }
 
@@ -914,7 +926,7 @@ export function handleOwnerRequest(c: Conn, req: unknown, opts: { longerTimeout?
 	if (!req || typeof req !== "object") return { error: "bad request" };
 	const r = req as Record<string, unknown>;
 	if (r.type === "nonce") {
-		if (!c.sessionId) return { error: "this session has no id yet" };
+		if (!c.sessionId || c.handoffTimer) return { error: "this session has no id yet" };
 		// What this version takes, so Botsun can say "reload it" instead of a failed signature.
 		return { nonce: newNonce(c), session_id: c.sessionId, features: featureList(c) };
 	}
@@ -2235,6 +2247,20 @@ export function escrow(c: Conn, out: ReturnedSteer[], publish = true): void {
 	if (publish) sendReturned(c, out);
 }
 
+function handBack(c: Conn, words: { 0: string | UserContent[]; 2?: SteerMeta }[], why: ReturnedSteer["why"] = "stopped", publish = true): void {
+	escrow(c, words.map(({ 0: content, 2: steer }) => {
+		const text = (steer?.text ?? contentTextOf(content)).trim();
+		const n = Math.max(1, steer?.attachments ?? 0);
+		return {
+			id: steer?.id && STEER_ID.test(steer.id) ? steer.id : randomUUID(),
+			text: text || `[${n} attachment${n === 1 ? "" : "s"}]`,
+			at: Date.now(),
+			sessionId: c.sessionId,
+			why,
+		};
+	}), publish);
+}
+
 function queueText(text: string) {
 	return Buffer.byteLength(JSON.stringify(text)) > 46 * 1024 ? { stub: true } : { text };
 }
@@ -2904,8 +2930,34 @@ const ownerIdleMs = () => {
  * socket's idle timeout is longer for one, once its signature holds (handleOwnerRequest). */
 const SAY_UPLOADS_TIMEOUT_MS = 35_000;
 
+function answerLine(c: Conn, line: string, sock: Socket): Record<string, unknown> | Promise<Record<string, unknown>> {
+	let req: unknown;
+	try {
+		req = JSON.parse(line);
+		if ((req as { type?: unknown })?.type === "queue_item") sock.setTimeout(0);
+		if ((req as { type?: unknown })?.type === "queue_mutate") {
+			if (duplicateQueueField(line)) req = undefined;
+		}
+	} catch {
+		req = undefined;
+	}
+	// A say with a long video is hashed here before its reply (and a retry of it may wait for that
+	// delivery), and Botsun waits up to 30 s for one: handleOwnerRequest lengthens this socket's
+	// idle timeout, but only once the request's signature holds (and its nonce is spent).
+	try {
+		return handleOwnerRequest(c, req, { longerTimeout: () => sock.setTimeout(SAY_UPLOADS_TIMEOUT_MS) });
+	} catch {
+		return { error: "bad request" };
+	}
+}
+
 function listenOwner(c: Conn): void {
-	if (c.server || c.closed) return;
+	if (c.closed) return;
+	c.answer = answerLine;
+	if (c.server) {
+		serveOwner(c, c.server);
+		return;
+	}
 	const path = ownerSock();
 	try {
 		mkdirSync(ownerDir(), { recursive: true, mode: 0o700 });
@@ -2915,7 +2967,18 @@ function listenOwner(c: Conn): void {
 		debug(`owner socket dir: ${(e as NodeJS.ErrnoException).code ?? "error"}`);
 		return;
 	}
-	const server = createServer((sock) => {
+	const server = createServer();
+	serveOwner(c, server);
+	server.listen(path);
+	try { chmodSync(path, 0o600); } catch {}
+	server.unref();
+	c.server = server;
+}
+
+function serveOwner(c: Conn, server: Server): void {
+	server.removeAllListeners("connection");
+	server.removeAllListeners("error");
+	server.on("connection", (sock) => {
 		// One idle timeout for every request; a say that may take a while (a long video hashed here, a
 		// retry waiting for frames still coming) sets a longer one once its signature holds, from
 		// handleOwnerRequest (opts.longerTimeout), so no second handler is ever registered for it.
@@ -2934,26 +2997,7 @@ function listenOwner(c: Conn): void {
 			done = true;
 			const all = Buffer.concat(chunks);
 			const line = all.subarray(0, all.indexOf(10)).toString("utf8");
-			let reply: Record<string, unknown> | Promise<Record<string, unknown>>;
-			let req: unknown;
-			try {
-				req = JSON.parse(line);
-				if ((req as { type?: unknown })?.type === "queue_item") sock.setTimeout(0);
-				if ((req as { type?: unknown })?.type === "queue_mutate") {
-					if (duplicateQueueField(line)) req = undefined;
-				}
-			} catch {
-				req = undefined;
-			}
-			// A say with a long video is hashed here before its reply (and a retry of it may wait for that
-			// delivery), and Botsun waits up to 30 s for one: handleOwnerRequest lengthens this socket's
-			// idle timeout, but only once the request's signature holds (and its nonce is spent).
-			try {
-				reply = handleOwnerRequest(c, req, { longerTimeout: () => sock.setTimeout(SAY_UPLOADS_TIMEOUT_MS) });
-			} catch {
-				reply = { error: "bad request" };
-			}
-			Promise.resolve(reply)
+			Promise.resolve((c.answer ?? answerLine)(c, line, sock))
 				.catch(() => ({ error: "bad request" }))
 				.then((r) => {
 					// queue_item waits with no timeout for its page; once it is written the idle one is back.
@@ -2973,17 +3017,12 @@ function listenOwner(c: Conn): void {
 		sock.on("error", () => {});
 	});
 	server.on("error", (e) => debug(`owner socket: ${(e as NodeJS.ErrnoException).code ?? e.message}`));
-	server.listen(path, () => {
-		try { chmodSync(path, 0o600); } catch {}
-	});
-	server.unref();
-	c.server = server;
 }
 
 function closeOwner(c: Conn): void {
 	const server = c.server;
 	c.server = undefined;
-	c.nonces?.clear();
+	c.issued?.clear();
 	if (!server) return;
 	try { server.close(); } catch {}
 	try { unlinkSync(ownerSock()); } catch {}
@@ -3189,14 +3228,17 @@ function flushNotice(): void {
 }
 
 function watchNotices(ctx: ExtensionContext): void {
-	const ui = ctx.ui as (ExtensionContext["ui"] & { [NOTICE_PATCH]?: boolean }) | undefined;
-	if (!ui || typeof ui.notify !== "function" || ui[NOTICE_PATCH]) return;
+	const ui = ctx.ui as (ExtensionContext["ui"] & { [NOTICE_PATCH]?: true | { send: typeof sendNotice } }) | undefined;
+	if (!ui || typeof ui.notify !== "function") return;
+	const before = ui[NOTICE_PATCH];
+	if (typeof before === "object") before.send = sendNotice;
+	if (before) return;
 	const original = ui.notify.bind(ui);
-	ui[NOTICE_PATCH] = true;
+	const patch = (ui[NOTICE_PATCH] = { send: sendNotice });
 	ui.notify = (message: string, level?: "info" | "warning" | "error") => {
 		try { original(message, level); } catch {}
 		if (level !== "warning" && level !== "error") return;
-		try { sendNotice(level, String(message)); } catch {}
+		try { patch.send(level, String(message)); } catch {}
 	};
 }
 
@@ -3422,6 +3464,30 @@ function connect(c: Conn): void {
 	}
 	c.sock = sock;
 	sock.unref();
+	sock.setEncoding("utf8");
+	c.unread = { text: "", skipping: false };
+	readSocket(c, sock);
+}
+
+function takeSocket(c: Conn): void {
+	if (c.sock) {
+		c.unread ??= { text: "", skipping: false, cut: true };
+		readSocket(c, c.sock);
+	} else if (c.retryTimer) {
+		clearTimeout(c.retryTimer);
+		c.retryTimer = undefined;
+		c.delay = retryBase();
+		scheduleRetry(c);
+	}
+}
+
+function isJson(line: string): boolean {
+	try { JSON.parse(line); return true; } catch { return false; }
+}
+
+function readSocket(c: Conn, sock: Socket): void {
+	for (const event of ["connect", "data", "error", "close"]) sock.removeAllListeners(event);
+	const unread = (c.unread ??= { text: "", skipping: false });
 	sock.on("connect", () => {
 		if (c.sock !== sock) return;
 		c.connected = true;
@@ -3433,23 +3499,25 @@ function connect(c: Conn): void {
 	});
 	// Botsun writes this session's saved color, and a sandbox VM's bridge its token too
 	// (serverLine). Read line by line, at most SERVER_LINE_MAX each, so the socket can't stall.
-	let buf = "";
-	let skipping = false; // inside a line over SERVER_LINE_MAX: dropped to its newline
-	sock.setEncoding("utf8");
+	// `skipping`: inside a line over SERVER_LINE_MAX, dropped to its newline. `cut`: taken over from a
+	// version that kept its half-read line to itself, so a first line that isn't JSON lost its start.
 	sock.on("data", (chunk: string) => {
 		if (c.sock !== sock) return;
-		buf += chunk;
+		unread.text += chunk;
 		let nl;
-		while ((nl = buf.indexOf("\n")) >= 0) {
-			if (!skipping && Buffer.byteLength(buf.slice(0, nl)) <= SERVER_LINE_MAX) {
-				try { c.line?.(c, buf.slice(0, nl)); } catch {} // an uncaught throw in a socket handler ends pi
+		while ((nl = unread.text.indexOf("\n")) >= 0) {
+			const line = unread.text.slice(0, nl);
+			unread.text = unread.text.slice(nl + 1);
+			if (unread.cut && !isJson(line)) return renew(c);
+			unread.cut = false;
+			if (!unread.skipping && Buffer.byteLength(line) <= SERVER_LINE_MAX) {
+				try { c.line?.(c, line); } catch {} // an uncaught throw in a socket handler ends pi
 			}
-			skipping = false;
-			buf = buf.slice(nl + 1);
+			unread.skipping = false;
 		}
-		if (Buffer.byteLength(buf) > SERVER_LINE_MAX) {
-			buf = "";
-			skipping = true;
+		if (Buffer.byteLength(unread.text) > SERVER_LINE_MAX) {
+			unread.text = "";
+			unread.skipping = true;
 		}
 	});
 	sock.on("error", (err) => debug(`socket error: ${(err as NodeJS.ErrnoException).code ?? err.message}`));
@@ -3472,8 +3540,8 @@ function disconnected(c: Conn): void {
 	if (c.events) failRequests(c.events);
 }
 
-/** A new socket for a connection whose own is read by an older version's code, which no /reload can
- * replace (Conn.line came later). The hello that follows says everything again, and is answered so. */
+/** A new socket for a connection from before Conn.line, or one taken over in the middle of a line. The
+ * hello that follows says everything again, and is answered so. */
 function renew(c: Conn): void {
 	clearTimeout(c.retryTimer);
 	c.retryTimer = undefined;
@@ -3494,6 +3562,7 @@ function endSocket(sock: Socket): void {
 function close(c: Conn): void {
 	if (c.closed) return;
 	clearInterval(c.holdScan);
+	handBack(c, c.waiting?.splice(0) ?? []);
 	write(c, "bye", { incarnation: c.queue?.incarnation });
 	releaseSession(c.activeLease);
 	releaseSession(c.resumeLease);
@@ -4272,9 +4341,10 @@ function main(pi: ExtensionAPI): void {
 			conn.color = color;
 			conn.stopJob = stopJob;
 			// A connection made by an older version of this extension (T1, before /reload) has
-			// no nonce map or owner socket yet: upgrade it in place.
-			conn.nonces ??= new Map();
-			conn.nonces.clear(); // a nonce was for the session it was issued in
+			// no owner socket yet: upgrade it in place.
+			conn.nonces = deadNonces();
+			conn.issued = new Map(); // a nonce was for the session it was issued in
+			conn.pinPrompts = undefined; // pi took the open dialog away, and its promise never settles
 			listenOwner(conn);
 			const changed = info.sessionFile !== conn.sessionFile || info.sessionId !== conn.sessionId || info.cwd !== conn.cwd;
 			if (info.sessionId !== conn.sessionId) {
@@ -4292,6 +4362,10 @@ function main(pi: ExtensionAPI): void {
 			const unread = !conn.line;
 			conn.line = serverLine;
 			if (unread) renew(conn);
+			else takeSocket(conn);
+			const waiting = conn.waiting?.splice(0) ?? [];
+			if (left) handBack(conn, waiting, "stopped", false);
+			else for (const [content, , steer] of waiting) inject(content, false, steer);
 			conn.canSteerQueue = () => !!conn && !conn.framing && !pendingCompact(ctx) && !held.length && !afterStop.length && !queuedCompact;
 			bindQueue(conn, ctx, queueReady, invoke, _event.reason);
 			if (rehello) {
@@ -4339,7 +4413,7 @@ function main(pi: ExtensionAPI): void {
 			canSteerQueue: () => !!conn && !conn.framing && !pendingCompact(ctx) && !held.length && !afterStop.length && !queuedCompact,
 			line: serverLine, connected: false, closed: false, delay: retryBase(),
 			busy: false, prompt: null, promptDepth: 0, sessionName, setSessionName, ...info, launch: g[LAUNCH],
-			nonces: new Map(), inject, pendingCompact: () => pendingCompact(ctx), deliver, stop, stopReturning, close, reload, restart, command, commands, models, context, confirm, color, stopJob, sendMessage,
+			nonces: deadNonces(), inject, pendingCompact: () => pendingCompact(ctx), deliver, stop, stopReturning, close, reload, restart, command, commands, models, context, confirm, color, stopJob, sendMessage,
 			events: newEventState(),
 			model: modelOf(ctx),
 		};
@@ -4778,17 +4852,7 @@ function main(pi: ExtensionAPI): void {
 		held = [];
 		heldAt = 0;
 		debug(`held words dropped (${why})`); // never the text
-		escrow(c, out.map(({ content, steer }) => {
-			const text = (steer?.text ?? contentTextOf(content)).trim();
-			const n = Math.max(1, steer?.attachments ?? 0);
-			return {
-				id: steer?.id && STEER_ID.test(steer.id) ? steer.id : randomUUID(),
-				text: text || `[${n} attachment${n === 1 ? "" : "s"}]`,
-				at: Date.now(),
-				sessionId: c.sessionId,
-				why,
-			};
-		}));
+		handBack(c, out.map(({ content, steer }) => ({ 0: content, 2: steer })), why);
 	};
 	pi.on("session_compact", (_event, ctx) => {
 		endCompaction(ctx);
@@ -4835,6 +4899,14 @@ function main(pi: ExtensionAPI): void {
 			// The next instance picks this up in session_start; if none does
 			// (e.g. the opt-in was turned off), say bye after a grace period.
 			c.sendMessage = undefined;
+			c.deliver = undefined;
+			c.issued?.clear();
+			const waiting = (c.waiting ??= []);
+			c.pendingCompact = () => true;
+			c.inject = (...words) => {
+				waiting.push(words);
+				return "held";
+			};
 			clearTimeout(c.handoffTimer);
 			c.handoffTimer = setTimeout(() => close(c), HANDOFF_MS);
 			c.handoffTimer.unref();
