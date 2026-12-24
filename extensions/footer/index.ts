@@ -56,6 +56,7 @@ import { basename, dirname, join, sep } from "node:path";
 import { linkedWorktree } from "../../lib/worktree.ts";
 import { agentDir } from "../../lib/agent-dir.ts";
 import { onFooterTap, publishFooter, publishStatuses } from "../../lib/footer-snapshot.ts";
+import { projectTrusted } from "../../lib/project-trust.ts";
 import { piGit } from "../../lib/safe-git.ts";
 
 import {
@@ -633,9 +634,10 @@ const PI_DEFAULT_THINKING = "medium";
 /**
  * The defaults the provider/model/thinking conditions compare against. Read
  * from the files rather than pi's SettingsManager, which may migrate and
- * write; a missing or broken file just contributes nothing.
+ * write; a missing or broken file just contributes nothing. Like pi, a
+ * project's file counts only when the folder is trusted.
  */
-export function readChipDefaults(cwd: string): ChipDefaults {
+export function readChipDefaults(cwd: string, trusted: boolean): ChipDefaults {
   const read = (file: string): Record<string, unknown> => {
     try {
       const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
@@ -645,7 +647,7 @@ export function readChipDefaults(cwd: string): ChipDefaults {
     }
   };
   const global = read(join(agentDir(), "settings.json"));
-  const project = read(join(cwd, ".pi", "settings.json"));
+  const project = trusted ? read(join(cwd, ".pi", "settings.json")) : {};
   const merged = { ...global, ...project };
   const text = (value: unknown) => (typeof value === "string" && value ? value : undefined);
   const levels = (value: unknown) =>
@@ -3578,7 +3580,7 @@ export default function footerExtension(pi: ExtensionAPI): void {
   pi.on("session_start", async (event, ctx) => {
     await updateReady;
     runtimeContext = ctx;
-    chipDefaults = readChipDefaults(ctx.cwd);
+    chipDefaults = readChipDefaults(ctx.cwd, projectTrusted(ctx));
     // Session-local toggles reset instead of leaking into the next conversation.
     bypassed = false;
     turnStartMs = undefined;
@@ -3722,7 +3724,7 @@ export default function footerExtension(pi: ExtensionAPI): void {
     lastTurnMs = undefined;
     tokensPerChar = DEFAULT_TOKENS_PER_CHAR;
     // Choosing a provider after /login saves it as the default.
-    chipDefaults = readChipDefaults(ctx.cwd);
+    chipDefaults = readChipDefaults(ctx.cwd, projectTrusted(ctx));
     apply(ctx);
   });
   // `!git switch`, `!git commit`, `!echo >> file`: show the result as soon as

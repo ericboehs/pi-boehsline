@@ -1028,18 +1028,19 @@ test("the dir chip: ~ at home, names from dirNames ('' hides), basename elsewher
 test("chip defaults come from settings.json, a project's .pi/settings.json first, thinking falling back to medium", async () => {
   await withAgentDir(async (dir) => {
     const project = mkdtempSync(path.join(tmpdir(), "footer-project-"));
-    assert.deepEqual(readChipDefaults(project), { provider: undefined, model: undefined, thinking: "medium" }, "no settings at all");
+    assert.deepEqual(readChipDefaults(project, true), { provider: undefined, model: undefined, thinking: "medium" }, "no settings at all");
     writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ defaultProvider: "github-copilot", defaultModel: "claude-opus-5.5", defaultThinkingLevel: "high" }));
-    assert.deepEqual(readChipDefaults(project), { provider: "github-copilot", model: "claude-opus-5.5", thinking: "high" });
+    assert.deepEqual(readChipDefaults(project, true), { provider: "github-copilot", model: "claude-opus-5.5", thinking: "high" });
     mkdirSync(path.join(project, ".pi"));
     writeFileSync(path.join(project, ".pi", "settings.json"), JSON.stringify({ defaultModel: "gpt-6" }));
-    assert.deepEqual(readChipDefaults(project), { provider: "github-copilot", model: "gpt-6", thinking: "high" }, "project overrides per key");
+    assert.deepEqual(readChipDefaults(project, true), { provider: "github-copilot", model: "gpt-6", thinking: "high" }, "project overrides per key");
+    assert.equal(readChipDefaults(project, false).model, "claude-opus-5.5", "an untrusted folder's settings aren't pi's either");
     writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ defaultThinkingLevel: "xhigh", modelThinkingLevels: { "a/x": "medium", "b/y": "low", "c/z": 3 } }));
     writeFileSync(path.join(project, ".pi", "settings.json"), JSON.stringify({ modelThinkingLevels: { "b/y": "high" } }));
-    assert.deepEqual(readChipDefaults(project).modelThinking, { "a/x": "medium", "b/y": "high" }, "per-model levels merge, project first");
+    assert.deepEqual(readChipDefaults(project, true).modelThinking, { "a/x": "medium", "b/y": "high" }, "per-model levels merge, project first");
     writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ defaultProvider: "github-copilot", defaultModel: "claude-opus-5.5", defaultThinkingLevel: "high" }));
     writeFileSync(path.join(project, ".pi", "settings.json"), "{ half-written");
-    assert.equal(readChipDefaults(project).model, "claude-opus-5.5", "a broken project file contributes nothing");
+    assert.equal(readChipDefaults(project, true).model, "claude-opus-5.5", "a broken project file contributes nothing");
   });
 });
 
