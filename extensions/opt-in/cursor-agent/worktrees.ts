@@ -129,6 +129,7 @@ export async function applyToRepo(wt: CursorWorktree): Promise<{ files: number }
 	const scratch = mkdtempSync(join(tmpdir(), "pi-cursor-apply-"));
 	const index = join(scratch, "index");
 	let patch: string;
+	let raw: string;
 	try {
 		const env = { GIT_INDEX_FILE: index };
 		// A copy of its index, times kept: files git knows are unchanged are not read again. Filters are off
@@ -143,10 +144,16 @@ export async function applyToRepo(wt: CursorWorktree): Promise<{ files: number }
 		}
 		await addAll((cwd, args) => git(cwd, args, { env }), wt.path, "-A");
 		patch = await git(wt.path, ["diff", "--cached", "--binary", base], { env });
+		raw = await git(wt.path, ["diff", "--cached", "--raw", "-z", "--no-renames", base], { env });
 	} finally {
 		rmSync(scratch, { recursive: true, force: true });
 	}
 	if (!patch.trim()) return { files: 0 };
+	// `apply --check` passes this one, then `apply` stops halfway: it doesn't empty a submodule's folder.
+	for (const [, path] of raw.matchAll(/:160000 1[02]\d{4} [^\0]*\0([^\0]+)\0/g)) {
+		const at = join(wt.repo, path!);
+		if (isDir(at) && readdirSync(at).length > 0) throw new Error(`doesn't apply cleanly to ${wt.repo}: ${path} is a checked-out submodule there, and a file in the worktree`);
+	}
 	try {
 		await git(wt.repo, ["apply", "--check"], { input: patch });
 	} catch (err) {

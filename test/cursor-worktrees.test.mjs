@@ -3,11 +3,12 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { snapshotTree } from "../extensions/opt-in/cursor-agent/diff.ts";
 import { applyToRepo, describe, listWorktrees, removeWorktree } from "../extensions/opt-in/cursor-agent/worktrees.ts";
 
 const sh = (cwd, ...args) =>
@@ -69,6 +70,37 @@ test("applyToRepo: applies uncommitted, untracked and committed work to the repo
 	assert.equal(readFileSync(join(repo, "new.rb"), "utf8"), "x\n");
 	assert.equal(sh(repo, "log", "--oneline").trim().split("\n").length, 1, "nothing committed in the repo");
 	assert.deepEqual(sh(a, "status", "--short").trimEnd().split("\n"), [" M fizz.rb", "?? new.rb"], "worktree's own index untouched");
+});
+
+test("a submodule deleted, or replaced by a file or a link, is in the snapshot and applied", async () => {
+	const { repo, root, add } = setup();
+	const head = sh(repo, "rev-parse", "HEAD").trim();
+	for (const name of ["file", "gone", "link"]) sh(repo, "update-index", "--add", "--cacheinfo", `160000,${head},${name}`);
+	sh(repo, "commit", "-qm", "submodules");
+	for (const name of ["file", "gone", "link"]) mkdirSync(join(repo, name));
+	const a = add("pi-a");
+	for (const name of ["file", "gone", "link"]) rmSync(join(a, name), { recursive: true });
+	writeFileSync(join(a, "file"), "text\n");
+	symlinkSync("fizz.rb", join(a, "link"));
+	writeFileSync(join(a, "new.rb"), "x\n");
+
+	for (const opts of [{}, { trackedFrom: sh(a, "rev-parse", "HEAD^{tree}").trim() }]) {
+		const snap = await snapshotTree(a, opts);
+		const tree = sh(repo, "ls-tree", snap.tree);
+		assert.match(tree, /^100644 blob \w+\tfile$/m);
+		assert.match(tree, /^120000 blob \w+\tlink$/m);
+		assert.doesNotMatch(tree, /\tgone$/m);
+	}
+
+	const [wt] = await listWorktrees(root);
+	writeFileSync(join(repo, "file", "kept"), "kept\n");
+	await assert.rejects(applyToRepo(wt), /doesn't apply cleanly.*file is a checked-out submodule/);
+	assert.equal(existsSync(join(repo, "new.rb")), false, "nothing is applied");
+	rmSync(join(repo, "file", "kept"));
+	await applyToRepo(wt);
+	assert.equal(readFileSync(join(repo, "file"), "utf8"), "text\n");
+	assert.equal(readFileSync(join(repo, "link"), "utf8"), "a\nb\nc\n");
+	assert.equal(readFileSync(join(repo, "new.rb"), "utf8"), "x\n");
 });
 
 test("applyToRepo: applies nothing when the patch conflicts", async () => {
