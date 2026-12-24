@@ -5,8 +5,9 @@
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { createHash, generateKeyPairSync, sign as cryptoSign } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash, generateKeyPairSync, randomBytes, sign as cryptoSign } from "node:crypto";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { open as openFile } from "node:fs/promises";
 import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -179,6 +180,12 @@ function phone() {
 	};
 	const say = (nonce, text, id, sid) =>
 		({ type: "say", text, client_id: id, ...signed(nonce, "say", `botsun-propose-text-v2\n${id}\n${text}`, sid) });
+	say.video = (nonce, text, id, bytes) => {
+		const up = { path: join(process.env.BOTSUN_UPLOADS_DIR, `${randomBytes(16).toString("hex")}.part`), name: "clip.mp4", mime: "video/mp4", bytes: bytes.length, sha256: sha(bytes) };
+		writeFileSync(up.path, bytes, { mode: 0o600 });
+		const payload = `botsun-say-attach-v2\n${id}\n${sha(text)}\nupload ${sha(up.name)} ${up.sha256} ${up.bytes}`;
+		return { type: "say", text, uploads: [up], client_id: id, ...signed(nonce, "say_attach", payload) };
+	};
 	say.act = (nonce, type) => ({ type, ...signed(nonce, type, type) });
 	return say;
 }
@@ -378,9 +385,11 @@ for (const version of [undefined, "today"]) test(`a retry after the reload is a 
 	assert.equal(a.sent.length + b.sent.length, 1);
 });
 
+let retryOf;
 async function openSay(version) {
 	const srv = await botsun();
 	const say = phone();
+	retryOf = (n) => say(n, "behind a video", ID);
 	const a = await first(srv, "A", { version });
 	let open;
 	const gate = new Promise((r) => { open = r; });
@@ -432,6 +441,77 @@ test("words ready while pi moves to another conversation go back to the phone", 
 	assert.equal(b.sent.length, 0);
 });
 
+const returned = (srv) => srv.lines.filter((l) => l.type === "returned").flatMap((l) => l.steers.map((s) => [l.session_id, s.id, s.text, s.why]));
+const BACK = [["sid-b", ID, "behind a video", "stopped"]];
+
+for (const reason of ["new", "resume", "fork"]) test(`words behind a video go back to the phone after a /${reason}, not into the other conversation`, async () => {
+	const { srv, a, open, waiting } = await openSay();
+	const b = await swap(a, "B", { reason, sid: "sid-b" });
+	open();
+	await settled();
+	assert.deepEqual(await waiting, { ok: true, delivered: "duplicate" }, "they are not taken twice");
+	await answersAlone(srv, "B");
+	assert.equal(a.sent.length + b.sent.length, 0);
+	assert.deepEqual(returned(srv), BACK);
+});
+
+test("words behind a video go in once when pi is back in their conversation by then", async () => {
+	const { srv, a, open } = await openSay();
+	const b = await swap(a, "B", { reason: "new", sid: "sid-b" });
+	const c = await swap(b, "C", { reason: "resume", sid: "sid-a" });
+	open();
+	await settled();
+	await answersAlone(srv, "C");
+	assert.deepEqual([a, b, c].map((m) => m.sent.map((s) => s.content)), [[], [], ["behind a video"]]);
+	assert.deepEqual(returned(srv), []);
+});
+
+async function openVideo(t) {
+	process.env.BOTSUN_UPLOADS_DIR = mkdtempSync(join(home, "uploads-"));
+	process.env.BOTSUN_OWNER_INBOX = mkdtempSync(join(home, "inbox-"));
+	cleanups.push(() => { delete process.env.BOTSUN_UPLOADS_DIR; delete process.env.BOTSUN_OWNER_INBOX; });
+	const srv = await botsun();
+	const say = phone();
+	const a = await first(srv, "A");
+	const probe = await openFile(keysFile);
+	const files = Object.getPrototypeOf(probe);
+	await probe.close();
+	let open, reading;
+	const gate = new Promise((r) => { open = r; });
+	const started = new Promise((r) => { reading = r; });
+	const read = files.read;
+	t.mock.method(files, "read", async function (...args) { reading(); await gate; return read.apply(this, args); });
+	const reply = ask(say.video(await nonce(), "behind a video", ID, Buffer.from("not really a film")));
+	await started;
+	return { srv, a, open, reply, inbox: () => readdirSync(join(process.env.BOTSUN_OWNER_INBOX, String(process.pid))) };
+}
+
+test("a long video still being hashed at a /new goes back to the phone, and its copy is removed", async (t) => {
+	const { srv, a, open, reply, inbox } = await openVideo(t);
+	const b = await swap(a, "B", { reason: "new", sid: "sid-b" });
+	open();
+	assert.deepEqual(await reply, { ok: true, delivered: "held" });
+	await settled();
+	await answersAlone(srv, "B");
+	assert.equal(a.sent.length + b.sent.length, 0);
+	assert.deepEqual(returned(srv), BACK);
+	assert.deepEqual(inbox(), []);
+});
+
+test("a long video still being hashed at a reload goes in once", async (t) => {
+	const { srv, a, open, reply, inbox } = await openVideo(t);
+	const b = await swap(a, "B");
+	open();
+	assert.deepEqual(await reply, { ok: true, delivered: "prompt" });
+	await settled();
+	await answersAlone(srv, "B");
+	assert.equal(a.sent.length, 0);
+	assert.equal(b.sent.length, 1);
+	assert.match(b.sent[0].content, /^behind a video\n/);
+	assert.equal(inbox().length, 1);
+	assert.deepEqual(returned(srv), []);
+});
+
 test("words ready when no new copy ever starts go back to the phone before the bye", async (t) => {
 	const { srv, a, open } = await openSay();
 	t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -447,6 +527,100 @@ test("words ready when no new copy ever starts go back to the phone before the b
 	assert.equal(srv.lines.at(-2).steers[0].text, "behind a video");
 	assert.ok(!held(), "the connection is gone");
 	assert.equal(existsSync(pidSock), false);
+});
+
+async function closedEarly(t) {
+	const { srv, a, open, waiting } = await openSay();
+	const old = held();
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const stopped = a.stop("reload");
+	t.mock.timers.tick(0);
+	await stopped;
+	t.mock.timers.tick(10_000);
+	t.mock.timers.reset();
+	assert.equal(old.closed, true);
+	const ready = async () => {
+		open();
+		await until(() => !old.saidPending.size, "the delivery");
+		return waiting;
+	};
+	return { srv, a, old, ready };
+}
+async function startAgain(srv, sid) {
+	const b = await mount("B", { sid });
+	await b.start("reload");
+	await until(() => srv.types().filter((l) => l === "hello").length === 2, "a new connection");
+	return b;
+}
+
+test("words ready after the handoff gave up go to the connection that replaced it, once", async (t) => {
+	const { srv, a, old, ready } = await closedEarly(t);
+	const b = await startAgain(srv);
+	assert.ok(held() !== old, "a new connection");
+	assert.deepEqual(await ready(), { ok: true, delivered: "duplicate" });
+	assert.equal(a.sent.length, 0);
+	assert.deepEqual(b.sent.map((s) => s.content), ["behind a video"]);
+	assert.equal(old.waiting.length, 0);
+	assert.deepEqual(await ask(retryOf(await nonce())), { ok: true, delivered: "duplicate" }, "a retry on the new connection");
+	assert.equal(b.sent.length, 1);
+	assert.deepEqual(returned(srv), []);
+});
+
+test("words the phone sent again on the new connection don't go in a second time from the old one", async (t) => {
+	const { srv, ready } = await closedEarly(t);
+	const b = await startAgain(srv);
+	assert.deepEqual(await ask(retryOf(await nonce())), { ok: true, delivered: "prompt" });
+	await ready();
+	await answersAlone(srv, "B");
+	assert.deepEqual(b.sent.map((s) => s.content), ["behind a video"]);
+	assert.deepEqual(returned(srv), []);
+});
+
+test("words ready after the handoff gave up go back to the phone when pi is in another conversation", async (t) => {
+	const { srv, ready } = await closedEarly(t);
+	const b = await startAgain(srv, "sid-b");
+	await ready();
+	await answersAlone(srv, "B");
+	assert.equal(b.sent.length, 0);
+	assert.deepEqual(returned(srv), BACK);
+});
+
+test("words ready after the handoff gave up, with nobody there, are logged and go nowhere later", async (t) => {
+	process.env.BOTSUN_OWNER_DEBUG = "1";
+	cleanups.push(() => { delete process.env.BOTSUN_OWNER_DEBUG; });
+	const logged = [];
+	t.mock.method(console, "error", (line) => logged.push(String(line)));
+	const { srv, a, old, ready } = await closedEarly(t);
+	void ready().catch(() => {});
+	await until(() => !old.saidPending.size, "the end of it");
+	await until(() => logged.some((l) => /owner say with a video: .*closed/.test(l)), "a line in the log");
+	assert.ok(!logged.some((l) => l.includes("behind a video")), "never the words");
+	const b = await startAgain(srv);
+	assert.equal(a.sent.length + b.sent.length + old.waiting.length, 0);
+	assert.deepEqual(returned(srv), []);
+});
+
+test("a start that throws between the two takeovers still ends in a bye, with the waiting words back at the phone", async (t) => {
+	const { srv, a, open } = await openSay();
+	const c = held();
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const stopped = a.stop("reload");
+	t.mock.timers.tick(0);
+	await stopped;
+	open();
+	while (c.saidPending.size) await new Promise((r) => setImmediate(r));
+	const b = await mount("B");
+	Object.defineProperty(c, "line", { configurable: true, get: () => () => {}, set: () => { throw new Error("boom"); } });
+	await assert.rejects(b.start("reload"), /boom/);
+	assert.equal((await ask({ type: "nonce" })).error, "this session has no id yet");
+	t.mock.timers.tick(10_000);
+	t.mock.timers.reset();
+	await until(() => srv.types().includes("bye"), "a bye");
+	assert.equal(c.closed, true);
+	assert.ok(!held(), "the next start opens its own");
+	assert.equal(existsSync(pidSock), false);
+	assert.deepEqual(returned(srv), [["sid-a", ID, "behind a video", "stopped"]]);
+	assert.equal(a.sent.length + b.sent.length, 0);
 });
 
 test("five reloads, a /new, a /resume and a /fork: one server, one listener each, the last copy answers", async () => {

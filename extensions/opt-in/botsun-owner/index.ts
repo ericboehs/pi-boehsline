@@ -979,6 +979,8 @@ export function handleOwnerRequest(c: Conn, req: unknown, opts: { longerTimeout?
 	const denied = verifyDevice(c, r, { decision: say.decision, digest: () => say.digest,
 		v2: { kind: "session", decision: say.decision, payload: () => say.payload } });
 	if (denied) return { error: denied };
+	// The conversation it was signed for: pi may be in another by the time a video is ready (putIn).
+	const { sessionId } = c;
 	// The signature holds (and its nonce is spent): this say may hash a long video for a second or
 	// two, and a retry of one may wait for frames still coming. Botsun waits up to 30 s for one, so
 	// the socket's 5 s idle timeout gets longer from here.
@@ -1003,7 +1005,7 @@ export function handleOwnerRequest(c: Conn, req: unknown, opts: { longerTimeout?
 		// Long videos: copied into the inbox and hashed again here before anything goes in (a second or
 		// two for 500 MB; Botsun waits up to 30 s), so the reply says whether this session has them.
 		if (uploads.length) {
-			const uploadsSay = deliverUploads(c, text, images, files, uploads, checked?.dir, clientId, said, digest);
+			const uploadsSay = deliverUploads(c, text, images, files, uploads, checked?.dir, clientId, said, digest, sessionId);
 			// On its way from now, not only once the take is done: a retry that arrives while a long
 			// video is copied and hashed must wait for that delivery, not be answered "duplicate" for
 			// a message that may still fail. deliverUploads hands the wait over to its frames below
@@ -1016,7 +1018,7 @@ export function handleOwnerRequest(c: Conn, req: unknown, opts: { longerTimeout?
 		try {
 			// A queued say's frames are injected from a promise of their own: a throw there never reaches
 			// this reply, so it forgets the id through onFail.
-			outcome = deliverSay(c, text, images, files, { clientId, onFail: () => saidForget(c, said, digest) });
+			outcome = deliverSay(c, text, images, files, { clientId, sessionId, onFail: () => saidForget(c, said, digest) });
 		} catch (e) {
 			// A delivery that threw didn't go in: forget the id, so the phone's next try is delivered.
 			saidForget(c, said, digest);
@@ -1056,7 +1058,7 @@ export function handleOwnerRequest(c: Conn, req: unknown, opts: { longerTimeout?
  * socket's idle timeout. The queue is held from the moment the take starts, so a text say sent while
  * the video is hashed can't overtake it, and the id stays on its way until the frames are in. */
 async function deliverUploads(c: Conn, text: string, images: Image[], files: File[], uploads: Upload[], dir: string | undefined,
-	clientId: string | undefined, said: string | undefined, digest: string): Promise<Record<string, unknown>> {
+	clientId: string | undefined, said: string | undefined, digest: string, sessionId: string | null): Promise<Record<string, unknown>> {
 	// What was ahead before this take (nothing, usually): only an inject with something ahead of it
 	// is handed to a promise of its own, so a refusal with nothing ahead reaches the reply and the
 	// phone keeps its copy to try again.
@@ -1085,7 +1087,7 @@ async function deliverUploads(c: Conn, text: string, images: Image[], files: Fil
 	// and handed back on the reply rather than on c.framing (below the phone never sees them).
 	let reply: Record<string, unknown>;
 	try {
-		reply = deliverSay(c, text, images, files, { clientId, uploads: taken, inOrder: true, after: earlier }) as Record<string, unknown>;
+		reply = deliverSay(c, text, images, files, { clientId, sessionId, uploads: taken, inOrder: true, after: earlier }) as Record<string, unknown>;
 	} catch (e) {
 		// pi refused the message as it went in (a video's frames are the only other way to throw, and
 		// that is below): nothing went in, so the copies go, the id is forgotten, and the queue this
@@ -1697,7 +1699,17 @@ const FRAMES = Symbol("frames");
  * everything from this line on is for the agent only, and the host cuts it before their phone bubble. */
 export const NOTES_MARK = "--- botsun: notes for the agent, not shown on the phone ---";
 
-function deliverSay(c: Conn, text: string, images: Image[], files: File[], opts: { noCommands?: boolean; clientId?: string; uploads?: Saved[]; inOrder?: boolean; after?: Promise<void>; onFail?: () => void } = {}): Record<string, unknown> | Promise<Record<string, unknown>> {
+/** The phone's words into the conversation they were signed for (`sessionId`), or back to the phone
+ * ("returned") when pi has moved to another since. */
+function putIn(c: Conn, sessionId: string | null, content: string | UserContent[], steer: SteerMeta): "held" | "returned" | undefined {
+	if (c.sessionId === sessionId) return c.inject(content, c.busy, steer);
+	debug("owner say handed back: pi moved to another session");
+	handBack(c, [{ 0: content, 2: steer }]);
+	return "returned";
+}
+
+/** `opts.sessionId`: the conversation the words were signed for, when that wasn't checked just now. */
+function deliverSay(c: Conn, text: string, images: Image[], files: File[], opts: { noCommands?: boolean; clientId?: string; sessionId?: string | null; uploads?: Saved[]; inOrder?: boolean; after?: Promise<void>; onFail?: () => void } = {}): Record<string, unknown> | Promise<Record<string, unknown>> {
 	// The copies this call made itself (opts.uploads are its caller's: deliverUploads drops those).
 	let mine: Saved[] = [];
 	let saved: Saved[];
@@ -1719,7 +1731,9 @@ function deliverSay(c: Conn, text: string, images: Image[], files: File[], opts:
 		return pics.length ? [...(said.trim() ? [{ type: "text" as const, text: said }] : []), ...pics] : said;
 	};
 	const notes = saved.map((s) => s.note);
-	if (!opts.noCommands && !images.length && !notes.length && c.command) {
+	const sessionId = opts.sessionId === undefined ? c.sessionId : opts.sessionId;
+	const moved = c.sessionId !== sessionId;
+	if (!moved && !opts.noCommands && !images.length && !notes.length && c.command) {
 		const outcome = c.command(text, c.busy);
 		if (typeof outcome === "string") { dropMine(); return { error: outcome }; }
 		if (outcome === null) {
@@ -1733,7 +1747,7 @@ function deliverSay(c: Conn, text: string, images: Image[], files: File[], opts:
 		}
 	}
 	// Words a compaction holds are "held": pi would refuse them as a prompt (2026-11-10).
-	const delivered = c.pendingCompact?.() ? "held" : c.busy ? "steer" : "prompt";
+	const delivered = moved || c.pendingCompact?.() ? "held" : c.busy ? "steer" : "prompt";
 	// A reply chained behind an earlier one (`after`) goes in from a promise of its own, even when none
 	// of its files is a video: injecting it now would overtake the video ahead of it.
 	if (saved.some((s) => s.video) || (opts.inOrder ? opts.after !== undefined : c.framing !== undefined)) {
@@ -1744,7 +1758,8 @@ function deliverSay(c: Conn, text: string, images: Image[], files: File[], opts:
 		const frames: Promise<void> = queue
 			.then(() => withFrames(saved, runFile))
 			.then(({ notes, frames }) => {
-				c.inject(compose(notes, frames), c.busy, { id: opts.clientId, text, attachments: attached });
+				const put = putIn(c, sessionId, compose(notes, frames), { id: opts.clientId, text, attachments: attached });
+				if (put === "returned") dropTaken(saved);
 			});
 		if (opts.inOrder) {
 			// This job is the framing queue (deliverUploads' take), so nothing is chained here: hand the
@@ -1770,13 +1785,17 @@ function deliverSay(c: Conn, text: string, images: Image[], files: File[], opts:
 		debug(`owner say accepted (${text.length} chars, ${images.length} photos, ${files.length} files, frames pending)`);
 		return { ok: true, delivered };
 	}
-	let kept: ReturnType<Conn["inject"]>;
+	let kept: ReturnType<typeof putIn>;
 	try {
-		kept = c.inject(compose(notes, []), c.busy, { id: opts.clientId, text, attachments: attached });
+		kept = putIn(c, sessionId, compose(notes, []), { id: opts.clientId, text, attachments: attached });
 	} catch (e) {
 		// pi refused it: nothing went in, so the copies this reply made go with it.
 		dropMine();
 		throw e;
+	}
+	if (kept === "returned") {
+		dropTaken(saved);
+		return { ok: true, delivered: "held" };
 	}
 	debug(`owner say accepted (${text.length} chars, ${images.length} photos, ${files.length} files)`); // never the text
 	// The inject knows what happened just now (`delivered` was guessed before it): a compaction it
