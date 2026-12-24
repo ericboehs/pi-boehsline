@@ -1,0 +1,544 @@
+// The pi a timer wake opened, with the real scheduler, bg and guardian wrapper on one bus.
+import { fakePi, makeSession, newProcess, saveTimers, savedTimers, schedulerDir, scratch, settleTicks } from "./helpers/woken-pi.mjs";
+
+import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { hostname } from "node:os";
+import { join } from "node:path";
+import { beforeEach, test } from "node:test";
+
+import bg from "../extensions/bg/index.ts";
+import { registerBgCodemode } from "../extensions/bg/codemode.ts";
+import scheduler, { wakeableTimers } from "../packages/scheduler/extensions/session-scheduler.ts";
+import { indexPath, readSessionIndex } from "../packages/scheduler/extensions/lib/session-index.ts";
+import { lifecyclePath, readLifecycle } from "../packages/scheduler/extensions/lib/lifecycle.ts";
+import { processStart } from "../packages/scheduler/extensions/lib/process-identity.ts";
+import { emptyTimerWakeState, readTimerWakeState, timerWakeStatePath, timerWakeSwitchPath } from "../packages/scheduler/extensions/lib/timer-wake-state.ts";
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const NOW = Date.UTC(2026, 11, 24, 15, 0, 0);
+const WAKE_ID = "00112233445566aa";
+
+/** A guardian that answers, for the tests that aren't about it. */
+const guardian = (api) => api.events.on("approval-guardian:status", ({ reply }) => reply({ bypassed: false }));
+const once = (id, fields = {}) => ({ id, kind: "once", prompt: `say ${id}`, createdAt: NOW - HOUR, nextRunAt: NOW - MIN, ...fields });
+const loop = (id, fields = {}) => ({ id, kind: "interval", intervalMs: HOUR, prompt: `say ${id}`, createdAt: NOW - HOUR, nextRunAt: NOW - MIN, ...fields });
+
+beforeEach(() => {
+  for (const name of readdirSync(schedulerDir)) rmSync(join(schedulerDir, name), { recursive: true, force: true });
+  mkdirSync(join(schedulerDir, "sessions"), { recursive: true });
+  newProcess();
+});
+
+function switchOn(enabled = true, since = NOW - 2 * HOUR) {
+  writeFileSync(timerWakeSwitchPath(), JSON.stringify({ v: 1, enabled, since }));
+}
+
+/** The wake `claim` left for this chat, in flight. */
+function claimed(session, fields = {}, state = {}) {
+  switchOn();
+  const wake = { wakeId: WAKE_ID, sessionId: session.id, sessionFile: session.file, cwd: session.cwd, timerId: "mine", dueAt: NOW - MIN, at: NOW - 5_000, ...fields };
+  writeFileSync(timerWakeStatePath(), JSON.stringify({ ...emptyTimerWakeState(), wakes: { [WAKE_ID]: wake }, ...state }));
+}
+
+const outcome = () => readTimerWakeState().state?.wakes[WAKE_ID]?.outcome?.reason;
+
+/** Open `session` as a timer wake does. The clock and the timers are the test's. */
+async function wake(t, session, { extensions = [guardian, scheduler], beforeStart, id = WAKE_ID } = {}) {
+  if (!t.clock) {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW });
+    t.clock = true;
+  }
+  process.env.PI_TIMER_WAKE_ID = id;
+  process.env.PI_TIMER_WAKE_SESSION = session.id;
+  const pi = await fakePi(session, extensions).load();
+  await beforeStart?.(pi);
+  await pi.start();
+  t.mock.timers.tick(1);
+  await settleTicks();
+  t.after(() => pi.shutdown());
+  return pi;
+}
+
+/** /reload: a new instance of every extension, in the same process. */
+async function reload(t, pi, extensions) {
+  await pi.shutdown("reload");
+  const next = await fakePi(pi.session, extensions).load();
+  await next.start("reload");
+  t.mock.timers.tick(1);
+  await settleTicks();
+  t.after(() => next.shutdown());
+  return next;
+}
+
+test("only the claimed timer fires; the rest arrive after the owner's first message, his first", async (t) => {
+  for (const how of ["type", "phone"]) {
+    newProcess();
+    const session = makeSession();
+    saveTimers(session, [once("mine"), once("second"), once("agents", { source: "agent" }), loop("often", { wake: "always" })]);
+    claimed(session);
+    const pi = await wake(t, session);
+    assert.equal(pi.delivered.length, 1);
+    assert.match(pi.delivered[0], /say mine$/);
+    assert.deepEqual(savedTimers(session).map((task) => task.id), ["second", "agents", "often"], "removed before it was sent, the rest still listed");
+    await pi.quiet();
+    t.mock.timers.tick(HOUR);
+    await pi.quiet();
+    assert.equal(pi.delivered.length, 1, "held for as long as he is away");
+
+    pi[how]("hello");
+    await pi.quiet();
+    t.mock.timers.tick(20_000);
+    await pi.quiet();
+    assert.equal(pi.delivered[1], "hello");
+    const rest = pi.delivered.slice(2).map((text) => /say (\w+)/.exec(text)[1]).sort();
+    assert.deepEqual(rest, ["agents", "often", "second"], how);
+    assert.match(pi.delivered[2], /because this session was waiting for the user's first message/);
+    assert.deepEqual(pi.refused, []);
+    assert.equal(readLifecycle(session.id).ownerWrote, true);
+  }
+});
+
+test("the first message only lifts the hold: nothing goes out from its own event", async (t) => {
+  const session = makeSession();
+  saveTimers(session, [once("mine", { nextRunAt: NOW + HOUR }), once("second")]);
+  claimed(session);
+  const pi = await wake(t, session);
+  assert.equal(pi.delivered.length, 0);
+  // Mid-preflight pi still says idle: a second prompt here would cost one of the two.
+  pi.phone("hello");
+  assert.equal(pi.ctx.isIdle(), true);
+  await settleTicks();
+  assert.deepEqual(pi.delivered, ["hello"]);
+  t.mock.timers.tick(9_000);
+  await settleTicks();
+  assert.deepEqual(pi.delivered, ["hello"], "not while his turn runs");
+  await pi.quiet();
+  assert.match(pi.delivered[1], /say second/);
+  assert.equal(pi.delivered.length, 2);
+  assert.deepEqual(pi.refused, []);
+});
+
+test("a first message that starts no turn: held timers go after 10 idle seconds", async (t) => {
+  const session = makeSession();
+  saveTimers(session, [once("mine", { nextRunAt: NOW + HOUR }), once("second"), once("third")]);
+  claimed(session);
+  const pi = await wake(t, session);
+  pi.api.events.emit("botsun:owner-message", { sessionId: session.id });
+  t.mock.timers.tick(9_900);
+  await settleTicks();
+  assert.equal(pi.delivered.length, 0);
+  t.mock.timers.tick(200);
+  await settleTicks();
+  assert.equal(pi.delivered.length, 1, "one at a time");
+  await pi.quiet();
+  assert.equal(pi.delivered.length, 2);
+  assert.deepEqual(pi.refused, []);
+});
+
+test("another agent's message, and an event for another chat, release nothing", async (t) => {
+  const session = makeSession();
+  saveTimers(session, [once("mine"), once("second")]);
+  claimed(session);
+  const pi = await wake(t, session);
+  await pi.quiet();
+  pi.extension("from another agent");
+  await pi.quiet();
+  pi.api.events.emit("botsun:owner-message", { sessionId: "someone-else" });
+  pi.api.events.emit("botsun:owner-message", {});
+  pi.api.events.emit("botsun:owner-message", undefined);
+  t.mock.timers.tick(60_000);
+  await pi.quiet();
+  assert.equal(pi.delivered.length, 2, "the claimed timer and the agent's own words");
+  assert.equal(readLifecycle(session.id).ownerWrote, undefined);
+});
+
+test("the hold survives /reload, and an agent's new timer is held too", async (t) => {
+  const session = makeSession();
+  saveTimers(session, [once("mine"), once("second")]);
+  claimed(session);
+  const first = await wake(t, session);
+  await first.quiet();
+  const pi = await reload(t, first, [guardian, scheduler]);
+  assert.equal(readLifecycle(session.id).timerWakeId, WAKE_ID);
+  await pi.commands.get("once").handler("1m added later", pi.ctx);
+  t.mock.timers.tick(10 * MIN);
+  await pi.quiet();
+  assert.deepEqual(pi.delivered, []);
+  pi.type("hello");
+  await pi.quiet();
+  assert.equal(pi.delivered.length, 3);
+  assert.equal(pi.delivered[0], "hello");
+});
+
+test("/reload while his message is on its way still releases what was held", async (t) => {
+  const session = makeSession();
+  saveTimers(session, [once("mine", { nextRunAt: NOW + HOUR }), once("second")]);
+  claimed(session);
+  const first = await wake(t, session);
+  first.api.events.emit("botsun:owner-message", { sessionId: session.id });
+  const pi = await reload(t, first, [guardian, scheduler]);
+  assert.deepEqual(pi.delivered, [], "still waits its turn");
+  t.mock.timers.tick(10_100);
+  await pi.quiet();
+  assert.equal(pi.delivered.length, 1);
+  assert.match(pi.delivered[0], /say second/);
+});
+
+test("a held timer past its misfire is dropped at the first message, with the usual notice", async (t) => {
+  const session = makeSession();
+  saveTimers(session, [once("mine"), once("skips", { misfire: "skip" }), once("hour", { misfire: HOUR }), once("ever", { misfire: "always" })]);
+  claimed(session);
+  const pi = await wake(t, session);
+  await pi.quiet();
+  t.mock.timers.tick(10 * HOUR);
+  pi.type("morning");
+  await settleTicks();
+  for (const id of ["skips", "hour"]) assert.ok(pi.notices.some((text) => text.startsWith(`Skipped ${id}:`)), id);
+  await pi.quiet();
+  assert.deepEqual(pi.delivered.slice(1).map((text) => text.split("\n").at(-1)), ["morning", "say ever"]);
+  assert.deepEqual(savedTimers(session), []);
+});
+
+// ── the last check, inside pi ──
+
+for (const [name, setup, reason] of [
+  ["the wake is gone", (s) => claimed(s, {}, { wakes: {} }), undefined],
+  ["the wake already failed", (s) => claimed(s, { outcome: { reason: "no-start", at: NOW } }), "no-start"],
+  ["the switch went off", (s) => { claimed(s); switchOn(false); }, "switch-off"],
+  ["the switch file is gone", (s) => { claimed(s); rmSync(timerWakeSwitchPath()); }, "switch-off"],
+  ["the switch was turned off and on again", (s) => { claimed(s); switchOn(true, NOW); }, "switch-off"],
+  ["the chat was muted", (s) => claimed(s, {}, { mutes: { [s.id]: NOW } }), "muted"],
+  ["the state file is gone", (s) => { claimed(s); rmSync(timerWakeStatePath()); }, undefined],
+  ["the state file is damaged", (s) => { claimed(s); writeFileSync(timerWakeStatePath(), "{"); }, undefined],
+  ["the timer has another due time", (s) => claimed(s, { dueAt: NOW - 2 * MIN }), "timer-gone"],
+  ["the timer isn't in the chat", (s) => claimed(s, { timerId: "other" }), "timer-gone"],
+]) {
+  test(`sends nothing and holds everything: ${name}`, async (t) => {
+    const session = makeSession();
+    saveTimers(session, [once("mine"), once("second")]);
+    const pi = await wake(t, session, { beforeStart: () => setup(session) });
+    assert.deepEqual(pi.delivered, []);
+    assert.equal(outcome(), reason);
+    assert.deepEqual(savedTimers(session).map((task) => task.id), ["mine", "second"]);
+    pi.type("hello");
+    await pi.quiet();
+    assert.equal(pi.delivered.length, 3, "all of them after his message");
+  });
+}
+
+for (const [name, task] of [["an agent's", { source: "agent" }], ["one marked --no-wake", { timerWake: "never" }], ["a paused one", { paused: true }]]) {
+  test(`a claim for ${name} timer sends nothing`, async (t) => {
+    const session = makeSession();
+    saveTimers(session, [once("mine", task)]);
+    claimed(session);
+    const pi = await wake(t, session);
+    assert.deepEqual(pi.delivered, []);
+    assert.equal(outcome(), "timer-gone");
+  });
+}
+
+const answers = (...given) => (api) => api.events.on("approval-guardian:status", ({ reply }) => given.forEach((answer) => reply(answer)));
+for (const [name, extension] of [
+  ["no guardian", () => {}],
+  ["bypassed", answers({ bypassed: true })],
+  ["two answers", answers({ bypassed: false }, { bypassed: false })],
+  ["a late answer", (api) => api.events.on("approval-guardian:status", ({ reply }) => setImmediate(() => reply({ bypassed: false })))],
+  ["bypassed left out", answers({})],
+  ["bypassed not a boolean", answers({ bypassed: 0 })],
+  ["no answer at all in it", answers(undefined)],
+]) {
+  test(`the guardian must say it is on: ${name}`, async (t) => {
+    const session = makeSession();
+    saveTimers(session, [once("mine")]);
+    claimed(session);
+    const pi = await wake(t, session, { extensions: [extension, scheduler] });
+    assert.deepEqual(pi.delivered, []);
+    assert.equal(outcome(), "guardian-off");
+  });
+}
+
+test("a woken pi leaves when another has the chat, or when it can't tell, and changes neither file", async (t) => {
+  const other = process.ppid;
+  const record = (session, fields = {}) => writeFileSync(lifecyclePath(session.id), JSON.stringify({
+    v: 1, sessionFile: session.file, cwd: session.cwd, host: hostname(), pid: other, pidStart: processStart(other),
+    liveSince: NOW - MIN, lastSeen: NOW - MIN, state: "live", opener: "manual", ...fields,
+  }));
+  const entry = (session, fields = {}) => ({ sessionFile: session.file, cwd: session.cwd, host: hostname(), liveSince: 1, count: 1, updatedAt: 1, ...fields });
+  const index = (sessions) => writeFileSync(indexPath(), JSON.stringify({ v: 1, sessions }));
+  const cases = {
+    "opened by hand during boot": (s) => record(s),
+    "no start time": (s) => record(s, { pidStart: undefined }),
+    "on another host": (s) => record(s, { host: "elsewhere" }),
+    "an unreadable lifecycle file": (s) => writeFileSync(lifecyclePath(s.id), "{"),
+    "a lifecycle file of another shape": (s) => writeFileSync(lifecyclePath(s.id), "{}"),
+    "held in the index": (s) => index({ [s.id]: entry(s, { pid: other, pidStart: processStart(other) }) }),
+    "held in the index, no start": (s) => index({ [s.id]: entry(s, { pid: other }) }),
+    "held in the index on another host": (s) => index({ [s.id]: entry(s, { pid: other, host: "elsewhere" }) }),
+    "a corrupt index": () => writeFileSync(indexPath(), "{"),
+    "an unreadable index": () => mkdirSync(indexPath()),
+    "a malformed entry": (s) => index({ [s.id]: { ...entry(s), count: "one" } }),
+  };
+  const read = (path) => { try { return readFileSync(path, "utf8"); } catch (error) { return error.code; } };
+  for (const [name, setup] of Object.entries(cases)) {
+    newProcess();
+    rmSync(indexPath(), { recursive: true, force: true });
+    const session = makeSession();
+    saveTimers(session, [once("mine")]);
+    claimed(session);
+    setup(session);
+    const before = [read(lifecyclePath(session.id)), read(indexPath())];
+    const pi = await wake(t, session);
+    assert.equal(pi.shutdowns, 1, name);
+    await pi.endTurn();
+    await pi.shutdown();
+    assert.deepEqual([read(lifecyclePath(session.id)), read(indexPath())], before, name);
+    assert.deepEqual(pi.delivered, [], name);
+    assert.match(outcome(), name === "opened by hand during boot" || name === "held in the index" ? /^open-elsewhere$/ : /^cannot-tell$/, name);
+  }
+});
+
+test("a woken pi leaves when ps fails for a live holder", async (t) => {
+  const session = makeSession();
+  saveTimers(session, [once("mine")]);
+  claimed(session);
+  writeFileSync(lifecyclePath(session.id), JSON.stringify({
+    v: 1, sessionFile: session.file, cwd: session.cwd, host: hostname(), pid: process.ppid, pidStart: "Thu Dec 24 10:00:00 2026",
+    liveSince: 1, lastSeen: 1, state: "live", opener: "manual",
+  }));
+  const ps = t.mock.method(childProcess, "spawnSync", () => ({ error: new Error("ETIMEDOUT"), stdout: "" }));
+  syncBuiltinESMExports();
+  try {
+    const pi = await wake(t, session);
+    assert.equal(pi.shutdowns, 1);
+    assert.equal(outcome(), "cannot-tell");
+  } finally {
+    ps.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test("a holder that died, or whose pid is another process now, doesn't stop it", async (t) => {
+  const dead = childProcess.spawnSync(process.execPath, ["-e", "0"]).pid;
+  for (const [pid, pidStart] of [[dead, "Thu Dec 24 10:00:00 2026"], [process.ppid, "Thu Dec 24 10:00:00 1999"]]) {
+    newProcess();
+    const session = makeSession();
+    saveTimers(session, [once("mine")]);
+    claimed(session);
+    writeFileSync(lifecyclePath(session.id), JSON.stringify({
+      v: 1, sessionFile: session.file, cwd: session.cwd, host: hostname(), pid, pidStart, liveSince: 1, lastSeen: 1, state: "live", opener: "manual",
+    }));
+    const pi = await wake(t, session);
+    assert.equal(pi.shutdowns, 0);
+    assert.equal(pi.delivered.length, 1);
+  }
+});
+
+test("both variables are gone after the first session start, and mean nothing in another chat or a later one", async (t) => {
+  const session = makeSession();
+  saveTimers(session, [once("mine")]);
+  claimed(session);
+  const other = makeSession();
+  saveTimers(other, [once("others")]);
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW });
+  t.clock = true;
+  process.env.PI_TIMER_WAKE_ID = WAKE_ID;
+  process.env.PI_TIMER_WAKE_SESSION = session.id;
+  const pi = await fakePi(other, [guardian, scheduler]).load();
+  await pi.start();
+  assert.equal(process.env.PI_TIMER_WAKE_ID, undefined);
+  assert.equal(process.env.PI_TIMER_WAKE_SESSION, undefined);
+  t.mock.timers.tick(1);
+  await pi.quiet();
+  assert.equal(pi.delivered.length, 1, "an ordinary resume: its own timer catches up");
+  assert.equal(readLifecycle(other.id).opener, "manual");
+  await pi.shutdown("resume");
+
+  process.env.PI_TIMER_WAKE_ID = WAKE_ID;
+  process.env.PI_TIMER_WAKE_SESSION = session.id;
+  const later = await fakePi(session, [guardian, scheduler]).load();
+  await later.start("resume");
+  t.mock.timers.tick(1);
+  await later.quiet();
+  assert.equal(readLifecycle(session.id).opener, "manual", "not this process's first session");
+  assert.equal(process.env.PI_TIMER_WAKE_ID, undefined);
+  await later.shutdown();
+});
+
+// ── what may wake a chat ──
+
+test("only the owner's own one-shot without --no-wake is wakeable", () => {
+  for (const source of [undefined, "agent"]) {
+    for (const make of [once, loop]) {
+      for (const mark of [{}, { wake: "crash" }, { wake: "always" }, { timerWake: "never" }]) {
+        const found = wakeableTimers([make("x", { ...(source ? { source } : {}), ...mark })]).length;
+        assert.equal(found, source === undefined && make === once && !mark.timerWake ? 1 : 0, JSON.stringify([source, make.name, mark]));
+      }
+    }
+  }
+  const until = (misfire) => wakeableTimers([once("x", { misfire })])[0]?.until;
+  assert.equal(until(undefined), NOW - MIN + 24 * HOUR);
+  assert.equal(until(HOUR), NOW - MIN + HOUR);
+  assert.equal(until("always"), NOW - MIN + 24 * HOUR, "never more than a day");
+  assert.equal(until("skip"), undefined);
+  assert.deepEqual(wakeableTimers([once("x", { paused: true })]), []);
+});
+
+test("switched off, pi behaves and writes as today; the index names wakeable timers only while it is on", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW });
+  const session = makeSession();
+  saveTimers(session, [once("mine", { nextRunAt: NOW + HOUR })]);
+  const pi = await fakePi(session, [guardian, scheduler]).load();
+  await pi.start();
+  assert.deepEqual(readdirSync(schedulerDir).sort(), ["session-timers.json", "sessions"], "neither timer-wake file");
+  assert.equal("wakeable" in readSessionIndex().index.sessions[session.id], false);
+  assert.equal(pi.emitted.includes("approval-guardian:status"), false);
+  t.mock.timers.tick(HOUR);
+  await pi.quiet();
+  assert.deepEqual(pi.delivered, ["say mine"], "a live timer, no prefix, no hold");
+
+  await pi.commands.get("once").handler("2h mine", pi.ctx);
+  const [timer] = savedTimers(session);
+  switchOn();
+  t.mock.timers.tick(MIN);
+  assert.deepEqual(readSessionIndex().index.sessions[session.id].wakeable, [{ id: timer.id, dueAt: timer.nextRunAt, until: timer.nextRunAt + 24 * HOUR }], "an open chat follows the switch within a minute");
+  await pi.commands.get("once").handler(`edit ${timer.id} 2h --no-wake mine`, pi.ctx);
+  assert.equal(savedTimers(session)[0].timerWake, "never");
+  assert.equal("wakeable" in readSessionIndex().index.sessions[session.id], false);
+  await pi.shutdown();
+});
+
+test("an agent's one-shot becomes the owner's, and wakeable, with /once edit", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW });
+  const session = makeSession();
+  saveTimers(session, [once("a1", { source: "agent", nextRunAt: NOW + HOUR })]);
+  switchOn();
+  const pi = await fakePi(session, [scheduler]).load();
+  await pi.start();
+  const wakeable = () => readSessionIndex().index.sessions[session.id].wakeable;
+  assert.equal(wakeable(), undefined);
+  await pi.commands.get("once").handler("edit a1 2h mine now", pi.ctx);
+  assert.deepEqual(wakeable().map((timer) => timer.id), ["a1"]);
+  await pi.shutdown();
+});
+
+// ── background jobs ──
+
+const waitFor = async (done) => {
+  for (const end = performance.now() + 8_000; !done(); ) {
+    if (performance.now() > end) assert.fail("timed out");
+    await settleTicks();
+  }
+};
+
+/** A job that ended while the chat was closed, as bg's registry has it. */
+function endedJob(session) {
+  const id = "abc123";
+  const logPath = join(process.env.PI_BG_DIR, `${id}.log`);
+  for (const dir of [process.env.PI_BG_DIR, process.env.PI_BG_STATE_DIR]) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeFileSync(logPath, "built\n");
+  writeFileSync(`${logPath}.exit`, "0\n", { mode: 0o600 });
+  const pid = childProcess.spawnSync(process.execPath, ["-e", "0"]).pid;
+  writeFileSync(join(process.env.PI_BG_STATE_DIR, `${session.id}.json`), JSON.stringify({ v: 1, sessionId: session.id, savedAt: NOW, jobs: [
+    { id, name: "build", command: "make", cwd: scratch, logPath, pid, pidStart: "Thu Dec 24 10:00:00 2026", startedAt: NOW - HOUR, killedByUser: false, seenAt: NOW },
+  ] }), { mode: 0o600 });
+}
+
+for (const [order, extensions] of [["bg first", [guardian, bg, scheduler]], ["scheduler first", [guardian, scheduler, bg]]]) {
+  for (const how of ["type", "phone"]) {
+    test(`a finished job and a held timer both arrive once after his message, his first (${order}, ${how})`, async (t) => {
+      const session = makeSession();
+      saveTimers(session, [once("mine", { nextRunAt: NOW + HOUR }), once("second")]);
+      claimed(session);
+      endedJob(session);
+      const first = await wake(t, session, { extensions });
+      await waitFor(() => first.notices.some((text) => /bg abc123 finished; it reports after your first message/.test(text)));
+      assert.deepEqual(first.delivered, []);
+      const pi = await reload(t, first, extensions);
+      await waitFor(() => pi.notices.some((text) => /bg abc123 finished/.test(text)));
+      assert.deepEqual(pi.delivered, [], "also after /reload");
+      pi[how]("hello");
+      await pi.quiet();
+      assert.equal(pi.delivered[0], "hello");
+      assert.equal(pi.delivered.filter((text) => /say second/.test(text)).length, 1);
+      assert.equal(pi.delivered.filter((text) => /^\[bg abc123\]/.test(text)).length, 1);
+      assert.equal(pi.delivered.length, 3);
+      assert.deepEqual(pi.refused, []);
+    });
+  }
+}
+
+test("a pi started by a wake whose scheduler doesn't answer holds its job reports", async (t) => {
+  const session = makeSession();
+  endedJob(session);
+  const pi = await wake(t, session, { extensions: [bg] });
+  await waitFor(() => pi.notices.some((text) => /bg abc123 finished/.test(text)));
+  assert.deepEqual(pi.delivered, []);
+});
+
+test("without a wake, a job that ended while closed reports as today", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW });
+  const session = makeSession();
+  endedJob(session);
+  const pi = await fakePi(session, [bg, scheduler]).load();
+  await pi.start("resume");
+  t.mock.timers.tick(1);
+  await waitFor(() => pi.delivered.length === 1);
+  assert.match(pi.delivered[0], /^\[bg abc123\]/);
+  await pi.quiet();
+  await pi.shutdown();
+});
+
+test("a background script's result waits too, also across /reload", async (t) => {
+  const session = makeSession();
+  saveTimers(session, [once("mine", { nextRunAt: NOW + HOUR })]);
+  claimed(session);
+  let finish;
+  const codemode = (api) => registerBgCodemode(api, { runner: () => new Promise((resolve) => { finish = resolve; }) });
+  const first = await wake(t, session, { extensions: [guardian, codemode, scheduler] });
+  await first.tools.get("codemode_bg").execute("c", { code: "return 1", name: "script" }, undefined, undefined, { ...first.ctx, executeTool() {} });
+  await settleTicks();
+  finish({ content: [{ type: "text", text: "done" }] });
+  await settleTicks();
+  assert.deepEqual(first.delivered, []);
+  assert.ok(first.notices.some((text) => /reports after your first message/.test(text)));
+  const pi = await reload(t, first, [guardian, codemode, scheduler]);
+  pi.type("hello");
+  await pi.quiet();
+  assert.equal(pi.delivered.length, 2);
+  assert.match(pi.delivered[1], /codemode_bg .* succeeded/);
+});
+
+// ── the guardian wrapper ──
+
+test("the guardian answers only after its session start, and never says it is on while bypassed", async (t) => {
+  process.env.BOEHSLINE_ENABLE = "approval-guardian";
+  t.after(() => { delete process.env.BOEHSLINE_ENABLE; });
+  const { default: wrapper } = await import("../extensions/opt-in/approval-guardian/index.ts");
+  const pi = await fakePi(makeSession(), [wrapper]).load();
+  const ask = () => {
+    const given = [];
+    pi.api.events.emit("approval-guardian:status", { reply: (answer) => given.push(answer) });
+    return given;
+  };
+  const slot = Symbol.for("pi-approval-guardian.temporary-bypass");
+  const say = (active) => pi.api.events.emit("approval-guardian:temporary-bypass-state", { active });
+  assert.deepEqual(ask(), [], "before session_start");
+  await pi.start();
+  assert.deepEqual(ask(), [{ bypassed: false }]);
+  say(true);
+  assert.deepEqual(ask(), [{ bypassed: true }]);
+  say(false);
+  assert.deepEqual(ask(), [{ bypassed: false }]);
+  globalThis[slot] = { sessionFile: "x" };
+  assert.deepEqual(ask(), [{ bypassed: true }], "the slot alone, no event");
+  say(false);
+  assert.deepEqual(ask(), [{ bypassed: true }], "the slot over a false event");
+  delete globalThis[slot];
+  pi.api.events.emit("approval-guardian:status", undefined);
+  pi.api.events.emit("approval-guardian:status", { reply: "no" });
+  assert.equal(existsSync(join(scratch, "approval-guardian")), false, "asking changes nothing");
+});

@@ -38,6 +38,13 @@ export const INDEX_VERSION = 1;
 /** The strongest wake level among a session's tasks: what the wake tick (lib/wake.ts) reads. */
 export type WakeLevel = "crash" | "always";
 
+/** A timer that may reopen its closed chat, and until when (lib/timer-wake.ts). */
+export interface WakeableTimer {
+  id: string;
+  dueAt: number;
+  until: number;
+}
+
 export interface SessionIndexEntry {
   /** The session JSONL. Only indexed once it exists on disk. */
   sessionFile: string;
@@ -63,6 +70,8 @@ export interface SessionIndexEntry {
   nextAlwaysDueAt?: number;
   /** `always` > `crash` > absent, over the unpaused tasks. */
   wake?: WakeLevel;
+  /** Written only while the timer wake is on. Without it the chat is never woken. */
+  wakeable?: WakeableTimer[];
   /** Unpaused tasks. Zero means the entry is removed. */
   count: number;
   updatedAt: number;
@@ -81,6 +90,12 @@ function emptyIndex(): SessionIndex {
   return { v: INDEX_VERSION, sessions: {} };
 }
 
+function isWakeable(value: unknown): value is WakeableTimer {
+  if (!value || typeof value !== "object") return false;
+  const timer = value as Partial<WakeableTimer>;
+  return typeof timer.id === "string" && Number.isFinite(timer.dueAt) && Number.isFinite(timer.until);
+}
+
 function isEntry(value: unknown): value is SessionIndexEntry {
   if (!value || typeof value !== "object") return false;
   const entry = value as Partial<SessionIndexEntry>;
@@ -95,7 +110,8 @@ function isEntry(value: unknown): value is SessionIndexEntry {
     && (entry.nextDueAt === undefined || Number.isFinite(entry.nextDueAt))
     && (entry.nextWakeDueAt === undefined || Number.isFinite(entry.nextWakeDueAt))
     && (entry.nextAlwaysDueAt === undefined || Number.isFinite(entry.nextAlwaysDueAt))
-    && (entry.wake === undefined || entry.wake === "crash" || entry.wake === "always");
+    && (entry.wake === undefined || entry.wake === "crash" || entry.wake === "always")
+    && (entry.wakeable === undefined || (Array.isArray(entry.wakeable) && entry.wakeable.every(isWakeable)));
 }
 
 /** True when this process started the pid that wrote the entry, so it is still that pi. */
@@ -130,6 +146,8 @@ export interface ReadIndexResult {
    * version cannot represent.
    */
   error?: string;
+  /** Sessions whose entry was dropped as malformed: unknown, not absent. */
+  malformed?: string[];
 }
 
 /**
@@ -169,10 +187,12 @@ export function readSessionIndex(): ReadIndexResult {
     return { index: emptyIndex(), corrupt: `unexpected shape (v ${String(candidate.v)})` };
   }
   const sessions: Record<string, SessionIndexEntry> = {};
+  const malformed: string[] = [];
   for (const [id, entry] of Object.entries(candidate.sessions)) {
     if (isEntry(entry)) sessions[id] = entry;
+    else malformed.push(id);
   }
-  return { index: { v: INDEX_VERSION, sessions } };
+  return { index: { v: INDEX_VERSION, sessions }, ...(malformed.length > 0 ? { malformed } : {}) };
 }
 
 function writeIndex(index: SessionIndex): void {
@@ -209,6 +229,7 @@ export interface IndexPlanInput {
   nextWakeDueAt?: number;
   nextAlwaysDueAt?: number;
   wake?: WakeLevel;
+  wakeable?: WakeableTimer[];
   count: number;
 }
 
@@ -239,6 +260,7 @@ export function planIndexEntry(input: IndexPlanInput, now = Date.now()): Session
   if (input.nextWakeDueAt !== undefined) entry.nextWakeDueAt = input.nextWakeDueAt;
   if (input.nextAlwaysDueAt !== undefined) entry.nextAlwaysDueAt = input.nextAlwaysDueAt;
   if (input.wake !== undefined) entry.wake = input.wake;
+  if (input.wakeable !== undefined && input.wakeable.length > 0) entry.wakeable = input.wakeable;
   return entry;
 }
 

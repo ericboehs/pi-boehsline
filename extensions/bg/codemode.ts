@@ -19,6 +19,7 @@ import { randomBytes } from "node:crypto";
 import { createCodemodeExtension, type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { textOf } from "../../lib/text.ts";
+import { RELEASED_EVENT, chatHeld } from "../../packages/scheduler/extensions/lib/hold.ts";
 
 /** The longest result text delivered in the message; codemode keeps the full output in a temp file past its own cap. */
 export const RESULT_MAX_CHARS = 8000;
@@ -28,12 +29,18 @@ export const MAX_RUNS = 1;
 /** A script that sets no timeout_ms gets this one (2 h), so a hung run frees its worker. */
 export const DEFAULT_TIMEOUT_MS = 2 * 60 * 60 * 1000;
 
+/** Results that wait for the owner's first message, on globalThis so a /reload keeps them. */
+const WAITING_KEY = Symbol.for("pi-boehsline.bg.codemode-waiting");
+type Report = Parameters<ExtensionAPI["sendMessage"]>[0];
+const waitingSlot = globalThis as { [WAITING_KEY]?: Report[] };
+
 interface Run {
 	id: string;
 	name: string;
 	startedAt: number;
 	abort: AbortController;
 	stopped?: boolean;
+	notify?: (text: string) => void;
 }
 
 type Content = Array<{ type: string; text?: string }>;
@@ -125,6 +132,13 @@ export function registerBgCodemode(
 		for (const run of runs.values()) block(`codemode_bg ${run.id}: ${run.name} (stop: ${run.id})`);
 	});
 	let disposed = false;
+	const send = (message: Report) => pi.sendMessage(message, { deliverAs: "followUp", triggerTurn: true });
+	pi.events?.on?.(RELEASED_EVENT, () => {
+		if (disposed) return;
+		const ready = waitingSlot[WAITING_KEY] ?? [];
+		delete waitingSlot[WAITING_KEY];
+		for (const message of ready) send(message);
+	});
 
 	function deliver(run: Run, outcome: Outcome | undefined, thrown?: unknown): void {
 		runs.delete(run.id);
@@ -133,24 +147,27 @@ export function registerBgCodemode(
 		const verb = run.stopped ? "stopped" : failed ? "failed" : "succeeded";
 		const ms = now() - run.startedAt;
 		const body = thrown !== undefined ? String((thrown as Error)?.message ?? thrown) : textOf(outcome?.content ?? outcome?.result?.content);
-		pi.sendMessage(
-			{
-				customType: CUSTOM_TYPE,
-				content: `[codemode_bg ${run.id}] \`${run.name}\` ${verb} after ${duration(ms)}\n${cap(body) || "(no output)"}`,
-				display: true,
-				details: {
-					id: run.id,
-					v: 1,
-					kind: "codemode",
-					name: run.name,
-					status: verb,
-					seconds: Math.max(0, Math.round(ms / 1000)),
-					failed,
-					stopped: run.stopped === true,
-				},
+		const message: Report = {
+			customType: CUSTOM_TYPE,
+			content: `[codemode_bg ${run.id}] \`${run.name}\` ${verb} after ${duration(ms)}\n${cap(body) || "(no output)"}`,
+			display: true,
+			details: {
+				id: run.id,
+				v: 1,
+				kind: "codemode",
+				name: run.name,
+				status: verb,
+				seconds: Math.max(0, Math.round(ms / 1000)),
+				failed,
+				stopped: run.stopped === true,
 			},
-			{ deliverAs: "followUp", triggerTurn: true },
-		);
+		};
+		if (chatHeld(pi.events)) {
+			(waitingSlot[WAITING_KEY] ??= []).push(message);
+			run.notify?.(`codemode_bg ${run.id} ${verb}; it reports after your first message`);
+			return;
+		}
+		send(message);
 	}
 
 	pi.registerTool({
@@ -192,6 +209,7 @@ export function registerBgCodemode(
 				name: (input.name ?? code.split("\n").find((line) => line.trim() && !line.startsWith("// @options"))?.trim() ?? "script").slice(0, 60),
 				startedAt: now(),
 				abort: new AbortController(),
+				notify: (text) => ctx.ui?.notify(text, "info"),
 			};
 			runs.set(run.id, run);
 			// Not awaited: the tool returns now and the script reports when it ends.
@@ -205,8 +223,9 @@ export function registerBgCodemode(
 		},
 	});
 
-	pi.on("session_shutdown", async (_event, ctx) => {
+	pi.on("session_shutdown", async (event, ctx) => {
 		disposed = true;
+		if (event?.reason !== "reload") delete waitingSlot[WAITING_KEY];
 		const ended = [...runs.values()];
 		for (const run of ended) run.abort.abort(new Error("session ended"));
 		runs.clear();

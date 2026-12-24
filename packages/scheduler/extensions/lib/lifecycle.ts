@@ -83,6 +83,10 @@ export interface LifecycleRecord {
   /** Set when this process was started by a wake; the tick matches it to its own record. */
   wakeId?: string;
   opener: "wake" | "manual";
+  /** Set when a timer wake opened it (lib/timer-wake.ts). */
+  timerWakeId?: string;
+  /** The owner has written in a chat its timer opened: an ordinary chat again. */
+  ownerWrote?: boolean;
   /** The tmux server pi ran under ($TMUX), so a SIGHUP can be told from a dead server. */
   tmux?: TmuxServerIdentity;
   /** Set at a signal close when `tmux` was known: see CloseVerdict. */
@@ -121,6 +125,8 @@ export function isLifecycleRecord(value: unknown): value is LifecycleRecord {
     && (record.closedAt === undefined || time(record.closedAt))
     && (record.wakeId === undefined || typeof record.wakeId === "string")
     && (record.opener === "wake" || record.opener === "manual")
+    && (record.timerWakeId === undefined || typeof record.timerWakeId === "string")
+    && (record.ownerWrote === undefined || typeof record.ownerWrote === "boolean")
     && (record.closeVerdict === undefined || record.closeVerdict === "user" || record.closeVerdict === "tmux-gone")
     && (record.decidedAt === undefined || time(record.decidedAt))
     && (record.tmux === undefined
