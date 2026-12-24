@@ -2145,6 +2145,20 @@ test("the phone pushes, takes and drops the session's message stash, signed", as
 	assert.deepEqual(res, { ok: true });
 	assert.equal(stashStack("sid-a").length, 0);
 	await until(() => srv.lines.at(-1).type === "stash" && srv.lines.at(-1).stash.length === 0);
+
+	const agent = mkdtempSync(join(home, "agent-"));
+	const was = process.env.PI_CODING_AGENT_DIR;
+	mkdirSync(join(agent, "stash"), { mode: 0o500 });
+	process.env.PI_CODING_AGENT_DIR = agent;
+	try {
+		({ nonce } = await ask({ type: "nonce" }));
+		res = await ask({ type: "stash", op: "push", text: "kept", nonce, device_id: 7, signature: sign(nonce, `push\n${hex("kept")}`) });
+		assert.match(res.error, /the stash couldn't be saved/, "the phone keeps the text and says why");
+	} finally {
+		if (was === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = was;
+		chmodSync(join(agent, "stash"), 0o700);
+	}
 });
 
 test("context use goes in hello and after each run", async () => {

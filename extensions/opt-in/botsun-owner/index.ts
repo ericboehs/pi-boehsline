@@ -48,7 +48,7 @@ import { pickIcon } from "../../../lib/icon-picker.ts";
 import { catalogOfLooks, ICON_DISCONNECTED, ICON_EVENT, ICON_NO_CATALOG, iconCompletions, iconLineFields, lookOf, looksOf, parseIconArgs, takeCatalog, takeLookNotes, withCustom, withoutCustom, type IconCatalog, type IconReply } from "../../../lib/icon-catalog.ts";
 import { localCatalog, saveLookNotes, takeStrip, type HostStrip } from "../../../lib/botsun-icons.ts";
 import { onIconPick, onIconSuggestion, provideIconCatalog, type IconPick, type IconSuggestion, type NamingCatalog } from "../../../lib/icon-suggestion.ts";
-import { onStashChange, pushStash, stashStack, takeStash } from "../../../lib/stash-store.ts";
+import { onStashChange, pushStash, StashError, stashStack, takeStash } from "../../../lib/stash-store.ts";
 import { latestFooter, latestStatuses, onFooterChange, onStatusesChange, tapFooter, type FooterChip, type FooterStatus } from "../../../lib/footer-snapshot.ts";
 import { latestTodo, onTodoChange, type TodoSnapshot } from "../../../lib/todo-snapshot.ts";
 import { latestUsage, onUsageChange, type ProviderUsageSnapshot } from "../../../lib/usage-snapshot.ts";
@@ -2181,10 +2181,15 @@ function stashRequest(c: Conn, r: Record<string, unknown>): Record<string, unkno
 	if (denied) return { error: denied };
 	const sessionId = c.sessionId!; // verifyDevice refuses a session without one
 	const from = `device:${deviceIdOf(r)}`;
-	if (op === "push") return { ok: true, id: pushStash(sessionId, text, from).id };
-	const entry = takeStash(sessionId, id, op === "take" ? from : undefined);
-	if (!entry) return { error: "that stash is gone" };
-	return op === "take" ? { ok: true, text: entry.text } : { ok: true };
+	try {
+		if (op === "push") return { ok: true, id: pushStash(sessionId, text, from).id };
+		const entry = takeStash(sessionId, id, op === "take" ? from : undefined);
+		if (!entry) return { error: "that stash is gone" };
+		return op === "take" ? { ok: true, text: entry.text } : { ok: true };
+	} catch (error) {
+		if (error instanceof StashError) return { error: error.message };
+		throw error;
+	}
 }
 
 /**
