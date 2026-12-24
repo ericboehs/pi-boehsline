@@ -407,7 +407,7 @@ function register(pi: ExtensionAPI, description: string) {
 					}
 				};
 				if (dir && projectTrusted(ctx) && saved()) for (const a of loadDir(dir)) byName.set(a.name, a);
-				else if (dir) skipped = ` Agents in ${dir} were skipped: the folder isn't saved as trusted (/trust, then restart pi).`;
+				else if (dir) skipped = ` Agents in ${dir} were skipped: the folder isn't saved as trusted (run /trust in a pi started from ${cur}, then restart this one).`;
 			}
 			for (const [name, b] of Object.entries(BUILTINS)) if (!byName.has(name)) byName.set(name, { name, ...b });
 

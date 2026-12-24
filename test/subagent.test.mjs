@@ -139,6 +139,12 @@ test("a project's agents count only when pi trusts the folder and that trust is 
   assert.match(textOf(await h.run({ agent: "scout", task: "hi", agentScope: "both" })), /runner/, "its scout is the one used");
   h.ctx.isProjectTrusted = () => false;
   await refused("untrusted for this session");
+  // /trust offers only the session's folder and the one above it.
+  const root = h.ctx.cwd;
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  h.ctx.cwd = path.join(root, "a", "b", "c");
+  mkdirSync(h.ctx.cwd, { recursive: true });
+  assert.ok((await agents("both")).includes(`run /trust in a pi started from ${root},`), "a deep subfolder is told which folder");
 });
 
 test("background without the bg extension says so instead of hanging", async () => {
