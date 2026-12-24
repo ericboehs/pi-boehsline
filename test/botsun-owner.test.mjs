@@ -5290,6 +5290,53 @@ test("uploads: a retry that arrives while the video is still being taken waits f
 	assert.equal(readdirSync(join(home, "inbox-during-take", String(process.pid))).length, 1, "one copy, the one that went in");
 });
 
+test("uploads: words sent after a failed upload still wait for the video ahead of it", async () => {
+	process.env.BOTSUN_OWNER_INBOX = join(home, "inbox");
+	const updir = join(home, "uploads-failed-behind");
+	process.env.BOTSUN_UPLOADS_DIR = updir;
+	cleanups.push(() => { delete process.env.BOTSUN_UPLOADS_DIR; });
+	const key = phoneKey();
+	writeKeys({ 7: key.raw.toString("base64") });
+	const marker = join(home, "ffmpeg-started-failed-behind");
+	const gate = join(home, "ffmpeg-gate-failed-behind");
+	fakeFfmpeg({ marker, gate });
+	const m = await owner();
+	const conn = globalThis[Symbol.for("botsun-owner.v1")];
+	const video = fakeUpload(updir, fakeMp4());
+	assert.deepEqual(await ask(uploadSay(key, (await ask({ type: "nonce" })).nonce, "first, the video", [video])), { ok: true, delivered: "prompt" });
+	await until(() => existsSync(marker), 10_000);
+	const damaged = fakeUpload(updir, Buffer.alloc(600, 3));
+	writeFileSync(damaged.path, Buffer.alloc(600, 4));
+	assert.match((await ask(uploadSay(key, (await ask({ type: "nonce" })).nonce, "second, damaged", [damaged], "9b9e6a4e-1f2c-4c55-9a3e-6d1f2b3c4d5e"))).error, /sha256/);
+	const text = "third, words";
+	const nonce = (await ask({ type: "nonce" })).nonce;
+	assert.equal((await ask({ type: "say", text, nonce, device_id: 7, sig_v: 2,
+		signature: signV2(key, nonce, "session", "say", `botsun-propose-text-v1\n${text}`) })).ok, true);
+	await sleep(100);
+	assert.equal(m.sent.length, 0, "nothing overtakes the video");
+	writeFileSync(gate, "go");
+	await until(() => m.sent.length === 2, 10_000);
+	assert.deepEqual(m.sent.map((x) => sentText(x).split("\n")[0]), ["first, the video", "third, words"]);
+	await until(() => conn.framing === undefined, 2_000);
+	assert.equal(conn.framing, undefined, "and the session can be closed or reloaded again");
+});
+
+test("uploads: once a long video is in, nothing is left waiting", async () => {
+	process.env.BOTSUN_OWNER_INBOX = join(home, "inbox");
+	const updir = join(home, "uploads-queue-cleared");
+	process.env.BOTSUN_UPLOADS_DIR = updir;
+	cleanups.push(() => { delete process.env.BOTSUN_UPLOADS_DIR; });
+	const key = phoneKey();
+	writeKeys({ 7: key.raw.toString("base64") });
+	const m = await owner();
+	const conn = globalThis[Symbol.for("botsun-owner.v1")];
+	const up = fakeUpload(updir, Buffer.alloc(600, 3));
+	assert.deepEqual(await ask(uploadSay(key, (await ask({ type: "nonce" })).nonce, "the clip", [up])), { ok: true, delivered: "prompt" });
+	await until(() => m.sent.length === 1, 5_000);
+	await sleep(50);
+	assert.equal(conn.framing, undefined, "a queue left behind refuses Close, Reload and the queued messages");
+});
+
 test("uploads: an upload that isn't a movie still waits behind an earlier video's frames", async () => {
 	process.env.BOTSUN_OWNER_INBOX = join(home, "inbox");
 	const updir = join(home, "uploads-not-a-movie");

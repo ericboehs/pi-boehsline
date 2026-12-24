@@ -1071,7 +1071,9 @@ async function deliverUploads(c: Conn, text: string, images: Image[], files: Fil
 	const held = new Promise<void>((r) => { open = r; });
 	const queue: Promise<void> = (earlier ?? Promise.resolve()).catch(() => {}).then(() => held);
 	c.framing = queue;
-	const letGo = () => { open(); if (c.framing === queue) c.framing = undefined; };
+	// Cleared only once what was ahead is in too: words sent after a failed take must not overtake it.
+	void queue.then(() => { if (c.framing === queue) c.framing = undefined; });
+	const letGo = () => { open(); if (!earlier && c.framing === queue) c.framing = undefined; };
 	let taken: Saved[] | string;
 	try {
 		taken = await takeUploads(uploads, dir);
@@ -1111,7 +1113,6 @@ async function deliverUploads(c: Conn, text: string, images: Image[], files: Fil
 		saidForget(c, said, digest);
 		dropTaken(taken);
 	}).finally(letGo);
-	if (c.framing === queue) c.framing = mark;
 	if (said) saidOnItsWay(c, said, mark);
 	return "error" in reply ? saidDone(c, said, digest, reply) : reply;
 }
