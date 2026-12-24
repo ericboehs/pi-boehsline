@@ -74,6 +74,7 @@ function copyOf(mark, version) {
 	} else {
 		cpSync(join(repo, FOLDER), join(root, FOLDER), { recursive: true });
 		symlinkSync(join(repo, "lib"), join(root, "lib"));
+		symlinkSync(join(repo, "bin"), join(root, "bin"));
 	}
 	symlinkSync(join(repo, "node_modules"), join(root, "node_modules"));
 	writeFileSync(join(root, "package.json"), '{"type":"module"}');
@@ -169,14 +170,17 @@ function phone() {
 	writeFileSync(keysFile, JSON.stringify({ devices: { 7: raw.toString("base64") } }));
 	chmodSync(keysFile, 0o600);
 	const sha = (s) => createHash("sha256").update(s).digest("hex");
-	return (nonce, text, id, sid = "sid-a") => {
-		const payload = `botsun-propose-text-v2\n${id}\n${text}`;
-		const message = ["botsun-sign-v2", "7", nonce, "session", sid, "say", sha(payload)].join("\n");
+	const signed = (nonce, decision, payload, sid = "sid-a") => {
+		const message = ["botsun-sign-v2", "7", nonce, "session", sid, decision, sha(payload)].join("\n");
 		return {
-			type: "say", text, client_id: id, nonce, device_id: 7, sig_v: 2,
+			nonce, device_id: 7, sig_v: 2,
 			signature: cryptoSign("sha256", Buffer.from(message), { key: privateKey, dsaEncoding: "der" }).toString("base64"),
 		};
 	};
+	const say = (nonce, text, id, sid) =>
+		({ type: "say", text, client_id: id, ...signed(nonce, "say", `botsun-propose-text-v2\n${id}\n${text}`, sid) });
+	say.act = (nonce, type) => ({ type, ...signed(nonce, type, type) });
+	return say;
 }
 const nonce = async () => (await ask({ type: "nonce" })).nonce;
 const ID = "0b9e6a4e-1f2c-4c55-9a3e-6d1f2b3c4d5e";
@@ -279,6 +283,41 @@ test("a connection opened before the reload is answered by the new copy", async 
 	assert.deepEqual(copyIn(reply.features), ["B"]);
 	const say = phone();
 	assert.equal((await ask(say(reply.nonce, "hi", ID))).ok, true, "and its nonce is good");
+});
+
+for (const type of ["close", "reload", "restart"]) test(`a signed ${type} on a connection opened before the reload is done, once`, async () => {
+	const { TMUX, TMUX_PANE } = process.env;
+	const { title } = process;
+	const socket = join(home, `tmux-${++socks}.sock`);
+	const tmux = createServer();
+	await new Promise((r) => tmux.listen(socket, r));
+	cleanups.push(() => {
+		tmux.close();
+		process.title = title;
+		for (const [name, was] of Object.entries({ TMUX, TMUX_PANE })) if (was === undefined) delete process.env[name]; else process.env[name] = was;
+	});
+	Object.assign(process.env, { TMUX: `${socket},1,0`, TMUX_PANE: "%12" });
+	process.title = "pi";
+	const live = join(home, "state", "pi-restart", "live");
+	mkdirSync(live, { recursive: true });
+	writeFileSync(join(live, `${process.pid}.json`), JSON.stringify({ pid: process.pid, pane: "%12", socket }));
+	const srv = await botsun();
+	const say = phone();
+	const a = await first(srv, "A");
+	const early = dial();
+	await early.opened;
+	await answersAlone(srv, "A");
+	const b = await swap(a, "B");
+	const done = [];
+	a.ctx.shutdown = () => done.push("the old copy's");
+	b.ctx.shutdown = () => done.push("close");
+	b.pi.sendUserMessage = (text) => done.push(text.split(" ")[0]);
+	held().spawnRestart = (pane) => done.push(pane);
+	assert.equal((await early.send(say.act(await nonce(), type))).ok, true);
+	await until(() => done.length, `the ${type}`);
+	await new Promise((r) => setTimeout(r, 30));
+	assert.deepEqual(done, [{ close: "close", reload: "/botsun-reload", restart: "%12" }[type]]);
+	assert.equal(a.sent.length, 0);
 });
 
 test("a connection opened on today's code gives out no nonce after the reload, and takes none", { skip: noToday }, async () => {

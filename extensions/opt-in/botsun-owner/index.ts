@@ -2804,8 +2804,9 @@ export function reportSubagents(c: Conn, force = false): void {
 	write(c, "subagents", { children });
 }
 
-/** Runs once the reply carrying it has been written to the owner socket (a symbol, so never sent). */
-export const AFTER_REPLY = Symbol("afterReply");
+/** Runs once the reply carrying it has been written to the owner socket (a symbol, so never sent).
+ * Symbol.for: on a connection from before a /reload the old code writes the new code's reply. */
+export const AFTER_REPLY = Symbol.for("botsun-owner.afterReply");
 
 /**
  * The phone's Close: aborts a running turn, replies at once, then shuts pi down gracefully
