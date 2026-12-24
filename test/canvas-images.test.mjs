@@ -531,7 +531,8 @@ async function freePort() {
 
 const get = (port, path) =>
   new Promise((resolve, reject) => {
-    const req = request({ host: "127.0.0.1", port, path, headers: { host: `127.0.0.1:${port}` } }, (res) => {
+    // agent: false: each test closes its own server on this port, and a kept-alive socket to the last one hangs up.
+    const req = request({ agent: false, host: "127.0.0.1", port, path, headers: { host: `127.0.0.1:${port}` } }, (res) => {
       const chunks = [];
       res.on("data", (d) => chunks.push(d));
       res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
