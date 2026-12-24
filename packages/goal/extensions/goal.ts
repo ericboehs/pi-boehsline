@@ -45,6 +45,7 @@ import {
   timeLeft,
   tokenize,
 } from "../lib/core.ts";
+import { piGit } from "../../../lib/safe-git.ts";
 import { activateToolSearch } from "../../../lib/tool-search.ts";
 
 const DEFAULT_BUDGET_MS = 30 * 60_000;
@@ -158,7 +159,7 @@ export default function (pi: ExtensionAPI) {
     const model = ctx.model;
     if (!model) return { done: false, reason: "no model available to judge" };
     const git = async (args: string[]) => {
-      const r = await pi.exec("git", args, { cwd: ctx.cwd, timeout: 15_000 });
+      const r = await piGit(pi, args, { cwd: ctx.cwd, timeout: 15_000 });
       return r.code === 0 ? r.stdout : "";
     };
     // Diff against where the goal started (covers commits made during the goal) plus untracked files,
@@ -259,7 +260,7 @@ export default function (pi: ExtensionAPI) {
     };
 
     if (!o.check) {
-      const r = await pi.exec("git", ["rev-parse", "HEAD"], { cwd: ctx.cwd, timeout: 10_000 });
+      const r = await piGit(pi, ["rev-parse", "HEAD"], { cwd: ctx.cwd, timeout: 10_000 });
       if (r.code === 0) g.startSha = r.stdout.trim();
     }
 

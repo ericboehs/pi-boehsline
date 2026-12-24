@@ -161,7 +161,12 @@ async function mount(overrides = {}) {
 
   const pi = {
     events,
-    exec: async (command, args, options) => {
+    exec: async (command, argv, options) => {
+      // Past `env` and its settings, `git` and its -c pairs (lib/safe-git.ts): the subcommand on.
+      assert.equal(command, "env");
+      const args = argv.slice(argv.indexOf("git") + 1);
+      while (args[0] === "-c") args.splice(0, 2);
+      if (args[0] === "config") return { stdout: "", stderr: "", code: 0, killed: false };
       execCalls.push({ command, args, options });
       const stdout = args[0] === "rev-list" ? revList : args[0] === "symbolic-ref" ? originHead : porcelain;
       const result = { stdout, stderr: "", code: gitCode, killed: false };
@@ -561,7 +566,7 @@ test("git runs one porcelain + one rev-list + one origin/HEAD lookup per refresh
   assert.deepEqual(ui.execCalls.map((call) => call.args[0]).sort(), ["rev-list", "status", "symbolic-ref"]);
   assert.deepEqual(
     ui.execCalls.find((call) => call.args[0] === "status").args,
-    ["status", "--porcelain=v1", "--ignore-submodules=dirty"],
+    ["status", "--ignore-submodules=dirty", "--porcelain=v1", "--ignore-submodules=dirty"],
   );
 });
 
@@ -1023,18 +1028,19 @@ test("the dir chip: ~ at home, names from dirNames ('' hides), basename elsewher
 test("chip defaults come from settings.json, a project's .pi/settings.json first, thinking falling back to medium", async () => {
   await withAgentDir(async (dir) => {
     const project = mkdtempSync(path.join(tmpdir(), "footer-project-"));
-    assert.deepEqual(readChipDefaults(project), { provider: undefined, model: undefined, thinking: "medium" }, "no settings at all");
+    assert.deepEqual(readChipDefaults(project, true), { provider: undefined, model: undefined, thinking: "medium" }, "no settings at all");
     writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ defaultProvider: "github-copilot", defaultModel: "claude-opus-5.5", defaultThinkingLevel: "high" }));
-    assert.deepEqual(readChipDefaults(project), { provider: "github-copilot", model: "claude-opus-5.5", thinking: "high" });
+    assert.deepEqual(readChipDefaults(project, true), { provider: "github-copilot", model: "claude-opus-5.5", thinking: "high" });
     mkdirSync(path.join(project, ".pi"));
     writeFileSync(path.join(project, ".pi", "settings.json"), JSON.stringify({ defaultModel: "gpt-6" }));
-    assert.deepEqual(readChipDefaults(project), { provider: "github-copilot", model: "gpt-6", thinking: "high" }, "project overrides per key");
+    assert.deepEqual(readChipDefaults(project, true), { provider: "github-copilot", model: "gpt-6", thinking: "high" }, "project overrides per key");
+    assert.equal(readChipDefaults(project, false).model, "claude-opus-5.5", "an untrusted folder's settings aren't pi's either");
     writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ defaultThinkingLevel: "xhigh", modelThinkingLevels: { "a/x": "medium", "b/y": "low", "c/z": 3 } }));
     writeFileSync(path.join(project, ".pi", "settings.json"), JSON.stringify({ modelThinkingLevels: { "b/y": "high" } }));
-    assert.deepEqual(readChipDefaults(project).modelThinking, { "a/x": "medium", "b/y": "high" }, "per-model levels merge, project first");
+    assert.deepEqual(readChipDefaults(project, true).modelThinking, { "a/x": "medium", "b/y": "high" }, "per-model levels merge, project first");
     writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ defaultProvider: "github-copilot", defaultModel: "claude-opus-5.5", defaultThinkingLevel: "high" }));
     writeFileSync(path.join(project, ".pi", "settings.json"), "{ half-written");
-    assert.equal(readChipDefaults(project).model, "claude-opus-5.5", "a broken project file contributes nothing");
+    assert.equal(readChipDefaults(project, true).model, "claude-opus-5.5", "a broken project file contributes nothing");
   });
 });
 
@@ -2873,6 +2879,7 @@ test("git branch mode drops the dirty marker and arrows", async () => {
 test("/footer reorders with J/K or Shift+arrows, j/k navigate, and the name row stays put", async () => {
   await withAgentDir(async (dir) => {
     const ui = await mount();
+    await ui.settled(); // git's answer is in
     const list = await openChecklist(ui);
     const file = path.join(dir, "footer.json");
     const rows = () => list.render(140).map(strip).filter((line) => /shown|hidden|name|tokens|full|clock|compact|number/.test(line));

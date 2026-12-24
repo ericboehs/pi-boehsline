@@ -56,6 +56,8 @@ import { basename, dirname, join, sep } from "node:path";
 import { linkedWorktree } from "../../lib/worktree.ts";
 import { agentDir } from "../../lib/agent-dir.ts";
 import { onFooterTap, publishFooter, publishStatuses } from "../../lib/footer-snapshot.ts";
+import { projectTrusted } from "../../lib/project-trust.ts";
+import { piGit } from "../../lib/safe-git.ts";
 
 import {
   CustomEditor,
@@ -632,9 +634,10 @@ const PI_DEFAULT_THINKING = "medium";
 /**
  * The defaults the provider/model/thinking conditions compare against. Read
  * from the files rather than pi's SettingsManager, which may migrate and
- * write; a missing or broken file just contributes nothing.
+ * write; a missing or broken file just contributes nothing. Like pi, a
+ * project's file counts only when the folder is trusted.
  */
-export function readChipDefaults(cwd: string): ChipDefaults {
+export function readChipDefaults(cwd: string, trusted: boolean): ChipDefaults {
   const read = (file: string): Record<string, unknown> => {
     try {
       const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
@@ -644,7 +647,7 @@ export function readChipDefaults(cwd: string): ChipDefaults {
     }
   };
   const global = read(join(agentDir(), "settings.json"));
-  const project = read(join(cwd, ".pi", "settings.json"));
+  const project = trusted ? read(join(cwd, ".pi", "settings.json")) : {};
   const merged = { ...global, ...project };
   const text = (value: unknown) => (typeof value === "string" && value ? value : undefined);
   const levels = (value: unknown) =>
@@ -1129,12 +1132,13 @@ class GitStatusCache {
       const [status, revList, originHead] = await Promise.all([
         // Submodules' own uncommitted edits are skipped (a moved submodule
         // still shows): checking inside each one cost ~1.1s of dotfiles' 1.6s.
-        this.pi.exec("git", ["status", "--porcelain=v1", "--ignore-submodules=dirty"], { cwd, timeout: GIT_TIMEOUT_MS }),
-        this.pi.exec("git", ["rev-list", "--left-right", "--count", "@{upstream}...HEAD"], {
+        // piGit: this folder's .git/config must not get to run anything.
+        piGit(this.pi, ["status", "--porcelain=v1", "--ignore-submodules=dirty"], { cwd, timeout: GIT_TIMEOUT_MS }),
+        piGit(this.pi, ["rev-list", "--left-right", "--count", "@{upstream}...HEAD"], {
           cwd,
           timeout: GIT_TIMEOUT_MS,
         }),
-        this.pi.exec("git", ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], {
+        piGit(this.pi, ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], {
           cwd,
           timeout: GIT_TIMEOUT_MS,
         }),
@@ -3576,7 +3580,7 @@ export default function footerExtension(pi: ExtensionAPI): void {
   pi.on("session_start", async (event, ctx) => {
     await updateReady;
     runtimeContext = ctx;
-    chipDefaults = readChipDefaults(ctx.cwd);
+    chipDefaults = readChipDefaults(ctx.cwd, projectTrusted(ctx));
     // Session-local toggles reset instead of leaking into the next conversation.
     bypassed = false;
     turnStartMs = undefined;
@@ -3720,7 +3724,7 @@ export default function footerExtension(pi: ExtensionAPI): void {
     lastTurnMs = undefined;
     tokensPerChar = DEFAULT_TOKENS_PER_CHAR;
     // Choosing a provider after /login saves it as the default.
-    chipDefaults = readChipDefaults(ctx.cwd);
+    chipDefaults = readChipDefaults(ctx.cwd, projectTrusted(ctx));
     apply(ctx);
   });
   // `!git switch`, `!git commit`, `!echo >> file`: show the result as soon as

@@ -125,6 +125,7 @@ import { Type } from "typebox";
 import { commandRunsCursorRunner, maskDiffSecrets, readJobDetails, trustJobDetails } from "../../lib/cursor-diff.ts";
 import { cleanTitle } from "../../lib/job-title.ts";
 import { agentDir } from "../../lib/agent-dir.ts";
+import { projectTrusted } from "../../lib/project-trust.ts";
 // ps lstart identity, shared with the session-timer index so both read the
 // same "this pid is still that process" answer.
 import {
@@ -931,22 +932,15 @@ function sessionEnv(ctx: unknown): Record<string, string> {
  * setting. Extensions get no settings API, so read it straight from the
  * settings files (project overrides global) to keep parity.
  */
-function shellCommandPrefix(cwd: string): string | undefined {
-	let prefix: string | undefined;
-	for (const settingsPath of [
-		path.join(agentDir(), "settings.json"),
-		path.join(cwd, ".pi", "settings.json"),
-	]) {
-		try {
-			const parsed = JSON.parse(fs.readFileSync(settingsPath, "utf8")) as {
-				shellCommandPrefix?: string;
-			};
-			if (parsed.shellCommandPrefix) prefix = parsed.shellCommandPrefix;
-		} catch {
-			// missing or invalid settings file
-		}
+function shellCommandPrefix(settingsPath: string): string | undefined {
+	try {
+		const parsed = JSON.parse(fs.readFileSync(settingsPath, "utf8")) as {
+			shellCommandPrefix?: string;
+		};
+		return parsed.shellCommandPrefix || undefined;
+	} catch {
+		return undefined; // missing or invalid settings file
 	}
-	return prefix;
 }
 
 /** Read the last `count` lines without slurping a huge log into memory. */
@@ -2040,17 +2034,27 @@ export default function (pi: ExtensionAPI) {
 	 * memoizes so we are not rebuilding a definition per invocation.
 	 */
 	const baseByCwd = new Map<string, ReturnType<typeof createBashToolDefinition>>();
-	function baseFor(cwd: string): ReturnType<typeof createBashToolDefinition> {
-		let definition = baseByCwd.get(cwd);
+	function baseFor(cwd: string, commandPrefix: string | undefined): ReturnType<typeof createBashToolDefinition> {
+		const key = JSON.stringify([cwd, commandPrefix]);
+		let definition = baseByCwd.get(key);
 		if (definition === undefined) {
-			definition = createBashToolDefinition(cwd, {
-				commandPrefix: shellCommandPrefix(cwd),
-			});
-			baseByCwd.set(cwd, definition);
+			definition = createBashToolDefinition(cwd, { commandPrefix });
+			baseByCwd.set(key, definition);
 		}
 		return definition;
 	}
-	const base = baseFor(process.cwd());
+	const base = baseFor(process.cwd(), undefined); // for its description and schema
+
+	/**
+	 * The session folder's own prefix, read once at session_start and only if pi
+	 * trusts the folder. pi settles trust at the start, so a settings file that
+	 * arrives later (a branch switch) is one nobody was asked about.
+	 */
+	let projectPrefix: { cwd: string; prefix: string | undefined } | undefined;
+	function prefixFor(cwd: string, ctx: unknown): string | undefined {
+		const own = projectPrefix?.cwd === cwd && projectTrusted(ctx) ? projectPrefix.prefix : undefined;
+		return own ?? shellCommandPrefix(path.join(agentDir(), "settings.json"));
+	}
 	const baseProperties = (base.parameters as unknown as { properties: Record<string, unknown> })
 		.properties;
 
@@ -2111,7 +2115,7 @@ export default function (pi: ExtensionAPI) {
 					input.timeout === undefined
 						? undefined
 						: Math.min(timeoutToSeconds(input.timeout), MAX_TIMEOUT_SECS);
-				return baseFor(cwd).execute(
+				return baseFor(cwd, prefixFor(cwd, ctx)).execute(
 					toolCallId,
 					{
 						command: input.command,
@@ -2127,7 +2131,7 @@ export default function (pi: ExtensionAPI) {
 			// instead of killed if it outlives the budget (non-idempotent commands
 			// keep running rather than being re-run).
 			const budgetSecs = FG_TIMEOUT_SECS;
-			const prefix = shellCommandPrefix(cwd);
+			const prefix = prefixFor(cwd, ctx);
 			const command = prefix ? `${prefix}\n${input.command}` : input.command;
 			const { job, exited } = await start(command, cwd, { quiet: true, ctx, name: input.name, label: input.command });
 
@@ -2372,6 +2376,8 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", async (_event, ctx) => {
 		ctxRef = ctx;
+		const cwd = ctx.cwd ?? process.cwd();
+		projectPrefix = projectTrusted(ctx) ? { cwd, prefix: shellCommandPrefix(path.join(cwd, ".pi", "settings.json")) } : undefined;
 		disposed = false;
 		handoff = undefined;
 		starting = true;

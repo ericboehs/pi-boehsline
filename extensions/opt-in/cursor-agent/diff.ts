@@ -20,6 +20,8 @@ import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { type DiffStats, cursorStateDir, isSensitivePath, maskDiffSecrets, normalizeChunk, splitDiff, writeExclusive } from "../../../lib/cursor-diff.ts";
+import { prepareGit, safeGitEnv } from "../../../lib/safe-git.ts";
+import { addAll, excludeSpec } from "./submodules.ts";
 
 export { cursorStateDir };
 
@@ -44,22 +46,16 @@ export const STOP_GIT_TIMEOUT_MS = 5_000;
 export const PRUNE_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 export const PRUNE_KEEP = 200;
 
+/** On top of lib/safe-git.ts, which turns off whatever the repo could run. */
 const GIT_CFG = [
 	"-c", "commit.gpgsign=false",
 	"-c", "tag.gpgsign=false",
-	"-c", "core.hooksPath=/dev/null",
-	"-c", "core.pager=cat",
 	"-c", "core.quotepath=off",
-	"-c", "core.fsmonitor=false",
 	"-c", "core.splitIndex=false",
-	"-c", "diff.external=",
+	"-c", "diff.renames=true",
 	"-c", "diff.noprefix=false",
 	"-c", "diff.mnemonicPrefix=false",
 	"-c", "diff.relative=false",
-	"-c", "filter.lfs.required=false",
-	"-c", "filter.lfs.process=",
-	"-c", "filter.lfs.clean=",
-	"-c", "filter.lfs.smudge=",
 ];
 
 interface GitOut {
@@ -73,14 +69,22 @@ interface GitOpts {
 	ok?: number[];
 	input?: string;
 	timeoutMs?: number;
+	/** Read up to this much, not MAX_COLLECT. */
+	maxBytes?: number;
 }
 
-function git(cwd: string, args: string[], opts: GitOpts = {}): Promise<GitOut> {
+/** git in `cwd`, unable to run what the repo's config names. */
+async function git(cwd: string, args: string[], opts: GitOpts = {}): Promise<GitOut> {
+	const config = async (argv: string[]) => (await spawnGit(cwd, "config", argv, { env: opts.env, timeoutMs: opts.timeoutMs })).stdout;
+	return spawnGit(cwd, args[0] ?? "", await prepareGit(args, config), opts);
+}
+
+function spawnGit(cwd: string, name: string, args: string[], opts: GitOpts): Promise<GitOut> {
 	const ok = opts.ok ?? [0];
 	return new Promise((done, fail) => {
 		const proc = spawn("git", ["-C", cwd, ...GIT_CFG, ...args], {
 			stdio: [opts.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
-			env: opts.env ? { ...process.env, ...opts.env } : process.env,
+			env: safeGitEnv(opts.env),
 		});
 		const out: Buffer[] = [];
 		let bytes = 0;
@@ -93,7 +97,7 @@ function git(cwd: string, args: string[], opts: GitOpts = {}): Promise<GitOut> {
 		proc.stdout?.on("data", (b: Buffer) => {
 			if (truncated) return;
 			bytes += b.length;
-			if (bytes > MAX_COLLECT) {
+			if (bytes > (opts.maxBytes ?? MAX_COLLECT)) {
 				truncated = true;
 				proc.kill("SIGKILL");
 				return;
@@ -106,10 +110,10 @@ function git(cwd: string, args: string[], opts: GitOpts = {}): Promise<GitOut> {
 		});
 		proc.on("close", (code) => {
 			clearTimeout(timer);
-			if (timedOut) fail(new Error(`git ${args[0] ?? ""} timed out`));
+			if (timedOut) fail(new Error(`git ${name} timed out`));
 			else if (code !== null && ok.includes(code)) done({ code, stdout: Buffer.concat(out).toString("utf8"), truncated });
 			else if (truncated) done({ code: code ?? 1, stdout: Buffer.concat(out).toString("utf8"), truncated: true });
-			else fail(new Error(`git ${args[0] ?? ""} exited ${code}`));
+			else fail(new Error(`git ${name} exited ${code}`));
 		});
 		if (proc.stdin) {
 			proc.stdin.on("error", () => {});
@@ -126,9 +130,6 @@ async function toplevel(dir: string, timeoutMs?: number): Promise<string | undef
 		return undefined;
 	}
 }
-
-/** `path` from the repo top, matched literally (no globs), excluded. */
-const excludeSpec = (path: string) => `:(top,literal,exclude)${path}`;
 
 /** An untracked file too big to stage, as it was: a later snapshot reports it only if it is new or changed. */
 export interface LargeFile {
@@ -203,6 +204,12 @@ export async function snapshotTree(dir: string, opts: SnapshotOpts = {}): Promis
 	const scratch = mkdtempSync(join(tmpdir(), "pi-cursor-index-"));
 	const index = join(scratch, "index");
 	const env = { GIT_INDEX_FILE: index };
+	const run = async (cwd: string, args: string[]) => {
+		// The listing of a big repo's index is tens of MB.
+		const out = await git(cwd, args, { env, timeoutMs, maxBytes: 256 * 1024 * 1024 });
+		if (out.truncated) throw new Error(`git ${args[0]} said too much`);
+		return out.stdout;
+	};
 	try {
 		await seedIndex(top, index, timeoutMs);
 		let large: LargeFile[] = [];
@@ -210,14 +217,14 @@ export async function snapshotTree(dir: string, opts: SnapshotOpts = {}): Promis
 			// One tree: entries whose content matches keep the seeded stat info, so only changed files are hashed.
 			// -i: a scratch index, so dirt in the work tree is not a reason to refuse.
 			await git(top, ["read-tree", "-m", "-i", opts.trackedFrom], { env, timeoutMs });
-			await git(top, ["add", "-u", "--", ":/"], { env, timeoutMs });
+			await addAll(run, top, "-u");
 		} else {
 			const others = await git(top, ["ls-files", "-z", "--others", "--exclude-standard", "--", ":/"], { env, timeoutMs });
 			if (others.truncated) return undefined;
 			const found = largeUntracked(top, others.stdout);
 			if (!found) return undefined;
 			large = found;
-			await git(top, ["add", "-A", "--", ":/", ...large.map((f) => excludeSpec(f.path))], { env, timeoutMs });
+			await addAll(run, top, "-A", large.map((f) => f.path));
 		}
 		const tree = (await git(top, ["write-tree"], { env, timeoutMs })).stdout.trim();
 		return tree ? { tree, large } : undefined;
@@ -485,9 +492,9 @@ export async function captureChanges(dir: string, base: string, opts: CaptureOpt
 		large = [...new Set([...changed, ...newLarge])].sort();
 		const got = await git(
 			top,
-			// -c and -M1% force rename detection down to 1% similarity, so a repo with
+			// diff.renames (GIT_CFG) and -M1% force rename detection down to 1% similarity, so a repo with
 			// diff.renames=false, or a small .env renamed and edited, cannot show the body as an add.
-			["-c", "diff.renames=true", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-U3", "-M1%", base, snap.tree, "--", ":/", ...skip.map(excludeSpec)],
+			["diff", "--no-color", "-U3", "-M1%", base, snap.tree, "--", ":/", ...skip.map(excludeSpec)],
 			{ ok: [0, 1], timeoutMs },
 		);
 		raw = got.stdout;

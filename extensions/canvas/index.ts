@@ -39,6 +39,7 @@ import { isClaimStale, isDurableTask, registryPath } from "../../packages/schedu
 import { continuityId } from "../../lib/fresh.ts";
 import { ActivityTracker } from "../../lib/program-status.ts";
 import { writeAtomic } from "../../lib/fs-util.ts";
+import { LIST_CONFIG, needsConfig, safeGitArgs, safeGitEnv } from "../../lib/safe-git.ts";
 import { oneLine, textOf as joinText } from "../../lib/text.ts";
 import { validRecipient } from "./actions.mjs";
 import { readImageSecret, signBodyHtml } from "./image-proxy.mjs";
@@ -656,7 +657,9 @@ export function isSensitiveFile(p: string): boolean {
   }
 }
 
-const DIFF_ARGS = (a: string, b: string) => ["diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "-U3", "--", a, b];
+/** Two files by absolute path. Run from "/" (NO_REPO), so no repo's config or attributes apply. */
+const DIFF_ARGS = (a: string, b: string) => safeGitArgs(["diff", "--no-index", "--no-color", "-U3", "--", resolve(a), resolve(b)], "");
+const NO_REPO = () => ({ cwd: "/", env: safeGitEnv() });
 const MAX_DIFF = 32 * 1024 * 1024;
 
 /** git diff's output as the page's patch: from the first hunk, under the display path. */
@@ -682,7 +685,7 @@ export function makePatch(basePath: string | null, cur: string, label: string): 
   const a = basePath ?? "/dev/null";
   const b = existsSync(cur) ? cur : "/dev/null";
   if (a === "/dev/null" && b === "/dev/null") return { patch: "", adds: 0, dels: 0 };
-  const r = spawnSync("git", DIFF_ARGS(a, b), { encoding: "utf8", maxBuffer: MAX_DIFF });
+  const r = spawnSync("git", DIFF_ARGS(a, b), { ...NO_REPO(), encoding: "utf8", maxBuffer: MAX_DIFF });
   if (r.status !== 0 && r.status !== 1) throw new Error(r.stderr || "git diff failed");
   return patchText(r.stdout || "", a, b, label);
 }
@@ -695,7 +698,7 @@ function makePatchAsync(basePath: string | null, cur: string, label: string): Pr
   return new Promise((done, fail) => {
     // A timeout too: a FIFO or a huge file swapped in over a tracked one would
     // otherwise hold this git (and its slot in the pool) until it finishes.
-    execFile("git", DIFF_ARGS(a, b), { encoding: "utf8", maxBuffer: MAX_DIFF, timeout: 30_000, killSignal: "SIGKILL" }, (err, stdout) => {
+    execFile("git", DIFF_ARGS(a, b), { ...NO_REPO(), encoding: "utf8", maxBuffer: MAX_DIFF, timeout: 30_000, killSignal: "SIGKILL" }, (err, stdout) => {
       // git diff --no-index exits 1 when the two files differ, which is the usual case.
       if (err && (err as { code?: unknown }).code !== 1) return fail(err);
       try {
@@ -738,6 +741,14 @@ export function dropSensitive(patch: string): { patch: string; dropped: string[]
   return { patch: parts.join(""), dropped };
 }
 
+/** git in dir with nothing its config names able to run (lib/safe-git.ts). */
+function gitIn(dir: string, args: string[]) {
+  const run = (argv: string[]) => spawnSync("git", ["-C", dir, "-c", "core.quotepath=off", ...argv], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, env: safeGitEnv() });
+  if (!needsConfig(args)) return run(safeGitArgs(args));
+  const config = run(LIST_CONFIG);
+  return config.status === 0 ? run(safeGitArgs(args, config.stdout)) : config;
+}
+
 /**
  * git diff in repo against ref (HEAD by default; "staged" for the index; a
  * commit or a range), limited to paths. A path git doesn't track shows as a new
@@ -745,13 +756,11 @@ export function dropSensitive(patch: string): { patch: string; dropped: string[]
  */
 export function gitDiff(repo: string, ref = "HEAD", paths: string[] = []): { patch: string; dropped: string[] } {
   if (!DIFF_REF.test(ref)) throw new Error(`ref "${ref}" is not a plain ref, a range or "staged"`);
-  const top = spawnSync("git", ["-C", repo, "rev-parse", "--show-toplevel"], { encoding: "utf8" });
+  const top = gitIn(repo, ["rev-parse", "--show-toplevel"]);
   if (top.status !== 0) throw new Error(`${repo} is not inside a git repository`);
   const root = top.stdout.trim();
   const abs = paths.map((p) => (isAbsolute(p) ? p : resolve(repo, p)));
-  const opts = { encoding: "utf8" as const, maxBuffer: 64 * 1024 * 1024 };
-  const git = ["-c", "core.quotepath=off", "-C", root];
-  const r = spawnSync("git", [...git, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", ...(ref === "staged" ? ["--cached"] : [ref]), "--", ...abs], opts);
+  const r = gitIn(root, ["diff", "--no-color", "-M", ...(ref === "staged" ? ["--cached"] : [ref]), "--", ...abs]);
   if (r.status !== 0) throw new Error((r.stderr || "git diff failed").trim());
   let patch = r.stdout;
   if (ref !== "staged" && !ref.includes("..")) {
@@ -761,9 +770,9 @@ export function gitDiff(repo: string, ref = "HEAD", paths: string[] = []): { pat
       } catch {
         continue;
       }
-      if (spawnSync("git", [...git, "ls-files", "--error-unmatch", "--", p]).status === 0) continue;
+      if (gitIn(root, ["ls-files", "--error-unmatch", "--", p]).status === 0) continue;
       // relative to the real path: git's toplevel has symlinks resolved (/var → /private/var).
-      const n = spawnSync("git", [...git, "diff", "--no-index", "--no-color", "--no-ext-diff", "--", "/dev/null", relative(root, realpathSync(p))], opts);
+      const n = gitIn(root, ["diff", "--no-index", "--no-color", "--", "/dev/null", relative(root, realpathSync(p))]);
       if (n.status === 1) patch += n.stdout;
     }
   }
@@ -1401,7 +1410,7 @@ export function daemonModules(): string[] {
     } catch {
       continue;
     }
-    for (const m of text.matchAll(/\b(?:from\s+|import\s*(?:\(\s*)?)["']\.\/([\w.-]+\.mjs)["']/g)) queue.push(join(HERE, m[1] as string));
+    for (const m of text.matchAll(/\b(?:from\s+|import\s*(?:\(\s*)?)["'](\.\/[\w.-]+\.mjs|\.\.\/\.\.\/lib\/[\w.-]+\.ts)["']/g)) queue.push(join(HERE, m[1] as string));
   }
   return [...seen];
 }

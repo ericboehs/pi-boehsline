@@ -39,7 +39,7 @@ function fakePi(world) {
     registerCommand: () => {},
     events: { emit: (name, p) => name === "canvas:put" && (puts.push(p.params), p.reply?.(null, {})) },
     exec: async (cmd) => {
-      if (cmd === "git") return world.branch ? { code: 0, stdout: `${world.branch}\n`, stderr: "" } : { code: 1, stdout: "", stderr: "" };
+      if (cmd === "env") return world.branch ? { code: 0, stdout: `${world.branch}\n`, stderr: "" } : { code: 1, stdout: "", stderr: "" };
       if (cmd === "gh") return world.pr ? { code: 0, stdout: JSON.stringify(world.pr), stderr: "" } : { code: 1, stdout: "", stderr: "no pull requests found" };
       throw new Error(cmd);
     },

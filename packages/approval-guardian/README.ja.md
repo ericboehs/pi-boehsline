@@ -139,7 +139,7 @@ Default では agent の `bash` を毎回 review します。一方、通常の 
 
 Environment variables：`PI_APPROVAL_GUARDIAN_MODEL`、`PI_APPROVAL_GUARDIAN_FALLBACK_MODEL`、`PI_APPROVAL_GUARDIAN_TIMEOUT_MS`、`PI_APPROVAL_GUARDIAN_POLICY`。
 
-Primary model/fallback model/timeout precedence：`environment > trusted project > global > built-in default`。Policy は global、trusted project、environment の設定を加算します。
+Primary model/fallback model/timeout precedence：`environment > global > built-in default`。Policy は global と environment の設定を加算します。Trusted project で有効なのは `review` と `deny.paths` だけです。
 
 Malformed または unsupported な設定は UI warning を表示して無視され、残りの valid settings と built-in defaults が有効なままなので、config typo が tools を global に block することはありません。一時 bypass が inactive の間、protected action は reviewer が valid allow を返さない限り引き続き fail closed です。
 

@@ -40,7 +40,7 @@ interface GuardianConfigFile {
 	secretCommands?: unknown;
 }
 
-type ConfigSource = "environment" | "project" | "global" | "default";
+type ConfigSource = "environment" | "global" | "default";
 
 export interface GuardianConfig {
 	model: string;
@@ -59,7 +59,7 @@ export interface GuardianConfig {
 	modelSource: ConfigSource;
 	fallbackModelSource: ConfigSource;
 	timeoutSource: ConfigSource;
-	policySources: Array<"environment" | "project" | "global">;
+	policySources: Array<"environment" | "global">;
 	warnings: string[];
 }
 
@@ -101,25 +101,25 @@ export function loadGuardianConfig(
 	const projectConfig = options.projectTrusted
 		? readConfigFile(projectPath, warnings)
 		: {};
+	// These could weaken a review, and pi can count a folder as trusted, even save that, without
+	// asking anyone. So a project never sets them; its `review` and `deny.paths` can only tighten.
+	const ignored = GLOBAL_ONLY_KEYS.filter((key) => projectConfig[key] !== undefined);
+	if (ignored.length > 0) warnings.push(`Ignored ${ignored.join(", ")} in ${projectPath}: only the global config may set them.`);
 
 	const modelValue = firstModelWithSource(
 		["environment", env[MODEL_ENV]],
-		["project", projectConfig.model],
 		["global", globalConfig.model],
 	);
 	const fallbackModelValue = firstModelWithSource(
 		["environment", env[FALLBACK_MODEL_ENV]],
-		["project", projectConfig.fallbackModel],
 		["global", globalConfig.fallbackModel],
 	);
 	const timeoutValue = firstTimeoutWithSource(
 		["environment", env[TIMEOUT_ENV]],
-		["project", projectConfig.timeoutMs],
 		["global", globalConfig.timeoutMs],
 	);
 	const policies = [
 		["global", globalConfig.policy],
-		["project", projectConfig.policy],
 		["environment", env[POLICY_ENV]],
 	] as const;
 	const policySources = policies.flatMap(([source, value]) =>
@@ -185,6 +185,9 @@ export function loadGuardianConfig(
 		warnings,
 	};
 }
+
+/** Never taken from a project. */
+const GLOBAL_ONLY_KEYS = ["model", "fallbackModel", "timeoutMs", "policy"] as const;
 
 function readConfigFile(path: string, warnings: string[]): GuardianConfigFile {
 	if (!existsSync(path)) return {};

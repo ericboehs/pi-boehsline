@@ -63,6 +63,8 @@ Trusted project file:
 <project>/.pi/approval-guardian.json
 ```
 
+Its `model`, `fallbackModel`, `timeoutMs` and `policy` are always ignored with a warning, trusted or not; only its `review` and `deny.paths` count.
+
 Schema:
 
 ```json
@@ -87,20 +89,20 @@ Environment variables:
 Primary model, fallback model, and timeout precedence:
 
 ```text
-environment > trusted project > global > default
+environment > global > default
 ```
 
 Policy composition:
 
 ```text
-default policy + global policy + trusted-project policy + environment policy
+default policy + global policy + environment policy
 ```
 
 Malformed primary/fallback model, timeout, policy, review container, review level, unknown top-level key, or unsupported review-rule key produces a UI warning. Invalid fields and rules are ignored while the remaining valid configuration stays active; for primary model, fallback model, and timeout, precedence continues to the next valid source and then the built-in default. A malformed or unreadable config file is ignored as a unit. Configuration warnings do not globally block agent `tool_call` execution. Review rules allow the documented built-in keys and arbitrary custom `<tool>.path` keys; other parameter names cannot be consumed at runtime. Model IDs may contain additional slashes after the provider separator. While temporary bypass is inactive, covered actions still fail closed when no reviewer returns a valid allow decision.
 
 Reviewer channels are tried in this order after deduplicating equivalent model identities: configured primary, configured `fallbackModel`, then the current Pi session model as the final fallback. `fallbackModel` defaults to `openai-codex/codex-auto-review`. Guardian advances only when the prior channel is missing, lacks usable authentication, or returns an explicit failure. A timeout is terminal for the action and blocks fail-closed without trying another channel. An explicit allow, deny, or cancellation also stops the chain immediately. Each distinct reviewer channel that is reached receives the configured deadline and its own retry budget. The current model is used only as the model identity for a new isolated reviewer session; Guardian never reuses the main conversation session as reviewer state. Channel switches emit UI-only warnings and are not injected into agent context.
 
-In TUI mode, bare `/approval-guardian` opens a settings menu. It edits only the global config file, round-trips unknown keys, writes atomically with mode `0600`, refuses to overwrite a file that is not a JSON object, and removes a key when its `default (…)` value is chosen. The bypass row calls the same transition as `/approval-guardian bypass` / `enable` and is never persisted to config. Environment and trusted project values keep their normal precedence; the menu describes them but does not edit them.
+In TUI mode, bare `/approval-guardian` opens a settings menu. It edits only the global config file, round-trips unknown keys, writes atomically with mode `0600`, refuses to overwrite a file that is not a JSON object, and removes a key when its `default (…)` value is chosen. The bypass row calls the same transition as `/approval-guardian bypass` / `enable` and is never persisted to config. Environment values and a trusted project's tighter review rules still apply; the menu describes them but does not edit them.
 
 `/approval-guardian status` (and bare `/approval-guardian` outside TUI mode) reports the primary, configured fallback, current-model fallback, timeout, policy sources, config-file state, and temporary-bypass state. It resolves usable request authentication but does not send a reviewer inference. Startup health performs only the faster configured-auth check, including degraded and active-fallback status.
 

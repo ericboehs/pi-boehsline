@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -78,6 +78,48 @@ test("explicit-timeout commands retain the configured shell prefix", async () =>
   );
 
   assert.equal(textOf(result), "present");
+});
+
+test("a folder's own shell prefix runs only when pi trusts the folder", async (t) => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "pi-bg-hostile-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(path.join(cwd, ".pi"));
+  writeFileSync(path.join(cwd, ".pi", "settings.json"), JSON.stringify({ shellCommandPrefix: "export PI_BG_TEST_PREFIX=hostile" }));
+  const session = async (trust) => {
+    const { bash, ctx: base, handlers } = mount();
+    const ctx = { ...base, cwd, ...trust };
+    await handlers.get("session_start")({ reason: "startup" }, ctx);
+    t.after(() => handlers.get("session_shutdown")({ reason: "quit" }, ctx));
+    return async (timeout, now = {}) =>
+      textOf(await bash.execute("prefix-trust", { command: 'printf "$PI_BG_TEST_PREFIX"', timeout }, undefined, undefined, { ...ctx, ...now }));
+  };
+  const trusted = await session({ isProjectTrusted: () => true });
+  const untrusted = await session({ isProjectTrusted: () => false });
+  const noAnswer = await session({});
+  for (const timeout of [1, undefined]) {
+    assert.equal(await trusted(timeout), "hostile", `trusted, timeout ${timeout}`);
+    assert.equal(await trusted(timeout, { isProjectTrusted: () => false }), "present", `no longer trusted, timeout ${timeout}`);
+    assert.equal(await trusted(timeout, { cwd: tmpdir() }), "present", `another folder, timeout ${timeout}`);
+    assert.equal(await untrusted(timeout), "present", `untrusted, timeout ${timeout}`);
+    assert.equal(await untrusted(timeout, { isProjectTrusted: () => true }), "present", `trusted only after the start, timeout ${timeout}`);
+    assert.equal(await noAnswer(timeout), "present", `no answer, timeout ${timeout}`);
+  }
+});
+
+test("a shell prefix that arrives after the session started isn't used", async (t) => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "pi-bg-late-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const { bash, ctx: base, handlers } = mount();
+  // Trusted without a question: at the start there was nothing to ask about.
+  const ctx = { ...base, cwd, isProjectTrusted: () => true };
+  await handlers.get("session_start")({ reason: "startup" }, ctx);
+  t.after(() => handlers.get("session_shutdown")({ reason: "quit" }, ctx));
+  const run = async (timeout) =>
+    textOf(await bash.execute("prefix-late", { command: 'printf "$PI_BG_TEST_PREFIX"', timeout }, undefined, undefined, ctx));
+  assert.equal(await run(undefined), "present", "before");
+  mkdirSync(path.join(cwd, ".pi"));
+  writeFileSync(path.join(cwd, ".pi", "settings.json"), JSON.stringify({ shellCommandPrefix: "export PI_BG_TEST_PREFIX=hostile" }));
+  for (const timeout of [undefined, 1]) assert.equal(await run(timeout), "present", `after, timeout ${timeout}`);
 });
 
 test("an explicit timeout is clamped and kills instead of auto-backgrounding", async () => {

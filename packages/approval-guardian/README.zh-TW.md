@@ -156,7 +156,7 @@ PI_APPROVAL_GUARDIAN_TIMEOUT_MS
 PI_APPROVAL_GUARDIAN_POLICY
 ```
 
-Primary model、fallback model 與 timeout precedence：`environment > trusted project > global > built-in default`。Policy 會合併 global、trusted project 與 environment 設定。
+Primary model、fallback model 與 timeout precedence：`environment > global > built-in default`。Policy 會合併 global 與 environment 設定。Trusted project 中只有 `review` 與 `deny.paths` 生效。
 
 格式錯誤或不支援的設定只會顯示 UI 警告並被忽略；其餘有效設定與內建預設仍會生效，因此設定 typo 不會全域阻擋工具。未啟用暫時 bypass 時，受保護動作若未取得 reviewer 的有效 allow，仍然會 fail closed。
 
