@@ -377,6 +377,8 @@ function register(pi: ExtensionAPI, description: string) {
 			const scope = params.agentScope ?? "user";
 			const byName = new Map<string, Agent>();
 			if (scope !== "project") for (const a of loadDir(path.join(getAgentDir(), "agents"))) byName.set(a.name, a);
+			// Why the project's agents were left out, for the errors that list the agents.
+			let skipped = "";
 			if (scope !== "user") {
 				let dir: string | null = null;
 				let cur = ctx.cwd;
@@ -394,7 +396,18 @@ function register(pi: ExtensionAPI, description: string) {
 					if (parent === cur) break;
 					cur = parent;
 				}
-				if (dir) for (const a of loadDir(dir)) byName.set(a.name, a);
+				// An agent file sets a child's prompt and tools. pi asks no trust question about
+				// .pi/agents, so the folder holding it needs a saved yes, not just pi's default one.
+				const { projectTrusted } = await import("../../lib/project-trust.ts");
+				const saved = () => {
+					try {
+						return new sdk.ProjectTrustStore(getAgentDir()).get(cur) === true;
+					} catch {
+						return false;
+					}
+				};
+				if (dir && projectTrusted(ctx) && saved()) for (const a of loadDir(dir)) byName.set(a.name, a);
+				else if (dir) skipped = ` Agents in ${dir} were skipped: the folder isn't saved as trusted (/trust, then restart pi).`;
 			}
 			for (const [name, b] of Object.entries(BUILTINS)) if (!byName.has(name)) byName.set(name, { name, ...b });
 
@@ -407,7 +420,7 @@ function register(pi: ExtensionAPI, description: string) {
 			const requested = (params.tasks ?? single) as Job[];
 			if (requested.length === 0 || requested.length > MAX_TASKS || (params.tasks && params.agent)) {
 				return {
-					content: [{ type: "text" as const, text: `Pass single {agent, task} or {tasks: [...]} (1-${MAX_TASKS}). Agents: ${[...byName.keys()].join(", ") || "none"}.` }],
+					content: [{ type: "text" as const, text: `Pass single {agent, task} or {tasks: [...]} (1-${MAX_TASKS}). Agents: ${[...byName.keys()].join(", ") || "none"}.${skipped}` }],
 					details: { results: [] },
 				};
 			}
@@ -520,7 +533,7 @@ function register(pi: ExtensionAPI, description: string) {
 				for (const job of jobs) {
 					const agent = byName.get(job.agent);
 					if (!agent) {
-						lines.push(`[${job.agent}] unknown agent. Available: ${[...byName.keys()].join(", ")}.`);
+						lines.push(`[${job.agent}] unknown agent. Available: ${[...byName.keys()].join(", ")}.${skipped}`);
 						continue;
 					}
 					if (agent.runner) {
@@ -622,7 +635,7 @@ function register(pi: ExtensionAPI, description: string) {
 
 			const attempt = async (job: (typeof jobs)[number], index: number, usage: Tally): Promise<Result & { retry?: boolean }> => {
 				const agent = byName.get(job.agent);
-				if (!agent) return { agent: job.agent, task: job.task, ok: false, output: `Unknown agent "${job.agent}". Available: ${[...byName.keys()].join(", ")}.` };
+				if (!agent) return { agent: job.agent, task: job.task, ok: false, output: `Unknown agent "${job.agent}". Available: ${[...byName.keys()].join(", ")}.${skipped}` };
 				if (agent.runner) return { agent: job.agent, task: job.task, ok: false, output: retiredRunner(agent) };
 				if (job.error) return { agent: job.agent, task: job.task, ok: false, output: job.error };
 				const { model, fast } = job;
