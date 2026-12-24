@@ -234,7 +234,7 @@ test("a retry that was waiting while Botsun was away is the new copy's", async (
 	await until(() => held().retryTimer, "a retry");
 	const old = held().retryTimer;
 	await swap(a, "B");
-	assert.notEqual(held().retryTimer, old);
+	assert.ok(held().retryTimer !== old, "a timer of its own");
 	const again = await botsun(srv.path);
 	await until(() => again.types().includes("hello"), "a hello");
 	assert.deepEqual(copyIn(again.lines[0].features), ["B"]);
@@ -406,7 +406,7 @@ test("words ready when no new copy ever starts go back to the phone before the b
 	await until(() => srv.types().includes("bye"), "a bye");
 	assert.deepEqual(srv.types().slice(-2), ["returned", "bye"]);
 	assert.equal(srv.lines.at(-2).steers[0].text, "behind a video");
-	assert.equal(held(), undefined);
+	assert.ok(!held(), "the connection is gone");
 	assert.equal(existsSync(pidSock), false);
 });
 
@@ -420,8 +420,8 @@ test("five reloads, a /new, a /resume and a /fork: one server, one listener each
 		oneOfEach();
 		await answersAlone(srv, `N${n}`);
 	}
-	assert.equal(held().server, server);
-	assert.equal(held().sock, sock);
+	assert.ok(held().server === server, "the same server");
+	assert.ok(held().sock === sock, "the same socket to Botsun");
 	assert.equal(srv.accepted(), 1);
 	assert.ok(!srv.types().includes("bye"));
 });
@@ -457,12 +457,12 @@ test("botsun-core keeps seeing the same live connection, in between too", async 
 	const a = await first(srv, "A");
 	const c = held();
 	await a.stop("reload");
-	assert.equal(held(), c);
+	assert.ok(held() === c, "after the shutdown");
 	const b = await mount("B");
-	assert.equal(held(), c);
+	assert.ok(held() === c, "while the new copy loads");
 	assert.ok(b.commands.has("botsun-reload"));
 	await b.start("reload");
-	assert.equal(held(), c);
+	assert.ok(held() === c, "after the start");
 	assert.equal(c.closed, false);
 });
 
