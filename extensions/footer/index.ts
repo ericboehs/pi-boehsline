@@ -56,6 +56,7 @@ import { basename, dirname, join, sep } from "node:path";
 import { linkedWorktree } from "../../lib/worktree.ts";
 import { agentDir } from "../../lib/agent-dir.ts";
 import { onFooterTap, publishFooter, publishStatuses } from "../../lib/footer-snapshot.ts";
+import { piGit } from "../../lib/safe-git.ts";
 
 import {
   CustomEditor,
@@ -1129,12 +1130,13 @@ class GitStatusCache {
       const [status, revList, originHead] = await Promise.all([
         // Submodules' own uncommitted edits are skipped (a moved submodule
         // still shows): checking inside each one cost ~1.1s of dotfiles' 1.6s.
-        this.pi.exec("git", ["status", "--porcelain=v1", "--ignore-submodules=dirty"], { cwd, timeout: GIT_TIMEOUT_MS }),
-        this.pi.exec("git", ["rev-list", "--left-right", "--count", "@{upstream}...HEAD"], {
+        // piGit: this folder's .git/config must not get to run anything.
+        piGit(this.pi, ["status", "--porcelain=v1", "--ignore-submodules=dirty"], { cwd, timeout: GIT_TIMEOUT_MS }),
+        piGit(this.pi, ["rev-list", "--left-right", "--count", "@{upstream}...HEAD"], {
           cwd,
           timeout: GIT_TIMEOUT_MS,
         }),
-        this.pi.exec("git", ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], {
+        piGit(this.pi, ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], {
           cwd,
           timeout: GIT_TIMEOUT_MS,
         }),

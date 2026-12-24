@@ -18,6 +18,7 @@
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { piGit } from "../../lib/safe-git.ts";
 
 const SECTION_ID = "github-pr";
 const SECTION_TITLE = "GitHub";
@@ -99,7 +100,7 @@ export default function prTracker(pi: ExtensionAPI) {
     });
 
   async function branchOf(cwd: string): Promise<string> {
-    const r = await pi.exec("git", ["symbolic-ref", "--quiet", "--short", "HEAD"], { cwd, timeout: GIT_TIMEOUT_MS }).catch(() => undefined);
+    const r = await piGit(pi, ["symbolic-ref", "--quiet", "--short", "HEAD"], { cwd, timeout: GIT_TIMEOUT_MS }).catch(() => undefined);
     return r?.code === 0 ? r.stdout.trim() : "";
   }
 
