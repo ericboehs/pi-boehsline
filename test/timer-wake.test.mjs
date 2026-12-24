@@ -438,7 +438,10 @@ for (const [how, fields, mutes] of [
   ["its last tmux window closed", { how: "signal:SIGHUP", closeVerdict: "tmux-gone" }, true],
   ["/new in it", { how: "switched" }, true],
   ["a crash", { how: "crash" }, false],
-  ["a reboot", { how: "signal:SIGHUP", closeVerdict: "tmux-gone", reboot: true }, false],
+  ["a reboot", { how: "signal:SIGHUP", closeVerdict: "tmux-gone", reboot: 30 * SEC }, false],
+  ["a shutdown, off for 8 h", { how: "signal:SIGTERM", closeVerdict: "tmux-gone", reboot: 8 * HOUR }, false],
+  ["a shutdown tmux outlived", { how: "signal:SIGHUP", closeVerdict: "user", reboot: 30 * SEC }, false],
+  ["/quit, then a shutdown", { how: "user", reboot: 30 * SEC }, true],
   ["a power loss", { state: "live" }, false],
   ["/quit after he wrote in it", { how: "user", ownerWrote: true }, false],
 ]) {
@@ -454,10 +457,10 @@ for (const [how, fields, mutes] of [
     const closedAt = mac.now;
     delete mac.procs[77];
     lifecycle(made, { opener: "wake", timerWakeId: wake.wakeId, pid: 77, liveSince: made.dueAt, closedAt, lastSeen: closedAt, ...close });
-    const next = closedAt + 8 * MIN;
+    const next = closedAt + 8 * MIN + (reboot ?? 0);
     index(made, [{ id: "t2", dueAt: closedAt + SEC, until: closedAt + DAY }]);
-    if (reboot) mac.boot = closedAt + 30 * SEC;
-    mac.now += MIN;
+    if (reboot) mac.boot = closedAt + reboot;
+    mac.now = closedAt + Math.max(MIN, reboot ?? 0);
     assert.equal((await claimTimerWake(deps())).wake?.sessionId, close.ownerWrote || how === "a power loss" ? made.id : undefined, "a fresh close waits");
     if (close.ownerWrote || how === "a power loss") return;
     const { wakes, last } = await passes(next - mac.now + MIN);
@@ -638,7 +641,7 @@ for (const [name, stop] of [
   });
 }
 
-for (const [reason, pushed] of [["guardian-off", true], ["timer-gone", true], ["open-elsewhere", false], ["sent", false]]) {
+for (const [reason, pushed] of [["guardian-off", true], ["timer-gone", true], ["not-started", true], ["open-elsewhere", false], ["sent", false]]) {
   test(`the woken pi's last word, ${reason}, is ${pushed ? "pushed once" : "not a failure"}`, async () => {
     const wake = await claimed(chat());
     noteOutcome(wake.wakeId, reason, mac.now);
@@ -677,6 +680,18 @@ test("a lost or damaged state opens nothing until `on`, which says the mutes are
     assert.equal((await claimTimerWake(deps())).wake, undefined);
     rmSync(indexPath());
   }
+});
+
+test("status names an index that can't be read, but only while it is on", () => {
+  setTimerWake(true, START);
+  assert.equal("problem" in timerWakeStatus(START), false);
+  writeFileSync(indexPath(), "{");
+  assert.equal(timerWakeStatus(START).problem, "index");
+  rmSync(indexPath());
+  mkdirSync(indexPath());
+  assert.equal(timerWakeStatus(START).problem, "index");
+  setTimerWake(false, START);
+  assert.equal("problem" in timerWakeStatus(START), false);
 });
 
 test("the state can't be written after the switch: on, but nothing wakes; the switch can't be written: no new state", async () => {

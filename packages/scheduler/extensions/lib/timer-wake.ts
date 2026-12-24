@@ -262,7 +262,9 @@ function wakeResult(wake: TimerWake, state: TimerWakeState, deps: WakeDeps, now:
 /**
  * Close the books on earlier wakes. A woken chat its owner closed without
  * writing in it stays closed from then on; one the Mac's shutdown closed
- * doesn't, so a fresh close waits until a reboot would have shown.
+ * doesn't, so a fresh close waits until a reboot would have shown. Passes run
+ * every minute, so a signal close still unsettled after a later boot was the
+ * shutdown's, however long the Mac stayed off.
  */
 function settle(state: TimerWakeState, deps: WakeDeps, now: number): void {
   for (const wake of Object.values(state.wakes)) {
@@ -295,7 +297,9 @@ function settle(state: TimerWakeState, deps: WakeDeps, now: number): void {
     }
     const closedAt = record.closedAt ?? record.lastSeen;
     if (now - closedAt < CLOSE_SETTLE_MS) continue;
-    if (!classifyClose(record, deps).crash) state.mutes[sessionId] = closedAt;
+    const boot = deps.bootTime();
+    const shutDown = record.how?.startsWith("signal:") === true && boot !== undefined && boot > closedAt;
+    if (!shutDown && !classifyClose(record, deps).crash) state.mutes[sessionId] = closedAt;
     delete state.opened[sessionId];
   }
   for (const [sessionId, at] of Object.entries(state.mutes)) {
@@ -546,7 +550,11 @@ export function timerWakeStatus(now = Date.now()): TimerWakeStatus {
   const { enabled, problem } = readTimerWakeSwitch();
   const read = readTimerWakeState();
   const state = "state" in read ? read.state : emptyTimerWakeState();
-  const trouble = problem ? "switch-unreadable" : !enabled ? undefined : "problem" in read ? "state-lost" : oldWakerOn() ? "old-waker" : undefined;
+  const indexProblem = () => {
+    const { error, corrupt } = readSessionIndex();
+    return error !== undefined || corrupt !== undefined ? "index" : undefined;
+  };
+  const trouble = problem ? "switch-unreadable" : !enabled ? undefined : "problem" in read ? "state-lost" : oldWakerOn() ? "old-waker" : indexProblem();
   return {
     enabled,
     ...(trouble ? { problem: trouble } : {}),
