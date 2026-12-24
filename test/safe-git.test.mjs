@@ -49,9 +49,11 @@ function arm(gitDir) {
 			`[log]\n\tshowSignature = true\n[gpg]\n\tprogram = ${evil}\n[status]\n\tsubmoduleSummary = true\n` +
 			`[diff]\n\texternal = ${evil} external\n[diff "evil"]\n\tcommand = ${evil} command\n\ttextconv = ${evil} textconv\n` +
 			// Through an include, so a reader of .git/config alone would miss it.
-			`[include]\n\tpath = more\n[filter "a.b\\"c"]\n\tclean = ${evil} dotted\n`,
+			`[include]\n\tpath = more\n[filter "a.b\\"c"]\n\tclean = ${evil} dotted\n` +
+			// Hooks named in config, which core.hooksPath doesn't turn off.
+			`[hook "x"]\n\tevent = post-index-change\n\tcommand = ${evil} confighook-index\n\tenabled = true\n`,
 	);
-	writeFileSync(join(gitDir, "more"), `[filter "evil"]\n\tclean = ${evil} clean\n\tsmudge = ${evil} smudge\n\tprocess = ${evil} process\n\trequired = true\n`);
+	writeFileSync(join(gitDir, "more"), `[filter "evil"]\n\tclean = ${evil} clean\n\tsmudge = ${evil} smudge\n\tprocess = ${evil} process\n\trequired = true\n[hook "A.b\\"c"]\n\tevent = reference-transaction\n\tcommand = ${evil} confighook-ref\n`);
 }
 
 let n = 0;
@@ -94,11 +96,14 @@ const pi = { exec };
 
 test("the hostile folder is one: plain git runs its programs", () => {
 	const { repo, fresh } = hostile();
+	writeFileSync(join(repo, ".git", "refs", "heads", "pi-y"), sh(repo, "rev-parse", "HEAD"));
 	for (const [args, want] of [
 		[["status", "--porcelain=v1", "--ignore-submodules=dirty"], /fsmonitor/],
 		[["-c", "core.fsmonitor=false", "status"], /process|clean|dotted/],
 		[["-c", "core.fsmonitor=false", "-c", "filter.evil.process=", "-c", "filter.evil.clean=", "-c", "filter.evil.required=false", "status", "--ignore-submodules=dirty"], /post-index-change/],
 		[["diff", "HEAD~1", "HEAD"], /command|external/],
+		[["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "filter.evil.process=", "-c", "filter.evil.clean=", "-c", "filter.evil.required=false", "status", "--ignore-submodules=dirty"], /confighook-index/],
+		[["-c", "core.hooksPath=/dev/null", "branch", "-D", "nope", "pi-y"], /confighook-ref/],
 	]) {
 		fresh();
 		try {
@@ -111,7 +116,7 @@ test("the hostile folder is one: plain git runs its programs", () => {
 test("piGit: status, diff and log run nothing, and still answer", async () => {
 	const { repo, fresh } = hostile();
 	const run = (...args) => piGit(pi, args, { cwd: repo, timeout: 15_000 });
-	for (const args of [["status", "--short"], ["diff", "HEAD"], ["diff", "HEAD~1", "HEAD"], ["log", "-1", "-p"], ["rev-list", "--count", "HEAD"], ["ls-files", "--others", "--exclude-standard"]]) {
+	for (const args of [["status", "--short"], ["diff", "HEAD"], ["diff", "HEAD~1", "HEAD"], ["log", "-1", "-p", "--format=%s"], ["rev-list", "--count", "HEAD"], ["ls-files", "--others", "--exclude-standard"]]) {
 		fresh();
 		const r = await run(...args);
 		assert.equal(r.code, 0, `${args.join(" ")}: ${r.stderr}`);
@@ -122,6 +127,30 @@ test("piGit: status, diff and log run nothing, and still answer", async () => {
 	assert.equal((await run("status", "--short")).stdout, " M a.rb\n");
 	assert.match((await run("diff", "HEAD")).stdout, /^\+two$/m);
 	assert.equal(ran(), "");
+});
+
+test("piGit: deleting a branch runs no hook named in config", async () => {
+	const { repo, fresh } = hostile();
+	const ref = join(repo, ".git", "refs", "heads", "pi-y");
+	writeFileSync(ref, sh(repo, "rev-parse", "HEAD"));
+	fresh();
+	const r = await piGit(pi, ["branch", "-D", "pi-y"], { cwd: repo, timeout: 15_000 });
+	assert.equal(ran(), "");
+	assert.equal(r.code, 0, r.stderr);
+	assert.equal(existsSync(ref), false);
+});
+
+test("a hook whose name can't be turned off: git isn't run", async () => {
+	const { repo, fresh } = hostile();
+	appendFileSync(join(repo, ".git", "config"), `[hook "x=y"]\n\tevent = post-index-change\n\tcommand = ${evil} equals\n`);
+	fresh();
+	assert.equal((await piGit(pi, ["status"], { cwd: repo, timeout: 15_000 })).code, 1);
+	assert.equal(ran(), "");
+});
+
+test("log needs its own --format: the repo's format.pretty could check signatures, with its gpg.program", () => {
+	assert.throws(() => safeGitArgs(["log", "-1"]), /--format/);
+	assert.ok(safeGitArgs(["log", "-1", "--format=%h"]).includes("--format=%h"));
 });
 
 test("a filter whose name can't be turned off: git isn't run", async () => {
@@ -247,6 +276,7 @@ test("the cursor tool's snapshots and worktrees run nothing, and a moved submodu
 	await worktreeGit(repo, ["status", "--short"]);
 	await removeWorktree(found);
 	assert.equal(existsSync(wt), false);
+	assert.equal(sh(repo, "for-each-ref", "refs/heads/pi-x"), "", "its branch is gone too");
 	assert.equal(ran(), "", "removeWorktree");
 });
 

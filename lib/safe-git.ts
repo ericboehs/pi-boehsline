@@ -3,19 +3,21 @@
  *
  * A folder's own .git can name programs for git to run, and `git status` is
  * enough to start some of them: core.fsmonitor, hooks (status runs
- * post-index-change), a filter driver's clean/smudge/process, a diff driver's
- * command or textconv, gpg (log.showSignature), and, in a partial clone, the
- * transport that fetches a missing object (core.sshCommand, uploadpack, ext::).
+ * post-index-change) as files or named in config (hook.<name>.command), a
+ * filter driver's clean/smudge/process, a diff driver's command or textconv,
+ * gpg (log.showSignature), and, in a partial clone, the transport that fetches
+ * a missing object (core.sshCommand, uploadpack, ext::).
  * `git clone` doesn't copy a .git/config, but an unzipped or copied folder
  * brings its own, and pi asks no trust question about it.
  *
  * So every git call the extensions make in a session's folder goes through
  * here. Fixed settings are turned off with -c, which beats the repo's config.
- * Filter drivers have names of the repo's choosing, so git is first asked for
- * the names (`git config --list` runs nothing) and each is turned off by name.
- * That includes the user's own filters: `git lfs clean` runs programs the
- * repo's config names (lfs.extension.*). A file git must re-read through a
- * filter then compares as its raw bytes, so it can show as changed.
+ * Filter drivers and config hooks have names of the repo's choosing, so git is
+ * first asked for the names (`git config --list` runs nothing) and each is
+ * turned off by name. That includes the user's own hooks and filters: `git lfs
+ * clean` runs programs the repo's config names (lfs.extension.*). A file git
+ * must re-read through a filter then compares as its raw bytes, so it can show
+ * as changed.
  *
  * Submodules have configs of their own: status and diff don't look inside them
  * (a moved submodule still shows), and `git add` must not be given one (see
@@ -45,11 +47,13 @@ export function safeGitEnv(extra: Record<string, string> = {}, env: NodeJS.Proce
 }
 
 /**
- * Subcommands that never read a work tree file through a filter, as used here
- * (no `ls-files -m`, no `cat-file --filters`). Not read-tree, write-tree or
- * update-index: writing the index reads files changed in its own second again.
+ * Subcommands that run no hook and never read a work tree file through a
+ * filter, as used here (no `ls-files -m`, no `cat-file --filters`, no
+ * `symbolic-ref` that writes). Not branch: moving a ref runs
+ * reference-transaction. Not read-tree, write-tree or update-index: writing the
+ * index runs post-index-change and reads files changed in its own second again.
  */
-const NO_FILTERS = new Set(["branch", "cat-file", "log", "ls-files", "merge-base", "remote", "rev-list", "rev-parse", "symbolic-ref"]);
+const READ_ONLY = new Set(["cat-file", "log", "ls-files", "merge-base", "remote", "rev-list", "rev-parse", "symbolic-ref"]);
 
 /** Flags that go right after the subcommand, so the caller's own come later. */
 const FLAGS: Record<string, string[]> = {
@@ -62,30 +66,34 @@ const FLAGS: Record<string, string[]> = {
 export const LIST_CONFIG = [...OFF, "config", "--list", "--name-only", "-z"];
 
 /** Must `args` (subcommand first) be given LIST_CONFIG's output? */
-export const needsConfig = (args: string[]): boolean => !NO_FILTERS.has(args[0] ?? "");
+export const needsConfig = (args: string[]): boolean => !READ_ONLY.has(args[0] ?? "");
 
 /**
  * `args` (subcommand first) with everything the repo could run turned off.
- * `config` is LIST_CONFIG's output. Throws when a filter can't be turned off:
- * `-c` splits at the first "=", so a name holding one can't be named.
+ * `config` is LIST_CONFIG's output. Throws when a filter or hook can't be turned
+ * off: `-c` splits at the first "=", so a name holding one can't be named.
+ * Throws for a `log` without --format too: the repo's format.pretty could ask
+ * for a signature check, which runs its gpg.program.
  */
 export function safeGitArgs(args: string[], config?: string): string[] {
 	const [sub = "", ...rest] = args;
 	if (!/^[a-z]/.test(sub)) throw new Error("the subcommand comes first");
-	const filters: string[] = [];
+	if (sub === "log" && !rest.some((arg) => arg.startsWith("--format="))) throw new Error("git log needs a --format here");
+	const named: string[] = [];
 	if (needsConfig(args)) {
 		if (config === undefined) throw new Error(`git ${sub} needs the folder's config names first`);
-		const names = new Set<string>();
+		const found = new Set<string>(); // "filter.<name>" and "hook.<name>"
 		for (const key of config.split("\0")) {
-			const name = /^filter\.([\s\S]*)\.[^.]*$/.exec(key)?.[1];
-			if (name !== undefined) names.add(name);
+			const section = /^((?:filter|hook)\.[\s\S]*)\.[^.]*$/.exec(key)?.[1];
+			if (section !== undefined) found.add(section);
 		}
-		for (const name of names) {
-			if (name.includes("=")) throw new Error("a git filter in this folder can't be turned off");
-			for (const setting of ["clean=", "smudge=", "process=", "required=false"]) filters.push("-c", `filter.${name}.${setting}`);
+		for (const section of found) {
+			if (section.includes("=")) throw new Error("a git filter or hook in this folder can't be turned off");
+			const off = section.startsWith("hook.") ? ["enabled=false"] : ["clean=", "smudge=", "process=", "required=false"];
+			for (const setting of off) named.push("-c", `${section}.${setting}`);
 		}
 	}
-	return [...OFF, ...filters, sub, ...(FLAGS[sub] ?? []), ...rest];
+	return [...OFF, ...named, sub, ...(FLAGS[sub] ?? []), ...rest];
 }
 
 /** safeGitArgs, asking `run` for the folder's config first when it's needed. `run` rejects when git fails. */
