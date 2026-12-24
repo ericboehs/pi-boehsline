@@ -223,6 +223,8 @@ test("cancellation cleans up; success uses only the replacement context and copi
   const sm = fixture(t);
   const id = sm.appendMessage(user("keep"));
   sm.appendCompaction("summary", id, 200);
+  process.env.PI_CODING_AGENT_DIR = sm.getSessionDir();
+  t.after(() => { delete process.env.PI_CODING_AGENT_DIR; });
   pushStash(sm.getSessionId(), "draft");
   const run = command();
   const ctx = { sessionManager: sm, async waitForIdle() {} };
@@ -233,6 +235,7 @@ test("cancellation cleans up; success uses only the replacement context and copi
     const next = SessionManager.open(path, sm.getSessionDir());
     await options.withSession({ sessionManager: next, ui: { notify(text) { notice = text; } } });
     assert.equal(stashStack(next.getSessionId())[0].text, "draft");
+    assert.equal(stashStack(sm.getSessionId()).length, 0, "moved, so it can only be taken once");
     return { cancelled: false };
   } });
   assert.match(notice, /bytes, 2 entries -> .* bytes, 2 entries/);

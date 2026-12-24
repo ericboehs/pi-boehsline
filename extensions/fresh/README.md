@@ -35,7 +35,7 @@ the current session ID instead. This assumes trusted local session files.
 | todo | Same file and claim owner via the original ID or `PI_TODO_AGENT`. Do not run both sessions concurrently: they share the page and owner. |
 | auto-session-name, agent-link | Restores pi's display name before startup. Agent-link stops and re-registers under that name with the new ID. Unnamed fallback names and in-flight deliveries are not guaranteed. |
 | botsun-owner | Normal resume handoff reuses the live connection and announces the new session file and ID. |
-| stash | Copies live drafts in memory only; the original keeps its own stack. |
+| stash | Moves to the new session, so a draft is never in two stacks; the original's is then empty. |
 | goal, watch, meeting | Refuses while active. Meeting arming and skill-mode snapshots carry over. |
 | pr-tracker, tmux-attention | Not session-ID keyed; restart for the branch and pane. |
 | memory | Durable store unchanged; frozen prompt block rebuilt, new writes attributed to new ID. |

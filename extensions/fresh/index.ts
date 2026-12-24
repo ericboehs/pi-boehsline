@@ -3,7 +3,7 @@ import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, renameSync, rmSy
 import { buildSessionContext, SessionManager, type ExtensionAPI, type ExtensionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { listChildren } from "../../lib/children.ts";
 import { continuityId } from "../../lib/fresh.ts";
-import { stashChanged, stashStack } from "../../lib/stash-store.ts";
+import { moveStash } from "../../lib/stash-store.ts";
 
 type Source = ExtensionContext["sessionManager"];
 const snapshots = new Set(["session-icon", "skill-mode", "meeting-watch", "pi-update-available"]);
@@ -149,11 +149,7 @@ export default function fresh(pi: ExtensionAPI) {
           async withSession(next) {
             pending.delete(path);
             const id = next.sessionManager.getSessionId();
-            const drafts = stashStack(oldId);
-            if (drafts.length) {
-              stashStack(id).push(...drafts.map(d => ({ ...d })));
-              stashChanged(id);
-            }
+            moveStash(oldId, id);
             next.ui.notify(`/fresh: ${before} -> ${stats(next.sessionManager)}`, "info");
           },
         });

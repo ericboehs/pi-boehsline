@@ -1,10 +1,11 @@
 /**
  * Message stash — Claude Code-style ctrl+s, plus /stash manager.
  *
- * Parks the editor draft on a LIFO stack, restores on empty ctrl+s or after
- * the next send. The stack lives on globalThis so /reload (which re-instantiates
- * the module) does not wipe it. Drafts stay in-process; they are not written
- * to disk and they do not enter model context.
+ * Parks the editor draft on a LIFO stack and restores it on empty ctrl+s. After
+ * the next message typed here, the newest draft stashed here comes back too; one
+ * from the phone never does, and neither does a message from anywhere else bring
+ * one back. The stack is lib/stash-store.ts's: shared with every device, kept
+ * across /reload, a crash and a restart, and never in model context.
  *
  * /stash opens the stack in a panel (same pattern as /bg): top entry restores
  * first. j/k (or arrows) select, J/K move the entry (reorder = rearrange
@@ -15,7 +16,7 @@
  * the editor opens the manager too (same click-only pattern as the
  * next-steps chips, so transcript drag-select keeps working).
  *
- * Mid-turn safe: the command is local UI + in-memory state only. Extension
+ * Mid-turn safe: the command is local UI + the stash store only. Extension
  * commands bypass the input queue, so /stash opens immediately even while the
  * agent is working. Restore parks text in the editor as a draft and never
  * steers or interrupts the run.
@@ -26,18 +27,16 @@
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { newStashId, onStashChange, stashChanged, stashStack, takeRemoteSubmit, type StashEntry } from "../../lib/stash-store.ts";
+import { onStashChange, pushStash, stashChanged, stashStack, takeOwn, takeStash, TERMINAL, type StashEntry } from "../../lib/stash-store.ts";
 
 const WIDGET_KEY = "message-stash";
 /** Full-text preview lines for the selected stash in the panel. */
 const PREVIEW_LINES = 8;
 
-/** The session's stack (lib/stash-store.ts: shared with botsun-owner, survives /reload). */
+/** The session's stack (lib/stash-store.ts: shared with botsun-owner, survives a restart). */
 function stackFor(ctx: ExtensionContext): StashEntry[] {
   return stashStack(ctx.sessionManager.getSessionId());
 }
-
-const newId = newStashId;
 
 function age(ts: number): string {
   const seconds = Math.max(0, Math.round((Date.now() - ts) / 1000));
@@ -55,6 +54,7 @@ interface PanelDeps {
   tui: { requestRender(): void };
   theme: { fg(color: string, text: string): string };
   getStack: () => StashEntry[];
+  changed: () => void;
   done: (result: StashAction | undefined) => void;
 }
 
@@ -109,6 +109,7 @@ class StashPanel {
     const tmp = stack[i]!;
     stack[i] = stack[j]!;
     stack[j] = tmp;
+    this.deps.changed();
   }
 
   private deleteSelected(): void {
@@ -117,7 +118,8 @@ class StashPanel {
     if (!selected) return;
     const i = stack.findIndex((entry) => entry.id === selected.id);
     if (i >= 0) stack.splice(i, 1);
-    if (stack.length === 0) this.deps.done(undefined);
+    this.deps.changed();
+    if (this.deps.getStack().length === 0) this.deps.done(undefined);
   }
 
   handleInput(data: string): void {
@@ -205,8 +207,8 @@ export default function stash(pi: ExtensionAPI) {
   let managerOpen = false;
 
   // After a change made here: redraw, and tell the store's listeners (botsun-owner, the phone).
-  const updateWidget = (ctx: ExtensionContext, stack: StashEntry[]) => {
-    renderWidget(ctx, stack);
+  const updateWidget = (ctx: ExtensionContext) => {
+    renderWidget(ctx, stackFor(ctx));
     try { stashChanged(ctx.sessionManager.getSessionId()); } catch {}
   };
 
@@ -280,12 +282,13 @@ export default function stash(pi: ExtensionAPI) {
   };
 
   const openManager = async (ctx: ExtensionContext): Promise<void> => {
-    const stack = stackFor(ctx);
+    const sessionId = ctx.sessionManager.getSessionId();
     // Loop: editing (or escaping an edit) returns to the list. Only
-    // restore, empty, or esc leaves the manager.
+    // restore, empty, or esc leaves the manager. The stack is looked up again
+    // after every wait: another device may have changed it meanwhile.
     for (;;) {
-      if (stack.length === 0) {
-        updateWidget(ctx, stack);
+      if (stackFor(ctx).length === 0) {
+        renderWidget(ctx, []);
         return;
       }
       const result = await ctx.ui.custom<StashAction | undefined>(
@@ -294,34 +297,33 @@ export default function stash(pi: ExtensionAPI) {
             tui: tui as unknown as PanelDeps["tui"],
             theme,
             getStack: () => stackFor(ctx),
+            changed: () => stashChanged(sessionId),
             done: (value) => done(value),
           }) as never,
       );
 
       if (result === undefined) {
-        updateWidget(ctx, stack);
-        if (stack.length === 0) ctx.ui.notify("All stashes deleted.", "info");
+        const left = stackFor(ctx);
+        renderWidget(ctx, left);
+        if (left.length === 0) ctx.ui.notify("All stashes deleted.", "info");
         return;
       }
 
       if (result.action === "restore") {
-        const i = stack.findIndex((entry) => entry.id === result.id);
-        if (i < 0) {
+        const entry = takeStash(sessionId, result.id);
+        if (!entry) {
           ctx.ui.notify("That stash is already gone.", "warning");
           return;
         }
-        const [entry] = stack.splice(i, 1);
         // Swap, don't clobber: park the current draft back on the stack.
         const current = ctx.ui.getEditorText();
-        if (current.trim().length > 0) {
-          stack.push({ id: newId(), text: current, ts: Date.now() });
-        }
-        ctx.ui.setEditorText(entry!.text);
-        updateWidget(ctx, stack);
+        if (current.trim().length > 0) pushStash(sessionId, current, TERMINAL);
+        ctx.ui.setEditorText(entry.text);
+        renderWidget(ctx, stackFor(ctx));
         return;
       }
 
-      const entry = stack.find((item) => item.id === result.id);
+      const entry = stackFor(ctx).find((item) => item.id === result.id);
       if (!entry) {
         continue; // gone (shouldn't happen); back to the list
       }
@@ -329,40 +331,51 @@ export default function stash(pi: ExtensionAPI) {
       if (edited === undefined) {
         continue; // escaped the edit; back to the list
       }
+      const current = stackFor(ctx).find((item) => item.id === entry.id);
       if (edited.trim().length === 0) {
-        stack.splice(stack.indexOf(entry), 1);
-        updateWidget(ctx, stack);
-        if (stack.length === 0) {
+        takeStash(sessionId, entry.id);
+        const left = stackFor(ctx);
+        renderWidget(ctx, left);
+        if (left.length === 0) {
           ctx.ui.notify("All stashes deleted.", "info");
           return;
         }
         ctx.ui.notify("Stash deleted.", "info");
         continue;
       }
-      entry.text = edited;
-      updateWidget(ctx, stack);
+      if (current) {
+        current.text = edited;
+        updateWidget(ctx);
+      } else {
+        // Taken on another device while it was being edited: the edit is a stash of its own.
+        pushStash(sessionId, edited, TERMINAL);
+        renderWidget(ctx, stackFor(ctx));
+      }
       // saved; back to the list
     }
   };
 
   pi.on("session_start", async (_event, ctx) => {
     listen();
-    renderWidget(ctx, stackFor(ctx));
+    // Also saves a stash that was only in memory before the store kept a file.
+    updateWidget(ctx);
   });
 
   pi.registerShortcut("ctrl+s", {
     description: "Stash / restore the typed message",
     handler: async (ctx) => {
       if (!ctx.hasUI) return;
-      const stack = stackFor(ctx);
+      const sessionId = ctx.sessionManager.getSessionId();
       const text = ctx.ui.getEditorText();
       if (text.trim().length > 0) {
-        stack.push({ id: newId(), text, ts: Date.now() });
+        pushStash(sessionId, text, TERMINAL);
         ctx.ui.setEditorText("");
-      } else if (stack.length > 0) {
-        ctx.ui.setEditorText(stack.pop()!.text);
+      } else {
+        const top = stackFor(ctx).at(-1);
+        const entry = top && takeStash(sessionId, top.id);
+        if (entry) ctx.ui.setEditorText(entry.text);
       }
-      updateWidget(ctx, stack);
+      renderWidget(ctx, stackFor(ctx));
     },
   });
 
@@ -387,16 +400,27 @@ export default function stash(pi: ExtensionAPI) {
     if (ctx.hasUI) ctx.ui.setWidget(WIDGET_KEY, undefined);
   });
 
-  // After a message is submitted, auto-restore the most recent stash into
-  // the now-empty editor (mirrors Claude Code's behavior).
+  // After a message typed here is submitted, the newest draft stashed here comes
+  // back into the now-empty editor (mirrors Claude Code's behavior). A message
+  // from the phone, another agent or a job brings nothing back, and a draft
+  // stashed on a device waits for that device.
+  const autoRestore = (ctx: ExtensionContext) => {
+    if (!ctx.hasUI || ctx.ui.getEditorText().trim().length > 0) return;
+    const entry = takeOwn(ctx.sessionManager.getSessionId(), TERMINAL);
+    if (!entry) return;
+    ctx.ui.setEditorText(entry.text);
+    renderWidget(ctx, stackFor(ctx));
+  };
+  let typedHere = false;
+  pi.on("input", async (event, ctx) => {
+    const typed = event.source === "interactive";
+    typedHere = typed && !event.streamingBehavior;
+    // A steer starts no run of its own.
+    if (typed && event.streamingBehavior) autoRestore(ctx);
+  });
   pi.on("before_agent_start", async (_event, ctx) => {
-    if (!ctx.hasUI) return;
-    // A message sent from the phone: the phone restores the stash into its own composer.
-    if (takeRemoteSubmit()) return;
-    const stack = stackFor(ctx);
-    if (stack.length === 0) return;
-    if (ctx.ui.getEditorText().trim().length > 0) return;
-    ctx.ui.setEditorText(stack.pop()!.text);
-    updateWidget(ctx, stack);
+    if (!typedHere) return;
+    typedHere = false;
+    autoRestore(ctx);
   });
 }

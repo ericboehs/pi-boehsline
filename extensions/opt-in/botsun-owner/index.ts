@@ -48,7 +48,7 @@ import { pickIcon } from "../../../lib/icon-picker.ts";
 import { catalogOfLooks, ICON_DISCONNECTED, ICON_EVENT, ICON_NO_CATALOG, iconCompletions, iconLineFields, lookOf, looksOf, parseIconArgs, takeCatalog, takeLookNotes, withCustom, withoutCustom, type IconCatalog, type IconReply } from "../../../lib/icon-catalog.ts";
 import { localCatalog, saveLookNotes, takeStrip, type HostStrip } from "../../../lib/botsun-icons.ts";
 import { onIconPick, onIconSuggestion, provideIconCatalog, type IconPick, type IconSuggestion, type NamingCatalog } from "../../../lib/icon-suggestion.ts";
-import { markRemoteSubmit, onStashChange, pushStash, stashStack, takeStash } from "../../../lib/stash-store.ts";
+import { onStashChange, pushStash, stashStack, takeStash } from "../../../lib/stash-store.ts";
 import { latestFooter, latestStatuses, onFooterChange, onStatusesChange, tapFooter, type FooterChip, type FooterStatus } from "../../../lib/footer-snapshot.ts";
 import { latestTodo, onTodoChange, type TodoSnapshot } from "../../../lib/todo-snapshot.ts";
 import { latestUsage, onUsageChange, type ProviderUsageSnapshot } from "../../../lib/usage-snapshot.ts";
@@ -2165,7 +2165,8 @@ function answerCall(c: Conn, r: Record<string, unknown>): Record<string, unknown
 /**
  * The phone works with this session's message stash (the stash extension's stack): push a draft,
  * take one back into its message box, or drop one. Signed with the decision key over
- * "push\n<sha256(text)>", "take\n<id>" or "drop\n<id>".
+ * "push\n<sha256(text)>", "take\n<id>" or "drop\n<id>". A push answers the entry's id, which the
+ * phone keeps to know its own; a take whose answer was lost can be asked again by the same device.
  */
 function stashRequest(c: Conn, r: Record<string, unknown>): Record<string, unknown> {
 	const { op } = r;
@@ -2179,8 +2180,9 @@ function stashRequest(c: Conn, r: Record<string, unknown>): Record<string, unkno
 		v2: { kind: "session", decision: "stash", payload: () => payload } });
 	if (denied) return { error: denied };
 	const sessionId = c.sessionId!; // verifyDevice refuses a session without one
-	if (op === "push") return { ok: true, id: pushStash(sessionId, text).id };
-	const entry = takeStash(sessionId, id);
+	const from = `device:${deviceIdOf(r)}`;
+	if (op === "push") return { ok: true, id: pushStash(sessionId, text, from).id };
+	const entry = takeStash(sessionId, id, op === "take" ? from : undefined);
 	if (!entry) return { error: "that stash is gone" };
 	return op === "take" ? { ok: true, text: entry.text } : { ok: true };
 }
@@ -3223,8 +3225,6 @@ function runIsQuiet(): boolean {
 function sendUser(pi: ExtensionAPI, content: string | UserContent[], options?: Parameters<ExtensionAPI["sendUserMessage"]>[1]): void {
 	inputAt = Date.now();
 	try { pi.events?.emit?.(QUIET_MINE_EVENT, {}); } catch {}
-	// The stash's auto-restore goes to the phone that sent this, not the terminal's editor.
-	markRemoteSubmit();
 	pi.sendUserMessage(content, options);
 }
 // Whether the approval guardian is bypassed (its state event), for the phone's red title.

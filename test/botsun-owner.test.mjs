@@ -2129,10 +2129,17 @@ test("the phone pushes, takes and drops the session's message stash, signed", as
 	await until(() => srv.lines.some((l) => l.type === "stash" && l.stash.length === 2));
 	const [first, second] = stashStack("sid-a");
 	assert.equal(second.text, "from the phone");
+	assert.deepEqual([second.id, second.from], [res.id, "device:7"], "its id is answered, so the phone knows its own");
 
 	({ nonce } = await ask({ type: "nonce" }));
 	res = await ask({ type: "stash", op: "take", id: first.id, nonce, device_id: 7, signature: sign(nonce, `take\n${first.id}`) });
 	assert.deepEqual(res, { ok: true, text: "typed at the keyboard" });
+	({ nonce } = await ask({ type: "nonce" }));
+	res = await ask({ type: "stash", op: "take", id: first.id, nonce, device_id: 7, signature: sign(nonce, `take\n${first.id}`) });
+	assert.deepEqual(res, { ok: true, text: "typed at the keyboard" }, "the same phone, whose first answer was lost");
+	({ nonce } = await ask({ type: "nonce" }));
+	res = await ask({ type: "stash", op: "drop", id: first.id, nonce, device_id: 7, signature: sign(nonce, `drop\n${first.id}`) });
+	assert.equal(res.error, "that stash is gone");
 	({ nonce } = await ask({ type: "nonce" }));
 	res = await ask({ type: "stash", op: "drop", id: second.id, nonce, device_id: 7, signature: sign(nonce, `drop\n${second.id}`) });
 	assert.deepEqual(res, { ok: true });
