@@ -4231,7 +4231,10 @@ for (const type of ["stop", "queue_mutate"]) for (const kind of ["used", "expire
 	const { nonce } = await ask({ type: "nonce" });
 	let scope = "sid-a";
 	if (kind === "used") assert.ok(taken(await ask(request(nonce, scope))));
-	if (kind === "expired") c.nonces.set(nonce, Date.now() - 1);
+	if (kind === "expired") {
+		assert.ok(c.issued.has(nonce));
+		c.issued.set(nonce, Date.now() - 1);
+	}
 	if (kind === "other session") {
 		scope = "sid-b";
 		m.ctx.sessionManager = { ...m.ctx.sessionManager, getSessionId: () => scope };
