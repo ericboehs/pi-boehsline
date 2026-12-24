@@ -10,7 +10,7 @@ All notable changes to this project are documented here. The format follows
 - `model` lets a parent switch its own local pi children at their next turn without restarting. Use a title or `*children` and `provider/id[:thinking]`. Lists now include the current subagent model.
 
 ### Fixed
-- A session whose name is cut short with "…" (a subagent named after its title) is now found by the whole title, or by any other cut of it, when only one session fits.
+- A session whose name is cut short with "…" (a subagent named after its title) is now found by the whole title, or by any other cut of it, when only one session fits. A cut name shorter than 20 letters ("Fix…") only answers to itself, so it can't take a message meant for "Fixture review".
 - A receipt's `reason` is the receiver's text, and it reaches the sender's model in
   the tool result and in a late notice. It is now shown as what it is: one line,
   control characters and its own quotes taken out, quoted, at most 200 characters,

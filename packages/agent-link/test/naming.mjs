@@ -155,3 +155,12 @@ test("a name cut short with … is found by its whole title or another cut of it
   assert.match((await resolveTarget(title)).error, /matches 2 live sessions/, "two that fit are not guessed between");
   assert.equal((await resolveTarget("Let Eric drag chats into his own order when Group…")).target.pid, 900020, "the exact name wins");
 });
+
+test("a short name ending in … doesn't take a message meant for another session", async () => {
+  await peer({ pid: 900022, name: "Fix…", startedAt: 22 });
+  assert.match((await resolveTarget("Fixture review")).error, /no live Claude session/);
+  assert.match((await resolveTarget("...")).error, /no live Claude session/, "nothing but the dots names no one");
+  assert.equal((await resolveTarget("Fix…")).target.pid, 900022);
+  await peer({ pid: 900023, name: "…", startedAt: 23 });
+  assert.match((await resolveTarget("Anything at all, however long")).error, /no live Claude session/);
+});
