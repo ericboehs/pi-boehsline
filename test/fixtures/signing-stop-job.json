@@ -1,0 +1,25 @@
+{
+  "version": 3,
+  "test_key": true,
+  "device_id": 7,
+  "nonce": "n0nce-AAAAbbbbCCCCddddEEEEffff0123",
+  "host": "botsun.test:8443",
+  "public_key_b64": "BKEmxVbHweVP6pqxPLXd33QRrvqQC3Kw9yF/YdrG4o0baQCpASx5LqA5EvkOnZ5RIHJBRqjiJb+vDqjiJNpVkic=",
+  "note": "TEST KEY ONLY: made by test/fixtures/core_swap/make_vectors.mjs with a throwaway key it never saves. No device has it. The same bytes are in Botsun and pi-boehsline (test/fixtures). inputs: the request body fields the payload is built from.",
+  "vectors": [
+    {
+      "name": "stop one job",
+      "host": "botsun.test:8443",
+      "kind": "session",
+      "scope": "3f2a9c10-77e1-4c1b-9d55-0a1b2c3d4e5f",
+      "decision": "stop_job",
+      "inputs": {
+        "job_id": "a1b2c3"
+      },
+      "expect_payload": "stop_job\na1b2c3",
+      "expect_digest": "e2b81b1c494bb68dccfca3c32ca30fb4bf5ed2d9c6d88fee232c46fe62210e23",
+      "expect_message": "botsun-sign-v3\nbotsun.test:8443\n7\nn0nce-AAAAbbbbCCCCddddEEEEffff0123\nsession\n3f2a9c10-77e1-4c1b-9d55-0a1b2c3d4e5f\nstop_job\ne2b81b1c494bb68dccfca3c32ca30fb4bf5ed2d9c6d88fee232c46fe62210e23",
+      "signature_der_b64": "MEQCIGKPaCz+TC/S6AR0opoBKn3Kro42UU7fhN4vvIDk634nAiA+Ya2y+umqdG+Rd0ljDX4+s9jql/8NlWkoI/FgCQTmxQ=="
+    }
+  ]
+}

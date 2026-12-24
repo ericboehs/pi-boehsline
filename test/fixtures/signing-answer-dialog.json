@@ -1,0 +1,82 @@
+{
+  "version": 3,
+  "test_key": true,
+  "device_id": 7,
+  "nonce": "n0nce-AAAAbbbbCCCCddddEEEEffff0123",
+  "host": "botsun.test:8443",
+  "public_key_b64": "BKEmxVbHweVP6pqxPLXd33QRrvqQC3Kw9yF/YdrG4o0baQCpASx5LqA5EvkOnZ5RIHJBRqjiJb+vDqjiJNpVkic=",
+  "note": "TEST KEY ONLY: made by test/fixtures/core_swap/make_vectors.mjs with a throwaway key it never saves. No device has it. The same bytes are in Botsun and pi-boehsline (test/fixtures). inputs: the request body fields the payload is built from.",
+  "vectors": [
+    {
+      "name": "a confirm dialog with its text",
+      "host": "botsun.test:8443",
+      "kind": "answer",
+      "scope": "3f2a9c10-77e1-4c1b-9d55-0a1b2c3d4e5f",
+      "decision": "answer",
+      "answer": {
+        "ask_id": "ask-0001",
+        "questions": [
+          {
+            "question": "Run this?",
+            "multi_select": false,
+            "options": [
+              {
+                "label": "Yes",
+                "description": "Run it once"
+              },
+              {
+                "label": "No"
+              }
+            ]
+          }
+        ],
+        "answers": [
+          {
+            "picks": [
+              0
+            ]
+          }
+        ],
+        "dialog": {
+          "kind": "confirm",
+          "body": "git push origin main"
+        }
+      },
+      "expect_payload": "botsun-answer-v2\nask-0001\nd confirm 16f880284c51ff513ff5465f0082c75d9c7ebb186e65e98b4fa362534044846a\nq0 db394d1bd464ccf4b3a14ec7368c95983fa51f025e0cf8b3cbe2406b24aec21e 0\no0.0 85a39ab345d672ff8ca9b9c6876f3adcacf45ee7c1e2dbd2408fd338bd55e07e 75c4a7033580e2bb9371e74015784d9ee7117bc07d8e1795c805a0d0ffea3aa8\no0.1 1ea442a134b2a184bd5d40104401f2a37fbc09ccf3f4bc9da161c6099be3691d e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\na0 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "expect_digest": "1c11156c4f8453a5a50caf1fe1d286ebc4bfd193425c1c19d9275c0122a962af",
+      "expect_message": "botsun-sign-v3\nbotsun.test:8443\n7\nn0nce-AAAAbbbbCCCCddddEEEEffff0123\nanswer\n3f2a9c10-77e1-4c1b-9d55-0a1b2c3d4e5f\nanswer\n1c11156c4f8453a5a50caf1fe1d286ebc4bfd193425c1c19d9275c0122a962af",
+      "signature_der_b64": "MEQCIAR/zjuzoEqXA7AdNdqBg9ugNFZnOEjK7mL6Y1KzUM5sAiA4v1S1akLZa33ZA/C/0gJocK2cCU6rswewXMknR667yg=="
+    },
+    {
+      "name": "an input dialog, a body of two lines, typed text",
+      "host": "botsun.test:8443",
+      "kind": "answer",
+      "scope": "3f2a9c10-77e1-4c1b-9d55-0a1b2c3d4e5f",
+      "decision": "answer",
+      "answer": {
+        "ask_id": "ask-0002",
+        "questions": [
+          {
+            "question": "Branch name?",
+            "multi_select": false,
+            "options": []
+          }
+        ],
+        "answers": [
+          {
+            "picks": [],
+            "text": "fix/café"
+          }
+        ],
+        "dialog": {
+          "kind": "input",
+          "body": "First line\nZweite Zeile ✅"
+        }
+      },
+      "expect_payload": "botsun-answer-v2\nask-0002\nd input 4e5ac1042e5743ddf7762a92dc11ebbf295f93d031032894ff1a603c8bcee665\nq0 f390e246450e9d00ab580648f397c21d013e35c3f3a941b9039efa86f0c8b5b0 0\na0  5cc75d81ca8ec5d13ea24e494e44bd4f8eea7a3a719be0bfc22fcf523689d98a",
+      "expect_digest": "091bf2123f5849ef1a8e833054afa558d885bab4a0f420138de32ba611465792",
+      "expect_message": "botsun-sign-v3\nbotsun.test:8443\n7\nn0nce-AAAAbbbbCCCCddddEEEEffff0123\nanswer\n3f2a9c10-77e1-4c1b-9d55-0a1b2c3d4e5f\nanswer\n091bf2123f5849ef1a8e833054afa558d885bab4a0f420138de32ba611465792",
+      "signature_der_b64": "MEUCIAOGcegtgpND7bIR/1p3V5FcDmawX5wh3/CwzV1sJeepAiEA1y9qK02WE612EbUMVRBzUIXgXmsBv+7K+i+OfcOBcQY="
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "version": 3,
+  "test_key": true,
+  "device_id": 7,
+  "nonce": "n0nce-AAAAbbbbCCCCddddEEEEffff0123",
+  "host": "botsun.test:8443",
+  "public_key_b64": "BKEmxVbHweVP6pqxPLXd33QRrvqQC3Kw9yF/YdrG4o0baQCpASx5LqA5EvkOnZ5RIHJBRqjiJb+vDqjiJNpVkic=",
+  "note": "TEST KEY ONLY: made by test/fixtures/core_swap/make_vectors.mjs with a throwaway key it never saves. No device has it. The same bytes are in Botsun and pi-boehsline (test/fixtures). inputs: the request body fields the payload is built from.",
+  "vectors": [
+    {
+      "name": "push",
+      "host": "botsun.test:8443",
+      "kind": "session",
+      "scope": "3f2a9c10-77e1-4c1b-9d55-0a1b2c3d4e5f",
+      "decision": "stash",
+      "inputs": {
+        "op": "push",
+        "text": "finish the café list 👍🏽"
+      },
+      "expect_payload": "push\n011a25d0d019ac41d20b6d3a5fe06b31273ed161eed4e3fce7962b8957eb8747",
+      "expect_digest": "10977355dbc4e462141d7e681c9b74dcd9306d09a54bc253b16f4b0eb13621c2",
+      "expect_message": "botsun-sign-v3\nbotsun.test:8443\n7\nn0nce-AAAAbbbbCCCCddddEEEEffff0123\nsession\n3f2a9c10-77e1-4c1b-9d55-0a1b2c3d4e5f\nstash\n10977355dbc4e462141d7e681c9b74dcd9306d09a54bc253b16f4b0eb13621c2",
+      "signature_der_b64": "MEQCIAbZeIXGFq3EC5dV7cKDc9ZOmlm4K43Hoigm+k2X0ytnAiAyndiMnR0gBf+bdu2og61U0S3teMMx7EdL8ZVvgNtAgg=="
+    },
+    {
+      "name": "take",
+      "host": "botsun.test:8443",
+      "kind": "session",
+      "scope": "3f2a9c10-77e1-4c1b-9d55-0a1b2c3d4e5f",
+      "decision": "stash",
+      "inputs": {
+        "op": "take",
+        "id": "k1-a_9"
+      },
+      "expect_payload": "take\nk1-a_9",
+      "expect_digest": "6134326aa3a51f95d14244f4262d692420c80160093e5a6cbf25d36db012e4e1",
+      "expect_message": "botsun-sign-v3\nbotsun.test:8443\n7\nn0nce-AAAAbbbbCCCCddddEEEEffff0123\nsession\n3f2a9c10-77e1-4c1b-9d55-0a1b2c3d4e5f\nstash\n6134326aa3a51f95d14244f4262d692420c80160093e5a6cbf25d36db012e4e1",
+      "signature_der_b64": "MEYCIQDCS0wpAMDIy7YxU4CvXaLyTYJtRml6PsTzsSkV4H9BFgIhAKddgCm8iTa3uigUjoor41QX0QO36JAqt0GhXwFPEy5J"
+    },
+    {
+      "name": "drop",
+      "host": "botsun.test:8443",
+      "kind": "session",
+      "scope": "3f2a9c10-77e1-4c1b-9d55-0a1b2c3d4e5f",
+      "decision": "stash",
+      "inputs": {
+        "op": "drop",
+        "id": "k1-a_9"
+      },
+      "expect_payload": "drop\nk1-a_9",
+      "expect_digest": "1213019e3503b47735a3198f24449887103efaaeecf57a4a74eab0f4b451e915",
+      "expect_message": "botsun-sign-v3\nbotsun.test:8443\n7\nn0nce-AAAAbbbbCCCCddddEEEEffff0123\nsession\n3f2a9c10-77e1-4c1b-9d55-0a1b2c3d4e5f\nstash\n1213019e3503b47735a3198f24449887103efaaeecf57a4a74eab0f4b451e915",
+      "signature_der_b64": "MEQCIGYgu9T46nB+sG0KiGJqVbYwJOTRGvSTTEd8hzVcUz5PAiA8kp812Rzo0caGNJgsppiEP8qDCo5pnt5Y3fO/UJjR4g=="
+    }
+  ]
+}
