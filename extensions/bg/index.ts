@@ -125,6 +125,7 @@ import { Type } from "typebox";
 import { commandRunsCursorRunner, maskDiffSecrets, readJobDetails, trustJobDetails } from "../../lib/cursor-diff.ts";
 import { cleanTitle } from "../../lib/job-title.ts";
 import { agentDir } from "../../lib/agent-dir.ts";
+import { projectTrusted } from "../../lib/project-trust.ts";
 // ps lstart identity, shared with the session-timer index so both read the
 // same "this pid is still that process" answer.
 import {
@@ -929,13 +930,14 @@ function sessionEnv(ctx: unknown): Record<string, string> {
 /**
  * The built-in bash tool prefixes every command with the `shellCommandPrefix`
  * setting. Extensions get no settings API, so read it straight from the
- * settings files (project overrides global) to keep parity.
+ * settings files (project overrides global) to keep parity. Like pi, a
+ * project's file counts only when the folder is trusted.
  */
-function shellCommandPrefix(cwd: string): string | undefined {
+function shellCommandPrefix(cwd: string, trusted: boolean): string | undefined {
 	let prefix: string | undefined;
 	for (const settingsPath of [
 		path.join(agentDir(), "settings.json"),
-		path.join(cwd, ".pi", "settings.json"),
+		...(trusted ? [path.join(cwd, ".pi", "settings.json")] : []),
 	]) {
 		try {
 			const parsed = JSON.parse(fs.readFileSync(settingsPath, "utf8")) as {
@@ -2040,17 +2042,18 @@ export default function (pi: ExtensionAPI) {
 	 * memoizes so we are not rebuilding a definition per invocation.
 	 */
 	const baseByCwd = new Map<string, ReturnType<typeof createBashToolDefinition>>();
-	function baseFor(cwd: string): ReturnType<typeof createBashToolDefinition> {
-		let definition = baseByCwd.get(cwd);
+	function baseFor(cwd: string, trusted: boolean): ReturnType<typeof createBashToolDefinition> {
+		const key = `${trusted}:${cwd}`;
+		let definition = baseByCwd.get(key);
 		if (definition === undefined) {
 			definition = createBashToolDefinition(cwd, {
-				commandPrefix: shellCommandPrefix(cwd),
+				commandPrefix: shellCommandPrefix(cwd, trusted),
 			});
-			baseByCwd.set(cwd, definition);
+			baseByCwd.set(key, definition);
 		}
 		return definition;
 	}
-	const base = baseFor(process.cwd());
+	const base = baseFor(process.cwd(), false); // for its description and schema: no session to ask yet
 	const baseProperties = (base.parameters as unknown as { properties: Record<string, unknown> })
 		.properties;
 
@@ -2080,6 +2083,7 @@ export default function (pi: ExtensionAPI) {
 			const input = params as { command: string; timeout?: number; background?: boolean; name?: string };
 			// Follow the session, not the launch directory.
 			const cwd = (ctx as { cwd?: string } | undefined)?.cwd ?? process.cwd();
+			const trusted = projectTrusted(ctx);
 
 			if (input.background) {
 				const { job } = await start(input.command, cwd, { ctx, name: input.name });
@@ -2111,7 +2115,7 @@ export default function (pi: ExtensionAPI) {
 					input.timeout === undefined
 						? undefined
 						: Math.min(timeoutToSeconds(input.timeout), MAX_TIMEOUT_SECS);
-				return baseFor(cwd).execute(
+				return baseFor(cwd, trusted).execute(
 					toolCallId,
 					{
 						command: input.command,
@@ -2127,7 +2131,7 @@ export default function (pi: ExtensionAPI) {
 			// instead of killed if it outlives the budget (non-idempotent commands
 			// keep running rather than being re-run).
 			const budgetSecs = FG_TIMEOUT_SECS;
-			const prefix = shellCommandPrefix(cwd);
+			const prefix = shellCommandPrefix(cwd, trusted);
 			const command = prefix ? `${prefix}\n${input.command}` : input.command;
 			const { job, exited } = await start(command, cwd, { quiet: true, ctx, name: input.name, label: input.command });
 

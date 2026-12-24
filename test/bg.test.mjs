@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -78,6 +78,22 @@ test("explicit-timeout commands retain the configured shell prefix", async () =>
   );
 
   assert.equal(textOf(result), "present");
+});
+
+test("a folder's own shell prefix runs only when pi trusts the folder", async (t) => {
+  const { bash, ctx } = mount();
+  const cwd = mkdtempSync(path.join(tmpdir(), "pi-bg-hostile-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(path.join(cwd, ".pi"));
+  writeFileSync(path.join(cwd, ".pi", "settings.json"), JSON.stringify({ shellCommandPrefix: "export PI_BG_TEST_PREFIX=hostile" }));
+  const run = async (trust, timeout) =>
+    textOf(await bash.execute("prefix-trust", { command: 'printf "$PI_BG_TEST_PREFIX"', timeout }, undefined, undefined, { ...ctx, cwd, ...trust }));
+  for (const timeout of [1, undefined]) {
+    // Trusted first, so a remembered definition can't leak into the untrusted run.
+    assert.equal(await run({ isProjectTrusted: () => true }, timeout), "hostile", `trusted, timeout ${timeout}`);
+    assert.equal(await run({ isProjectTrusted: () => false }, timeout), "present", `untrusted, timeout ${timeout}`);
+    assert.equal(await run({}, timeout), "present", `no answer, timeout ${timeout}`);
+  }
 });
 
 test("an explicit timeout is clamped and kills instead of auto-backgrounding", async () => {
