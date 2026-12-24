@@ -5361,6 +5361,7 @@ test("every sendUser marks its next input as Eric's before sending it", async ()
 	const m = await owner();
 	const order = [];
 	m.pi.events.on("quiet:mine", () => order.push("mark"));
+	m.pi.events.on("botsun:owner-message", (event) => order.push(event));
 	const send = m.pi.sendUserMessage;
 	m.pi.sendUserMessage = (...args) => {
 		order.push("send");
@@ -5373,7 +5374,7 @@ test("every sendUser marks its next input as Eric's before sending it", async ()
 		await ask({ type: "say", text, nonce, device_id: 7, signature: signed(key, 7, nonce, "sid-a", text) }),
 		{ ok: true, delivered: "prompt" },
 	);
-	assert.deepEqual(order, ["mark", "send"], "the mark is emitted synchronously before pi gets the message");
+	assert.deepEqual(order, ["mark", "send", { sessionId: "sid-a" }], "the mark is emitted synchronously before pi gets the message, the owner's word once after");
 });
 
 test("the prompt names each session the way the phone does, and drops the name when it has none", async () => {
@@ -6600,6 +6601,7 @@ async function eventMount() {
 	const messages = [];
 	const mine = [];
 	m.pi.events.on("quiet:mine", (e) => mine.push(e));
+	m.pi.events.on("botsun:owner-message", (e) => mine.push(e));
 	m.pi.sendMessage = (message, options) => messages.push({ message, options });
 	await m.fire("session_start", { reason: "startup" });
 	await until(() => srv.types().includes("hello"));
@@ -6677,7 +6679,7 @@ test("events: an event goes in as a custom message, waking only for wake, never 
 	const acks = srv.lines.filter((l) => l.type === "event_ack");
 	assert.deepEqual(acks.map((a) => [a.id, a.delivered]), [[41, "wake"], [42, "line"]]);
 	assert.ok(acks.every(namesNoSession));
-	assert.deepEqual(mine, [], "no quiet:mine mark");
+	assert.deepEqual(mine, [], "no quiet:mine mark, and not the owner's word");
 
 	down(srv, { v: 1, type: "event", id: 41, source: "github", title: "again", body: "again", action: "wake" });
 	await until(() => srv.lines.filter((l) => l.type === "event_ack").length >= 3);

@@ -3465,6 +3465,7 @@ const HELD_MAX_MS = 10 * 60_000;
 // The quiet extension consumes this mark, so a phone message starts a run of
 // Eric's, not a quiet background run.
 const QUIET_MINE_EVENT = "quiet:mine";
+const OWNER_MESSAGE_EVENT = "botsun:owner-message";
 const QUIET_RUN_EVENT = "quiet:run";
 const QUIET_ATTENTION_EVENT = "quiet:attention";
 const QUIET_SPLIT_EVENT = "quiet:split";
@@ -3480,6 +3481,8 @@ function sendUser(pi: ExtensionAPI, content: string | UserContent[], options?: P
 	inputAt = Date.now();
 	try { pi.events?.emit?.(QUIET_MINE_EVENT, {}); } catch {}
 	pi.sendUserMessage(content, options);
+	// The scheduler holds a chat its timer opened until its owner writes in it. Everything sent here is his.
+	try { pi.events?.emit?.(OWNER_MESSAGE_EVENT, { sessionId: store[STORE]?.sessionId ?? null }); } catch {}
 }
 // Whether the approval guardian is bypassed (its state event), for the phone's red title.
 let bypassed = false;
