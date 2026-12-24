@@ -469,7 +469,8 @@ test("sessionFileTimes finds <stamp>_<id>.jsonl in every project folder", () => 
   age(join(dir, "--Users-eric-Code--", "2026-03-01T10-00-00-000Z_abc-123.jsonl"), 9);
 
   const times = sessionFileTimes(dir);
-  assert.equal(times.get("abc-123"), NOW - 1 * DAY);
+  // Some file systems give the time back a hair off (…323.999).
+  assert.equal(Math.round(times.get("abc-123")), NOW - 1 * DAY);
 });
 
 test("daily at 04:00 local, and a name is only an artifact when the canvas writes it", () => {
