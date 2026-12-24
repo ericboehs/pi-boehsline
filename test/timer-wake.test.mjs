@@ -560,6 +560,16 @@ for (const [name, wait, setup] of [
   });
 }
 
+test("just booted, with no earlier pass to compare with: nothing until five minutes are up", async () => {
+  const made = chat();
+  setTimerWake(true, START);
+  mac.now = made.dueAt;
+  mac.boot = mac.now - 5 * MIN + SEC;
+  assert.equal((await claimTimerWake(deps())).wake, undefined);
+  mac.now += SEC;
+  assert.equal((await claimTimerWake(deps())).wake?.sessionId, made.id);
+});
+
 // ── "When it goes wrong" ──
 
 test("a wake nobody started fails after 3 min, one still starting after 10; the Mac's sleep doesn't count", async () => {
