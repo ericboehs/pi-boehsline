@@ -1018,7 +1018,7 @@ export function handleOwnerRequest(c: Conn, req: unknown, opts: { longerTimeout?
 		try {
 			// A queued say's frames are injected from a promise of their own: a throw there never reaches
 			// this reply, so it forgets the id through onFail.
-			outcome = deliverSay(c, text, images, files, { clientId, sessionId, onFail: () => saidForget(c, said, digest) });
+			outcome = deliverSay(c, text, images, files, { clientId, sessionId, said: said ? { key: said, digest } : undefined, onFail: () => saidForget(c, said, digest) });
 		} catch (e) {
 			// A delivery that threw didn't go in: forget the id, so the phone's next try is delivered.
 			saidForget(c, said, digest);
@@ -1087,7 +1087,7 @@ async function deliverUploads(c: Conn, text: string, images: Image[], files: Fil
 	// and handed back on the reply rather than on c.framing (below the phone never sees them).
 	let reply: Record<string, unknown>;
 	try {
-		reply = deliverSay(c, text, images, files, { clientId, sessionId, uploads: taken, inOrder: true, after: earlier }) as Record<string, unknown>;
+		reply = deliverSay(c, text, images, files, { clientId, sessionId, said: said ? { key: said, digest } : undefined, uploads: taken, inOrder: true, after: earlier }) as Record<string, unknown>;
 	} catch (e) {
 		// pi refused the message as it went in (a video's frames are the only other way to throw, and
 		// that is below): nothing went in, so the copies go, the id is forgotten, and the queue this
@@ -1699,17 +1699,35 @@ const FRAMES = Symbol("frames");
  * everything from this line on is for the agent only, and the host cuts it before their phone bubble. */
 export const NOTES_MARK = "--- botsun: notes for the agent, not shown on the phone ---";
 
-/** The phone's words into the conversation they were signed for (`sessionId`), or back to the phone
- * ("returned") when pi has moved to another since. */
-function putIn(c: Conn, sessionId: string | null, content: string | UserContent[], steer: SteerMeta): "held" | "returned" | undefined {
-	if (c.sessionId === sessionId) return c.inject(content, c.busy, steer);
+/** The phone's words into the conversation they were signed for (`sessionId`), or back to the phone when
+ * pi has moved to another since. A connection that closed meanwhile (no new instance in HANDOFF_MS) gives
+ * them to the one that replaced it, unless the phone's retry (`said`) already took them there.
+ * "elsewhere": they didn't go in from here, so the copies made for them can go. */
+function putIn(c: Conn, sessionId: string | null, said: Said | undefined, content: string | UserContent[], steer: SteerMeta): "held" | "elsewhere" | undefined {
+	const to = c.closed ? store[STORE] : c;
+	if (!to || to.closed) throw new Error("the connection closed before it was ready");
+	if (to !== c && said) {
+		if (saidBefore(to, said.key, said.digest)) return "elsewhere";
+		saidNow(to, said.key, said.digest);
+	}
+	if (to.sessionId === sessionId) {
+		try {
+			return to.inject(content, to.busy, steer);
+		} catch (e) {
+			if (to !== c) saidForget(to, said?.key, said?.digest ?? "");
+			throw e;
+		}
+	}
 	debug("owner say handed back: pi moved to another session");
-	handBack(c, [{ 0: content, 2: steer }]);
-	return "returned";
+	handBack(to, [{ 0: content, 2: steer }]);
+	return "elsewhere";
 }
 
+/** A message id as Conn.said keeps it. */
+interface Said { key: string; digest: string }
+
 /** `opts.sessionId`: the conversation the words were signed for, when that wasn't checked just now. */
-function deliverSay(c: Conn, text: string, images: Image[], files: File[], opts: { noCommands?: boolean; clientId?: string; sessionId?: string | null; uploads?: Saved[]; inOrder?: boolean; after?: Promise<void>; onFail?: () => void } = {}): Record<string, unknown> | Promise<Record<string, unknown>> {
+function deliverSay(c: Conn, text: string, images: Image[], files: File[], opts: { noCommands?: boolean; clientId?: string; sessionId?: string | null; said?: Said; uploads?: Saved[]; inOrder?: boolean; after?: Promise<void>; onFail?: () => void } = {}): Record<string, unknown> | Promise<Record<string, unknown>> {
 	// The copies this call made itself (opts.uploads are its caller's: deliverUploads drops those).
 	let mine: Saved[] = [];
 	let saved: Saved[];
@@ -1732,7 +1750,7 @@ function deliverSay(c: Conn, text: string, images: Image[], files: File[], opts:
 	};
 	const notes = saved.map((s) => s.note);
 	const sessionId = opts.sessionId === undefined ? c.sessionId : opts.sessionId;
-	const moved = c.sessionId !== sessionId;
+	const moved = c.closed || c.sessionId !== sessionId;
 	if (!moved && !opts.noCommands && !images.length && !notes.length && c.command) {
 		const outcome = c.command(text, c.busy);
 		if (typeof outcome === "string") { dropMine(); return { error: outcome }; }
@@ -1758,8 +1776,8 @@ function deliverSay(c: Conn, text: string, images: Image[], files: File[], opts:
 		const frames: Promise<void> = queue
 			.then(() => withFrames(saved, runFile))
 			.then(({ notes, frames }) => {
-				const put = putIn(c, sessionId, compose(notes, frames), { id: opts.clientId, text, attachments: attached });
-				if (put === "returned") dropTaken(saved);
+				const put = putIn(c, sessionId, opts.said, compose(notes, frames), { id: opts.clientId, text, attachments: attached });
+				if (put === "elsewhere") dropTaken(saved);
 			});
 		if (opts.inOrder) {
 			// This job is the framing queue (deliverUploads' take), so nothing is chained here: hand the
@@ -1787,13 +1805,13 @@ function deliverSay(c: Conn, text: string, images: Image[], files: File[], opts:
 	}
 	let kept: ReturnType<typeof putIn>;
 	try {
-		kept = putIn(c, sessionId, compose(notes, []), { id: opts.clientId, text, attachments: attached });
+		kept = putIn(c, sessionId, opts.said, compose(notes, []), { id: opts.clientId, text, attachments: attached });
 	} catch (e) {
 		// pi refused it: nothing went in, so the copies this reply made go with it.
 		dropMine();
 		throw e;
 	}
-	if (kept === "returned") {
+	if (kept === "elsewhere") {
 		dropTaken(saved);
 		return { ok: true, delivered: "held" };
 	}
@@ -4335,8 +4353,6 @@ function main(pi: ExtensionAPI): void {
 		const prev = store[STORE];
 		if (prev && !prev.closed) {
 			// Same pid, new extension instance: reuse the connection.
-			clearTimeout(prev.handoffTimer);
-			prev.handoffTimer = undefined;
 			conn = prev;
 			conn.clearIconSet = clearIconSet;
 			iconSets.catalog = conn.iconSets?.catalog;
@@ -4383,6 +4399,9 @@ function main(pi: ExtensionAPI): void {
 			conn.line = serverLine;
 			if (unread) renew(conn);
 			else takeSocket(conn);
+			// Only now: had this start thrown before both sockets were its own, the timer still closes them.
+			clearTimeout(conn.handoffTimer);
+			conn.handoffTimer = undefined;
 			const waiting = conn.waiting?.splice(0) ?? [];
 			if (left) handBack(conn, waiting, "stopped", false);
 			else for (const [content, , steer] of waiting) inject(content, false, steer);

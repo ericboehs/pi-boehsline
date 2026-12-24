@@ -343,6 +343,27 @@ test("a connection opened on today's code gives out no nonce after the reload, a
 	assert.equal(b.sent.length, 1);
 });
 
+test("a connection opened on today's code can't put a call's held words in after the reload; the new copy can", { skip: noToday }, async () => {
+	const srv = await botsun();
+	const a = await first(srv, "A", { version: "today" });
+	const proposal = createHash("sha256").update("botsun-propose-text-v1\nreworded").digest("hex");
+	held().held = new Map([
+		["w1", { text: "call words", at: Date.now() }],
+		["w2", { text: "yes", at: Date.now(), proposal, sigV: 2, deviceId: "7" }],
+	]);
+	const [releases, confirms] = [dial(), dial()];
+	await Promise.all([releases.opened, confirms.opened]);
+	await answersAlone(srv, "A");
+	const b = await swap(a, "B");
+	const confirm = { type: "confirm", id: "w2", text: "reworded", mode: "queue" };
+	assert.deepEqual(await releases.send({ type: "release", ids: ["w1"], mode: "queue" }), { error: "not waiting: w1" });
+	assert.deepEqual(await confirms.send(confirm), { error: "not waiting: w2" });
+	assert.equal(a.sent.length + b.sent.length, 0);
+	assert.equal((await ask({ type: "release", ids: ["w1"], mode: "queue" })).ok, true);
+	assert.equal((await ask(confirm)).ok, true);
+	assert.deepEqual(b.sent.map((s) => s.content), ["call words", "reworded"]);
+});
+
 for (const version of [undefined, "today"]) test(`no nonce outlives a reload, and none works twice (from ${version ?? "this"} code)`, { skip: version && noToday }, async () => {
 	const srv = await botsun();
 	const say = phone();
@@ -588,13 +609,13 @@ test("words ready after the handoff gave up go back to the phone when pi is in a
 test("words ready after the handoff gave up, with nobody there, are logged and go nowhere later", async (t) => {
 	process.env.BOTSUN_OWNER_DEBUG = "1";
 	cleanups.push(() => { delete process.env.BOTSUN_OWNER_DEBUG; });
-	const logged = [];
-	t.mock.method(console, "error", (line) => logged.push(String(line)));
+	const logs = join(home, ".local", "state", "botsun");
+	mkdirSync(logs, { recursive: true });
+	const log = () => (existsSync(join(logs, "owner-client.log")) ? readFileSync(join(logs, "owner-client.log"), "utf8") : "");
 	const { srv, a, old, ready } = await closedEarly(t);
-	void ready().catch(() => {});
-	await until(() => !old.saidPending.size, "the end of it");
-	await until(() => logged.some((l) => /owner say with a video: .*closed/.test(l)), "a line in the log");
-	assert.ok(!logged.some((l) => l.includes("behind a video")), "never the words");
+	assert.deepEqual(await ready(), { error: "bad request" }, "the retry that waited hears it didn't go in");
+	await until(() => /owner say with a video: .*closed/.test(log()), "a line in the log");
+	assert.ok(!log().includes("behind a video"), "never the words");
 	const b = await startAgain(srv);
 	assert.equal(a.sent.length + b.sent.length + old.waiting.length, 0);
 	assert.deepEqual(returned(srv), []);
