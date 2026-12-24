@@ -233,6 +233,36 @@ test("an expired login: the timer is back after a minute, the wake failed, and i
   assert.deepEqual(ids(session), []);
 });
 
+for (const how of ["type", "phone"]) {
+  test(`his first message is refused too (${how}): every timer stays saved until one of his starts a turn`, async (t) => {
+    const session = makeSession();
+    saveTimers(session, [once("mine"), once("second")]);
+    claimed(session);
+    const pi = await wake(t, session, { login: expired });
+    t.mock.timers.tick(MIN);
+    assert.equal(outcome(), "not-started");
+    pi[how]("hello");
+    await settleTicks();
+    for (let second = 0; second < 60; second += 10) {
+      t.mock.timers.tick(10_000);
+      await settleTicks();
+    }
+    assert.deepEqual(ids(session).sort(), ["mine", "second"]);
+    assert.deepEqual(pi.delivered, []);
+    assert.equal(pi.refused.length, 2, "the claimed prompt and his message, no timer");
+
+    pi.login = async () => true;
+    pi[how]("hello again");
+    await pi.quiet();
+    t.mock.timers.tick(20_000);
+    await pi.quiet();
+    assert.equal(pi.delivered[0], "hello again");
+    assert.deepEqual(pi.delivered.slice(1).map((text) => text.split("\n").at(-1)).sort(), ["say mine", "say second"]);
+    assert.deepEqual(ids(session), []);
+    assert.equal(pi.refused.length, 2);
+  });
+}
+
 test("a turn that starts after 61 s: delivered once, and not listed any more", async (t) => {
   const session = makeSession();
   saveTimers(session, [once("mine"), once("second")]);

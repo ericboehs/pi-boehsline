@@ -842,6 +842,7 @@ interface WokenChat {
   tried?: boolean;
   /** The claimed prompt, until a turn starts on it. `returned`: that took too long, so the timer is listed again. */
   awaiting?: { task: ScheduledTask; text: string; returned?: boolean };
+  started?: boolean;
 }
 
 const messageText = (content: unknown): string | undefined =>
@@ -1619,6 +1620,14 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     releaseTimer = setTimeout(() => {
       if (runtimeGeneration !== generation || !activeCtx || !wokenChat()) return;
       if (activeCtx.isIdle()) {
+        const woken = wokenChat();
+        if (woken?.awaiting?.returned && !woken.started) {
+          // His message was refused as well: keep everything for the next one.
+          clearRuntime();
+          woken.phase = "held";
+          updateStatus();
+          return;
+        }
         deliveryInFlight = false;
         stepRelease();
         // A send that failed waits for the next settle rather than failing every ten seconds.
@@ -2233,7 +2242,11 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
   pi.on("input", (event) => {
     if (event.source === "interactive") liftHold();
   });
-  pi.on("before_agent_start", (event) => noteStart(event.prompt));
+  pi.on("before_agent_start", (event) => {
+    const woken = wokenChat();
+    if (woken && woken.phase !== "held") woken.started = true;
+    noteStart(event.prompt);
+  });
   // A prompt queued into a running turn has no before_agent_start of its own.
   pi.on("message_start", (event) => {
     if (event.message.role === "user") noteStart(messageText(event.message.content));
