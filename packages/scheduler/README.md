@@ -241,9 +241,13 @@ claim, that window and the pi inside it each check again.
   trusted (`defaultProjectTrust` doesn't count), the approval guardian was left
   bypassed, its file isn't a plain file of yours in pi's sessions folder, or the
   older waker below is on.
-- **In the opened chat** only that timer is sent. Other timers and finished jobs
-  wait for your first message. Close it without writing and it stays closed until
-  you open it; `timer-wake mute <session>` does the same.
+- **In the opened chat** only that timer is sent. Other timers, finished jobs and
+  watcher events wait for your first message. Close it without writing and it
+  stays closed until you open it; `timer-wake mute <session>` does the same. A
+  shutdown of the Mac doesn't count as closing it.
+- **If pi refuses it** (an expired login), so that no turn has started on it
+  after a minute, the timer goes back in the chat's list and the wake counts as
+  failed.
 - **Limits:** one a minute, 4 an hour, 12 a day, 3 opened chats waiting for you.
   Nothing opens in the first 5 minutes after a boot or after the Mac slept.
 - **Never twice:** a timer is saved as spent before its chat is opened. If the

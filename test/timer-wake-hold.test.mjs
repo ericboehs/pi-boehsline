@@ -47,7 +47,7 @@ function claimed(session, fields = {}, state = {}) {
 const outcome = () => readTimerWakeState().state?.wakes[WAKE_ID]?.outcome?.reason;
 
 /** Open `session` as a timer wake does. The clock and the timers are the test's. */
-async function wake(t, session, { extensions = [guardian, scheduler], beforeStart, id = WAKE_ID } = {}) {
+async function wake(t, session, { extensions = [guardian, scheduler], beforeStart, id = WAKE_ID, login } = {}) {
   if (!t.clock) {
     t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW });
     t.clock = true;
@@ -55,6 +55,7 @@ async function wake(t, session, { extensions = [guardian, scheduler], beforeStar
   process.env.PI_TIMER_WAKE_ID = id;
   process.env.PI_TIMER_WAKE_SESSION = session.id;
   const pi = await fakePi(session, extensions).load();
+  if (login) pi.login = login;
   await beforeStart?.(pi);
   await pi.start();
   t.mock.timers.tick(1);
@@ -202,6 +203,113 @@ test("a held timer past its misfire is dropped at the first message, with the us
   await pi.quiet();
   assert.deepEqual(pi.delivered.slice(1).map((text) => text.split("\n").at(-1)), ["morning", "say ever"]);
   assert.deepEqual(savedTimers(session), []);
+});
+
+// ── a claimed prompt pi takes and then refuses ──
+
+const ids = (session) => savedTimers(session).map((task) => task.id);
+const expired = async () => false;
+
+test("an expired login: the timer is back after a minute, the wake failed, and it arrives with his first message", async (t) => {
+  const session = makeSession();
+  saveTimers(session, [once("mine"), once("second")]);
+  claimed(session);
+  const pi = await wake(t, session, { login: expired });
+  assert.equal(pi.refused.length, 1);
+  assert.equal(outcome(), undefined, "nothing says it was sent");
+  t.mock.timers.tick(59_000);
+  assert.deepEqual([ids(session), outcome()], [["second"], undefined]);
+  t.mock.timers.tick(1_000);
+  assert.deepEqual([ids(session), outcome()], [["second", "mine"], "not-started"]);
+  assert.ok(pi.notices.some((text) => /not sent \(not-started\)/.test(text)));
+  t.mock.timers.tick(HOUR);
+  await pi.quiet();
+  assert.equal(pi.refused.length, 1, "one try");
+  pi.login = async () => true;
+  pi.type("hello");
+  await pi.quiet();
+  assert.equal(pi.delivered[0], "hello");
+  assert.deepEqual(pi.delivered.slice(1).map((text) => text.split("\n").at(-1)).sort(), ["say mine", "say second"]);
+  assert.deepEqual(ids(session), []);
+});
+
+test("a turn that starts after 61 s: delivered once, and not listed any more", async (t) => {
+  const session = makeSession();
+  saveTimers(session, [once("mine"), once("second")]);
+  claimed(session);
+  let unlock;
+  const pi = await wake(t, session, { login: () => new Promise((resolve) => { unlock = resolve; }) });
+  t.mock.timers.tick(61_000);
+  assert.deepEqual(ids(session), ["second", "mine"]);
+  pi.login = async () => true;
+  unlock(true);
+  await settleTicks();
+  assert.deepEqual(ids(session), ["second"]);
+  pi.type("hello");
+  await pi.quiet();
+  assert.equal(pi.delivered.filter((text) => /say mine$/.test(text)).length, 1);
+  assert.equal(pi.delivered.length, 3);
+});
+
+test("queued into another agent's long turn, the claimed prompt is waited for, not sent twice", async (t) => {
+  const session = makeSession();
+  saveTimers(session, [once("mine")]);
+  claimed(session);
+  // The other agent's words arrive while pi still checks the login for the claimed prompt.
+  let checks = 0;
+  let unlock;
+  const pi = await wake(t, session, { login: () => (checks++ === 0 ? new Promise((resolve) => { unlock = resolve; }) : Promise.resolve(true)) });
+  pi.extension("from another agent");
+  await settleTicks();
+  unlock(true);
+  await settleTicks();
+  assert.deepEqual(pi.delivered, ["from another agent"]);
+  t.mock.timers.tick(5 * MIN);
+  assert.deepEqual([ids(session), pi.busy()], [[], true]);
+  await pi.quiet();
+  assert.equal(outcome(), "sent");
+  assert.equal(pi.delivered.filter((text) => /say mine$/.test(text)).length, 1);
+});
+
+test("he writes while the refused prompt is still waited for: his message, then the reminder, once", async (t) => {
+  const session = makeSession();
+  saveTimers(session, [once("mine"), once("second")]);
+  claimed(session);
+  const pi = await wake(t, session, { login: expired });
+  t.mock.timers.tick(30_000);
+  pi.login = async () => true;
+  pi.type("hello");
+  await pi.quiet();
+  assert.deepEqual(pi.delivered, ["hello"]);
+  t.mock.timers.tick(30_000);
+  assert.equal(outcome(), "not-started");
+  t.mock.timers.tick(20_000);
+  await pi.quiet();
+  assert.deepEqual(pi.delivered.slice(1).map((text) => text.split("\n").at(-1)).sort(), ["say mine", "say second"]);
+  assert.deepEqual(ids(session), []);
+});
+
+for (const [how, leave] of [
+  ["/reload", async (t, pi) => { await reload(t, pi, [guardian, scheduler]); t.mock.timers.tick(MIN); }],
+  ["/quit", (_t, pi) => pi.shutdown()],
+]) {
+  test(`${how} before the refusal is known loses nothing`, async (t) => {
+    const session = makeSession();
+    saveTimers(session, [once("mine")]);
+    claimed(session);
+    const pi = await wake(t, session, { login: expired });
+    assert.deepEqual(ids(session), []);
+    await leave(t, pi);
+    assert.deepEqual([ids(session), outcome()], [["mine"], "not-started"]);
+  });
+}
+
+test("a claimed timer pi refuses at once is a failure too", async (t) => {
+  const session = makeSession();
+  saveTimers(session, [once("mine")]);
+  claimed(session);
+  await wake(t, session, { beforeStart: (pi) => { pi.api.sendUserMessage = () => { throw new Error("stale"); }; } });
+  assert.deepEqual([ids(session), outcome()], [["mine"], "not-started"]);
 });
 
 // ── the last check, inside pi ──
@@ -470,6 +578,29 @@ for (const [order, extensions] of [["bg first", [guardian, bg, scheduler]], ["sc
     });
   }
 }
+
+test("during /reload, a job that reports before the scheduler has started is held too", async (t) => {
+  const session = makeSession();
+  saveTimers(session, [once("mine", { nextRunAt: NOW + HOUR })]);
+  claimed(session);
+  endedJob(session);
+  let pi;
+  const slow = (api) => api.on("session_start", async (event) => {
+    if (event.reason !== "reload") return;
+    t.mock.timers.tick(1);
+    await waitFor(() => pi.delivered.length > 0 || pi.notices.some((text) => /bg abc123 finished/.test(text)));
+  });
+  const extensions = [guardian, bg, slow, scheduler];
+  const first = await wake(t, session, { extensions });
+  await waitFor(() => first.notices.some((text) => /bg abc123 finished/.test(text)));
+  await first.shutdown("reload");
+  pi = await fakePi(session, extensions).load();
+  t.after(() => pi.shutdown());
+  await pi.start("reload");
+  await settleTicks();
+  assert.deepEqual(pi.delivered, []);
+  assert.ok(pi.notices.some((text) => /reports after your first message/.test(text)));
+});
 
 test("a pi started by a wake whose scheduler doesn't answer holds its job reports", async (t) => {
   const session = makeSession();

@@ -83,6 +83,9 @@ export const WAKE_WINDOW_MS = 24 * 3_600_000;
 /** Held timers go out this long after the owner's message if it started no turn. */
 export const RELEASE_IDLE_MS = 10_000;
 
+/** pi took the claimed timer's prompt; if no turn has started on it by then, it was refused. */
+export const START_WITHIN_MS = 60_000;
+
 /** The opt-in name in boehsline.json's `enable` list, and its settings key. */
 export const TOOL_OPT_IN = "scheduler-tool";
 export const TOOL_NAME = "schedule";
@@ -837,7 +840,16 @@ interface WokenChat {
   phase: "held" | "releasing" | "reports";
   /** The claimed timer had its one chance. */
   tried?: boolean;
+  /** The claimed prompt, until a turn starts on it. `returned`: that took too long, so the timer is listed again. */
+  awaiting?: { task: ScheduledTask; text: string; returned?: boolean };
 }
+
+const messageText = (content: unknown): string | undefined =>
+  typeof content === "string"
+    ? content
+    : Array.isArray(content)
+      ? content.flatMap((part: { type?: unknown; text?: unknown }) => (part.type === "text" ? [part.text] : [])).join("\n")
+      : undefined;
 
 function lifecycleSlot(): LifecycleSlot {
   const holder = globalThis as unknown as { [LIFECYCLE_KEY]?: LifecycleSlot };
@@ -909,6 +921,7 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
   /** Another pi has this session: this one is on its way out and writes nothing. */
   let leaving = false;
   let releaseTimer: ReturnType<typeof setTimeout> | undefined;
+  let startTimer: ReturnType<typeof setTimeout> | undefined;
   /** The timer wake's switch as the index was last written with. */
   let indexedWakeOn: boolean | undefined;
 
@@ -1263,13 +1276,19 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
       updateStatus(ctx);
     }
 
+    const text = deliveryText(task, late);
+    if (woken && claimed) {
+      woken.awaiting = { task, text };
+      awaitStart();
+    }
     try {
       // After a hold, another prompt may be on its way in: as a follow-up this one queues
       // behind it, where pi would refuse a bare one after the timer was already removed.
-      if (woken) pi.sendUserMessage(deliveryText(task, late), { deliverAs: "followUp" });
-      else pi.sendUserMessage(deliveryText(task, late));
+      if (woken) pi.sendUserMessage(text, { deliverAs: "followUp" });
+      else pi.sendUserMessage(text);
     } catch (error) {
       deliveryInFlight = false;
+      if (woken && claimed) woken.awaiting = undefined;
       pending.set(id, fire);
       if (oneShot) {
         // The removal was already persisted, so the snapshot has to learn about
@@ -1416,6 +1435,7 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
       return;
     }
 
+    if (wokenChat()?.awaiting) awaitStart();
     if (wokenChat()?.phase === "held") {
       tasks = raw;
       updateStatus(ctx);
@@ -1490,16 +1510,74 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     return false;
   };
 
+  /** The claimed timer wasn't sent: say why, on the screen and in the wake's record. */
+  const refuseClaimed = (ctx: ExtensionContext, woken: WokenChat, reason: string) => {
+    noteOutcome(woken.wakeId, reason);
+    notice(ctx, `This chat was opened for a timer that was not sent (${reason}). Its timers wait for your first message.`, "warning");
+  };
+
+  /**
+   * pi takes a prompt at once and refuses it later without a word to its
+   * sender (an expired login, a compaction). Only a turn that starts on it
+   * proves it was sent. While another turn runs, it may be queued in that one.
+   */
+  const awaitStart = () => {
+    clearTimeout(startTimer);
+    startTimer = setTimeout(() => {
+      if (!activeCtx || !wokenChat()?.awaiting) return;
+      if (activeCtx.isIdle()) returnClaimed(activeCtx);
+      else awaitStart();
+    }, START_WITHIN_MS);
+    startTimer.unref?.();
+  };
+
+  /** No turn started on the claimed prompt: its timer goes back in the list. */
+  const returnClaimed = (ctx: ExtensionContext) => {
+    const woken = wokenChat();
+    const awaiting = woken?.awaiting;
+    if (!woken || !awaiting || awaiting.returned) return;
+    awaiting.returned = true;
+    deliveryInFlight = false;
+    const { task } = awaiting;
+    if (!tasks.some((candidate) => candidate.id === task.id)) tasks = [...tasks, task];
+    try {
+      persist();
+    } catch {
+      // Still listed here, and the notice below says it wasn't sent.
+    }
+    if (woken.phase !== "held") {
+      // He wrote meanwhile, so it goes with the other held timers.
+      const { catchUps: [fire] } = planRestore([task], Date.now(), { catchUp: true, misfireMs: Number.POSITIVE_INFINITY, cause: "held" });
+      if (fire) pending.set(task.id, fire);
+      armRelease();
+    }
+    updateStatus(ctx);
+    refuseClaimed(ctx, woken, "not-started");
+  };
+
+  /** A turn starts on `text`. If that is the claimed prompt, it was sent, however late. */
+  const noteStart = (text: string | undefined) => {
+    const woken = wokenChat();
+    const awaiting = woken?.awaiting;
+    if (!woken || !awaiting || text !== awaiting.text) return;
+    clearTimeout(startTimer);
+    woken.awaiting = undefined;
+    if (awaiting.returned) {
+      disarm(awaiting.task.id);
+      tasks = tasks.filter((candidate) => candidate.id !== awaiting.task.id);
+      persist();
+      updateStatus();
+    }
+    noteOutcome(woken.wakeId, WAKE_SENT);
+  };
+
   /** Send the one timer this chat was opened for, if every check still passes. */
   const sendClaimed = () => {
     const ctx = activeCtx;
     const woken = wokenChat();
     if (!ctx || !woken || woken.phase !== "held" || woken.tried || !ctx.isIdle()) return;
     woken.tried = true;
-    const refuse = (reason: string) => {
-      noteOutcome(woken.wakeId, reason);
-      notice(ctx, `This chat was opened for a timer that was not sent (${reason}). Its timers wait for your first message.`, "warning");
-    };
+    const refuse = (reason: string) => refuseClaimed(ctx, woken, reason);
     const standing = wakeStanding(woken.wakeId, woken.sessionId);
     if ("reason" in standing) return refuse(standing.reason);
     if (!guardianOn(pi.events)) return refuse("guardian-off");
@@ -1510,7 +1588,7 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     if (!fire) return refuse(dueAt > Date.now() ? "timer-not-due" : "timer-too-late");
     pending.set(task.id, fire);
     drainPending({ claimed: true });
-    if (deliveryInFlight) noteOutcome(woken.wakeId, WAKE_SENT);
+    if (!deliveryInFlight) refuse("not-started");
   };
 
   /**
@@ -1555,6 +1633,8 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
   const stepRelease = () => {
     const woken = wokenChat();
     if (!woken || woken.phase === "held") return;
+    // Until it is known what became of the claimed prompt, nothing goes past it.
+    if (woken.awaiting && !woken.awaiting.returned) return;
     woken.phase = "reports";
     drainPending();
     if (pending.size > 0 || deliveryInFlight) return;
@@ -2143,13 +2223,20 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
   }
 
   pi.events?.on?.(HELD_EVENT, (data) => {
-    if (activeCtx || leaving) (data as { reply?: (held: boolean) => void } | undefined)?.reply?.(leaving || wokenChat() !== undefined);
+    // Before this instance's session_start the slot still knows: a /reload keeps the hold.
+    const held = leaving || (activeCtx ? wokenChat() : lifecycleSlot().woken) !== undefined;
+    if (activeCtx || held) (data as { reply?: (held: boolean) => void } | undefined)?.reply?.(held);
   });
   pi.events?.on?.(OWNER_MESSAGE_EVENT, (data) => {
     if (sessionId !== undefined && (data as { sessionId?: unknown } | undefined)?.sessionId === sessionId) liftHold();
   });
   pi.on("input", (event) => {
     if (event.source === "interactive") liftHold();
+  });
+  pi.on("before_agent_start", (event) => noteStart(event.prompt));
+  // A prompt queued into a running turn has no before_agent_start of its own.
+  pi.on("message_start", (event) => {
+    if (event.message.role === "user") noteStart(messageText(event.message.content));
   });
 
   pi.events?.on?.("scheduler:list", (data) => (data as { reply?: (tasks: TaskView[]) => void } | undefined)?.reply?.(taskViews(tasks)));
@@ -2187,6 +2274,8 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
   });
   pi.on("session_shutdown", (event, ctx) => {
     if (leaving) return;
+    clearTimeout(startTimer);
+    if (event?.reason !== "reload") returnClaimed(ctx);
     // Any reason: the process may outlive this session (/new, /resume, /fork),
     // and the index must not keep claiming a live pi holds it afterwards.
     writeIndex(ctx, { closed: true });

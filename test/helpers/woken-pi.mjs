@@ -71,15 +71,23 @@ export function fakePi(session, extensions) {
     refused: [],
     notices: [],
     shutdowns: 0,
+    /** pi's login check, after the input handlers: false refuses the prompt, and only pi's log hears of it. */
+    login: async () => true,
     emitted: [],
     tools,
     commands,
   };
-  const start = (text) => {
+  const start = async (text, { user = false } = {}) => {
     state.active = true;
     pi.delivered.push(text);
-    return new Promise((resolve) => { state.ended = resolve; });
+    const ended = new Promise((resolve) => { state.ended = resolve; });
+    if (user) {
+      await fire("before_agent_start", { type: "before_agent_start", prompt: text, systemPromptOptions: { sections: {}, selectedTools: [], skills: [] } });
+      await userMessage(text);
+    }
+    await ended;
   };
+  const userMessage = (text) => fire("message_start", { type: "message_start", message: { role: "user", content: [{ type: "text", text }] } });
   const fire = async (name, event) => {
     let result;
     for (const handler of handlers.get(name) ?? []) result = (await handler(event, ctx)) ?? result;
@@ -89,12 +97,13 @@ export function fakePi(session, extensions) {
     if (state.settling) return void deferred.push(() => prompt(text, { deliverAs, source }));
     await fire("input", { type: "input", text, source });
     await tick();
-    if (!state.active) return start(text);
-    if (deliverAs || source === "interactive") queue.push(text);
+    if (!state.active && !(await pi.login())) return void pi.refused.push(text);
+    if (!state.active) return start(text, { user: true });
+    if (deliverAs || source === "interactive") queue.push({ text, user: true });
     else pi.refused.push(text);
   };
   const custom = async (message, options = {}) => {
-    if (state.active) return void queue.push(message.content);
+    if (state.active) return void queue.push({ text: message.content });
     if (state.settling) return void deferred.push(() => custom(message, options));
     if (options.triggerTurn) return start(message.content);
   };
@@ -146,7 +155,10 @@ export function fakePi(session, extensions) {
     busy: () => state.active,
     /** The running turn ends: what was queued into it was read, then agent_settled. */
     async endTurn() {
-      pi.delivered.push(...queue.splice(0));
+      for (const { text, user } of queue.splice(0)) {
+        pi.delivered.push(text);
+        if (user) await userMessage(text);
+      }
       state.active = false;
       const ended = state.ended;
       state.settling = true;
