@@ -1140,6 +1140,26 @@ test("compaction: nothing is sent while compacting; the buffer flushes after ses
 	assert.equal(h.sent.length, 0);
 });
 
+test("a chat a timer opened: an act event waits for the owner's first message, then arrives once", async () => {
+	const s = setup({ events: [ev({ id: "a", kind: "act", actor: "hubot" })] });
+	const h = host(s, { complete: async () => okReply() });
+	let held = true;
+	h.pi.events.on("scheduler:held", ({ reply }) => reply(held));
+	await h.fire("session_start", { reason: "startup" }, s.ctx);
+	await waitFor(() => h.sent.length + h.peek.outbox.length > 0);
+	assert.deepEqual([h.sent.length, h.peek.outbox.length], [0, 1]);
+	await h.fire("session_before_compact", {}, s.ctx);
+	await h.fire("session_compact", {}, s.ctx);
+	assert.equal(h.sent.length, 0, "a compaction's end doesn't let it out");
+	held = false;
+	h.pi.events.emit("scheduler:released", { sessionId: "x" });
+	assert.equal(h.sent.length, 1);
+	assert.deepEqual(h.sent[0].options, { deliverAs: "followUp", triggerTurn: true });
+	h.pi.events.emit("scheduler:released", { sessionId: "x" });
+	assert.equal(h.sent.length, 1);
+	await shutdown(h, s.ctx);
+});
+
 test("never lose: script state is committed and ids marked seen only after delivery; a shutdown before then replays", async () => {
 	const s = setup({ events: [ev({ id: "held", kind: "act", actor: "hubot" })] });
 	const h = host(s, { complete: async () => okReply() });
