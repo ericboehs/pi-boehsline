@@ -58,7 +58,7 @@ export function defaultLabel(value: string): string {
 }
 
 function sourceNote(source: string, effective: string): string {
-	return source === "environment" || source === "project"
+	return source === "environment"
 		? ` Effective value ${effective} comes from the ${source} and overrides this global setting.`
 		: "";
 }

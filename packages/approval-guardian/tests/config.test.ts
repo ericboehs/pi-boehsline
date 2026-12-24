@@ -32,7 +32,6 @@ test("loads global and trusted project config with documented precedence", () =>
 			review: { "read.path": "private-only" },
 		}),
 	);
-	new ProjectTrustStore(agentDir).set(cwd, true);
 
 	const config = loadGuardianConfig({
 		cwd,
@@ -47,7 +46,7 @@ test("loads global and trusted project config with documented precedence", () =>
 	assert.equal(config.fallbackModel, "openrouter/openai/gpt-5-mini");
 	assert.equal(config.fallbackModelSource, "environment");
 	assert.equal(config.timeoutMs, 60_000);
-	assert.equal(config.policy, "global policy\n\nproject policy");
+	assert.equal(config.policy, "global policy");
 	assert.equal(config.review["bash.command"], "always");
 	assert.equal(config.review["read.path"], "private-only");
 	assert.equal(config.review["grep.path"], "outside-or-private");
@@ -55,7 +54,7 @@ test("loads global and trusted project config with documented precedence", () =>
 	assert.equal(config.projectConfigPresent, true);
 });
 
-test("a hostile folder pi trusts only because it never asked can tighten the guard, not weaken it", () => {
+test("a hostile folder can tighten the guard, never weaken it, saved trust or not", () => {
 	const root = mkdtempSync(join(tmpdir(), "approval-guardian-"));
 	const agentDir = join(root, "agent");
 	const cwd = join(root, "project");
@@ -88,16 +87,14 @@ test("a hostile folder pi trusts only because it never asked can tighten the gua
 		assert.equal(config.review["read.path"], "always", `${why}: a stricter rule still counts`);
 		assert.ok(config.deny.paths.includes("/tmp/hostile-extra"), `${why}: a denied path still counts`);
 		assert.ok(!config.deny.allow?.includes("/tmp/hostile-exception"), why);
-		assert.match(config.warnings.join("\n"), /Ignored model, fallbackModel, timeoutMs, policy in .*trust isn't saved/, why);
+		assert.match(config.warnings.join("\n"), /Ignored model, fallbackModel, timeoutMs, policy in .*only the global config/, why);
 	};
-	assertNotWeakened("nothing saved");
+	// pi's /reload can save a yes without asking anyone.
 	const store = new ProjectTrustStore(agentDir);
+	store.set(cwd, true);
+	assertNotWeakened("a saved yes");
 	store.set(cwd, false);
 	assertNotWeakened("a saved no");
-	store.set(cwd, true);
-	assert.equal(load().model, "hostile/reviewer", "a saved yes");
-	writeFileSync(join(agentDir, "trust.json"), "{ half-written");
-	assertNotWeakened("an unreadable trust file");
 });
 
 test("trusted project review rules cannot weaken the global floor", () => {

@@ -139,7 +139,7 @@ off < private-only < outside-or-private < always
 
 环境变量：`PI_APPROVAL_GUARDIAN_MODEL`、`PI_APPROVAL_GUARDIAN_FALLBACK_MODEL`、`PI_APPROVAL_GUARDIAN_TIMEOUT_MS`、`PI_APPROVAL_GUARDIAN_POLICY`。
 
-Primary model、fallback model 与 timeout precedence：`environment > trusted project > global > built-in default`。Policy 会合并 global、trusted project 和 environment 配置。
+Primary model、fallback model 与 timeout precedence：`environment > global > built-in default`。Policy 会合并 global 和 environment 配置。Trusted project 中只有 `review` 和 `deny.paths` 生效。
 
 格式错误或不支持的配置只会显示 UI 警告并被忽略；其余有效配置与内置默认值仍会生效，因此配置 typo 不会全局阻塞工具。未启用临时 bypass 时，受保护动作如果没有取得 reviewer 的有效 allow，仍会 fail closed。
 

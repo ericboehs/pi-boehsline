@@ -6,7 +6,7 @@ All notable changes to this project are documented here. This project uses [sema
 
 ### Fixed
 
-- **Security:** a project's `model`, `fallbackModel`, `timeoutMs` and `policy` are used only when trust is saved for the folder (`/trust`). Pi trusts a folder without asking when nothing in it needs trust, so a cloned repo's `.pi/approval-guardian.json` could pick the reviewer and its policy. `review` and `deny.paths`, which only tighten, still count.
+- **Security, breaking:** a project's `model`, `fallbackModel`, `timeoutMs` and `policy` are ignored with a warning, even in a trusted folder; set them in the global config. Pi can trust a folder, and on `/reload` save that, without asking, so a cloned repo's `.pi/approval-guardian.json` could pick the reviewer and its policy. `review` and `deny.paths`, which only tighten, still count.
 - A quoted Gradle test filter such as `--tests '*Ring*'` no longer counts as a private-data read just because its wildcard matches `keyrings`.
 
 ## 0.9.0

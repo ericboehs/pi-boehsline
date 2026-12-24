@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { CONFIG_DIR_NAME, ProjectTrustStore, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_DENY_CONFIG, DEFAULT_SECRET_COMMANDS, type DenyConfig, type SecretCommandConfig } from "./hard-deny.ts";
 import {
 	DEFAULT_REVIEWER_MODEL,
@@ -40,7 +40,7 @@ interface GuardianConfigFile {
 	secretCommands?: unknown;
 }
 
-type ConfigSource = "environment" | "project" | "global" | "default";
+type ConfigSource = "environment" | "global" | "default";
 
 export interface GuardianConfig {
 	model: string;
@@ -59,7 +59,7 @@ export interface GuardianConfig {
 	modelSource: ConfigSource;
 	fallbackModelSource: ConfigSource;
 	timeoutSource: ConfigSource;
-	policySources: Array<"environment" | "project" | "global">;
+	policySources: Array<"environment" | "global">;
 	warnings: string[];
 }
 
@@ -99,27 +99,27 @@ export function loadGuardianConfig(
 	}
 	const globalConfig = readConfigFile(globalPath, warnings);
 	const projectConfig = options.projectTrusted
-		? withoutUnsavedTrust(readConfigFile(projectPath, warnings), options.cwd, agentDir, projectPath, warnings)
+		? readConfigFile(projectPath, warnings)
 		: {};
+	// These could weaken a review, and pi can count a folder as trusted, even save that, without
+	// asking anyone. So a project never sets them; its `review` and `deny.paths` can only tighten.
+	const ignored = GLOBAL_ONLY_KEYS.filter((key) => projectConfig[key] !== undefined);
+	if (ignored.length > 0) warnings.push(`Ignored ${ignored.join(", ")} in ${projectPath}: only the global config may set them.`);
 
 	const modelValue = firstModelWithSource(
 		["environment", env[MODEL_ENV]],
-		["project", projectConfig.model],
 		["global", globalConfig.model],
 	);
 	const fallbackModelValue = firstModelWithSource(
 		["environment", env[FALLBACK_MODEL_ENV]],
-		["project", projectConfig.fallbackModel],
 		["global", globalConfig.fallbackModel],
 	);
 	const timeoutValue = firstTimeoutWithSource(
 		["environment", env[TIMEOUT_ENV]],
-		["project", projectConfig.timeoutMs],
 		["global", globalConfig.timeoutMs],
 	);
 	const policies = [
 		["global", globalConfig.policy],
-		["project", projectConfig.policy],
 		["environment", env[POLICY_ENV]],
 	] as const;
 	const policySources = policies.flatMap(([source, value]) =>
@@ -186,33 +186,8 @@ export function loadGuardianConfig(
 	};
 }
 
-/** The project settings that could weaken a review. `review` and `deny.paths` can only tighten. */
-const SAVED_TRUST_KEYS = ["model", "fallbackModel", "timeoutMs", "policy"] as const;
-
-/**
- * pi trusts a folder without asking when nothing in it needs trust, and this file
- * isn't something it asks about. So these keys need a saved yes; an unreadable
- * trust file is a no.
- */
-function withoutUnsavedTrust(
-	config: GuardianConfigFile,
-	cwd: string,
-	agentDir: string,
-	path: string,
-	warnings: string[],
-): GuardianConfigFile {
-	const keys = SAVED_TRUST_KEYS.filter((key) => config[key] !== undefined);
-	if (keys.length === 0) return config;
-	try {
-		if (new ProjectTrustStore(agentDir).get(cwd) === true) return config;
-	} catch {
-		/* not known to be saved */
-	}
-	warnings.push(`Ignored ${keys.join(", ")} in ${path}: trust isn't saved for this folder (/trust).`);
-	const kept = { ...config };
-	for (const key of keys) delete kept[key];
-	return kept;
-}
+/** Never taken from a project. */
+const GLOBAL_ONLY_KEYS = ["model", "fallbackModel", "timeoutMs", "policy"] as const;
 
 function readConfigFile(path: string, warnings: string[]): GuardianConfigFile {
 	if (!existsSync(path)) return {};

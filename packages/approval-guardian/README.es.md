@@ -139,7 +139,7 @@ Los defaults revisan cada `bash` del agent, mientras que un `grep` ordinario den
 
 Variables: `PI_APPROVAL_GUARDIAN_MODEL`, `PI_APPROVAL_GUARDIAN_FALLBACK_MODEL`, `PI_APPROVAL_GUARDIAN_TIMEOUT_MS`, `PI_APPROVAL_GUARDIAN_POLICY`.
 
-Precedencia de primary model/fallback model/timeout: `environment > trusted project > global > built-in default`. La policy combina configuración global, trusted project y environment.
+Precedencia de primary model/fallback model/timeout: `environment > global > built-in default`. La policy combina configuración global y environment. En un trusted project solo cuentan `review` y `deny.paths`.
 
 Los ajustes malformed o unsupported muestran una advertencia en la UI y se ignoran; los ajustes válidos restantes y los built-in defaults siguen activos, por lo que un typo de configuración no bloquea globalmente las tools. Mientras el bypass temporal está inactivo, las acciones protegidas siguen fallando closed salvo que un reviewer devuelva un allow válido.
 

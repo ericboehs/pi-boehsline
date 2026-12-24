@@ -133,9 +133,9 @@ Trusted project configuration:
 <project>/.pi/approval-guardian.json
 ```
 
-Its `model`, `fallbackModel`, `timeoutMs` and `policy` count only when trust is saved for the folder or a parent (`/trust`): Pi trusts a folder without asking when it finds nothing there to ask about, and this file isn't something it asks about. `review` and `deny.paths` can only tighten, so they need no saved trust.
+A project may only tighten the guard, with `review` and `deny.paths`. Its `model`, `fallbackModel`, `timeoutMs` and `policy` are ignored with a warning, even when the folder is trusted: Pi can trust a folder without asking, and this file isn't something it asks about. Set them in the global file.
 
-Minimal example:
+Minimal global example:
 
 ```json
 {
@@ -191,14 +191,14 @@ export PI_APPROVAL_GUARDIAN_POLICY="Only perform the explicitly requested produc
 Primary model, fallback model, and timeout precedence:
 
 ```text
-environment > trusted project > global > built-in default
+environment > global > built-in default
 ```
 
-Policy is additive across global, trusted-project, and environment configuration.
+Policy is additive across global and environment configuration.
 
 Malformed or unsupported settings produce UI warnings and are ignored; remaining valid settings and built-in defaults stay active, so a configuration typo does not globally block tools. While temporary bypass is inactive, covered actions still fail closed unless a reviewer returns a valid allow decision.
 
-In interactive TUI mode, `/approval-guardian` opens a settings menu for the reviewer model, fallback model, timeout, custom policy, review rules, and the temporary bypass. Model, timeout, policy, and rule changes are saved to the global config file shown above (unknown keys are preserved; choosing a `default (…)` value removes the key). Environment variables and trusted project configs still take precedence, and the menu notes when they do.
+In interactive TUI mode, `/approval-guardian` opens a settings menu for the reviewer model, fallback model, timeout, custom policy, review rules, and the temporary bypass. Model, timeout, policy, and rule changes are saved to the global config file shown above (unknown keys are preserved; choosing a `default (…)` value removes the key). Environment variables still take precedence, and trusted project configs can still tighten review rules; the menu notes when they do.
 
 Run `/approval-guardian status` to inspect primary, configured-fallback, and current-model readiness plus effective config sources, or `/approval-guardian rules` for the rule matrix. Outside TUI mode, bare `/approval-guardian` prints the status.
 
