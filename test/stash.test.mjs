@@ -1,7 +1,7 @@
 /** The stash extension: Ctrl+S, /stash and the auto-restore, against a stub pi and a temp agent dir. */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -204,6 +204,21 @@ test("an edit saves over what another pi changed meanwhile, by entry", async () 
 	const entry = pushStash(t.id, "draft", "device:7");
 	await t.manage();
 	assert.deepEqual(stashStack(t.id).map((e) => [e.text, e.from]), [["draft, edited", "device:7"], ["theirs", "terminal"]]);
+});
+
+test("a damaged stash file is said when the session starts, with where it is kept", async () => {
+	const t = await terminal();
+	assert.deepEqual(t.notes, [], "a whole one says nothing");
+	pushStash(t.id, "one", "terminal");
+	const file = join(dir, "stash", `${t.id}.json`);
+	writeFileSync(file, '{"entries":[{"id":"x","text":"rescue me');
+	await t.returnToIt();
+	assert.equal(t.notes.length, 1);
+	assert.match(t.notes[0], /damaged/);
+	assert.ok(t.notes[0].endsWith(`${file}.bad`));
+	assert.match(readFileSync(`${file}.bad`, "utf8"), /rescue me/);
+	await t.returnToIt();
+	assert.equal(t.notes.length, 2, "and again until it is dealt with");
 });
 
 test("Ctrl+S that can't save says so and leaves the words in the editor", async () => {

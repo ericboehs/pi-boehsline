@@ -12,9 +12,9 @@
  */
 
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { agentDir } from "./agent-dir.ts";
 
 export interface StashEntry {
@@ -105,11 +105,12 @@ function read(file: string): State | null {
 	}
 }
 
-/** Sets a damaged file aside, dated now, so the sweep keeps it for a week from here. */
+/** Sets a damaged file aside, dated now, beside any earlier one. The sweep decides how long it stays. */
 function setAside(file: string): State {
-	renameSync(file, `${file}.bad`);
+	const bad = existsSync(`${file}.bad`) ? `${file}.${Date.now()}.bad` : `${file}.bad`;
+	renameSync(file, bad);
 	const now = new Date();
-	utimesSync(`${file}.bad`, now, now);
+	utimesSync(bad, now, now);
 	return { entries: [], taken: [] };
 }
 
@@ -273,6 +274,27 @@ export function onStashChange(fn: (sessionId: string) => void): () => void {
 	return () => listeners().delete(fn);
 }
 
+/** The session's damaged files, set aside. One still in place is set aside first, if it can be. */
+export function damagedStash(sessionId: string): string[] {
+	const file = fileFor(sessionId);
+	const found: string[] = [];
+	try {
+		if (read(file) === null) {
+			try {
+				locked(file, () => {
+					if (read(file) === null) setAside(file);
+				});
+			} catch {
+				found.push(file);
+			}
+		}
+		for (const name of readdirSync(stashDir())) {
+			if (name.startsWith(`${basename(file)}.`) && name.endsWith(".bad")) found.push(join(stashDir(), name));
+		}
+	} catch {}
+	return found;
+}
+
 /** Saves a stack an older version left in memory, once. */
 export function adoptStash(sessionId: string): void {
 	if (inMemory(sessionId).length) change(sessionId, () => {});
@@ -375,9 +397,16 @@ export function moveStash(fromId: string, toId: string): void {
 	announceStash(fromId);
 }
 
+/** Whether a damaged file may hold text nobody took: all but an empty one and one whose list of stashes is whole and empty. */
+function mayHoldStash(file: string): boolean {
+	const raw = readFileSync(file, "utf8");
+	return raw !== "" && !raw.startsWith('{"entries":[],');
+}
+
 /**
  * Deletes what is past its time from every session's file: taken text after a week, a damaged file a
- * week after it was set aside, and what a crash left half written. A stash itself never expires.
+ * week after it was set aside unless it may hold a stash, and what a crash left half written. A stash
+ * itself never expires.
  */
 export function sweepStash(now = Date.now()): void {
 	let names: string[] = [];
@@ -395,6 +424,7 @@ export function sweepStash(now = Date.now()): void {
 					if (state && expired(state)) write(file, { ...state, taken: fresh(state.taken, now) }, held);
 				});
 			} else if (olderThan(file, name.endsWith(".bad") ? RECEIPT_MS : TMP_OLD_MS, now) && /\.(bad|tmp|lock|break)$/.test(name)) {
+				if (name.endsWith(".bad") && mayHoldStash(file)) continue;
 				rmSync(file, { force: true });
 			}
 		} catch {}

@@ -190,6 +190,25 @@ test("a lock held by a live process refuses clearly, and not for ever", () => {
 	assert.equal(takeStash("held", e.id)?.text, "kept");
 });
 
+test("a slow pi that lost its lock is refused, and doesn't write over the other's stash", () => {
+	pushStash("slow", "before", "terminal");
+	assert.match(otherPi(["slow-saving", "slow", "mine", "terminal"])[0], /busy/);
+	assert.deepEqual(texts("slow"), ["before", "theirs"]);
+	assert.deepEqual(readdirSync(join(dir, "stash")).filter((f) => f.startsWith("slow.") && f !== "slow.json"), []);
+});
+
+test("a file damaged twice keeps both, and each is named", () => {
+	pushStash("bad-twice", "makes the folder");
+	for (const body of ['{"entries":[{"id":"first', '{"entries":[{"id":"second']) {
+		writeFileSync(fileOf("bad-twice"), body);
+		pushStash("bad-twice", "next");
+	}
+	assert.deepEqual(store.damagedStash("bad-twice").map((f) => readFileSync(f, "utf8")).sort(), [
+		'{"entries":[{"id":"first', '{"entries":[{"id":"second',
+	]);
+	assert.deepEqual(store.damagedStash("bad"), [], "not another session's");
+});
+
 test("a stash that can't be saved is refused, not reported as stashed", () => {
 	const e = pushStash("readonly", "kept", "terminal");
 	chmodSync(join(dir, "stash"), 0o500);
@@ -232,14 +251,18 @@ test("taken text leaves the disk after a week, whatever the session does; a stas
 		{ ...entry("y"), by: "device:7", at: now - 8 * DAY }, { ...entry("z"), by: "device:7", at: now - 6 * DAY },
 	]);
 	write("sweep-old", [entry("ancient")], []);
-	const aged = (name, days) => {
-		writeFileSync(join(dir, "stash", name), "leftover");
+	const aged = (name, days, body = "leftover") => {
+		writeFileSync(join(dir, "stash", name), body);
 		const at = new Date(now - days * DAY);
 		utimesSync(join(dir, "stash", name), at, at);
 	};
 	aged("sweep-a.json.1.ab.tmp", 1);
-	aged("sweep-b.json.bad", 8);
-	aged("sweep-c.json.bad", 6);
+	const onlyTaken = '{"entries":[],"taken":[{"id"';
+	aged("sweep-b.json.bad", 8, onlyTaken);
+	aged("sweep-c.json.bad", 6, onlyTaken);
+	aged("sweep-d.json.bad", 400, '{"entries":[{"id":"x","text":"untaken');
+	aged("sweep-e.json.bad", 400);
+	aged("sweep-f.json.bad", 8, "");
 	const old = new Date(long);
 	utimesSync(fileOf("sweep-old"), old, old);
 
@@ -249,8 +272,8 @@ test("taken text leaves the disk after a week, whatever the session does; a stas
 	assert.ok(!mixed.includes("text-y"));
 	assert.ok(mixed.includes("text-z") && mixed.includes("text-kept"));
 	assert.deepEqual(texts("sweep-old"), ["text-ancient"]);
-	const left = readdirSync(join(dir, "stash")).filter((f) => /^sweep-[abc]/.test(f));
-	assert.deepEqual(left, ["sweep-c.json.bad"]);
+	const left = readdirSync(join(dir, "stash")).filter((f) => /^sweep-[a-f]\./.test(f)).sort();
+	assert.deepEqual(left, ["sweep-c.json.bad", "sweep-d.json.bad", "sweep-e.json.bad"], "a damaged file that may hold a stash stays");
 });
 
 test("any change to a session drops its expired text too", () => {

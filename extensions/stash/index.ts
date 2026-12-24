@@ -28,7 +28,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import {
-  adoptStash, announceStash, editStash, onStashChange, pushStash, shiftStash, stashStack, swapStash, sweepStash, takeOwn, takeStash, TERMINAL,
+  adoptStash, announceStash, damagedStash, editStash, onStashChange, pushStash, shiftStash, stashStack, swapStash, sweepStash, takeOwn, takeStash, TERMINAL,
   type StashEntry,
 } from "../../lib/stash-store.ts";
 
@@ -368,6 +368,8 @@ export default function stash(pi: ExtensionAPI) {
     renderWidget(ctx, stackFor(ctx));
     announceStash(sessionId);
     sweepStash();
+    const bad = damagedStash(sessionId);
+    if (bad.length) ctx.ui.notify(`Stash: this session's file was damaged. It is kept, until you delete it, at ${bad.join(" and ")}`, "warning");
     clearInterval(sweeping);
     sweeping = setInterval(sweepStash, SWEEP_MS);
     sweeping.unref();
