@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { CONFIG_DIR_NAME, ProjectTrustStore, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_DENY_CONFIG, DEFAULT_SECRET_COMMANDS, type DenyConfig, type SecretCommandConfig } from "./hard-deny.ts";
 import {
 	DEFAULT_REVIEWER_MODEL,
@@ -99,7 +99,7 @@ export function loadGuardianConfig(
 	}
 	const globalConfig = readConfigFile(globalPath, warnings);
 	const projectConfig = options.projectTrusted
-		? readConfigFile(projectPath, warnings)
+		? withoutUnsavedTrust(readConfigFile(projectPath, warnings), options.cwd, agentDir, projectPath, warnings)
 		: {};
 
 	const modelValue = firstModelWithSource(
@@ -184,6 +184,34 @@ export function loadGuardianConfig(
 		policySources,
 		warnings,
 	};
+}
+
+/** The project settings that could weaken a review. `review` and `deny.paths` can only tighten. */
+const SAVED_TRUST_KEYS = ["model", "fallbackModel", "timeoutMs", "policy"] as const;
+
+/**
+ * pi trusts a folder without asking when nothing in it needs trust, and this file
+ * isn't something it asks about. So these keys need a saved yes; an unreadable
+ * trust file is a no.
+ */
+function withoutUnsavedTrust(
+	config: GuardianConfigFile,
+	cwd: string,
+	agentDir: string,
+	path: string,
+	warnings: string[],
+): GuardianConfigFile {
+	const keys = SAVED_TRUST_KEYS.filter((key) => config[key] !== undefined);
+	if (keys.length === 0) return config;
+	try {
+		if (new ProjectTrustStore(agentDir).get(cwd) === true) return config;
+	} catch {
+		/* not known to be saved */
+	}
+	warnings.push(`Ignored ${keys.join(", ")} in ${path}: trust isn't saved for this folder (/trust).`);
+	const kept = { ...config };
+	for (const key of keys) delete kept[key];
+	return kept;
 }
 
 function readConfigFile(path: string, warnings: string[]): GuardianConfigFile {

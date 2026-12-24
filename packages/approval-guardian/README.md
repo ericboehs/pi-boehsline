@@ -133,6 +133,8 @@ Trusted project configuration:
 <project>/.pi/approval-guardian.json
 ```
 
+Its `model`, `fallbackModel`, `timeoutMs` and `policy` count only when trust is saved for the folder or a parent (`/trust`): Pi trusts a folder without asking when it finds nothing there to ask about, and this file isn't something it asks about. `review` and `deny.paths` can only tighten, so they need no saved trust.
+
 Minimal example:
 
 ```json

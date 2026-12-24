@@ -63,6 +63,8 @@ Trusted project file:
 <project>/.pi/approval-guardian.json
 ```
 
+Its `model`, `fallbackModel`, `timeoutMs` and `policy` are ignored with a warning unless Pi's trust store has a saved yes for the folder or a parent. An unreadable trust store counts as no.
+
 Schema:
 
 ```json
