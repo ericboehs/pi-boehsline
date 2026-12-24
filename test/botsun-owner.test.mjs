@@ -108,6 +108,7 @@ beforeEach(() => {
 });
 
 async function queueHarness() {
+	writeKeysWithHost({ 7: phoneKey().raw.toString("base64") });
 	const srv = await server();
 	process.env.BOTSUN_OWNER_SOCK = srv.path;
 	const m = await mount();
@@ -328,6 +329,43 @@ test("queue claims carry only new receipts and the next frame uses that base", a
 	assert.deepEqual(begins().slice(1).map(({ base, changes }) => [base, changes]), [[0, 1], [2, 0]]);
 	assert.equal(srv.lines.filter((line) => line.phase === "receipt").length, 1);
 	assert.equal(q.revision, 3);
+});
+
+for (const mode of ["removed", "unreadable"]) test(`a waiting message whose phone is ${mode} is held until another phone sends it`, async () => {
+	const { m, c, q, add } = await queueHarness();
+	const { mutate } = await import("../extensions/opt-in/botsun-owner/queue.ts");
+	const change = (fields) => mutate(c.queue, 8, { epoch: q.epoch, op_id: crypto.randomUUID(), attempt_id: crypto.randomUUID(), ...fields }, true);
+	add("one"); add("two");
+	if (mode === "removed") writeKeysWithHost({ 8: phoneKey().raw.toString("base64") });
+	else writeFileSync(keysFile, "{");
+	c.drainQueue();
+	assert.equal(m.sent.length, 0);
+	assert.equal(q.paused, true);
+	assert.deepEqual(q.items.map(i => [i.text, i.state, i.failure]), ["one", "two"].map(t => [t, "waiting", "The phone that queued this isn't paired any more"]));
+	const revision = q.revision;
+	c.drainQueue();
+	assert.equal(q.revision, revision);
+	writeKeysWithHost({ 8: phoneKey().raw.toString("base64") });
+	assert.equal(change({ op: "resume", expected: q.revision }).status, 200);
+	c.drainQueue();
+	assert.deepEqual(m.sent.map(i => i.content), ["one"]);
+	assert.equal(q.items[0].by, 7);
+});
+
+test("resuming covers what waits now, not what the removed phone queued elsewhere or later", async () => {
+	const { m, c, q, add } = await queueHarness();
+	const { mutate, pause } = await import("../extensions/opt-in/botsun-owner/queue.ts");
+	add("one"); pause(q);
+	assert.equal(mutate(c.queue, 8, { op: "resume", expected: q.revision, epoch: q.epoch, op_id: crypto.randomUUID(), attempt_id: crypto.randomUUID() }, true).status, 200);
+	add("two");
+	writeKeysWithHost({ 8: phoneKey().raw.toString("base64") });
+	c.drainQueue();
+	assert.deepEqual(m.sent.map(i => i.content), ["one"]);
+	await m.fire("agent_settled");
+	c.drainQueue();
+	assert.deepEqual(m.sent.map(i => i.content), ["one"]);
+	assert.equal(q.paused, true);
+	assert.equal(q.items[0].text, "two");
 });
 
 test("clearing a framing blocker releases the waiting head without an app poll", async () => {

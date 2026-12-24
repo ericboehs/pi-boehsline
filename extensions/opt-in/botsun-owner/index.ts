@@ -735,6 +735,10 @@ function deviceKey(deviceId: string, kind: "decide" | "call" = "decide"): { key:
 	return { key: key.length === 65 && key[0] === 4 ? key : null, host };
 }
 
+function stillPaired(deviceId: number): boolean {
+	try { return deviceKey(String(deviceId)).key !== null; } catch { return false; }
+}
+
 function takeNonce(c: Conn, nonce: string): boolean {
 	const now = Date.now();
 	const issued = (c.issued ??= new Map());
@@ -2606,6 +2610,7 @@ function bindQueue(c: Conn, ctx: ExtensionContext, ready: (settled: boolean) => 
 			}
 		} catch { pauseQueue(c); return; }
 		if ([...store.dispositions?.values() ?? []].some(d => d.action === "carry")) return;
+		if (fifo.hold(store, stillPaired)) return void publishQueue(c);
 		const claim = fifo.gate(store, true);
 		if (!claim) return;
 		publishQueue(c);

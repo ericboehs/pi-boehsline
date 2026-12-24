@@ -6,7 +6,7 @@ export type Mutation = {
 	epoch: string; op_id: string; attempt_id: string; expected: number; item_id?: string; text?: string; uploads?: readonly Upload[];
 };
 export type Item = {
-	id: string; text: string; by: number; failure?: string; pin?: string; uploads?: readonly Upload[]; version: number; state: "waiting" | "claimed" | "blocked";
+	id: string; text: string; by: number; vouched?: number; failure?: string; pin?: string; uploads?: readonly Upload[]; version: number; state: "waiting" | "claimed" | "blocked";
 };
 type Receipt = { session: string; epoch: string; device: number; op_id: string; item_id?: string; digest: string; revision: number };
 export type Queue = { session: string; epoch: string; revision: number; paused: boolean; items: Item[]; uncertain?: string };
@@ -66,6 +66,7 @@ export function mutate(store: Store, device: number, m: Mutation, safeNow: boole
 		case "edit":
 			delete item!.failure;
 			item!.text = m.text!;
+			item!.vouched = device;
 			item!.version++;
 			break;
 		case "remove":
@@ -76,9 +77,11 @@ export function mutate(store: Store, device: number, m: Mutation, safeNow: boole
 			if (!q.paused || q.items.some((i) => i.state === "blocked")) return { status: 409 };
 			delete q.uncertain;
 			q.paused = false;
+			for (const waiting of q.items) waiting.vouched = device;
 			break;
 		case "send_now":
 			if (!safeNow || store.unsettled?.size || q.items.some((i) => i.state !== "waiting") || q.items.slice(0, index + 1).some(barrier)) return { status: 409 };
+			item!.vouched = device;
 			item!.state = "claimed";
 			claim = { queue: q, item: item!, now: true };
 			break;
@@ -98,6 +101,15 @@ function dispose(store: Store, item: Item, action: "carry" | "delivered" | "disc
 }
 export function pause(q: Queue): void {
 	if (!q.paused && q.items.length) { q.paused = true; q.revision++; }
+}
+/** Pauses when the head comes from a phone that is no longer paired: only a phone that is may send it. */
+export function hold(store: Store, paired: (device: number) => boolean): boolean {
+	const q = active(store);
+	const gone = (item: Item) => !paired(item.vouched ?? item.by);
+	if (q.paused || !q.items[0] || !gone(q.items[0])) return false;
+	for (const item of q.items) if (gone(item)) item.failure = "The phone that queued this isn't paired any more";
+	pause(q);
+	return true;
 }
 export function gate(store: Store, idle: boolean): Claim | undefined {
 	if (!idle || store.schema !== 1 || store.transition || store.unsettled?.size) return;
