@@ -54,7 +54,7 @@ function verifies(fx, vector) {
 
 function send(fx, vector, request) {
 	writeFileSync(process.env.BOTSUN_OWNER_KEYS, JSON.stringify({ host: fx.host, devices: { [fx.device_id]: fx.public_key_b64 }, call_devices: {} }), { mode: 0o600 });
-	const conn = { sessionId: vector.scope, nonces: new Map([[fx.nonce, Date.now() + 60_000]]), stopJob: () => "stopped" };
+	const conn = { sessionId: vector.scope, issued: new Map([[fx.nonce, Date.now() + 60_000]]), stopJob: () => "stopped" };
 	return handleOwnerRequest(conn, { nonce: fx.nonce, device_id: fx.device_id, sig_v: 3, signature: vector.signature_der_b64, ...request });
 }
 
