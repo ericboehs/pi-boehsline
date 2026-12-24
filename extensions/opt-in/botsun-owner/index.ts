@@ -3714,7 +3714,8 @@ function idleNow(ctx: ExtensionContext): boolean {
 
 type CommandResult = "sent" | "failed" | "uncertain";
 type ObserveCommand = (result: Promise<CommandResult>) => void;
-function runCommand(pi: ExtensionAPI, ctx: ExtensionContext, text: string, busy: boolean, observe?: ObserveCommand): PhoneCommandRun {
+function runCommand(pi: ExtensionAPI, ctx: ExtensionContext, text: string, busy: boolean, observe?: ObserveCommand,
+	taken: () => "now" | "followUp" | "held" = () => "now"): PhoneCommandRun {
 	const cmd = slashCommand(text);
 	if (!cmd) return undefined;
 	const { name, args } = cmd;
@@ -3781,7 +3782,11 @@ function runCommand(pi: ExtensionAPI, ctx: ExtensionContext, text: string, busy:
 		// As typed: pi runs an extension command's handler at once, even mid-turn (no message in the
 		// thread, so the phone shows its "ran" note), and queues a skill or template as a steer (the
 		// turn's next boundary reads it, and it lands in the thread). Idle, it is a plain prompt.
-		sendUser(pi, text.trim(), { expandPromptTemplates: true, ...(busy ? { deliverAs: "steer" as const } : {}) });
+		// A skill or template is a prompt: pi refuses one asynchronously while it compacts or once a turn
+		// has begun, past any try/catch, so neither may be sent bare then.
+		const how = known.source === "extension" || busy ? "now" : taken();
+		if (how === "held") return "wait for the compaction to finish";
+		sendUser(pi, text.trim(), { expandPromptTemplates: true, ...(busy ? { deliverAs: "steer" as const } : how === "followUp" ? { deliverAs: "followUp" as const } : {}) });
 		observe?.(Promise.resolve("uncertain"));
 		return busy && known.source !== "extension" ? { delivered: "steer" } : null;
 	}
@@ -4351,7 +4356,8 @@ function main(pi: ExtensionAPI): void {
 		});
 		const restart = (pane: string) => whenIdle("restart", () => (conn?.spawnRestart ?? spawnRestartAll)(pane));
 		const command = (text: string, busy: boolean, observe?: ObserveCommand) =>
-			compacting && /^\//.test(text.trim()) && !/^\/(model|thinking|name|bypass)\b/.test(text.trim()) ? "wait for the compaction to finish" : runCommand(pi, ctx, text, busy, observe);
+			compacting && /^\//.test(text.trim()) && !/^\/(model|thinking|name|bypass)\b/.test(text.trim()) ? "wait for the compaction to finish" : runCommand(pi, ctx, text, busy, observe,
+				() => pendingCompact(ctx) || held.length > 0 ? "held" : promptOptions(ctx) ? "followUp" : "now");
 		const commands = () => phoneCommands(pi).filter(({ name }) => iconSets.enabled || (name !== "icon-sets" && name !== "icon-add"));
 		const models = () => phoneModels(ctx);
 		const context = () => phoneContext(ctx);

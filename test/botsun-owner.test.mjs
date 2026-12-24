@@ -1846,6 +1846,29 @@ test("a template or a skill from the phone while pi is busy goes in as a steer t
 	assert.deepEqual(m.sent.at(-1), { content: "/skill:lint src", options: { expandPromptTemplates: true, deliverAs: "steer" } });
 });
 
+test("a skill from the phone is never sent bare while a turn begins, or at all while pi compacts", async () => {
+	const key = phoneKey();
+	writeKeys({ 7: key.raw.toString("base64") });
+	const srv = await server();
+	process.env.BOTSUN_OWNER_SOCK = srv.path;
+	const m = await mount();
+	m.pi.getCommands = () => [{ name: "review", source: "extension" }, { name: "skill:lint", source: "skill" }];
+	await m.fire("session_start", { reason: "startup" });
+	await until(() => existsSync(join(ownerDir, `${process.pid}.sock`)));
+	const say = async (text) => {
+		const { nonce } = await ask({ type: "nonce" });
+		return ask({ type: "say", text, nonce, device_id: 7, signature: signed(key, 7, nonce, "sid-a", text) });
+	};
+	m.ctx.isIdle = () => false; // a compaction pi hasn't announced yet
+	assert.equal((await say("/skill:lint src")).error, "wait for the compaction to finish");
+	assert.equal(m.sent.length, 0);
+	assert.deepEqual(await say("/review"), { ok: true, delivered: "command" });
+	m.ctx.isIdle = () => true;
+	assert.deepEqual(await say("hello"), { ok: true, delivered: "prompt" });
+	assert.deepEqual(await say("/skill:lint src"), { ok: true, delivered: "command" });
+	assert.deepEqual(m.sent.at(-1), { content: "/skill:lint src", options: { expandPromptTemplates: true, deliverAs: "followUp" } });
+});
+
 test("a /compact from the phone while pi is busy waits for the settle, runs once, and the last one wins", async () => {
 	const key = phoneKey();
 	writeKeys({ 7: key.raw.toString("base64") });
