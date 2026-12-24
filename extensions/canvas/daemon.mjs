@@ -30,6 +30,7 @@ import { systemTheme, themeDefault } from "./theme.mjs";
 import { argvFor, run as runDirectAction, noteFor, MAY_HAVE_SENT, ACTION_TIMEOUT_MS } from "./actions.mjs";
 import { IMG_HEADERS, createImageProxy, readImageSecret, signBodyHtml } from "./image-proxy.mjs";
 import { BODY_HTML_MAX } from "./nav.mjs";
+import { prepareGit, safeGitEnv } from "../../lib/safe-git.ts";
 
 import { MEETING_STATE_DIR, MeetingFeed, notesDirPath, notesFilePath } from "./meeting-feed.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -1747,11 +1748,20 @@ export function parseGitStatus(text) {
 }
 
 const GIT = ["git", "/usr/bin/git", "/opt/homebrew/bin/git"];
-/** Read-only git in `cwd`; GIT_OPTIONAL_LOCKS=0 so a status never takes the index lock from a running commit. */
-function runGit(cwd, args, i = 0) {
+/** Read-only git in `cwd`, unable to run what the folder's config names; null when it fails. */
+async function runGit(cwd, args) {
+  const run = (argv) => execGit(cwd, argv).then((out) => (out === null ? Promise.reject(new Error("git failed")) : out));
+  try {
+    return await run(await prepareGit(args, run));
+  } catch {
+    return null;
+  }
+}
+/** GIT_OPTIONAL_LOCKS=0 so a status never takes the index lock from a running commit. */
+function execGit(cwd, args, i = 0) {
   return new Promise((done) => {
-    execFile(GIT[i], ["-C", cwd, ...args], { timeout: 3000, maxBuffer: 4 << 20, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } }, (err, stdout) => {
-      if (err?.code === "ENOENT" && i + 1 < GIT.length) return done(runGit(cwd, args, i + 1));
+    execFile(GIT[i], ["-C", cwd, ...args], { timeout: 3000, maxBuffer: 4 << 20, env: safeGitEnv({ GIT_OPTIONAL_LOCKS: "0" }) }, (err, stdout) => {
+      if (err?.code === "ENOENT" && i + 1 < GIT.length) return done(execGit(cwd, args, i + 1));
       done(err ? null : String(stdout));
     });
   });
