@@ -223,6 +223,37 @@ every session with timers also publishes a one-line entry to
 This is what the `pi-scheduler` tick reads to wake a session for a `--wake`
 timer.
 
+## Opening a closed chat for its one-shot
+
+With [Botsun](https://github.com/ericboehs/botsun) on the same Mac, a closed chat
+can be opened once for a `/once` reminder you set yourself. **Off by default**:
+`pi-scheduler timer-wake on`. A chat you closed before turning it on opens for
+its timers only after you've opened it once.
+
+Botsun asks `pi-scheduler timer-wake claim` once a minute and opens at most the
+one chat it names, in a window that runs `pi-scheduler timer-wake-exec`. The
+claim, that window and the pi inside it each check again.
+
+- **What wakes:** your own unpaused one-shot, not marked `--no-wake`, due after
+  the switch went on, with 2 minutes left before its `misfire` (24 h at most).
+  Never a `/loop`, never an agent's own reminder (`/once edit` makes it yours).
+- **What stops it:** the chat is open or that can't be told, its folder isn't
+  trusted (`defaultProjectTrust` doesn't count), the approval guardian was left
+  bypassed, its file isn't a plain file of yours in pi's sessions folder, or the
+  older waker below is on.
+- **In the opened chat** only that timer is sent. Other timers and finished jobs
+  wait for your first message. Close it without writing and it stays closed until
+  you open it; `timer-wake mute <session>` does the same.
+- **Limits:** one a minute, 4 an hour, 12 a day, 3 opened chats waiting for you.
+  Nothing opens in the first 5 minutes after a boot or after the Mac slept.
+- **Never twice:** a timer is saved as spent before its chat is opened. If the
+  wake fails you get one push, and the timer is still there when you open the
+  chat. Two failures in a row stop that chat's wakes until you open it.
+
+`timer-wake.json` is the switch and `timer-wake-state.json` the record of what
+fired, both 0600 and apart from the older waker's files. If the record is lost,
+nothing opens until `timer-wake on` starts a new one.
+
 ## Waking closed sessions
 
 When a session is closed and one of its `--wake` timers comes due, or a

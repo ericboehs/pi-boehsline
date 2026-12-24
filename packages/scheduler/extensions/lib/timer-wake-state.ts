@@ -23,6 +23,8 @@ import { schedulerDir } from "./task-registry.ts";
 
 const VERSION = 1;
 export const WAKE_ID_RE = /^[0-9a-f]{16}$/;
+/** The outcome of a wake that worked; every other one says why it sent nothing. */
+export const WAKE_SENT = "sent";
 
 export const TIMER_WAKE_ID_ENV = "PI_TIMER_WAKE_ID";
 export const TIMER_WAKE_SESSION_ENV = "PI_TIMER_WAKE_SESSION";
@@ -67,15 +69,16 @@ export interface TimerWakeState {
   wakes: Record<string, TimerWake>;
   /** `session timer dueAt` → when it was spent. */
   spent: Record<string, number>;
-  /** Released timers: when, and until when a refused lookup holds them back. */
-  released: Record<string, { at: number; until?: number }>;
+  /** Released timers: when, until when a refused lookup holds them back, and why each time (once per reason). */
+  released: Record<string, { at: number; until?: number; reasons: string[] }>;
   /** Claims that count toward the limits. */
   claims: Array<{ wakeId: string; at: number }>;
-  /** Chats a wake opened, to count the ones still waiting for their owner. */
-  opened: Record<string, string>;
-  /** Chats the owner said "Don't wake" for, and when. */
+  /** Chats a wake opened that still wait for their owner. */
+  opened: Record<string, { wakeId: string; dueAt: number }>;
+  /** Chats that stay closed until their owner opens them, and since when. */
   mutes: Record<string, number>;
-  failures: Record<string, { count: number; lastAt: number }>;
+  /** Failures in a row, and the last one's wake: its window may still be answered later. */
+  failures: Record<string, { count: number; lastAt: number; wakeId: string; dueAt: number }>;
   /** Failures not yet handed to Botsun. */
   unsent: Array<{ sessionId: string; dueAt: number; reason: string }>;
   lastPassAt?: number;
@@ -140,11 +143,12 @@ function isState(value: unknown): value is TimerWakeState {
   return isObject(value) && value.v === VERSION
     && every(value.wakes, isWake)
     && every(value.spent, isTime)
-    && every(value.released, (item) => isObject(item) && isTime(item.at) && (item.until === undefined || isTime(item.until)))
+    && every(value.released, (item) => isObject(item) && isTime(item.at) && (item.until === undefined || isTime(item.until))
+      && Array.isArray(item.reasons) && item.reasons.every((reason) => typeof reason === "string"))
     && Array.isArray(value.claims) && value.claims.every((item) => isObject(item) && typeof item.wakeId === "string" && isTime(item.at))
-    && every(value.opened, (item) => typeof item === "string")
+    && every(value.opened, (item) => isObject(item) && typeof item.wakeId === "string" && isTime(item.dueAt))
     && every(value.mutes, isTime)
-    && every(value.failures, (item) => isObject(item) && isTime(item.count) && isTime(item.lastAt))
+    && every(value.failures, (item) => isObject(item) && isTime(item.count) && isTime(item.lastAt) && typeof item.wakeId === "string" && isTime(item.dueAt))
     && Array.isArray(value.unsent)
     && value.unsent.every((item) => isObject(item) && typeof item.sessionId === "string" && isTime(item.dueAt) && typeof item.reason === "string")
     && (value.lastPassAt === undefined || isTime(value.lastPassAt))

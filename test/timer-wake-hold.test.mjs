@@ -83,6 +83,7 @@ test("only the claimed timer fires; the rest arrive after the owner's first mess
     const pi = await wake(t, session);
     assert.equal(pi.delivered.length, 1);
     assert.match(pi.delivered[0], /say mine$/);
+    assert.equal(outcome(), "sent");
     assert.deepEqual(savedTimers(session).map((task) => task.id), ["second", "agents", "often"], "removed before it was sent, the rest still listed");
     await pi.quiet();
     t.mock.timers.tick(HOUR);

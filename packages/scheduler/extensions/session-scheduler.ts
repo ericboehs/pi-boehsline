@@ -42,6 +42,7 @@ import {
   TIMER_WAKE_ID_ENV,
   TIMER_WAKE_SESSION_ENV,
   WAKE_ID_RE,
+  WAKE_SENT,
   noteOutcome,
   readTimerWakeSwitch,
 } from "./lib/timer-wake-state.ts";
@@ -1509,6 +1510,7 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     if (!fire) return refuse(dueAt > Date.now() ? "timer-not-due" : "timer-too-late");
     pending.set(task.id, fire);
     drainPending({ claimed: true });
+    if (deliveryInFlight) noteOutcome(woken.wakeId, WAKE_SENT);
   };
 
   /**
