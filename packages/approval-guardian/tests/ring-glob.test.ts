@@ -3,13 +3,13 @@ import { homedir } from "node:os";
 import test from "node:test";
 import { commandReferencesPrivateData as hit } from "../src/shell-private-data.ts";
 
-const project = `${homedir()}/tmp/wt-sample`;
+const project = `${homedir()}/src/sample`;
 
 test("a quoted *ring* test filter is not a keyring", () => {
 	for (const command of [
 		"gradle :ui:jvmTest --tests '*ring*' :desktop:test --tests '*Ring*' 2>&1 | tail -90",
 		"./gradlew test --tests '*.RingEditorTest*' --tests \"*Rings*\"",
-		"~/tmp/lanes/android-remote ~/tmp/wt-sample -- --tests '*Ring*'",
+		"./bin/remote-test ~/src/sample -- --tests '*Ring*'",
 	]) assert.equal(hit(command, project), false, command);
 });
 
