@@ -1,9 +1,11 @@
 /** The stash extension: Ctrl+S, /stash and the auto-restore, against a stub pi and a temp agent dir. */
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { stubPi } from "./helpers/stub-pi.mjs";
 
 const dir = mkdtempSync(join(tmpdir(), "pi-stash-"));
@@ -12,6 +14,10 @@ after(() => rmSync(dir, { recursive: true, force: true }));
 
 const { onStashChange, pushStash, stashStack, takeStash } = await import("../lib/stash-store.ts");
 const { default: stash } = await import("../extensions/stash/index.ts");
+
+const child = fileURLToPath(new URL("./helpers/stash-child.mjs", import.meta.url));
+/** Another pi process makes these calls, now, and quits. */
+const otherPi = (...calls) => JSON.parse(execFileSync(process.execPath, [child, "0", JSON.stringify(calls)], { encoding: "utf8" }));
 
 let n = 0;
 /** One session's terminal. `panel` answers each /stash panel, `edit` each edit of an entry. */
@@ -41,6 +47,7 @@ async function terminal({ panel, edit } = {}) {
 	await s.fire("session_start", { reason: "startup" }, ctx);
 	return {
 		id, editor, notes,
+		returnToIt: () => s.fire("session_start", { reason: "resume" }, ctx),
 		texts: () => stashStack(id).map((e) => e.text),
 		ctrlS: () => ctrlS(ctx),
 		manage: () => command("", ctx),
@@ -141,6 +148,105 @@ test("an edit of a stash the phone took meanwhile is kept as a new one", async (
 	const entry = pushStash(t.id, "draft", "device:7");
 	await t.manage();
 	assert.deepEqual(t.texts(), ["draft, edited"]);
+});
+
+test("coming back to a session keeps what another pi stashed there meanwhile", async () => {
+	const t = await terminal();
+	pushStash(t.id, "a", "terminal");
+	otherPi(["pushStash", t.id, "b", "terminal"]);
+	await t.returnToIt();
+	assert.deepEqual(t.texts(), ["a", "b"]);
+	assert.deepEqual(otherPi(["stashStack", t.id])[0].map((e) => e.text), ["a", "b"]);
+});
+
+test("coming back doesn't bring back what another pi took", async () => {
+	const t = await terminal();
+	const e = pushStash(t.id, "a", "terminal");
+	otherPi(["takeStash", t.id, e.id]);
+	await t.returnToIt();
+	assert.deepEqual(t.texts(), []);
+});
+
+test("a stash an older version left in memory is saved once, then follows the file", async () => {
+	const t = await terminal();
+	globalThis.__piMessageStash = new Map([[t.id, [{ id: "old", text: "from before", ts: 1 }]]]);
+	await t.returnToIt();
+	assert.ok(readFileSync(join(dir, "stash", `${t.id}.json`), "utf8").includes("from before"));
+	assert.equal(otherPi(["takeStash", t.id, "old"])[0].text, "from before");
+	await t.returnToIt();
+	assert.deepEqual(t.texts(), []);
+});
+
+test("/stash reorders and drops keep what another pi stashed while it is open", async () => {
+	const t = await terminal({
+		panel(panel, done) {
+			otherPi(["pushStash", t.id, "theirs", "terminal"]);
+			panel.handleInput("J");
+			panel.handleInput("d");
+			done(undefined);
+		},
+	});
+	pushStash(t.id, "one", "terminal");
+	pushStash(t.id, "two", "terminal");
+	await t.manage();
+	assert.deepEqual(t.texts(), ["one", "two"], "theirs was on top: moved down, then dropped");
+});
+
+test("an edit saves over what another pi changed meanwhile, by entry", async () => {
+	let opened = 0;
+	const t = await terminal({
+		panel(_panel, done) { done(opened++ ? undefined : { action: "edit", id: entry.id }); },
+		edit(text) {
+			otherPi(["pushStash", t.id, "theirs", "terminal"]);
+			return `${text}, edited`;
+		},
+	});
+	const entry = pushStash(t.id, "draft", "device:7");
+	await t.manage();
+	assert.deepEqual(stashStack(t.id).map((e) => [e.text, e.from]), [["draft, edited", "device:7"], ["theirs", "terminal"]]);
+});
+
+test("Ctrl+S that can't save says so and leaves the words in the editor", async () => {
+	const t = await terminal();
+	pushStash(t.id, "makes the folder", "device:7");
+	chmodSync(join(dir, "stash"), 0o500);
+	try {
+		t.editor.text = "precious";
+		await t.ctrlS();
+	} finally {
+		chmodSync(join(dir, "stash"), 0o700);
+	}
+	assert.equal(t.editor.text, "precious");
+	assert.match(t.notes.join(), /couldn't be saved/);
+	t.editor.text = "x".repeat(300 * 1024);
+	await t.ctrlS();
+	assert.equal(t.editor.text.length, 300 * 1024);
+	assert.match(t.notes.join(), /256 KB/);
+});
+
+test("an edit that is refused comes back to be edited, not lost", async () => {
+	let opened = 0;
+	const seen = [];
+	const t = await terminal({
+		panel(_panel, done) { done(opened++ ? undefined : { action: "edit", id: entry.id }); },
+		edit(text) {
+			seen.push(text);
+			return seen.length === 1 ? "y".repeat(300 * 1024) : "short";
+		},
+	});
+	const entry = pushStash(t.id, "draft", "terminal");
+	await t.manage();
+	assert.equal(seen[1]?.length, 300 * 1024);
+	assert.deepEqual(t.texts(), ["short"]);
+});
+
+test("restoring one in /stash that can't be parked for leaves both where they were", async () => {
+	const t = await terminal({ panel(_panel, done) { done({ action: "restore", id: entry.id }); } });
+	const entry = pushStash(t.id, "the phone's", "device:7");
+	t.editor.text = "x".repeat(300 * 1024);
+	await t.manage();
+	assert.equal(t.editor.text.length, 300 * 1024);
+	assert.deepEqual(t.texts(), ["the phone's"]);
 });
 
 test("restoring one in /stash parks what is typed", async () => {
