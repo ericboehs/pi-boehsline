@@ -272,6 +272,15 @@ test("--only alone hands over exactly as before", async (t) => {
 	assert.doesNotMatch(f.run(["--help"]).stdout, /owner-pid/);
 });
 
+test("--owner-pid knows its pi by its start time whatever the locale and time zone it was asked in", async (t) => {
+	const f = await fake(t);
+	const ps = path.join(f.root, "bin", "ps");
+	executable(ps, readFileSync(ps, "utf8").replace("echo 'Thu Dec 24 23:00:00 2026'", 'echo "$LC_ALL $TZ"'));
+	assert.equal(f.narrow([], { TZ: "Asia/Tokyo", LC_ALL: "de_DE.UTF-8" }).status, 0);
+	const env = { PI_RESTART_BOUND: /PI_RESTART_BOUND=(\S+)/.exec(f.tmuxCalls())[1].replaceAll("\\", "") };
+	assert.match(f.narrow(["--foreground", "--dry-run"], env).stdout, /would restart pid/);
+});
+
 const ALREADY = /already restarting \(another pi-restart-all has it\): left to that one/;
 const FAKE_START = "Thu Dec 24 23:00:00 2026";
 const claimOf = (f) => path.join(f.state, "pi-restart", `claim-${f.pid}`);

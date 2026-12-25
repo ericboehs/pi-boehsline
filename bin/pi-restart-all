@@ -162,7 +162,7 @@ owner_binding() {
   alive "$owner_pid" && pi_in_pane "$socket" "$only" "$owner_pid" || return 1
   server=$(tmux -S "$socket" display-message -p -t "$only" '#{pid} #{pane_id} #{pane_tty} #{pane_synchronized}' 2>/dev/null) || return 1
   case "$server" in *' 1') return 1 ;; esac
-  start=$(ps -o lstart= -p "$owner_pid" 2>/dev/null) || return 1
+  start=$(started "$owner_pid") || return 1
   [ -n "$server" ] && [ -n "$start" ] || return 1
   printf '%s\n' "$server" "$socket" "$session" "$start" | jq -Rrs @base64
 }
