@@ -3003,7 +3003,7 @@ test("restart: a ! command that couldn't start, its folder gone, doesn't count a
 	assert.deepEqual(r.spawned, ["%12"]);
 });
 
-test("restart: tapped twice, the script starts once; again once the first didn't come", async () => {
+test("restart: tapped twice, the script starts once; again once the first didn't come", async (t) => {
 	const r = await restartable();
 	const [one, two] = [r.ask("restart").reply, r.ask("restart").reply];
 	assert.deepEqual([one.ok, two.ok], [true, true]);
@@ -3011,7 +3011,8 @@ test("restart: tapped twice, the script starts once; again once the first didn't
 	r.after(two);
 	assert.deepEqual(r.spawned, ["%12"]);
 	assert.deepEqual(r.ask("restart").reply, { error: r.m.mod.RESTARTING });
-	r.conn.restartingUntil -= r.m.mod.RESTARTING_MS;
+	const later = performance.now() + r.m.mod.RESTARTING_MS;
+	t.mock.method(performance, "now", () => later);
 	r.after(r.ask("restart").reply);
 	assert.deepEqual(r.spawned, ["%12", "%12"]);
 	assert.deepEqual(r.notes, []);

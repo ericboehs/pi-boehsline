@@ -225,8 +225,6 @@ interface Conn {
 	restart?: (pane: string) => { run: () => void } | string | null;
 	/** Starts `pi-restart-all --only <pane>` (spawnRestartAll); tests put a fake here. */
 	spawnRestart?: (pane: string) => void;
-	/** When (performance.now) a restart asked for counts as not coming: until then another is refused. */
-	restartingUntil?: number;
 	/** The features Botsun was last told (JSON): a change to them is reported. */
 	featuresSent?: string;
 	/** A call's verified words, held until the voice helper releases them (session-voice plan). */
@@ -4035,6 +4033,9 @@ function main(pi: ExtensionAPI): void {
 	let bashSeen: number | undefined;
 	const bashRuns = (ctx: ExtensionContext) =>
 		ctx.sessionManager.getEntries().filter((e) => e.type === "message" && e.message.role === "bashExecution").length;
+	// Until then (performance.now) a restart this instance began may still come, and another is refused. Not on
+	// Conn, whose fields Botsun's core must know: after a /reload the script's own claim still stops a second.
+	let restartingUntil = 0;
 	pi.on("user_bash", (event, ctx) => { bashSeen = event.cwd && !existsSync(event.cwd) ? undefined : bashRuns(ctx); });
 	/** Why a restart would lose work that isIdle doesn't count, or undefined. */
 	const restartEnds = (ctx: ExtensionContext): string | undefined => {
@@ -4411,7 +4412,7 @@ function main(pi: ExtensionAPI): void {
 			reloadToken = randomBytes(18).toString("base64url");
 			pi.sendUserMessage(`/${RELOAD_COMMAND} ${reloadToken}`, { expandPromptTemplates: true });
 		});
-		const restarting = () => performance.now() < (conn?.restartingUntil ?? 0);
+		const restarting = () => performance.now() < restartingUntil;
 		const restart = (pane: string) => (restarting() && RESTARTING) || (settled() && restartEnds(ctx)) || whenIdle("restart", () => {
 			if (restarting()) return; // two were taken before either began
 			const why = restartEnds(ctx);
@@ -4420,7 +4421,7 @@ function main(pi: ExtensionAPI): void {
 				try { ctx.ui.notify(`Restart cancelled: ${why}`, "warning"); } catch {}
 				return;
 			}
-			if (conn) conn.restartingUntil = performance.now() + RESTARTING_MS;
+			restartingUntil = performance.now() + RESTARTING_MS;
 			(conn?.spawnRestart ?? spawnRestartAll)(pane);
 		});
 		const command = (text: string, busy: boolean, observe?: ObserveCommand) =>
