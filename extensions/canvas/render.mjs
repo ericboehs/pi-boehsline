@@ -4508,6 +4508,7 @@ const cwMailBodyDirect = (spec, html = true) => {
   const folder = cwMailFolderArg(named);
   if (named && !folder) return null;
   const messageId = cwMailMessageIdArg(spec);
+  if (spec.messageId !== undefined && !messageId) return null;
   return { op: "mail.body", account, id, ...(folder ? { folder } : {}), ...(messageId ? { messageId } : {}), ...(html ? {} : { html: false }) };
 };
 
@@ -4528,6 +4529,7 @@ const cwMailOpenHref = (spec) => {
 // its prompt. One that stays gets the card's Message-ID, which the daemon checks.
 const CW_MAIL_UID_OPS = new Set(["mail.archive", "mail.trash", "mail.read"]);
 const cwMailFolderLocked = (spec) => {
+  if (spec?.messageId !== undefined && !cwMailMessageIdArg(spec)) return true;
   const raw = cwText(spec?.folder).trim();
   return Boolean(raw) && raw.toLowerCase() !== "inbox";
 };
@@ -5989,7 +5991,7 @@ function cwTriageDeck(spec, opts) {
       body: it.body,
       bodyHtml: it.bodyHtml,
       url: it.url,
-      ...(typeof it.messageId === "string" ? { messageId: it.messageId } : {}),
+      ...(it.messageId !== undefined ? { messageId: it.messageId } : {}),
       ...(it.unread === undefined ? {} : { unread: it.unread }),
       to: it.to,
       id: it.id,

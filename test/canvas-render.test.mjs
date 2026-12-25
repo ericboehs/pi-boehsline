@@ -5310,6 +5310,21 @@ test("a fetched html body that renders empty falls back to the text, with no tog
   assert.equal(el.querySelector(".cw-mail-view").hidden, true, "the button says Show text while the text already shows, so it is hidden");
 });
 
+for (const [i, messageId] of ["<single@example.test", "single@example.test>"].entries()) {
+  test(`raw mail section refuses UID actions and body for ${messageId}`, async () => {
+    const asked = [];
+    const card = JSON.parse(JSON.stringify(MAIL_DIRECT(String(8110 + i), { body: "", messageId })));
+    const el = render.renderWidget(card, {
+      sectionId: `raw-mail-${i}`, onDirectAction: async d => (asked.push(d), { ok: true, body: "T" }),
+    });
+    const archive = mailToolOf(el, "Archive");
+    if (archive) click(archive);
+    await tick();
+    assert.deepEqual(asked, []);
+    assert.equal(el.querySelector(".cw-mail-tools .cw-direct"), null);
+  });
+}
+
 test("mail body lookup keeps all 254 characters of a wrapped Message-ID", async () => {
   const asked = [];
   const messageId = "a".repeat(242) + "@example.com";
@@ -5329,15 +5344,15 @@ test("a card asks for its message's html with the card's own Message-ID, and a t
 
   const bare = render.renderWidget({ ...EMAIL_SPEC, body: "", account: "acme", id: "61", messageId: "not a message id" }, { sectionId: "w2e-msgid-bare", onDirectAction: async (d) => (asked.push(d), { ok: true, body: "T" }) });
   await tick();
-  assert.equal(asked.at(-1).messageId, undefined, "a value that is not one is left out");
-  assert.ok(bare.querySelector(".cw-mail-frame"));
+  assert.equal(asked.length, 1, "a supplied invalid ID blocks lookup");
+  assert.equal(bare.querySelector(".cw-mail-frame"), null);
 
   const odd = ["abc<123@example.com", "abc>123@example.com", "caf\u00e9@example.com", "abc\u00a0def@example.com"];
   for (const [i, messageId] of odd.entries()) {
     const card = render.renderWidget({ ...EMAIL_SPEC, body: "", account: "acme", id: String(67 + i), messageId }, { sectionId: "w2e-msgid-odd", onDirectAction: async (d) => (asked.push(d), { ok: true, body: "T" }) });
     await tick();
-    assert.equal(asked.at(-1).messageId, undefined, `${JSON.stringify(messageId)} is not printable ASCII without brackets, so no uid check rides on it`);
-    assert.ok(card.querySelector(".cw-mail-frame"));
+    assert.equal(asked.length, 1, `${JSON.stringify(messageId)} must not degrade to uid-only lookup`);
+    assert.equal(card.querySelector(".cw-mail-frame"), null);
   }
 });
 
