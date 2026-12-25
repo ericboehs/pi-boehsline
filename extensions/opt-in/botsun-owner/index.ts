@@ -4000,9 +4000,35 @@ function main(pi: ExtensionAPI): void {
 	let held: Array<{ content: string | UserContent[]; steer?: SteerMeta }> = [];
 	// Words a stop released: sent once the aborted run has settled, as if typed after Esc.
 	let afterStop: string[] = [];
+	/** The first phone steer's id in `afterStop`: its words go again there, joined with the others. */
+	let afterStopId: string | undefined;
 	let steerHook = false;
 	// The phone's steers in pi's queue now (not delivered yet), oldest first: what an abort drops.
-	let queuedSteers: string[] = [];
+	let queuedSteers: PhoneSay[] = [];
+	// Those a Stop or Close handed back. pi's loop may already hold one it is about to deliver, so they
+	// are called withdrawn only once the run settles without them.
+	let handedBack: PhoneSay[] = [];
+	const headOf = (text: string) => [...text].slice(0, 200).join("");
+	const takenOf = (says: PhoneSay[], taken: string[]): PhoneSay[] => {
+		let i = 0;
+		return says.filter((s) => s.text === taken[i] && ++i > 0);
+	};
+	/** Marks the phone's steers that will never reach pi: handed back, or put in the editor by an Esc. */
+	const markWithdrawn = (ctx?: ExtensionContext): void => {
+		const out = handedBack;
+		const left = queuedSteers;
+		handedBack = [];
+		queuedSteers = [];
+		try {
+			if (left.length && ctx?.hasPendingMessages() === false) out.push(...takenOf(left, takeQueued(ctx.ui.getEditorText(), left.map((s) => s.text)).taken));
+		} catch {}
+		if (!out.length) return;
+		const ids = out.flatMap((s) => s.id ?? []);
+		const texts = out.filter((s) => !s.id).map((s) => headOf(s.text));
+		try {
+			pi.appendEntry("botsun-steer-withdrawn", { at: Date.now(), ...(ids.length ? { client_ids: ids } : {}), ...(texts.length ? { texts } : {}) });
+		} catch {}
+	};
 	const tools = new Map<string, DialogTool>();
 	const toolOf = (event: unknown): { id: string; tool: DialogTool } | undefined => {
 		const call = event as { toolCallId?: unknown; toolName?: unknown; input?: unknown; args?: unknown };
@@ -4224,19 +4250,22 @@ function main(pi: ExtensionAPI): void {
 					const said = event?.source === "extension" ? takePhoneSay(conn, text) : undefined;
 					if (event?.streamingBehavior !== "steer") return;
 					if (said) {
-						queuedSteers.push(text);
+						queuedSteers.push(said);
 						if (queuedSteers.length > PHONE_SAYS_MAX) queuedSteers.shift();
 					}
-					pi.appendEntry("botsun-steer", { text: [...text].slice(0, 200).join(""), at: Date.now(), ...(said?.id ? { client_id: said.id } : {}) });
+					pi.appendEntry("botsun-steer", { text: headOf(text), at: Date.now(), ...(said?.id ? { client_id: said.id } : {}) });
 				} catch {}
 			});
 			// A steer delivered (pi takes it out of its queue as its message starts): no longer the
-			// phone's to get back from a Stop.
+			// phone's to get back from a Stop. pi may have added its notes about a resized picture.
 			pi.on("message_start", (event) => {
 				const m = (event as { message?: { role?: unknown; content?: unknown } } | undefined)?.message;
-				if (m?.role !== "user" || !queuedSteers.length) return;
-				const i = queuedSteers.indexOf(contentTextOf(m.content));
-				if (i >= 0) queuedSteers.splice(i, 1);
+				if (m?.role !== "user") return;
+				const text = contentTextOf(m.content);
+				for (const list of [handedBack, queuedSteers]) {
+					const i = list.findIndex((s) => s.text === text || text.startsWith(`${s.text}\n\n[Image`));
+					if (i >= 0) return void list.splice(i, 1);
+				}
 			});
 		}
 		const info = sessionInfo(ctx);
@@ -4349,13 +4378,15 @@ function main(pi: ExtensionAPI): void {
 			if (idle) return sendOrHold(ctx, text, promptOptions(ctx)) ? "prompt" : "held";
 			if (mode === "queue") return sendOrHold(ctx, text, { deliverAs: "followUp" }) ? "queue" : "held";
 			// The phone's steers the abort drops go again first (they were sent first), then these words.
-			afterStop.push(...abortTaking(), text);
+			const again = abortTaking();
+			afterStopId ??= again.find((s) => s.id)?.id;
+			afterStop.push(...again.map((s) => s.text), text);
 			return "stopped";
 		};
 		// ctx.abort(), taking back the phone's steers it drops: pi's TUI puts every queued message
 		// into its editor on an abort, and the phone's would wait there for Enter at the Mac. They
 		// come back out of the editor (the TUI's own queued and typed text stays) and are returned.
-		const abortTaking = (): string[] => {
+		const abortTaking = (): PhoneSay[] => {
 			pauseQueue(conn);
 			const phone = ctx.hasPendingMessages?.() === true ? queuedSteers : [];
 			queuedSteers = [];
@@ -4363,9 +4394,9 @@ function main(pi: ExtensionAPI): void {
 			if (!phone.length || typeof ctx.ui?.getEditorText !== "function" || typeof ctx.ui?.setEditorText !== "function") return [];
 			try {
 				const before = ctx.ui.getEditorText();
-				const { editor, taken } = takeQueued(before, phone);
+				const { editor, taken } = takeQueued(before, phone.map((s) => s.text));
 				if (taken.length) ctx.ui.setEditorText(editor);
-				return taken;
+				return takenOf(phone, taken);
 			} catch {
 				return [];
 			}
@@ -4374,7 +4405,9 @@ function main(pi: ExtensionAPI): void {
 		// (Esc stops that too).
 		const stopReturning = (): { stopped: boolean; dropped: string[] } => {
 			if (ctx.isIdle() && !compacting) return { stopped: false, dropped: [] };
-			return { stopped: true, dropped: abortTaking() };
+			const taken = abortTaking();
+			handedBack.push(...taken);
+			return { stopped: true, dropped: taken.map((s) => s.text) };
 		};
 		const stop = (): string => (stopReturning().stopped ? "stopped" : "idle");
 		// The phone's Close: stop what's running, then (after the reply) a graceful exit. idleOnly
@@ -4813,13 +4846,19 @@ function main(pi: ExtensionAPI): void {
 		inputAt = 0;
 		// A settled run has delivered its steers, or an Esc at the keyboard put them in the editor
 		// for Eric there: none is the phone's to take back now.
-		queuedSteers = [];
+		markWithdrawn(ctx);
 
 		const released = afterStop.length > 0;
 		if (released) {
 			// As if typed after Esc; through the hold guard, so a compaction starting now waits with them.
 			const text = afterStop.join("\n\n");
 			afterStop = [];
+			const id = afterStopId;
+			afterStopId = undefined;
+			try {
+				// The steers the interrupt took back go in after all, inside these words: the first one's id too.
+				if (id) pi.appendEntry("botsun-steer", { text: headOf(text), at: Date.now(), client_id: id });
+			} catch {}
 			try {
 				if (conn && !conn.closed) conn.inject(text, false);
 				else sendOrHold(ctx, text);
@@ -5032,6 +5071,7 @@ function main(pi: ExtensionAPI): void {
 		// the next tick's ctx.isIdle() throws ("ctx is stale") inside a timer, which takes pi down.
 		// Stop it, and the words it waited for go back to the phone rather than dying here.
 		stopRelease();
+		markWithdrawn();
 		dropHeld("stopped");
 		queuedCompact = null; // the phone's /compact waited for a run that won't settle here
 		const c = conn;
