@@ -3678,9 +3678,10 @@ export const RELOAD_COMMAND = "botsun-reload";
 const QUEUE_COMMAND = "botsun-queue-transition";
 /**
  * Other commands kept off the phone's "/" list: internal ones another extension dispatches itself
- * (agent-link's reload command), and the icon picker, which needs the keyboard.
+ * (agent-link's reload command, those of Botsun's core), and the icon picker, which needs the keyboard.
  */
-export const PHONE_HIDDEN_COMMANDS: ReadonlySet<string> = new Set([RELOAD_COMMAND, QUEUE_COMMAND, "agent-link-reload", "icon"]);
+export const PHONE_HIDDEN_COMMANDS: ReadonlySet<string> = new Set([RELOAD_COMMAND, QUEUE_COMMAND, "agent-link-reload", "icon",
+	"botsun-core", "botsun-core-reload", "botsun-core-queue-transition"]);
 
 /** "/name args" as a command; a path like /Users/x is not one. Pure for tests. */
 export function slashCommand(text: string): { name: string; args: string } | null {

@@ -2902,6 +2902,8 @@ test("reload: v2 only, its own decision; refused while a turn runs (nonce spent)
 		"not on the phone's / list");
 	assert.deepEqual(m.mod.phoneCommands({ getCommands: () => [{ name: "agent-link-reload" }, { name: "agent-link" }] }).filter((c) => c.name.startsWith("agent-link")).map((c) => c.name),
 		["agent-link"], "nor agent-link's internal reload command");
+	const core = ["botsun-core", "botsun-core-reload", "botsun-core-queue-transition"].map((name) => ({ name }));
+	assert.ok(!m.mod.phoneCommands({ getCommands: () => core }).some((c) => c.name.startsWith("botsun-")), "nor those of Botsun's core, installed beside it");
 });
 
 test("reload and restart reply first and act after; a turn started in between stops them", async () => {
