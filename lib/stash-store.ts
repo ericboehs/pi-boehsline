@@ -39,6 +39,8 @@ interface State {
 /** A change that was refused, with a message for the person. Nothing was changed. */
 export class StashError extends Error {}
 
+export const TAKE_TOO_LONG = "Too long to bring to the phone. It's still in the stash on the computer.";
+export const TAKE_UNREADABLE = "That stash has characters the phone can't read. It's still in the stash on the computer.";
 export const TERMINAL = "terminal";
 /** The longest text one entry holds, in UTF-8 bytes. A longer one is refused, never cut. */
 export const STASH_MAX_BYTES = 256 * 1024;
@@ -323,14 +325,32 @@ function remove(state: State, id: string): StashEntry | null {
 /**
  * Removes an entry by id and returns it (null when gone). With `by`, a device, the text is kept as a
  * receipt for a week: the same device asking again gets it again, anyone else finds it gone.
+ * `room` is the most bytes the text may take as JSON. More is refused before anything is removed.
  */
-export function takeStash(sessionId: string, id: string, by?: string, now = Date.now()): StashEntry | null {
-	return change(sessionId, (state) => {
+export function takeStash(sessionId: string, id: string, by?: string, now = Date.now(), room = Infinity): StashEntry | null {
+	let refused = "";
+	const taken = change(sessionId, (state) => {
+		const receipt = by ? state.taken.find((r) => r.id === id && r.by === by) : undefined;
+		const found = state.entries.find((e) => e.id === id) ?? receipt;
+		if (!found) return null;
+		if (room !== Infinity) {
+			if (!found.text.isWellFormed()) refused = TAKE_UNREADABLE;
+			else if (Buffer.byteLength(JSON.stringify(found.text)) > room) refused = TAKE_TOO_LONG;
+		}
+		if (refused) {
+			if (found === receipt) {
+				const { by: _by, at: _at, ...entry } = receipt;
+				state.taken = state.taken.filter((r) => r !== receipt);
+				state.entries.push(entry);
+			}
+			return null;
+		}
 		const entry = remove(state, id);
-		if (!entry) return by ? (state.taken.find((r) => r.id === id && r.by === by) ?? null) : null;
-		if (by) state.taken.push({ ...entry, by, at: now });
-		return entry;
+		if (entry && by) state.taken.push({ ...entry, by, at: now });
+		return entry ?? receipt ?? null;
 	}, now);
+	if (refused) throw new StashError(refused);
+	return taken;
 }
 
 /** Takes an entry and parks `text` in its place, or neither: null when the entry is gone. */

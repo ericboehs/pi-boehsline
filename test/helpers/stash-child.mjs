@@ -18,6 +18,40 @@ for (const [op, ...args] of calls) {
 		fs.renameSync = () => process.kill(process.pid, "SIGKILL");
 		syncBuiltinESMExports();
 		store.pushStash(...args);
+	} else if (op === "crash-taken") {
+		const rename = fs.renameSync;
+		fs.renameSync = (...paths) => {
+			rename(...paths);
+			process.kill(process.pid, "SIGKILL");
+		};
+		syncBuiltinESMExports();
+		store.takeStash(...args);
+	} else if (op === "disk-full") {
+		const write = fs.writeFileSync;
+		fs.writeFileSync = (file, ...rest) => {
+			if (String(file).endsWith(".tmp")) throw Object.assign(new Error("full"), { code: "ENOSPC" });
+			return write(file, ...rest);
+		};
+		syncBuiltinESMExports();
+		try {
+			store.takeStash(...args);
+			out.push("taken");
+		} catch (err) {
+			out.push(err.message);
+		}
+	} else if (op === "slow-taking") {
+		const write = fs.writeFileSync;
+		fs.writeFileSync = (file, ...rest) => {
+			write(file, ...rest);
+			if (String(file).endsWith(".tmp")) write(String(file).replace(/\.json\..*$/, ".json.lock"), "another pi");
+		};
+		syncBuiltinESMExports();
+		try {
+			store.takeStash(...args);
+			out.push("taken");
+		} catch (err) {
+			out.push(err.message);
+		}
 	} else if (op === "slow-saving") {
 		// Another pi takes over the lock, by age, after this one wrote its temp file.
 		const [id] = args;

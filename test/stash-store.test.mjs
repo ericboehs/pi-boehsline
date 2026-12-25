@@ -111,6 +111,67 @@ test("two devices take at once: one wins, and it can ask again", () => {
 	assert.deepEqual(texts("store-race"), [], "a receipt isn't a stash");
 });
 
+const ROOM = 65_516;
+
+test("large escaped take survives refusal", () => {
+	const text = `  ${"\u0001".repeat(ROOM / 6)}  `;
+	assert.ok(Buffer.byteLength(text) < ROOM);
+	const e = pushStash("large", text, "terminal");
+	const before = readFileSync(fileOf("large"), "utf8");
+	assert.throws(() => takeStash("large", e.id, "device:7", Date.now(), ROOM),
+		{ message: "Too long to bring to the phone. It's still in the stash on the computer." });
+	assert.equal(readFileSync(fileOf("large"), "utf8"), before);
+	assert.equal(takeStash("large", e.id)?.text, text);
+});
+
+test("a take of just the room works, one byte more doesn't", () => {
+	const most = "x".repeat(ROOM - 2);
+	const fits = pushStash("edge", most, "terminal");
+	const over = pushStash("edge", `${most}x`, "terminal");
+	assert.throws(() => takeStash("edge", over.id, "device:7", Date.now(), ROOM), /Too long to bring/);
+	assert.equal(takeStash("edge", fits.id, "device:7", Date.now(), ROOM)?.text, most);
+	assert.equal(takeStash("edge", fits.id, "device:7", Date.now(), ROOM)?.text, most);
+	assert.deepEqual(texts("edge"), [`${most}x`]);
+});
+
+test("text a phone can't read stays in the stash", () => {
+	const e = pushStash("broken", "half \ud83d", "terminal");
+	assert.throws(() => takeStash("broken", e.id, "device:7", Date.now(), ROOM), /characters the phone can't read/);
+	assert.deepEqual(texts("broken"), ["half \ud83d"]);
+});
+
+test("a receipt too long for the phone goes back in the stash", () => {
+	const text = "x".repeat(ROOM);
+	const e = pushStash("back", text, "terminal");
+	assert.ok(takeStash("back", e.id, "device:7"));
+	assert.equal(takeStash("back", e.id, "device:8", Date.now(), ROOM), null);
+	assert.deepEqual(texts("back"), []);
+	assert.throws(() => takeStash("back", e.id, "device:7", Date.now(), ROOM), /still in the stash/);
+	assert.deepEqual(stashStack("back"), [e]);
+});
+
+test("a take that loses its lock removes nothing", () => {
+	const e = pushStash("take-lock", "kept", "terminal");
+	assert.match(otherPi(["slow-taking", "take-lock", e.id, "device:7"])[0], /busy/);
+	rmSync(`${fileOf("take-lock")}.lock`, { force: true });
+	assert.deepEqual(texts("take-lock"), ["kept"]);
+});
+
+test("a take on a full disk removes nothing", () => {
+	const e = pushStash("take-full", "kept", "terminal");
+	assert.equal(otherPi(["disk-full", "take-full", e.id, "device:7"])[0], "the stash couldn't be saved (ENOSPC)");
+	assert.deepEqual(texts("take-full"), ["kept"]);
+});
+
+test("a pi that dies right after a take still has the text for that phone", () => {
+	const e = pushStash("take-dies", "  kept  ", "terminal");
+	const died = spawnSync(process.execPath, [child, "0", JSON.stringify([["crash-taken", "take-dies", e.id, "device:7"]])]);
+	assert.equal(died.signal, "SIGKILL");
+	assert.deepEqual(texts("take-dies"), []);
+	assert.equal(takeStash("take-dies", e.id, "device:8", Date.now(), ROOM), null);
+	assert.equal(takeStash("take-dies", e.id, "device:7", Date.now(), ROOM)?.text, "  kept  ");
+});
+
 test("a receipt is forgotten after a week", () => {
 	const e = pushStash("store-old", "long ago", "device:7");
 	const day = 86_400_000;

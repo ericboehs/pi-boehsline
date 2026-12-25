@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { latestStatuses, onStatusesChange, publishStatuses } from '../../lib/footer-snapshot.ts';
+import { onStashChange, pushStash, StashError, stashStack, takeStash } from '../../lib/stash-store.ts';
 import { latestTodo, onTodoChange } from '../../lib/todo-snapshot.ts';
 
 type Core = {
@@ -8,7 +9,35 @@ type Core = {
 	provide(name: 'boehsline', groups: ReturnType<typeof provider>): false | (() => void);
 };
 
+const gone = { error: 'that stash is gone' };
+
+function attempt<T>(change: () => T): T | { error: string } {
+	try { return change(); } catch (error) {
+		if (error instanceof StashError) return { error: error.message };
+		throw error;
+	}
+}
+
+function preview(text: string) {
+	const split = /[\ud800-\udbff]/.test(text[3999] ?? '') && /[\udc00-\udfff]/.test(text[4000] ?? '');
+	return text.slice(0, split ? 3999 : 4000).toWellFormed();
+}
+
 const provider = (open: () => boolean) => ({
+	stash: {
+		list: (session: string) => stashStack(session).filter(row => /^[\w-]{1,40}$/.test(row.id)).slice(-50)
+			.map(({ id, text, ts }) => ({ id, text: preview(text), ts })),
+		push: (session: string, text: string, by: string) => attempt(() => ({ ok: true, id: pushStash(session, text, by).id })),
+		take: (session: string, id: string, by: string, room: number) => attempt(() => {
+			const entry = takeStash(session, id, by, Date.now(), room);
+			return entry ? { ok: true, text: entry.text } : gone;
+		}),
+		drop: (session: string, id: string) => attempt(() => takeStash(session, id) ? { ok: true } : gone),
+		watch: (invalidate: () => void) => {
+			const stop = onStashChange(() => { if (open()) invalidate(); });
+			return () => { stop(); };
+		},
+	},
 	display: {
 		statuses: () => latestStatuses().filter(row => /^[a-z0-9_-]{1,40}$/.test(row.key)),
 		todo: latestTodo,

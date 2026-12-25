@@ -1,8 +1,61 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import test from 'node:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test, { after } from 'node:test';
 import { latestStatuses, publishStatuses } from '../lib/footer-snapshot.ts';
 import { publishTodo } from '../lib/todo-snapshot.ts';
+
+const agent = mkdtempSync(join(tmpdir(), 'pi-botsun-adapter-'));
+process.env.PI_CODING_AGENT_DIR = agent;
+after(() => rmSync(agent, { recursive: true, force: true }));
+
+async function groups() {
+	const { default: adapter } = await import('../extensions/botsun-adapter/index.ts');
+	delete process.env.PI_SUBAGENT_CHILD;
+	process.env.BOTSUN_CORE_FULL = '1';
+	const events = new EventEmitter();
+	let given;
+	events.on('botsun:register', fn => fn({ version: 1, onActive: run => run(), provide(_name, handlers) {
+		given = handlers;
+		return () => {};
+	} }));
+	adapter({ events, on: events.on.bind(events) });
+	return { ...given, events };
+}
+
+test('stash: two devices take, retry and drop', async t => {
+	const { stash, events } = await groups();
+	assert.deepEqual(Object.keys(stash).sort(), ['drop', 'list', 'push', 'take', 'watch']);
+	let changes = 0;
+	t.after(stash.watch(() => changes++));
+	const { ok, id } = stash.push('s1', '  two spaces  ', 'device:7');
+	assert.equal(ok, true);
+	assert.deepEqual(stash.push('s1', '  two spaces  ', 'device:7'), { ok, id });
+	assert.deepEqual(stash.list('s1').map(row => [row.id, row.text, typeof row.ts, Object.keys(row).length]), [[id, '  two spaces  ', 'number', 3]]);
+	assert.deepEqual(stash.take('s1', id, 'device:7', 100), { ok: true, text: '  two spaces  ' });
+	assert.deepEqual(stash.take('s1', id, 'device:7', 100), { ok: true, text: '  two spaces  ' });
+	assert.deepEqual(stash.take('s1', id, 'device:8', 100), { error: 'that stash is gone' });
+	const next = stash.push('s1', 'next', 'device:7').id;
+	assert.match(stash.take('s1', next, 'device:7', 5).error, /^Too long to bring/);
+	assert.deepEqual(stash.drop('s1', next), { ok: true });
+	assert.deepEqual(stash.drop('s1', next), { error: 'that stash is gone' });
+	assert.deepEqual(stash.take('s1', next, 'device:7', 100), { error: 'that stash is gone' });
+	assert.equal(changes, 4);
+	events.emit('session_shutdown', { reason: 'quit' });
+	stash.push('s1', 'late', 'device:7');
+	assert.equal(changes, 4);
+});
+
+test('stash: previews are cut whole, the last fifty', async () => {
+	const { stash } = await groups();
+	for (let i = 0; i < 52; i++) stash.push('s2', `${i}${'x'.repeat(3999 - String(i).length)}\u{1f600}`, 'device:7');
+	const rows = stash.list('s2');
+	assert.equal(rows.length, 50);
+	assert.ok(rows[0].text.startsWith('2x') && rows.at(-1).text.startsWith('51x'));
+	assert.ok(rows.every(row => row.text.length === 3999 && row.text.isWellFormed()));
+});
 
 test('stock and child factories never register', async () => {
 	const { default: adapter } = await import('../extensions/botsun-adapter/index.ts');
