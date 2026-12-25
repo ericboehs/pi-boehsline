@@ -5304,6 +5304,16 @@ test("a fetched html body that renders empty falls back to the text, with no tog
   assert.equal(el.querySelector(".cw-mail-view").hidden, true, "the button says Show text while the text already shows, so it is hidden");
 });
 
+test("mail body lookup keeps all 254 characters of a wrapped Message-ID", async () => {
+  const asked = [];
+  const messageId = "a".repeat(242) + "@example.com";
+  render.renderWidget({ ...EMAIL_SPEC, body: "", account: "acme", id: "1033", messageId: `<${messageId}>` }, {
+    sectionId: "w2e-long-id", onDirectAction: async (d) => (asked.push(d), { ok: true, body: "T" }),
+  });
+  await tick();
+  assert.equal(asked[0].messageId, messageId);
+});
+
 test("a card asks for its message's html with the card's own Message-ID, and a text-only peek sends none", async () => {
   const asked = [];
   const card = { ...EMAIL_SPEC, body: "", account: "acme", id: "60", messageId: " <abc.123@example.com>" };
@@ -5735,6 +5745,12 @@ test("a bare URL shows its whole host, and only the path is shortened", async ()
   const shown = text(links[2]);
   assert.ok(shown.startsWith("example.com/a/very/long"), `only the path gives way: ${shown}`);
   assert.ok(shown.endsWith("...") && shown.length <= 40, `the path is shortened to fit: ${shown}`);
+});
+
+test("mail keeps loose lines around a plain part in order, without the HTML alternative", async () => {
+  const body = ["Before", "<#part type=text/plain>", "Middle", "<#/part>", "After", "<#part type=text/html>", "Duplicate", "<#/part>"].join("\n");
+  const root = await fetchedBody("1032", body, "w2e-loose");
+  assert.equal(text(root.querySelector(".cw-mail-plain")).replace(/\s+/g, ""), "BeforeMiddleAfter");
 });
 
 test("a part marker that shares a line with the text is stripped, and every word stays", async () => {

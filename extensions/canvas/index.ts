@@ -2354,7 +2354,8 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
     return out.length <= 2000 && /^(?:https:\/\/\S+|(?:message|ms-outlook):\S*)$/i.test(out) ? out : undefined;
   };
   const messageId = (v: unknown, where: string): string | undefined => {
-    const out = line(v, where, 252);
+    optString(v, where);
+    const out = typeof v === "string" ? v.trim() : "";
     if (!out) return undefined;
     const wrapped = out.startsWith("<") || out.endsWith(">");
     if (wrapped && !(out.startsWith("<") && out.endsWith(">"))) throw new Error(`${where} must be a Message-ID like <local@domain>`);

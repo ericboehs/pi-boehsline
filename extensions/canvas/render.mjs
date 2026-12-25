@@ -4513,14 +4513,14 @@ const cwMailBodyDirect = (spec, html = true) => {
 
 // The card's Message-ID, bare, as actions.mjs takes it, or "" when it has none.
 const cwMailMessageIdArg = (spec) => {
-  const bare = cwLine(spec?.messageId, 254).replace(/^</, "").replace(/>$/, "").trim();
+  const raw = typeof spec?.messageId === "string" ? spec.messageId.trim() : "";
+  const bare = raw.startsWith("<") && raw.endsWith(">") ? raw.slice(1, -1) : raw;
   return /^[!-;=?-~]{3,254}$/.test(bare) ? bare : "";
 };
 
-const CW_MAIL_OPEN_ID = /^[!-;=?-~]{3,254}$/;
 const cwMailOpenHref = (spec) => {
-  const bare = typeof spec?.messageId === "string" ? spec.messageId.trim().replace(/^</, "").replace(/>$/, "") : "";
-  return CW_MAIL_OPEN_ID.test(bare) && bare.includes("@") ? `message://%3C${encodeURIComponent(bare)}%3E` : "";
+  const bare = cwMailMessageIdArg(spec);
+  return bare.includes("@") ? `message://%3C${encodeURIComponent(bare)}%3E` : "";
 };
 
 // A move or a read acts on INBOX by uid; a card from another folder is a
@@ -4650,22 +4650,24 @@ const CW_MAIL_URL_MAX = 40;
 const CW_MAIL_TOKEN_MAX = 60;
 const CW_MAIL_HREF_MAX = 2000;
 
-/** The plain part when the body has a readable one, else every part's text, else the loose lines. */
 function cwMailUnwrap(text) {
   const parts = [];
-  const loose = [];
   let open = null;
+  const append = (line) => {
+    if (!open && !parts.at(-1)?.loose) parts.push({ loose: true, lines: [] });
+    (open ?? parts.at(-1)).lines.push(line);
+  };
   for (const line of String(text ?? "").replace(/\r\n?/g, "\n").split("\n")) {
     const opened = CW_MAIL_MML_OPEN_TAIL.exec(line);
     if (opened) {
-      (open ? open.lines : loose).push(opened[1]);
+      append(opened[1]);
       open = { attrs: opened[2], lines: [] };
       parts.push(open);
       continue;
     }
     const closed = CW_MAIL_MML_CLOSE_TAIL.exec(line);
     if (closed) {
-      (open ? open.lines : loose).push(closed[1]);
+      append(closed[1]);
       open = null;
       continue;
     }
@@ -4680,13 +4682,13 @@ function cwMailUnwrap(text) {
       continue;
     }
     if (CW_MAIL_MML_WRAP.test(line)) continue;
-    (open ? open.lines : loose).push(line);
+    append(line);
   }
   const textOf = (p) => p.lines.join("\n");
-  const usable = parts.filter((p) => !CW_MAIL_MML_ATTACH.test(p.attrs));
-  const plain = usable.filter((p) => CW_MAIL_MML_TYPE.exec(p.attrs)?.[1]?.toLowerCase() === "text/plain" && textOf(p).trim());
-  const keep = plain.length ? plain : usable;
-  return keep.length ? keep.map(textOf).join("\n\n") : loose.join("\n");
+  const usable = parts.filter((p) => p.loose || !CW_MAIL_MML_ATTACH.test(p.attrs));
+  const plain = (p) => !p.loose && CW_MAIL_MML_TYPE.exec(p.attrs)?.[1]?.toLowerCase() === "text/plain" && textOf(p).trim();
+  const keep = usable.some(plain) ? usable.filter((p) => p.loose || plain(p)) : usable;
+  return keep.map(textOf).join("\n\n");
 }
 
 const CW_MAIL_INVISIBLE = /[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\u3164\ufeff\uffa0]/g;

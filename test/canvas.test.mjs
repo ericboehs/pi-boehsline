@@ -2040,6 +2040,14 @@ test("gitInfo and sessionInfoOf: a real repo, a plain folder, a missing one", as
 
 // ── widgets ──────────────────────────────────────────────────────────────────
 
+test("normalizeWidget limits the bare Message-ID, not its brackets", () => {
+  const msgId = (messageId) => JSON.parse(normalizeWidget({ type: "email", subject: "s", messageId })).messageId;
+  const longest = "a".repeat(242) + "@example.com";
+  assert.equal(msgId(`<${longest}>`), longest);
+  assert.equal(msgId(longest), longest);
+  assert.throws(() => msgId(longest + "x"), /messageId/);
+});
+
 test("normalizeWidget takes the six types and keeps only the source's typed fields", () => {
   assert.deepEqual([...WIDGET_TYPES], ["github-pr", "github-issue", "slack-thread", "teams-thread", "email", "imessage", "triage-deck", "reminders", "calendar"]);
   assert.equal(normalizeSpec("widget", JSON.stringify({ type: "email", subject: "Hi", body: "b" })).includes('"type":"email"'), true, "widget is a spec kind");
