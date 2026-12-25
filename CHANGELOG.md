@@ -31,6 +31,7 @@
 
 ### Fixed
 
+- canvas: when pi can't read a file before an edit, Files changed waits for the next edit to take a baseline instead of showing the whole file as new.
 - canvas: mail keeps text around plain parts and accepts a full 254-character Message-ID inside brackets. Slack DM prompts agree with the card, and Teams prompts quote the author's name.
 - provider-usage: a Nexus timeout while reading the reply now says the request timed out, just like a timeout waiting for headers.
 - rex-tab: pi leaves the tab alone if its state folder is a symbolic link.

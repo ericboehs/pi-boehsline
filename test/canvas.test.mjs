@@ -363,6 +363,27 @@ test("a symlink's target is judged too, and what the page gets is an empty patch
   }
 });
 
+test("a failed base read in a temp folder waits for the next edit instead of showing a new file", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "canvas-base-retry-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "work.rb");
+  symlinkSync(file, file);
+  snapshotBase(dir, file);
+  rmSync(file);
+  writeFileSync(file, "old\n");
+  const files = tallyFiles({}, [{ tool: "edit", path: file }], dir);
+  const settle = () => refreshFiles(dir, files, new Set([file]), dir);
+  const before = (await settle()).diffs[file];
+  assert.equal(before.skip, "unreadable");
+  assert.equal(existsSync(join(dir, before.patch)), false);
+  snapshotBase(dir, file);
+  writeFileSync(file, "new\n");
+  const after = (await settle()).diffs[file];
+  assert.equal(after.skip, undefined);
+  assert.equal(readFileSync(join(dir, after.base), "utf8"), "old\n");
+  assert.match(readFileSync(join(dir, after.patch), "utf8"), /-old\n\+new/);
+});
+
 test("a skip a later read can cure is retried and cleared; a sensitive one stands", async () => {
   const dir = mkdtempSync(join(tmpdir(), "canvas-retry-"));
   try {

@@ -873,8 +873,7 @@ export async function refreshFiles(d: string, files: Record<string, FileStat>, t
   const stale = Object.keys(files).filter((abs) => {
     const e = idx[abs];
     if (!e) return false;
-    // A skip a later read can cure is tried again whatever its stamp says.
-    if (e.skip) return RETRY_SKIP.has(e.skip);
+    if (e.skip) return RETRY_SKIP.has(e.skip) && (e.base !== null || e.mtimeMs !== undefined);
     if (touched.has(abs) || e.mtimeMs === undefined) return true;
     let st;
     try {
