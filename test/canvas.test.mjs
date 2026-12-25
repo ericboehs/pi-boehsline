@@ -2040,6 +2040,24 @@ test("gitInfo and sessionInfoOf: a real repo, a plain folder, a missing one", as
 
 // ── widgets ──────────────────────────────────────────────────────────────────
 
+test("normalizeWidget reads the temporary Slack users map once per widget", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "canvas-users-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const users = JSON.stringify({ U0ADA0001: "Ada", U0SAM0001: "Sam" });
+  writeFileSync(join(dir, "users-acme.json"), users);
+  const parse = t.mock.method(JSON, "parse");
+  const widget = { type: "slack-thread", channel: "eng", workspace: "acme", messages: [{ name: "Ada", text: "a" }, { name: "Sam", text: "b" }] };
+  for (let n = 1; n <= 2; n++) {
+    normalizeWidget(widget, undefined, dir);
+    assert.equal(parse.mock.calls.filter(({ arguments: [raw] }) => raw === users).length, n);
+  }
+});
+
+test("normalizeWidget treats a null Slack theme as absent", () => {
+  const card = { type: "slack-thread", channel: "eng", theme: null, messages: [{ userId: "U0ADA0001", name: "Ada", text: "hi" }] };
+  assert.equal(Object.hasOwn(JSON.parse(normalizeWidget(card, undefined, "")), "theme"), false);
+});
+
 test("normalizeWidget limits the bare Message-ID, not its brackets", () => {
   const msgId = (messageId) => JSON.parse(normalizeWidget({ type: "email", subject: "s", messageId })).messageId;
   const longest = "a".repeat(242) + "@example.com";

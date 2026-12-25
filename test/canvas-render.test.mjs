@@ -1970,6 +1970,12 @@ test("one Slack message is a single message: no divider, no count, and no broadc
   assert.equal(dm.querySelector("textarea").getAttribute("placeholder"), "Message Direct message\u2026", "a lone DM message with no ts posts to the DM");
 });
 
+test("Slack treats a hash-prefixed DM id with a display name as a DM", () => {
+  const card = render.renderWidget({ type: "slack-thread", channel: "#D0DM00001", channelName: "Ada", messages: [{ name: "Ada", text: "hi", ts: "1764878120.441900" }] }, {});
+  assert.equal(text(card.querySelector(".cw-top-chan")), "Ada");
+  assert.equal(card.querySelector(".cw-broadcast"), null);
+});
+
 test("a lone channel message with reply.direct.thread is a thread root: the broadcast box shows", () => {
   const opts = { onDirectAction: async () => ({ ok: true }) };
   const messages = [{ name: "Ada Lovelace", text: "a", ts: "1764878120.441900" }];

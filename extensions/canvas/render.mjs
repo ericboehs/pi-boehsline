@@ -3489,7 +3489,7 @@ function cwSlackName(spec) {
 // A DM, or a group DM: Slack names those after their members ("Ana, Ben") or mpdm-ana--ben-1,
 // and a group DM's id can start with C or G like a channel's, so the name decides.
 const cwSlackDm = (spec) => {
-  const id = cwLine(spec?.channel, 80);
+  const id = cwLine(spec?.channel, 80).replace(/^#/, "");
   if (CW_SLACK_ID.test(id) && id.startsWith("D")) return true;
   const name = cwSlackName(spec);
   return name === "Direct message" || /^mpdm-/.test(name) || name.includes(", ");
