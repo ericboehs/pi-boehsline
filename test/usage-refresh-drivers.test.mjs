@@ -167,7 +167,7 @@ test('half-written, missing and api_key auth.json skip every sign-in driver with
 });
 
 test('auth.json is read once per batch, and not at all when every row is fresh', async t => {
-  const fresh = id => [id, { value: 'cached', fetchedAt: Date.now() }];
+  const fresh = id => [id, { value: 'cached', fetchedAt: Date.now() - 1000 }];
   const ctx = fixture(t, { auth: '{', cache: Object.fromEntries(Object.keys(drivers).map(fresh)) });
   const reads = [];
   const original = fs.readFileSync;

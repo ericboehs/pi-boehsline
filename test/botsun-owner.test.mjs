@@ -107,6 +107,8 @@ beforeEach(() => {
 	rmSync(pinDir, { recursive: true, force: true });
 });
 
+const HOST = "botsun.boehs.com:8443"; // up here: the first tests may start before the rest of this file has run
+
 async function queueHarness() {
 	writeKeysWithHost({ 7: phoneKey().raw.toString("base64") });
 	const srv = await server();
@@ -4280,7 +4282,6 @@ test("ratchet: a v1 reply held before the device's first v2 can't be confirmed a
 
 // ---- v3 (botsun-sign-v3: v2 plus this host's authority) ---------------------
 
-const HOST = "botsun.boehs.com:8443";
 /** A v3 signature: "botsun-sign-v3", the host, then v2's lines. */
 function signV3(key, nonce, kind, decision, payload, { host = HOST, scope = "sid-a", deviceId = "7" } = {}) {
 	const msg = ["botsun-sign-v3", host, deviceId, nonce, kind, scope, decision, sha(payload)].join("\n");

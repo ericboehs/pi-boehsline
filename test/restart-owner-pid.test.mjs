@@ -382,9 +382,17 @@ setInterval(() => {}, 1000);
 	const env = { HOME: root, PATH: `${bin}:/usr/bin:/bin`, XDG_STATE_HOME: path.join(root, "state"), TMUX_TMPDIR: path.join(root, "t"), SHELL: "/bin/bash", TERM: "xterm", LANG: "en_US.UTF-8" };
 	const starts = () => (existsSync(path.join(root, "starts")) ? readFileSync(path.join(root, "starts"), "utf8").trim().split("\n") : []);
 	const all = [];
-	t.after(() => {
+	t.after(async () => {
 		for (const { name } of all) spawnSync(TOOLS.tmux, ["-L", name, "kill-server"], { env });
-		rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); // its shells may still be leaving
+		for (let left = 40; ; left--) {
+			try {
+				rmSync(root, { recursive: true, force: true });
+				break;
+			} catch (error) {
+				if (!left || error.code !== "ENOTEMPTY") throw error;
+				await new Promise((done) => setTimeout(done, 250)); // its shells may still be leaving, and writing
+			}
+		}
 	});
 	for (let i = 0; i < count; i++) {
 		const name = `p6e-${process.pid}-${i}`;
