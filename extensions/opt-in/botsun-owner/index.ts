@@ -4729,7 +4729,7 @@ function main(pi: ExtensionAPI): void {
 	});
 	// #21: what Botsun offers, and where a new session's look and color go. Both read the live
 	// connection, so a reconnect's fresh catalog is what the next name picks from.
-	provideIconCatalog(() => namingCatalogFor(conn));
+	const stopCatalog = provideIconCatalog(() => namingCatalogFor(conn));
 	const stopSuggestions = onIconSuggestion((suggestion) => suggestIconLine(conn, suggestion));
 	const stopPicks = onIconPick((pick) => pickIconLine(conn, pick));
 	// The session's subagents (lib/children.ts): a start or an end at once, progress at most once a second.
@@ -4751,7 +4751,7 @@ function main(pi: ExtensionAPI): void {
 		subagentsTimer.unref?.();
 	});
 	pi.on("session_shutdown", () => {
-		provideIconCatalog(null);
+		stopCatalog();
 		stopSuggestions();
 		stopPicks();
 		stopAsk();

@@ -30,6 +30,8 @@
 
 ### Fixed
 
+- session-icon: an `/icon` that Botsun's core fails on says so, and a later refusal no longer puts back a look from before it. Tests: `test/botsun-adapter-looks.test.mjs`.
+- botsun-adapter: when Botsun's core lets go, the icon catalog, suggestions and picks go back to botsun-owner if it is still loaded; naming got no catalog until `/reload`. Tests: `test/botsun-adapter-looks.test.mjs`.
 - botsun-owner: Resume clears "The phone that queued this isn't paired any more" from every waiting message, not only from the next one as it goes. Tests: `test/botsun-owner.test.mjs`.
 - botsun-owner: a `!` command that couldn't start because the session's folder is gone no longer keeps Restart from the phone refused as "still running". Tests: `test/botsun-owner.test.mjs`.
 - Security: botsun-owner: a call's held words stay in the conversation they were signed for. After a `/new`, `/resume` or `/fork` in the same pi, releasing or confirming them put them into the new one. They now go back to the phone when pi leaves their conversation or quits, and a release or confirm there is refused. A `/reload` keeps them. Tests: `test/botsun-owner-reload.test.mjs`.

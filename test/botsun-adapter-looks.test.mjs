@@ -79,6 +79,25 @@ test('the adapter puts core in reach only while it is bound, and takes back only
 	assert.equal(p.calls.length, 2);
 });
 
+test('the adapter gives back what botsun-owner had offered, unless that one has left meanwhile', async t => {
+	const taken = [];
+	const owner = [provideIconCatalog(() => ({ looks: [], colors: ['owner'] })), onIconSuggestion(pick => { taken.push(['suggest', pick.look]); }), onIconPick(pick => { taken.push(['pick', pick.look]); })];
+	const p = await mount(t);
+	await p.s.fire('session_start', { reason: 'startup' }, p.ctx);
+	p.up();
+	assert.deepEqual(namingCatalog().colors, ['pink']);
+	p.down();
+	assert.deepEqual(namingCatalog()?.colors, ['owner']);
+	assert.deepEqual([suggestIcon({ look: 'a' }), sendIconPick({ look: 'b' }), taken], [true, true, [['suggest', 'a'], ['pick', 'b']]]);
+	const q = await mount(t);
+	await q.s.fire('session_start', { reason: 'startup' }, q.ctx);
+	q.up();
+	for (const stop of owner) stop();
+	assert.deepEqual(namingCatalog().colors, ['pink'], 'its leaving takes nothing from core');
+	q.down();
+	assert.deepEqual([namingCatalog(), suggestIcon({ look: 'a' }), sendIconPick({ look: 'b' })], [null, false, false]);
+});
+
 test('/icon follows whoever is there: the export, then core, then the export again', async t => {
 	const p = await mount(t);
 	await p.s.fire('session_start', { reason: 'startup' }, p.ctx);
@@ -143,6 +162,19 @@ test('two picks refused one after the other put back the look from before the fi
 	p.looks().announce({ look: 'heart', color: 'pink', outcome: 'saved' });
 	p.looks().announce({ look: null, color: null, outcome: 'refused' });
 	assert.deepEqual(p.drawn(), { look: null, color: null, source: 'botsun' }, 'a look from before a saved one is over');
+});
+
+test('a choice core fails on is said, and a later refusal puts back the look of its own time', async t => {
+	const p = await mount(t, { branch: [{ type: 'custom', customType: 'session-icon', data: { look: 'ghost', color: 'mint', source: 'auto' } }] });
+	await p.s.fire('session_start', { reason: 'resume' }, p.ctx);
+	p.up();
+	p.core.answer = () => { throw new Error('broken'); };
+	await p.type('heart pink');
+	assert.deepEqual(p.notes.at(-1), ['error', "couldn't change the icon: try again"]);
+	p.looks().announce({ look: 'heart', color: 'pink' });
+	p.s.pi.events.emit('session-icon:set', { look: 'hyrule.fairy', color: 'pink', sessionId: 'sid' });
+	p.looks().announce({ look: null, color: null, outcome: 'refused' });
+	assert.deepEqual([p.drawn().look, p.drawn().color], ['heart', 'pink']);
 });
 
 test('a choice whose conversation or core is gone does nothing', async t => {

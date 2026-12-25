@@ -86,7 +86,10 @@ interface Store {
 	sink?: (suggestion: IconSuggestion) => boolean | void;
 	/** botsun-owner's: take one pick (held, then sent as a plain icon line); false when it can't now. */
 	pick?: (pick: IconPick) => boolean | void;
+	/** Everyone who filled a slot and hasn't left, oldest first: the adapter's core sits over botsun-owner. */
+	filled?: { [K in Slot]?: NonNullable<Store[K]>[] };
 }
+type Slot = "catalog" | "sink" | "pick";
 
 function store(): Store {
 	const g = globalThis as unknown as { [KEY]?: Store };
@@ -94,14 +97,30 @@ function store(): Store {
 	return g[KEY];
 }
 
-/** botsun-owner says where the catalog comes from; null (or on shutdown) unregisters. The returned
- * function unregisters this one only. */
-export function provideIconCatalog(read: (() => NamingCatalog | null) | null): () => void {
-	if (read) store().catalog = read;
-	else delete store().catalog;
+/** Fills a slot. The returned function leaves it, and gives it back to who had it before, if still there. */
+function fill<K extends Slot>(slot: K, value: NonNullable<Store[K]>): () => void {
+	const s = store();
+	const filled: { [P in K]?: NonNullable<Store[P]>[] } = (s.filled ??= {});
+	const all = (filled[slot] ??= []);
+	all.push(value);
+	s[slot] = value;
 	return () => {
-		if (read && store().catalog === read) delete store().catalog;
+		const at = all.lastIndexOf(value);
+		if (at >= 0) all.splice(at, 1);
+		if (s[slot] !== value) return;
+		const before = all.at(-1);
+		if (before) s[slot] = before;
+		else delete s[slot];
 	};
+}
+
+/** botsun-owner says where the catalog comes from; the returned function takes this one back, and null
+ * takes back everyone's. */
+export function provideIconCatalog(read: (() => NamingCatalog | null) | null): () => void {
+	if (read) return fill("catalog", read);
+	store().filled?.catalog?.splice(0);
+	delete store().catalog;
+	return () => {};
 }
 
 /** The adapter offers Botsun's core to /icon; the returned function takes this one back. */
@@ -135,10 +154,7 @@ export function namingCatalog(): NamingCatalog | null {
 
 /** botsun-owner takes suggestions; the returned function unregisters it. */
 export function onIconSuggestion(take: (suggestion: IconSuggestion) => boolean | void): () => void {
-	store().sink = take;
-	return () => {
-		if (store().sink === take) delete store().sink;
-	};
+	return fill("sink", take);
 }
 
 /**
@@ -157,10 +173,7 @@ export function suggestIcon(suggestion: IconSuggestion): boolean {
 
 /** botsun-owner takes picks; the returned function unregisters it. */
 export function onIconPick(take: (pick: IconPick) => boolean | void): () => void {
-	store().pick = take;
-	return () => {
-		if (store().pick === take) delete store().pick;
-	};
+	return fill("pick", take);
 }
 
 /**
