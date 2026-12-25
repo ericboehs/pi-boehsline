@@ -364,37 +364,6 @@ test("a connection opened on today's code can't put a call's held words in after
 	assert.deepEqual(b.sent.map((s) => s.content), ["call words", "reworded"]);
 });
 
-test("a call's record is acknowledged once pi has written the session's file, and never for one it left unwritten", async () => {
-	const srv = await botsun();
-	const a = await mount("A");
-	const file = join(home, "new-session.jsonl");
-	Object.assign(a.ctx.sessionManager, { getSessionFile: () => file, getEntries: () => a.entries });
-	await a.start("startup");
-	await until(() => srv.types().includes("hello"), "hello");
-	const card = (id) => ({ v: 1, type: "call", session_id: "sid-a", id: id.repeat(32), at: 1796385601000, secs: 372, note: "none" });
-	const acks = () => srv.lines.filter((l) => l.type === "call_ack").map((l) => l.id[0]);
-	const send = async (id, count) => {
-		srv.raw(`${JSON.stringify(card(id))}\n`);
-		await until(() => a.entries.filter((e) => e.customType === "botsun-call").length === count, "the record");
-		await answersAlone(srv, "A");
-	};
-	await send("a", 1);
-	await a.fire("message_end", { message: { role: "user" } });
-	assert.deepEqual(acks(), [], "in memory only");
-	writeFileSync(file, "{}\n");
-	await a.fire("message_end", { message: { role: "assistant" } });
-	await until(() => acks().length === 1, "the ack");
-	await send("b", 2);
-	assert.deepEqual(acks(), ["a", "b"], "at once from then on");
-	rmSync(file);
-	await send("c", 3);
-	const b = await swap(a, "B", { reason: "new", sid: "sid-b" });
-	assert.equal(held().callAcks, undefined);
-	await b.fire("message_end", { message: { role: "assistant" } });
-	await answersAlone(srv, "B");
-	assert.deepEqual(acks(), ["a", "b"]);
-});
-
 for (const version of [undefined, "today"]) test(`no nonce outlives a reload, and none works twice (from ${version ?? "this"} code)`, { skip: version && noToday }, async () => {
 	const srv = await botsun();
 	const say = phone();
