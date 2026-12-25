@@ -2734,6 +2734,131 @@ test("close: the phone's steers a non-idle Close takes out of the editor come ba
 	assert.deepEqual(log, ["abort", "shutdown"]);
 });
 
+// A made-up session with one phone steer in pi's queue, and pi's TUI abort: the queue goes into the editor.
+async function queuedSteer(text = "Hi", id = "0b9e6a4e-1f2c-4c55-9a3e-6d1f2b3c4d5e") {
+	const key = phoneKey();
+	const call = phoneKey();
+	writeFileSync(keysFile, JSON.stringify({ devices: { 7: key.raw.toString("base64") }, call_devices: { 7: call.raw.toString("base64") } }));
+	chmodSync(keysFile, 0o600);
+	const m = await owner();
+	let editor = "typed";
+	let queued = [];
+	m.ctx.isIdle = () => false;
+	m.ctx.hasPendingMessages = () => queued.length > 0;
+	m.ctx.abort = () => { editor = [...queued, editor].filter((t) => t.trim()).join("\n\n"); queued = []; };
+	m.ctx.ui = { getEditorText: () => editor, setEditorText: (t) => (editor = t) };
+	await m.fire("agent_start");
+	const steer = async (words, clientId) => {
+		const { nonce } = await ask({ type: "nonce" });
+		const signature = signV2(key, nonce, "session", "say", botsunSayPayload(words, clientId));
+		assert.equal((await ask({ type: "say", text: words, nonce, device_id: 7, sig_v: 2, signature, ...(clientId ? { client_id: clientId } : {}) })).delivered, "steer");
+		queued.push(words);
+		await m.fire("input", { type: "input", text: words, source: "extension", streamingBehavior: "steer" });
+	};
+	await steer(text, id);
+	const signedRequest = async (type) => {
+		const { nonce } = await ask({ type: "nonce" });
+		return ask({ type, nonce, device_id: 7, sig_v: 2, signature: signV2(key, nonce, "session", type, type) });
+	};
+	const goesIn = async (words, message = words) => {
+		queued = queued.filter((t) => t !== words);
+		await m.fire("message_start", { message: { role: "user", content: [{ type: "text", text: message }] } });
+	};
+	const settled = () => m.fire("agent_settled", { aborted: true });
+	const withdrawn = () => m.entries.filter((e) => e.customType === "botsun-steer-withdrawn").map(({ data: { at, ...rest } }) => {
+		assert.equal(typeof at, "number");
+		return rest;
+	});
+	return { m, call, steer, stop: () => signedRequest("stop"), close: () => signedRequest("close"), goesIn, settled, withdrawn, setEditor: (t) => (editor = t) };
+}
+
+test("withdrawn: a Stop during a steer writes one entry with its id, once the run settled", async () => {
+	const { stop, settled, withdrawn } = await queuedSteer();
+	assert.deepEqual((await stop()).dropped, ["Hi"]);
+	assert.deepEqual(withdrawn(), [], "pi's loop may still deliver it");
+	await settled();
+	await settled();
+	assert.deepEqual(withdrawn(), [{ client_ids: [SAID] }]);
+});
+
+test("withdrawn: a steer without an id is named by its first 200 characters", async () => {
+	const { stop, settled, withdrawn } = await queuedSteer("x".repeat(300), "");
+	await stop();
+	await settled();
+	assert.deepEqual(withdrawn(), [{ texts: ["x".repeat(200)] }]);
+});
+
+test("withdrawn: a Close names it too, also when pi quits before the run settles", async () => {
+	const { m, close, withdrawn } = await queuedSteer();
+	m.ctx.shutdown = () => {};
+	assert.deepEqual((await close()).dropped, ["Hi"]);
+	await m.fire("session_shutdown", { reason: "quit" });
+	assert.deepEqual(withdrawn(), [{ client_ids: [SAID] }]);
+});
+
+test("withdrawn: an Esc at the keyboard names the phone's steer it put in the editor", async () => {
+	const { m, settled, withdrawn } = await queuedSteer();
+	m.ctx.abort();
+	await settled();
+	assert.deepEqual(withdrawn(), [{ client_ids: [SAID] }]);
+	assert.equal(m.ctx.ui.getEditorText(), "Hi\n\ntyped", "the editor stays as it is");
+});
+
+test("withdrawn: of two steers only the one that didn't go in", async () => {
+	const { steer, goesIn, stop, settled, withdrawn } = await queuedSteer();
+	const second = SAID.replace("0b9e", "1b9e");
+	await steer("and this", second);
+	await goesIn("Hi");
+	await stop();
+	await settled();
+	assert.deepEqual(withdrawn(), [{ client_ids: [second] }]);
+});
+
+test("withdrawn: never a delivered steer, whatever the editor holds", async () => {
+	const { goesIn, settled, withdrawn, setEditor } = await queuedSteer();
+	await goesIn("Hi");
+	setEditor("Hi");
+	await settled();
+	assert.deepEqual(withdrawn(), []);
+});
+
+test("withdrawn: never a steer delivered with pi's note about its picture", async () => {
+	const { goesIn, settled, withdrawn, setEditor } = await queuedSteer();
+	await goesIn("Hi", "Hi\n\n[Image: original 4000x3000, displayed at 2000x1500.]");
+	setEditor("Hi");
+	await settled();
+	assert.deepEqual(withdrawn(), []);
+});
+
+test("withdrawn: never one pi's loop had already taken when the Stop came", async () => {
+	const { goesIn, stop, settled, withdrawn } = await queuedSteer();
+	assert.deepEqual((await stop()).dropped, ["Hi"]);
+	await goesIn("Hi");
+	await settled();
+	assert.deepEqual(withdrawn(), []);
+});
+
+test("withdrawn: never one still in pi's queue when a run settles", async () => {
+	const { settled, withdrawn, setEditor } = await queuedSteer();
+	setEditor("Hi");
+	await settled();
+	assert.deepEqual(withdrawn(), []);
+});
+
+test("withdrawn: not one a call's interrupt sends again; the joined words carry its id", async () => {
+	const { m, call, settled, withdrawn } = await queuedSteer();
+	const wav = createHash("sha256").update("made up audio").digest("hex");
+	const { nonce } = await ask({ type: "nonce" });
+	const held = await ask({ type: "say_audio", text: "stop, wrong branch", nonce, device_id: 7, wav_sha256: wav, hold: true, sig_v: 2,
+		signature: signV2(call, nonce, "session", "say_audio", wav) });
+	assert.deepEqual(await ask({ type: "release", ids: [held.held], mode: "interrupt" }), { ok: true, delivered: "stopped" });
+	m.ctx.isIdle = () => true;
+	await settled();
+	assert.deepEqual(withdrawn(), []);
+	assert.equal(m.sent.at(-1).content, "Hi\n\nstop, wrong branch");
+	assert.deepEqual([m.entries.at(-1).data.text, m.entries.at(-1).data.client_id], ["Hi\n\nstop, wrong branch", SAID]);
+});
+
 test("interrupt: the phone's steers the abort dropped go again first, then the words", async () => {
 	const { m, hold, busy } = await heldCall();
 	await busy(true);

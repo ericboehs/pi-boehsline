@@ -31,6 +31,7 @@
 
 ### Fixed
 
+- botsun-owner: a phone message that Stop, Close or Esc takes back out of pi's queue no longer shows twice on the phone when it is sent again. The session file says it was withdrawn (`botsun-steer-withdrawn`), so Botsun doesn't give its id to the next message. Tests: `test/botsun-owner.test.mjs`.
 - botsun-owner: taking the connection back from Botsun's core (test mode) sends the statuses, todo, usage and open question as they are now, so what ended during that reload doesn't stay on the phone. Nothing changes without core. Tests: `test/botsun-owner-reload.test.mjs`.
 - provider-usage: a usage fetch that ends after its lock ran out (a fetch hung for 10 minutes, a Mac that slept) is a failed fetch with its own reason, not a "lost usage lease" error. Tests: `test/provider-usage-background.test.mjs`.
 - session-icon: an `/icon` that Botsun's core fails on says so, and a later refusal no longer puts back a look from before it. Tests: `test/botsun-adapter-looks.test.mjs`.
