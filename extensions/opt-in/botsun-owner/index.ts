@@ -59,6 +59,7 @@ import {
 	deliverEvent, EVENT_FEATURE, EVENT_LINE_MAX, failRequests, isReplyType, newEventState, NO_SUBSCRIPTIONS, NOT_CONNECTED, registerEventTools,
 	residentParent, sendRequest, takeReply, type EventSink, type EventState,
 } from "./events.ts";
+import { acceptCall, type CallSink } from "./calls.ts";
 import { activateToolSearch } from "../../../lib/tool-search.ts";
 
 // Read once at load; left in the environment because Botsun's resident guard reads it too.
@@ -293,6 +294,7 @@ interface Conn {
 	hostFeatures?: Set<string>;
 	events?: EventState;
 	sendMessage?: EventSink["sendMessage"];
+	calls?: CallSink;
 	/** Words a compaction held that go back to the phone (its 10-minute cap, or a session ending on them),
 	 * kept until Botsun says the phone has them (a returned_ack line): they never go to pi again, and
 	 * never vanish. Sent again after every hello. */
@@ -1210,6 +1212,17 @@ export function serverLine(c: Conn, line: string): boolean {
 	}
 	if (!msg || typeof msg !== "object" || Array.isArray(msg)) return false;
 	const { v, type, token, expires_in: ttl } = msg as Record<string, unknown>;
+	if (v === 1 && type === "call") {
+		if (!c.calls || !c.connected || !c.sock || Buffer.byteLength(line) > 1024) return false;
+		const frame = msg as Record<string, unknown>;
+		if (frame.session_id !== c.sessionId) return false;
+		try {
+			const ack = acceptCall(frame, c.calls);
+			if (!ack) return false;
+			c.sock.write(JSON.stringify(ack) + "\n");
+			return true;
+		} catch { return false; }
+	}
 	if (v === 1 && type === "color") return applyColor(c, msg as Record<string, unknown>);
 	if (v === 1 && type === "name") return applyName(c, msg as Record<string, unknown>);
 	if (v === 1 && type === "icons") return applyIcons(c, msg as Record<string, unknown>);
@@ -4363,6 +4376,11 @@ function main(pi: ExtensionAPI): void {
 		const context = () => phoneContext(ctx);
 		// The keyboard's yes/no, for pinning a changed key or a new device (never answerable remotely).
 		const confirm = tuiConfirm ? (title: string, message: string) => tuiConfirm!(title, message) : undefined;
+		const calls: CallSink = {
+			session: () => ctx.sessionManager.getSessionId(),
+			entries: () => ctx.sessionManager.getEntries(),
+			append: (type, data) => pi.appendEntry(type, data),
+		};
 		const sendMessage: EventSink["sendMessage"] = (message, options) => pi.sendMessage(message, options);
 		const prev = store[STORE];
 		if (prev && !prev.closed) {
@@ -4388,6 +4406,7 @@ function main(pi: ExtensionAPI): void {
 			conn.context = context;
 			conn.confirm = confirm;
 			conn.sendMessage = sendMessage;
+			conn.calls = calls;
 			conn.color = color;
 			conn.stopJob = stopJob;
 			// A connection made by an older version of this extension (T1, before /reload) has
@@ -4468,7 +4487,7 @@ function main(pi: ExtensionAPI): void {
 			canSteerQueue: () => !!conn && !conn.framing && !pendingCompact(ctx) && !held.length && !afterStop.length && !queuedCompact,
 			line: serverLine, connected: false, closed: false, delay: retryBase(),
 			busy: false, prompt: null, promptDepth: 0, sessionName, setSessionName, ...info, launch: g[LAUNCH],
-			nonces: deadNonces(), inject, pendingCompact: () => pendingCompact(ctx), deliver, stop, stopReturning, close, reload, restart, command, commands, models, context, confirm, color, stopJob, sendMessage,
+			nonces: deadNonces(), inject, pendingCompact: () => pendingCompact(ctx), deliver, stop, stopReturning, close, reload, restart, command, commands, models, context, confirm, color, stopJob, sendMessage, calls,
 			events: newEventState(),
 			model: modelOf(ctx),
 		};
@@ -4954,6 +4973,7 @@ function main(pi: ExtensionAPI): void {
 			// The next instance picks this up in session_start; if none does
 			// (e.g. the opt-in was turned off), say bye after a grace period.
 			c.sendMessage = undefined;
+			c.calls = undefined;
 			c.deliver = undefined;
 			c.issued?.clear();
 			const waiting = (c.waiting ??= []);
