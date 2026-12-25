@@ -14,7 +14,7 @@
 // headless pi runs inherit $REX_BLOCK) it does nothing.
 
 import { execFile, execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, lstatSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -73,7 +73,7 @@ export default function rexTab(pi: ExtensionAPI, deps: Deps = {}) {
 	const stateFile = (windowId: string) => path.join(stateDir, `${windowId.replace(/[^A-Za-z0-9_-]/g, "_")}.json`);
 	const ensureStateDir = () => {
 		mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-		const info = statSync(stateDir);
+		const info = lstatSync(stateDir);
 		if (!info.isDirectory()) throw new Error("rex-tab state path is not a directory");
 		if (typeof process.getuid === "function" && info.uid !== process.getuid()) {
 			throw new Error("rex-tab state dir is not owned by this user");
@@ -81,8 +81,8 @@ export default function rexTab(pi: ExtensionAPI, deps: Deps = {}) {
 		chmodSync(stateDir, 0o700);
 	};
 	const load = (windowId: string): Saved | undefined => {
+		ensureStateDir();
 		try {
-			ensureStateDir();
 			const saved = JSON.parse(readFileSync(stateFile(windowId), "utf8"));
 			if (typeof saved?.original === "string" && typeof saved?.applied === "string") return saved;
 		} catch {}

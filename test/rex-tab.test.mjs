@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -158,6 +158,27 @@ test("a label starting with a dash is rejected instead of passed to rex as a fla
 	await m.start("-dash");
 	assert.deepEqual(m.state.renames, []);
 	assert.equal(m.state.label, "pi-ericboehs");
+});
+
+test("a pre-existing 0755 temp state dir becomes private", async () => {
+	const m = mount();
+	chmodSync(m.stateDir, 0o755);
+	await m.start("Earl");
+	assert.equal(statSync(m.stateDir).mode & 0o777, 0o700);
+	assert.equal(m.state.label, "Earl");
+});
+
+test("a symlinked temp state dir leaves the target and tab alone", async () => {
+	const m = mount();
+	const target = mkdtempSync(path.join(tmpdir(), "pi-rex-target-"));
+	dirs.push(target);
+	chmodSync(target, 0o755);
+	rmSync(m.stateDir, { recursive: true });
+	symlinkSync(target, m.stateDir);
+	await m.start("Earl");
+	assert.equal(statSync(target).mode & 0o777, 0o755);
+	assert.deepEqual(readdirSync(target), []);
+	assert.deepEqual(m.state.renames, []);
 });
 
 test("creates the state dir 0700 and leaves no files behind", async () => {
