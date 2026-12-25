@@ -58,18 +58,16 @@ pi-agent-link does pi↔Claude.
 
 ## Install
 
+Agent-link ships with [Boehsline](../../README.md). If you already use
+Boehsline, don't install a second copy. For agent-link alone, from the root
+of a Boehsline clone:
+
 ```bash
-pi install git:github.com/ericboehs/pi-agent-link
-# once published to npm:
-#   pi install npm:pi-agent-link
-# for local development (from a clone):
-#   pi -e /path/to/pi-agent-link/index.ts
+pi install ./packages/agent-link
 ```
 
-Then start pi normally — the extension activates on session start. Verify with
-`pi list` (should show `pi-agent-link`) or `/reload` inside a running pi session.
-
-Remove with `pi remove pi-agent-link`.
+Start pi normally or run `/reload`. Verify with `pi list`. To remove the
+standalone install, run `pi remove ./packages/agent-link` from the same clone.
 
 ## Usage
 

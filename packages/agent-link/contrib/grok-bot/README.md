@@ -6,7 +6,7 @@ messages.
 
 ## Install
 
-From a clone of [pi-agent-link](https://github.com/ericboehs/pi-agent-link):
+From `packages/agent-link` in a clone of [Boehsline](https://github.com/ericboehs/pi-boehsline):
 
 ```bash
 ln -sf "$PWD/contrib/grok-bot/pi-link" ~/bin/pi-link

@@ -13,7 +13,7 @@ burn Grok API quota.
 
 ## Prerequisites
 
-1. [pi-agent-link](https://github.com/ericboehs/pi-agent-link) installed in Pi.
+1. [pi-agent-link](https://github.com/ericboehs/pi-boehsline/tree/main/packages/agent-link) installed in Pi.
 2. Helpers from this repo on the Mac PATH (symlink or copy):
    - `contrib/grok-bot/pi-link`
    - `contrib/grok-bot/grok-bot-peer` (optional — only if Pi should message Grok Bot back)

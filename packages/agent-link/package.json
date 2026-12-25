@@ -28,11 +28,12 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ericboehs/pi-agent-link.git"
+    "url": "git+https://github.com/ericboehs/pi-boehsline.git",
+    "directory": "packages/agent-link"
   },
-  "homepage": "https://github.com/ericboehs/pi-agent-link#readme",
+  "homepage": "https://github.com/ericboehs/pi-boehsline/tree/main/packages/agent-link#readme",
   "bugs": {
-    "url": "https://github.com/ericboehs/pi-agent-link/issues"
+    "url": "https://github.com/ericboehs/pi-boehsline/issues"
   },
   "engines": {
     "node": ">=20.19"

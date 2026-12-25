@@ -86,7 +86,7 @@ the target's model, so it isn't subject to the peer-input framing above; instead
 ## Reporting a vulnerability
 
 Please report suspected vulnerabilities privately via a
-[GitHub security advisory](https://github.com/ericboehs/pi-agent-link/security/advisories/new)
+[GitHub security advisory](https://github.com/ericboehs/pi-boehsline/security/advisories/new)
 rather than a public issue. Include reproduction steps and the impact you observed.
 We aim to acknowledge within a few days.
 

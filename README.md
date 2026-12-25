@@ -173,13 +173,13 @@ Only your own file can turn opt-in extensions on. A package can supply settings 
 
 ## Bundled packages (git subtrees)
 
-`packages/` holds the repos that used to ship on their own. Each is a git subtree with its full history, and stays verbatim so pulls apply cleanly. The exception is `packages/scheduler`: ericboehs/pi-scheduler is archived, so the scheduler is developed in Boehsline directly, there's nothing to pull, and it can import Boehsline's `lib/` (its opt-in `schedule` tool and the footer's timers chip do). The root `package.json` lists their entry files.
+`packages/` holds the repos that used to ship on their own. Each is a git subtree with its full history. The old agent-link and scheduler repos are archived; both packages are developed here. Agent-link still has a separate upstream. The scheduler can import Boehsline's `lib/` (its opt-in `schedule` tool and the footer's timers chip do). The root `package.json` lists their entry files.
 
 | Folder | From | Upstream (forks) |
 |---|---|---|
 | `packages/context` | ericboehs/pi-context | |
 | `packages/scheduler` | ericboehs/pi-scheduler (archived; developed here now) | |
-| `packages/agent-link` | ericboehs/pi-agent-link | alonw0/pi-claude-link |
+| `packages/agent-link` | ericboehs/pi-agent-link (archived; developed here now) | alonw0/pi-claude-link |
 | `packages/approval-guardian` | ericboehs/pi-approval-guardian | mics8128/pi-approval-guardian |
 | `packages/goal` | ericboehs/pi-goal | |
 
