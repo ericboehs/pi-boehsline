@@ -57,9 +57,32 @@ test('stash: previews are cut whole, the last fifty', async () => {
 	assert.ok(rows.every(row => row.text.length === 3999 && row.text.isWellFormed()));
 });
 
+test('restart: busy while a codemode_bg script, a goal, a watch or a meeting would end with this pi', async () => {
+	const { restart, events } = await groups();
+	assert.equal(restart.busy(), false);
+	let held = true;
+	events.on('fresh:check', check => { if (held) check.block('codemode_bg ab12cd: long (stop: ab12cd)'); });
+	assert.equal(restart.busy(), true);
+	held = false;
+	assert.equal(restart.busy(), false);
+});
+
+test('restart: a real codemode_bg run counts until it ends', async () => {
+	const { restart, events } = await groups();
+	const { registerBgCodemode } = await import('../extensions/bg/codemode.ts');
+	let tool, end;
+	registerBgCodemode({ events, registerTool: given => { tool = given; }, on: () => {}, sendMessage: () => {} }, { runner: () => new Promise(done => { end = done; }) });
+	await tool.execute('call', { code: 'return 1' }, undefined, undefined, { executeTool: assert.fail });
+	await new Promise(setImmediate);
+	assert.equal(restart.busy(), true);
+	end({ content: [] });
+	await new Promise(setImmediate);
+	assert.equal(restart.busy(), false);
+});
+
 test('restart: only the path of this package\'s own script', async () => {
 	const { restart } = await groups();
-	assert.deepEqual(Object.keys(restart), ['path']);
+	assert.deepEqual(Object.keys(restart).sort(), ['busy', 'path']);
 	assert.equal(restart.path(), join(import.meta.dirname, '../bin/pi-restart-all'));
 	assert.match(readFileSync(restart.path(), 'utf8'), /--owner-pid\)/);
 });

@@ -2,7 +2,7 @@
 
 Shares footer statuses, todo progress, the message stash, the session's workers, its look and the way to restart it with an elected full-mode Botsun core through version 1 of its extension API. No commands or tools. Without that API, including when botsun-owner wins, it does not subscribe to the stores.
 
-The restart group is one path: this package's `bin/pi-restart-all`. Core checks the script, decides whether pi may restart and starts it itself, with [`--owner-pid`](../restart/README.md). A core that doesn't know this group refuses the whole offer, so the adapter then offers the others without it.
+The restart group is this package's `bin/pi-restart-all` and `busy()`: whether a `codemode_bg` script, goal, watch or meeting would end with this pi, asked with the `fresh:check` event `/fresh` uses. Core checks the script, decides whether pi may restart and starts it itself, with [`--owner-pid`](../restart/README.md). A core that doesn't know this group refuses the whole offer, so the adapter then offers the others without it.
 
 The looks group joins core to `/icon`, the footer picture and auto-session-name: core gets their picks and suggestions, and its announcements go out as the same `botsun:icon` events botsun-owner sends. The looks' words are kept on disk for naming with Botsun away. Core decides what may be sent; the adapter keeps no look of its own and takes back only what it registered.
 

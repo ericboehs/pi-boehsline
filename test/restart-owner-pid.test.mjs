@@ -212,6 +212,47 @@ test("--owner-pid looks once more right before the signal", async (t) => {
 	assert.equal(f.alive(), true);
 });
 
+test("--owner-pid counts its fifteen seconds from its own start, and again right before the signal", async (t) => {
+	const f = await fake(t, { tmux: 'touch "$HOME/late"' });
+	executable(path.join(f.root, "bin", "date"), `#!/bin/bash
+case "$*" in
+  +%s) echo $((1800000000 + $(cat '${f.log}' 2>/dev/null | wc -l) + $([ -e '${f.root}/late' ] && echo 60 || echo 0))) ;;
+  *) exec /bin/date "$@" ;;
+esac
+`);
+	const env = { PI_RESTART_BOUND: await bound(f) };
+	assert.match(env.PI_RESTART_BOUND, /^1800000000:/);
+	writeFileSync(f.log, "");
+	const { stdout } = f.narrow(["--foreground", "--wait", "3"], env);
+	assert.match(stdout, REFUSED);
+	assert.doesNotMatch(stdout, /asking pid/);
+	assert.equal(f.alive(), true);
+});
+
+test("--owner-pid waits a day for a pi that was asked, --only alone fifteen minutes as before", async (t) => {
+	const f = await fake(t);
+	assert.equal(f.narrow().status, 0);
+	assert.match(f.tmuxCalls(), / --wait 86400 /);
+	assert.equal(f.narrow(["--wait", "5"]).status, 0);
+	assert.match(f.tmuxCalls(), / --wait 5 /);
+	assert.equal(f.run(["--only", "%12"]).status, 0);
+	assert.match(f.tmuxCalls(), / --foreground --wait 900 --only %12 /);
+});
+
+test("--owner-pid leaves its reason in the log when it refuses before tmux has it", async (t) => {
+	const f = await fake(t);
+	const log = path.join(f.state, "pi-restart", "last.log");
+	f.record({ idle: false });
+	assert.equal(f.narrow(["--dry-run"]).status, 1);
+	assert.equal(existsSync(log), false);
+	assert.equal(f.narrow().status, 1);
+	assert.match(readFileSync(log, "utf8"), REFUSED);
+	f.record();
+	writeFileSync(path.join(f.root, "no-server"), "");
+	assert.equal(f.narrow().status, 1);
+	assert.match(readFileSync(log, "utf8"), /couldn't hand the restart to tmux/);
+});
+
 test("--owner-pid types nothing into a tmux server that replaced the one it checked", async (t) => {
 	const f = await fake(t);
 	writeFileSync(path.join(f.root, "after"), "78\n");
@@ -275,6 +316,31 @@ setInterval(() => {}, 1000);
 	}
 	return { root, env, live, starts, all };
 }
+
+test("a pane left scrolled back still gets its pi again", { skip: noTmux, timeout: 90_000 }, async (t) => {
+	const { root, env, starts, all: [a] } = await servers(t, 1);
+	a.tmux("copy-mode", "-t", "%0");
+	assert.equal(a.tmux("display-message", "-p", "-t", "%0", "#{pane_in_mode}").stdout.trim(), "1");
+	assert.equal(spawnSync(SCRIPT, ["--only", "%0", "--owner-pid", String(a.pid)], { encoding: "utf8", timeout: 20_000, env }).status, 0);
+	await until(() => starts().length === 2, "pi is back", 15_000);
+	const log = path.join(root, "state", "pi-restart", "last.log");
+	await until(() => /resumed as pid/.test(readFileSync(log, "utf8")), "the log says so");
+	assert.equal(a.tmux("list-panes", "-a").stdout.trim().split("\n").length, 1);
+});
+
+test("a pane whose keys go to its neighbours too is never restarted", { skip: noTmux, timeout: 90_000 }, async (t) => {
+	const { env, starts, all: [a] } = await servers(t, 1);
+	a.tmux("split-window", "-d", "-t", "%0", "/bin/bash --norc --noprofile");
+	a.tmux("set-option", "-w", "-t", "%0", "synchronize-panes", "on");
+	const run = () => spawnSync(SCRIPT, ["--only", "%0", "--owner-pid", String(a.pid)], { encoding: "utf8", timeout: 20_000, env });
+	const { status, stderr } = run();
+	assert.equal(status, 1);
+	assert.match(stderr, REFUSED);
+	process.kill(a.pid, 0);
+	a.tmux("set-option", "-w", "-t", "%0", "synchronize-panes", "off");
+	assert.equal(run().status, 0);
+	await until(() => starts().length === 2, "pi is back");
+});
 
 test("two sockets one pane and pid replacement: only the named pi restarts, in its own pane", { skip: noTmux, timeout: 90_000 }, async (t) => {
 	const { root, env, live, starts, all: [a, b] } = await servers(t, 2);

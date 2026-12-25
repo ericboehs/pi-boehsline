@@ -94,7 +94,14 @@ function looksOf(open: () => boolean, events: ExtensionAPI['events']) {
 }
 
 const provider = (open: () => boolean, events: ExtensionAPI['events']) => ({
-	restart: { path: () => RESTART_ALL },
+	restart: {
+		path: () => RESTART_ALL,
+		busy() {
+			let held = false;
+			events.emit('fresh:check', { block: () => { held = true; } });
+			return held;
+		},
+	},
 	looks: looksOf(open, events),
 	workers: {
 		list: (session: string) => listChildren(session).filter(k => /^[A-Za-z0-9][\w.-]{0,39}$/.test(k.id)).map(child),
