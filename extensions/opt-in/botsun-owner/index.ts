@@ -1470,14 +1470,14 @@ export function pickIconLine(c: Conn | undefined, pick: IconPick): boolean {
 }
 
 /**
- * The pending pick, sent once Botsun can take it: a live connection bound to this session and the
- * session's file written. A refusal puts back the look it had (announced, so the footer follows);
+ * The pending pick, sent once Botsun can take it: a live connection (a sandbox's: bound to this session)
+ * and the session's file written. A refusal puts back the look it had (announced, so the footer follows);
  * onRefused, when given, says why.
  */
 function flushPending(c: Conn | undefined, onRefused?: (error: string) => void): void {
 	const pending = c?.iconPending;
 	if (!c || !pending || c.closed || !c.connected || !c.sock || c.iconWait) return;
-	if (!c.sessionId || c.boundId !== c.sessionId) return;
+	if (!c.sessionId || (c.launch && c.boundId !== c.sessionId)) return;
 	if (!c.sessionFile || !existsSync(c.sessionFile)) return;
 	c.iconPending = undefined;
 	const icons = iconsOf(c);
@@ -1497,7 +1497,7 @@ function flushPending(c: Conn | undefined, onRefused?: (error: string) => void):
 /**
  * The held suggestion, as an icon line Botsun saves only if nothing is: a look this session has
  * saved is a choice (/icon here, or the phone's sheet) and is left alone, as a pick in flight is.
- * It waits for a live connection bound to this session, the session's file (Botsun names a session
+ * It waits for a live connection (a sandbox's: bound to this session), the session's file (Botsun names a session
  * by it), and the catalog, which says the look saved now; a look the catalog doesn't offer, or one
  * already saved, drops it. Botsun's answer is the look announced (setIcon), so the footer follows.
  */
@@ -1509,7 +1509,7 @@ function flushSuggestion(c: Conn | undefined): void {
 		return;
 	}
 	if (c.closed || !c.connected || !c.sock || !c.icons) return;
-	if (!c.sessionId || c.boundId !== c.sessionId) return;
+	if (!c.sessionId || (c.launch && c.boundId !== c.sessionId)) return;
 	if (c.icon?.look || !looksOf(c.icons).includes(s.look)) {
 		c.iconSuggested = undefined;
 		return;

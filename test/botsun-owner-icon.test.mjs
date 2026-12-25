@@ -785,6 +785,32 @@ test("a suggestion made while Botsun is away is held, and goes once it can take 
 	assert.equal(sent.length, 0);
 });
 
+// After /new a `session` line names the conversation, not a hello: boundId stays null until the next one.
+test("a pick or suggestion after /new goes with the first message, not the next hello", async () => {
+	const mod = await mount();
+	const sent = [];
+	const file = join(home, "after-new.jsonl");
+	const conn = {
+		connected: true, closed: false, sessionId: "sid-n", boundId: null, launch: null, sessionFile: file, icons: takeCatalog(CATALOG),
+		cwd: "/tmp/work/proj", sessionName: () => undefined, sock: { write: (l) => sent.push(JSON.parse(l)) },
+	};
+	mod.pickIconLine(conn, { look: "ghost", color: "mint", sessionId: "sid-n" });
+	assert.equal(sent.length, 0, "the session's file isn't written yet");
+	writeFileSync(file, "{}\n");
+	mod.serverLine(conn, JSON.stringify(CATALOG));
+	assert.deepEqual(sent.map(({ look, color, if_unset }) => ({ look, color, if_unset })), [{ look: "ghost", color: "mint", if_unset: undefined }]);
+	mod.serverLine(conn, JSON.stringify({ v: 1, type: "icon", id: sent[0].id, ok: true, look: "ghost", color: "mint" }));
+
+	const fresh = { ...conn, icon: undefined, iconWait: undefined };
+	mod.suggestIconLine(fresh, { look: "heart", sessionId: "sid-n" });
+	assert.deepEqual([sent.length, sent[1].look, sent[1].if_unset], [2, "heart", true]);
+
+	// A sandbox's pi in another conversation than its own: Botsun saves no icon for it, so it still waits.
+	const sandbox = { ...fresh, iconWait: undefined, launch: { id: "sandbox-x", file: null } };
+	mod.pickIconLine(sandbox, { look: "heart", sessionId: "sid-n" });
+	assert.equal(sent.length, 2);
+});
+
 // What botsun-owner can't take now (its own /icon in flight, another session, a look its catalog
 // doesn't offer) says so, so the footer falls back to Botsun's word instead of keeping a look
 // nothing holds.
