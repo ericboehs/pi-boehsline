@@ -2934,6 +2934,82 @@ test("reload and restart reply first and act after; a turn started in between st
 	assert.deepEqual(spawned, ["%12"]);
 });
 
+/** A session that can restart, asked directly (no socket), with a fake in place of pi-restart-all. */
+async function restartable() {
+	const decide = phoneKey();
+	writeKeys({ 7: decide.raw.toString("base64") });
+	const env = await restartEnv();
+	env.inTmux();
+	env.record();
+	const m = await owner();
+	const conn = globalThis[Symbol.for("botsun-owner.v1")];
+	const spawned = [];
+	const notes = [];
+	const entries = [];
+	conn.spawnRestart = (pane) => spawned.push(pane);
+	m.ctx.ui = { ...m.ctx.ui, notify: (text) => notes.push(text) };
+	m.ctx.sessionManager = Object.assign(m.ctx.sessionManager, { getEntries: () => entries });
+	const ask = (type) => {
+		const { nonce } = m.mod.handleOwnerRequest(conn, { type: "nonce" });
+		const request = { type, nonce, device_id: 7, sig_v: 2, signature: signV2(decide, nonce, "session", type, type) };
+		return { request, reply: m.mod.handleOwnerRequest(conn, request) };
+	};
+	return { m, conn, spawned, notes, entries, ask, after: (reply) => reply[m.mod.AFTER_REPLY]() };
+}
+const ENDS = "something here would end with a restart (a background script, goal, watch or meeting): finish or stop it first";
+const BASH = "a ! command is still running on the computer: restart once it ends";
+
+test("restart: refused while work would end with this pi, as fresh:check says; reload isn't", async () => {
+	const r = await restartable();
+	let working = true;
+	r.m.pi.events.on("fresh:check", ({ block }) => { if (working) block("Active goal"); });
+	const { request, reply } = r.ask("restart");
+	assert.deepEqual(reply, { error: ENDS });
+	assert.equal(r.m.mod.handleOwnerRequest(r.conn, request).error, "nonce is expired or used", "spent");
+	const reload = r.ask("reload").reply;
+	assert.equal(reload.ok, true);
+	r.after(reload);
+	assert.equal(r.m.sent.length, 1);
+	assert.deepEqual(r.spawned, []);
+	working = false;
+	r.after(r.ask("restart").reply);
+	assert.deepEqual(r.spawned, ["%12"]);
+	assert.deepEqual(r.notes, []);
+});
+
+test("restart: refused while a ! command runs on the computer; reload isn't", async () => {
+	const r = await restartable();
+	r.entries.push({ type: "message", message: { role: "bashExecution" } }, { type: "message", message: { role: "user" } });
+	assert.equal(r.ask("restart").reply.ok, true, "an old one is over");
+	await r.m.fire("user_bash", { command: "sleep 60" });
+	assert.deepEqual(r.ask("restart").reply, { error: BASH });
+	assert.equal(r.ask("reload").reply.ok, true);
+	r.entries.push({ type: "message", message: { role: "bashExecution" } });
+	r.after(r.ask("restart").reply);
+	assert.deepEqual(r.spawned, ["%12"]);
+});
+
+test("restart: a check that can't be answered refuses", async () => {
+	const r = await restartable();
+	r.m.pi.events.on("fresh:check", () => { throw new Error("broken"); });
+	assert.deepEqual(r.ask("restart").reply, { error: r.m.mod.RESTART_BUSY });
+});
+
+for (const [what, why, begin] of [
+	["work that would end with this pi", ENDS, async (r) => r.m.pi.events.on("fresh:check", ({ block }) => block("Stop the active watch first."))],
+	["a ! command", BASH, async (r) => r.m.fire("user_bash", { command: "make" })],
+]) {
+	test(`restart: ${what} begun after the reply stops it before the script starts`, async () => {
+		const r = await restartable();
+		const { reply } = r.ask("restart");
+		assert.equal(reply.ok, true);
+		await begin(r);
+		r.after(reply);
+		assert.deepEqual(r.spawned, []);
+		assert.deepEqual(r.notes, [`Restart cancelled: ${why}`]);
+	});
+}
+
 test("restart: only in tmux with the restart extension's record; pi-restart-all --only this pane, after the reply", async () => {
 	const decide = phoneKey();
 	writeKeys({ 7: decide.raw.toString("base64") });

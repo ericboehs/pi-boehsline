@@ -220,9 +220,9 @@ interface Conn {
 	 * shutdown is skipped if one has started since. */
 	close?: (opts?: { idleOnly?: boolean }) => { stopped: boolean; dropped?: string[]; shutdown: () => void } | null;
 	/** The phone's Reload and Restart: null while anything runs (as close_call's idleOnly); `run` acts once the reply
-	 * is sent, and is skipped if something has started since. */
+	 * is sent, and is skipped if something has started since. A string: why a restart is refused (restartEnds). */
 	reload?: () => { run: () => void } | null;
-	restart?: (pane: string) => { run: () => void } | null;
+	restart?: (pane: string) => { run: () => void } | string | null;
 	/** Starts `pi-restart-all --only <pane>` (spawnRestartAll); tests put a fake here. */
 	spawnRestart?: (pane: string) => void;
 	/** The features Botsun was last told (JSON): a change to them is reported. */
@@ -2911,6 +2911,9 @@ function closeCall(c: Conn, r: Record<string, unknown>): Record<string, unknown>
 
 export const RELOAD_BUSY = "this session is running a turn: reload once it ends";
 export const RESTART_BUSY = "this session is running a turn: restart once it ends";
+/** What would be lost with this pi, in the words of Botsun's core (pi-extension/botsun-core). */
+export const RESTART_ENDS = "something here would end with a restart (a background script, goal, watch or meeting): finish or stop it first";
+export const RESTART_BASH = "a ! command is still running on the computer: restart once it ends";
 export const RESTART_NO_TMUX = "this session can't restart from the phone: it isn't running in tmux";
 export const dialogOpen = (what: "reload" | "restart"): string => `this session has a dialog open: ${what} once it's answered`;
 export const v2OnlyRefused = (what: "reload" | "restart"): string =>
@@ -2956,7 +2959,8 @@ function spawnRestartAll(pane: string): void {
  * this pi in its tmux pane and resumes the session). Signed like close, v2 only, each over its own
  * decision ("reload" / "restart", payload the same word), so neither signature passes as the other
  * or as a close. Refused while anything runs or a dialog is open (a reload would dismiss it), after
- * verifyDevice so the nonce is spent; restart also when this pi can't be restarted. Else {ok} first
+ * verifyDevice so the nonce is spent; restart also when this pi can't be restarted, or when work
+ * would end with it (a `!` command, or what `fresh:check` names). Else {ok} first
  * and the act after the reply.
  */
 function reloadOrRestart(c: Conn, r: Record<string, unknown>, what: "reload" | "restart"): Record<string, unknown> {
@@ -2973,6 +2977,7 @@ function reloadOrRestart(c: Conn, r: Record<string, unknown>, what: "reload" | "
 	if (c.prompt) return { error: dialogOpen(what) };
 	const acting = target ? c.restart(target.pane) : c.reload();
 	if (!acting) return { error: busy };
+	if (typeof acting === "string") return { error: acting };
 	debug(`owner ${what} from the phone`);
 	return { ok: true, [AFTER_REPLY]: acting.run };
 }
@@ -4003,6 +4008,22 @@ function main(pi: ExtensionAPI): void {
 		if (seen) tools.delete(seen.id);
 	});
 	pi.on("agent_end", () => tools.clear());
+	// pi says when a `!` command starts, not when it ends: it has ended once its result is an entry.
+	let bashSeen: number | undefined;
+	const bashRuns = (ctx: ExtensionContext) =>
+		ctx.sessionManager.getEntries().filter((e) => e.type === "message" && e.message.role === "bashExecution").length;
+	pi.on("user_bash", (_event, ctx) => { bashSeen = bashRuns(ctx); });
+	/** Why a restart would lose work that isIdle doesn't count, or undefined. */
+	const restartEnds = (ctx: ExtensionContext): string | undefined => {
+		try {
+			if (bashSeen !== undefined && bashRuns(ctx) <= bashSeen) return RESTART_BASH;
+			let ends = false;
+			pi.events.emit("fresh:check", { block: () => { ends = true; } });
+			return ends ? RESTART_ENDS : undefined;
+		} catch {
+			return RESTART_BUSY;
+		}
+	};
 	let tuiConfirm: ((title: string, message: string) => Promise<boolean>) | undefined;
 	pi.on("session_start", (_event, ctx) => {
 		const ui = ctx.ui;
@@ -4367,7 +4388,15 @@ function main(pi: ExtensionAPI): void {
 			reloadToken = randomBytes(18).toString("base64url");
 			pi.sendUserMessage(`/${RELOAD_COMMAND} ${reloadToken}`, { expandPromptTemplates: true });
 		});
-		const restart = (pane: string) => whenIdle("restart", () => (conn?.spawnRestart ?? spawnRestartAll)(pane));
+		const restart = (pane: string) => (settled() && restartEnds(ctx)) || whenIdle("restart", () => {
+			const why = restartEnds(ctx);
+			if (why) {
+				debug(`restart: ${why}; not done`);
+				try { ctx.ui.notify(`Restart cancelled: ${why}`, "warning"); } catch {}
+				return;
+			}
+			(conn?.spawnRestart ?? spawnRestartAll)(pane);
+		});
 		const command = (text: string, busy: boolean, observe?: ObserveCommand) =>
 			compacting && /^\//.test(text.trim()) && !/^\/(model|thinking|name|bypass)\b/.test(text.trim()) ? "wait for the compaction to finish" : runCommand(pi, ctx, text, busy, observe,
 				() => pendingCompact(ctx) || held.length > 0 ? "held" : promptOptions(ctx) ? "followUp" : "now");

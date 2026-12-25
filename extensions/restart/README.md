@@ -17,6 +17,11 @@ agent is idle, so a running turn finishes first.
    starts; `pi-restart-all` types nothing into the pane for it. The bypass is never a flag or a
    file that could start pi bypassed.
 
+A pane left scrolled back (copy mode) leaves it before the command is typed. A pane with tmux's
+`synchronize-panes` on is never typed into, since its neighbours would get the command too: its pi is
+left running and the output (the log, for a background run) says so. If that is turned on while pi is
+still leaving, pi comes back in a new window.
+
 It runs in the background (under the tmux server, so it can restart the pi that started it) and
 logs to `~/.local/state/pi-restart/last.log`. `--dry-run` lists what it would do, `--only %12`
 restarts one pane. Sessions started before this extension are listed; `/reload` them once, or
@@ -27,7 +32,7 @@ With `--only`, `--session FILE` resumes that file instead of the record's, and `
 `cd -- DIR && pi --session FILE` (a respawned pane's shell starts in `DIR` too), quoting both with
 `printf %q`. `--cd` needs `--session` (pi takes its directory from the session header), and neither may contain control characters. [cd](../cd/README.md)'s `/cd <dir>` uses both to continue a conversation elsewhere.
 
-`--only %12 --owner-pid PID` restarts that one pi or nothing. Botsun's core uses it for Restart from the phone. It reads only `live/PID.json`, which must be a file nobody else can write, name that pid and pane, and say pi is idle with a session file that is there. It hands over to that record's tmux server and to no other, without the `nohup` fallback, and passes on only the variables it needs. What it checked goes along: the pid and its start time, the pane and its terminal, the tmux server and socket, and the session. Right before the signal all of it must still hold, no more than 15 seconds after the script started. A pane with `synchronize-panes` on is refused, because the command would be typed into its neighbours too. A pane left in copy mode leaves it before the command is typed. A pi that got the signal can't be told to stay, so this mode waits a day for it to go idle (`--wait` changes that). A refusal before tmux has the job is in the log too. If another tmux server runs on that socket once pi is gone, nothing is typed, and the log has the command to resume. It can't be combined with `--session`, `--cd` or `--reload-old`. Without `--owner-pid` nothing changed.
+`--only %12 --owner-pid PID` restarts that one pi or nothing. Botsun's core uses it for Restart from the phone. It reads only `live/PID.json`, which must be a file nobody else can write, name that pid and pane, and say pi is idle with a session file that is there. It hands over to that record's tmux server and to no other, without the `nohup` fallback, and passes on only the variables it needs. What it checked goes along: the pid and its start time, the pane and its terminal, the tmux server and socket, and the session. Right before the signal all of it must still hold, no more than 15 seconds after the script started. A pane with `synchronize-panes` on is refused, because the command would be typed into its neighbours too. A pane left in copy mode leaves it before the command is typed. A pi that got the signal can't be told to stay, so this mode waits a day for it to go idle (`--wait` changes that). A refusal before tmux has the job is in the log too. If another tmux server runs on that socket once pi is gone, nothing is typed, and the log has the command to resume. It can't be combined with `--session`, `--cd` or `--reload-old`.
 
 [botsun-owner](../opt-in/botsun-owner/README.md)'s Restart (the phone's info sheet) runs
 `pi-restart-all --only <its pane>` for its own session, and offers it only while this record is there.

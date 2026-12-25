@@ -21,6 +21,7 @@ session into the new directory, then lets `pi-restart-all` relaunch pi in the sa
 - It runs `bin/pi-restart-all --only <pane> --session <new file> --cd <dir>`, detached under the
   tmux server. That sends this pi `SIGUSR2` (it shuts down once idle) and starts
   `cd -- <dir> && pi --session <new file>` in the pane, restoring the approval guardian's bypass
-  as a restart does.
+  as a restart does. In a pane with tmux's `synchronize-panes` on, the script leaves this pi running
+  where it is and says so in `~/.local/state/pi-restart/last.log`; the new session stays on disk.
 
 Plain `pi-restart-all` (no `--session`/`--cd`) still restarts every session where it is.

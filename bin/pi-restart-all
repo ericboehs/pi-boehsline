@@ -12,6 +12,7 @@
 #   3. The guardian turns its temporary bypass back on itself when the resumed session ended
 #      bypassed, so nothing is typed into the new pi; the script polls the fresh record and says
 #      whether it came back (a lost marker leaves the command offered in the editor).
+# A pane whose keys go to other panes too (synchronize-panes) is never typed into: its pi is left alone.
 # A record counts only when it is a regular file of ours named <pid>.json and that pid is a "pi"
 # process on the pane's tty. Sessions without the extension are listed: /reload them once.
 # --reload-old types /reload into those that agent-link shows idle (~/.claude/sessions/<pid>.json);
@@ -37,7 +38,7 @@ while [ $# -gt 0 ]; do
     --owner-pid) owner_pid="${2:?--owner-pid needs a process id}"; shift ;;
     --session) session_opt="${2:?--session needs a session file}"; shift ;;
     --cd) cd_opt="${2:?--cd needs a directory}"; shift ;;
-    -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "pi-restart-all: unknown option $1" >&2; exit 2 ;;
   esac
   shift
@@ -115,6 +116,9 @@ pi_in_pane() {
   [ "$args" = "pi" ] || return 1
   [ "/dev/$(ps -o tty= -p "$pid" 2>/dev/null | tr -d ' ')" = "$tty" ]
 }
+
+# Whether what is typed into that pane goes to other panes of its window too (synchronize-panes).
+keys_shared() { [ "$(tmux -S "$1" display-message -p -t "$2" '#{pane_synchronized}' 2>/dev/null)" = 1 ]; }
 
 only_mine() { [ -e "$1" ] && [ ! -L "$1" ] && [ -O "$1" ] && [ -z "$(find "$1" -maxdepth 0 \( -perm -020 -o -perm -002 \))" ]; }
 
@@ -247,7 +251,9 @@ restart_one() {
   # fresh pi starts in the pane instead.
   local resume=1
   [ -f "$session" ] || resume=0
+  local shared="$name: keys typed there go to other panes too (synchronize-panes): left running"
   if [ "$dry" = 1 ]; then
+    if keys_shared "$socket" "$pane"; then say "$shared"; return; fi
     say "$name: would restart pid $pid, $([ $resume = 1 ] && echo "resume $(basename "$session")" || echo "fresh pi (nothing to resume)")$([ "$(field "$rec" bypass)" = true ] && echo ', bypass'); would type: $(resume_command "$session" "$resume" "$cd_opt")"
     return
   fi
@@ -258,6 +264,7 @@ restart_one() {
   [ -n "$tsession" ] || tsession=pi
   [ -n "$wname" ] && [ "$wname" != node ] && [ "$wname" != pi ] || wname=$(basename "$cwd")
   if [ -n "$owner_pid" ] && ! owner_same; then say "$owner_gone"; return; fi
+  if keys_shared "$socket" "$pane"; then say "$shared"; return; fi
   say "$name: asking pid $pid to stop when idle"
   kill -USR2 "$pid" 2>/dev/null || { say "$name: pid $pid is gone"; return; }
   local deadline=$((SECONDS + wait_s))
@@ -282,7 +289,8 @@ restart_one() {
     local server; server=$(tmux -S "$socket" display-message -p '#{pid}' 2>/dev/null)
     if [ -n "$server" ] && [ "${server%% *}" != "$owner_server" ]; then say "$name: another tmux server runs there now, not resumed ($pi_cmd)"; return; fi
   fi
-  # A pane that closed with pi, or runs something else now: pi goes into a new window instead.
+  # A pane that closed with pi, runs something else now, or shares its keys since pi was asked: pi
+  # goes into a new window instead.
   # A dead pane (remain-on-exit) is respawned; a pane back at its shell gets the command typed.
   local how
   if ! tmux -S "$socket" display-message -p -t "$pane" '#{pane_id}' >/dev/null 2>&1; then
@@ -291,6 +299,7 @@ restart_one() {
     how="respawn"
   elif shell_in_pane "$socket" "$pane"; then
     how="type"
+    ! keys_shared "$socket" "$pane" || how="keys typed there go to other panes too now"
   else
     how="the pane runs $(tmux -S "$socket" display-message -p -t "$pane" '#{pane_current_command}' 2>/dev/null) now"
   fi
@@ -298,7 +307,8 @@ restart_one() {
     respawn)
       tmux -S "$socket" respawn-pane -k -t "$pane" -c "$cwd" "$(printf '%q' "$sh") -ic $(printf '%q' "$(with_secrets "$pi_cmd"); exec $(printf '%q' "$sh") -i")" ;;
     type)
-      [ -z "$owner_pid" ] || tmux -S "$socket" copy-mode -q -t "$pane" 2>/dev/null
+      # A pane left scrolled back (copy mode) would swallow the command.
+      tmux -S "$socket" copy-mode -q -t "$pane" 2>/dev/null
       # The shell may predate the secrets it should hold (started before the keychain unlocked):
       # load them again, so the new pi has them either way.
       if ! tmux -S "$socket" send-keys -t "$pane" -l "$(with_secrets "$pi_cmd")" || ! tmux -S "$socket" send-keys -t "$pane" Enter; then
@@ -376,7 +386,9 @@ if [ -z "$only" ] && command -v tmux >/dev/null; then
     case "$panes" in *" $pane "*) continue ;; esac
     pi_pid=$(awk -v p="$ppid" '$2 == p { print $1; exit }' <<<"$pis")
     [ -n "$pi_pid" ] || continue
-    if [ "$reload_old" = 1 ] && [ "$dry" = 0 ]; then
+    if [ "$reload_old" = 1 ] && [ "$dry" = 0 ] && keys_shared "$sock" "$pane"; then
+      say "$target ($pane): no restart extension yet, and keys typed there go to other panes too (synchronize-panes): /reload it yourself"
+    elif [ "$reload_old" = 1 ] && [ "$dry" = 0 ]; then
       status=$(jq -r '.status // empty' "$HOME/.claude/sessions/$pi_pid.json" 2>/dev/null)
       if [ "$status" = idle ]; then
         type_command "$sock" "$pane" "/reload" editor_cleared "$sock" "$pane" "/reload" >/dev/null

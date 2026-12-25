@@ -282,12 +282,16 @@ async function servers(t, count) {
 	const live = path.join(root, "state", "pi-restart", "live");
 	mkdirSync(live, { recursive: true, mode: 0o700 });
 	writeFileSync(path.join(root, "pi.mjs"), `
-import { appendFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 process.title = "pi";
 const file = process.argv[process.argv.indexOf("--session") + 1];
 const record = { pid: process.pid, sessionFile: file, cwd: process.cwd(), pane: process.env.TMUX_PANE, socket: process.env.TMUX.split(",")[0], bypass: false, idle: true, at: "" };
 const write = () => writeFileSync(${JSON.stringify(live)} + "/" + process.pid + ".json", JSON.stringify(record), { mode: 0o600 });
-process.on("SIGUSR2", () => { record.exiting = true; write(); process.exit(0); });
+process.on("SIGUSR2", () => {
+	if (existsSync(${JSON.stringify(path.join(root, "sync-on-exit"))})) execFileSync(${JSON.stringify(path.join(bin, "tmux"))}, ["-S", record.socket, "set-option", "-w", "-t", record.pane, "synchronize-panes", "on"]);
+	record.exiting = true; write(); process.exit(0);
+});
 appendFileSync(${JSON.stringify(root)} + "/starts", process.pid + " " + file + "\\n");
 write();
 setInterval(() => {}, 1000);
@@ -340,6 +344,92 @@ test("a pane whose keys go to its neighbours too is never restarted", { skip: no
 	a.tmux("set-option", "-w", "-t", "%0", "synchronize-panes", "off");
 	assert.equal(run().status, 0);
 	await until(() => starts().length === 2, "pi is back");
+});
+
+/** Every way the script is asked without --owner-pid: everything, one pane (the old owner's Restart), and /cd's. */
+const PLAIN = {
+	"every pi": () => [],
+	"--only": () => ["--only", "%0"],
+	"--session and --cd, as /cd asks": (root) => ["--only", "%0", "--session", path.join(root, "forked.jsonl"), "--cd", path.join(root, "other dir")],
+};
+const SHARED = /%0 \(.+\): keys typed there go to other panes too \(synchronize-panes\): left running/;
+
+/** One stand-in pi, with what /cd's arguments name, and the script run on it. */
+async function plain(t) {
+	const s = await servers(t, 1);
+	writeFileSync(path.join(s.root, "forked.jsonl"), "{}\n");
+	mkdirSync(path.join(s.root, "other dir"));
+	const [a] = s.all;
+	return {
+		...s, a,
+		log: path.join(s.root, "state", "pi-restart", "last.log"),
+		run: (args, more = {}) => spawnSync(SCRIPT, args, { encoding: "utf8", timeout: 60_000, env: { ...s.env, ...more } }),
+		async neighbour() {
+			assert.equal(a.tmux("split-window", "-d", "-t", "%0", "/bin/bash --norc --noprofile").status, 0);
+			await until(() => /\$/.test(a.tmux("capture-pane", "-p", "-t", "%1").stdout.trimEnd().split("\n").at(-1)), "its prompt");
+		},
+		share: () => a.tmux("set-option", "-w", "-t", "%0", "synchronize-panes", "on"),
+		screen: (pane) => a.tmux("capture-pane", "-p", "-t", pane).stdout,
+	};
+}
+
+for (const [name, args] of Object.entries(PLAIN)) {
+	test(`a pane left scrolled back gets its pi again: ${name}`, { skip: noTmux, timeout: 90_000 }, async (t) => {
+		const p = await plain(t);
+		p.a.tmux("copy-mode", "-t", "%0");
+		assert.equal(p.a.tmux("display-message", "-p", "-t", "%0", "#{pane_in_mode}").stdout.trim(), "1");
+		assert.equal(p.run(args(p.root)).status, 0);
+		await until(() => p.starts().length === 2, "pi is back", 15_000);
+		await until(() => /resumed as pid/.test(readFileSync(p.log, "utf8")), "the log says so");
+		assert.match(p.starts()[1], name.startsWith("--session") ? /forked\.jsonl$/ : /session 0\.jsonl$/);
+		assert.equal(p.a.tmux("list-panes", "-a").stdout.trim().split("\n").length, 1, "in its own pane");
+	});
+
+	test(`a pi whose pane shares its keys is left alone, and that is said: ${name}`, { skip: noTmux, timeout: 90_000 }, async (t) => {
+		const p = await plain(t);
+		await p.neighbour();
+		p.share();
+		const before = p.screen("%1");
+		for (const extra of [["--foreground"], ["--dry-run"]]) {
+			const { status, stdout } = p.run([...args(p.root), ...extra]);
+			assert.equal(status, 0);
+			assert.match(stdout, SHARED);
+			assert.doesNotMatch(stdout, /would restart|asking pid/);
+		}
+		assert.equal(p.run(args(p.root)).status, 0);
+		await until(() => existsSync(p.log) && /done/.test(readFileSync(p.log, "utf8")), "the background run ends");
+		assert.match(readFileSync(p.log, "utf8"), SHARED);
+		process.kill(p.a.pid, 0);
+		assert.ok(existsSync(path.join(p.live, `${p.a.pid}.json`)));
+		assert.equal(p.starts().length, 1);
+		assert.equal(p.screen("%1"), before, "nothing typed next door");
+	});
+}
+
+test("keys shared while pi was still leaving: pi comes back in a window of its own, nothing typed", { skip: noTmux, timeout: 90_000 }, async (t) => {
+	const p = await plain(t);
+	await p.neighbour();
+	writeFileSync(path.join(p.root, "sync-on-exit"), "");
+	const before = p.screen("%1");
+	const { stdout } = p.run(["--only", "%0", "--foreground"]);
+	assert.match(stdout, /keys typed there go to other panes too now: resuming in a new window/);
+	assert.match(stdout, /resumed as pid/);
+	assert.equal(p.starts().length, 2);
+	assert.equal(p.screen("%1"), before);
+	assert.equal(p.a.tmux("list-windows", "-a").stdout.trim().split("\n").length, 2);
+});
+
+test("--reload-old types nothing into a pane that shares its keys", { skip: noTmux, timeout: 90_000 }, async (t) => {
+	const p = await plain(t);
+	const { socket } = JSON.parse(readFileSync(path.join(p.live, `${p.a.pid}.json`), "utf8"));
+	rmSync(path.join(p.live, `${p.a.pid}.json`));
+	mkdirSync(path.join(p.root, ".claude", "sessions"), { recursive: true });
+	writeFileSync(path.join(p.root, ".claude", "sessions", `${p.a.pid}.json`), '{"status":"idle"}');
+	await p.neighbour();
+	p.share();
+	const { stdout } = p.run(["--reload-old", "--foreground"], { TMUX: `${socket},1,0` });
+	assert.match(stdout, /\(%0\): no restart extension yet, and keys typed there go to other panes too \(synchronize-panes\): \/reload it yourself/);
+	for (const pane of ["%0", "%1"]) assert.doesNotMatch(p.screen(pane), /\/reload/);
 });
 
 test("two sockets one pane and pid replacement: only the named pi restarts, in its own pane", { skip: noTmux, timeout: 90_000 }, async (t) => {
