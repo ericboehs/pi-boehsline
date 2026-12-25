@@ -42,7 +42,9 @@ for (const [file, sha256] of Object.entries(SHARED)) {
 		assert.equal(createHash("sha256").update(bytesOf(file)).digest("hex"), sha256);
 	});
 	const theirs = join(botsunFixtures, file);
-	test(`${file} is byte-identical to Botsun's`, { skip: !existsSync(theirs) && `no ${theirs}` }, () => {
+	// Skipped only without a checkout (always so in CI): a file Botsun renamed or dropped fails.
+	test(`${file} is byte-identical to Botsun's`, { skip: !existsSync(botsunFixtures) && `no Botsun checkout at ${botsunFixtures}` }, () => {
+		assert.ok(existsSync(theirs), `Botsun has no test/fixtures/${file} any more`);
 		assert.ok(readFileSync(theirs).equals(bytesOf(file)), `re-copy botsun/test/fixtures/${file}`);
 	});
 }

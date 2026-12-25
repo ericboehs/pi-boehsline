@@ -13,6 +13,7 @@ const REFUSED = /isn't running that idle pi any more: nothing restarted/;
 const which = (name) => spawnSync("/bin/sh", ["-c", `command -v ${name}`], { encoding: "utf8" }).stdout.trim();
 const TOOLS = { tmux: which("tmux"), jq: which("jq") };
 const noTmux = Object.values(TOOLS).some((found) => !found) && "needs tmux and jq";
+if (process.env.CI) test("CI has tmux and jq, so nothing below is skipped", () => assert.equal(noTmux, false));
 
 function executable(file, text) {
 	writeFileSync(file, text, { mode: 0o755 });

@@ -24,6 +24,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
+      # pi-restart-all's tests run it on throwaway tmux servers, and fail in CI without these.
+      - run: sudo apt-get update && sudo apt-get install -y tmux jq
       - run: npm install --no-audit --no-fund
       # pi's own packages are runtime peers; link the pinned version for the tests.
       - run: scripts/typecheck.sh --link-only
@@ -40,6 +42,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - run: brew install tmux jq
       - run: npm install --no-audit --no-fund
       - run: scripts/typecheck.sh --link-only
       - run: npm test
