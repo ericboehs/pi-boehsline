@@ -31,6 +31,9 @@
 
 ### Fixed
 
+- canvas: mail keeps text around plain parts and accepts a full 254-character Message-ID inside brackets. Slack DM prompts agree with the card, and Teams prompts quote the author's name.
+- provider-usage: a Nexus timeout while reading the reply now says the request timed out, just like a timeout waiting for headers.
+- rex-tab: pi leaves the tab alone if its state folder is a symbolic link.
 - botsun-owner: after a `/reload` the `features` line says `reloaded: true` once, so the phone's Reload ends in "Reloaded" and not in an error after 20 seconds. Needs a Botsun host that reads it. Tests: `test/botsun-owner-reload.test.mjs`.
 - botsun-owner: a phone message that Stop, Close or Esc takes back out of pi's queue no longer shows twice on the phone when it is sent again. The session file says it was withdrawn (`botsun-steer-withdrawn`), so Botsun doesn't give its id to the next message. Tests: `test/botsun-owner.test.mjs`.
 - botsun-owner: taking the connection back from Botsun's core (test mode) sends the statuses, todo, usage and open question as they are now, so what ended during that reload doesn't stay on the phone. Nothing changes without core. Tests: `test/botsun-owner-reload.test.mjs`.
