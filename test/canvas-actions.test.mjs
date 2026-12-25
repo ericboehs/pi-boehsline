@@ -2354,8 +2354,10 @@ test("an Outlook op builds the exact teems argv from a Graph id or a short id, a
     assert.equal(r.status, 400, `${op} ${JSON.stringify(args)}`);
   }
   assert.equal(calls.length, before, "a refused id never reached teems");
-  assert.equal(argvFor("outlook.archive", { id: "-AAMkADU2" }).error, "id must be a Graph message id or its 8-character short id");
+  assert.equal(argvFor("outlook.archive", { id: "-AAMkADU2" }).error, "id must be a Graph message id or its 16-character short id");
   assert.equal(argvFor("outlook.archive", { id: TEEMS_SHORT }).id, TEEMS_SHORT, "the id is carried for the caller");
+  const current = "0a1b2c3d4e5f6789";
+  assert.deepEqual(argvFor("outlook.archive", { id: current }).argv, ["mail", "archive", current, "--no-interactive"]);
 });
 
 test("an Outlook op maps teems' exit 3 to one fixed sign-in line and never repeats its output", async () => {

@@ -98,7 +98,7 @@ const checkId = (value) => {
 
 const checkGraphId = (value) => {
   const id = typeof value === "number" && Number.isInteger(value) ? String(value) : value;
-  if (typeof id !== "string" || id.startsWith("-") || !GRAPH_ID_RE.test(id)) return { error: "id must be a Graph message id or its 8-character short id" };
+  if (typeof id !== "string" || id.startsWith("-") || !GRAPH_ID_RE.test(id)) return { error: "id must be a Graph message id or its 16-character short id" };
   return { ok: id };
 };
 
