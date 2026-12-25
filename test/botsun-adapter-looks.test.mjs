@@ -126,6 +126,25 @@ test('/icon with Botsun away is drawn at once, held by core, and never offered b
 	assert.equal(p.notes.at(-1)[1], '/icon needs Botsun or its icon export (~/.local/share/botsun/icons)');
 });
 
+test('two picks refused one after the other put back the look from before the first', async t => {
+	const p = await mount(t, { branch: [{ type: 'custom', customType: 'session-icon', data: { look: 'ghost', color: 'mint', source: 'auto' } }] });
+	await p.s.fire('session_start', { reason: 'resume' }, p.ctx);
+	p.up();
+	let refuse;
+	p.core.answer = () => new Promise(done => { refuse = done; });
+	const first = p.type('heart pink');
+	p.looks().announce({ look: 'heart', color: 'pink' });
+	p.s.pi.events.emit('session-icon:set', { look: 'hyrule.fairy', color: 'pink', sessionId: 'sid' });
+	refuse({ ok: false, error: 'no' });
+	await first;
+	p.looks().announce({ look: null, color: null, outcome: 'refused' });
+	assert.deepEqual(p.drawn(), { look: 'ghost', color: 'mint', source: 'auto' });
+	p.s.pi.events.emit('session-icon:set', { look: 'heart', color: 'pink', sessionId: 'sid' });
+	p.looks().announce({ look: 'heart', color: 'pink', outcome: 'saved' });
+	p.looks().announce({ look: null, color: null, outcome: 'refused' });
+	assert.deepEqual(p.drawn(), { look: null, color: null, source: 'botsun' }, 'a look from before a saved one is over');
+});
+
 test('a choice whose conversation or core is gone does nothing', async t => {
 	const p = await mount(t);
 	await p.s.fire('session_start', { reason: 'startup' }, p.ctx);

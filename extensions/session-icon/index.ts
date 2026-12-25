@@ -251,6 +251,7 @@ export default function (pi: ExtensionAPI) {
 			set(own);
 			return;
 		}
+		if (outcome === "saved") own = null;
 		const same = current?.look === look.look && (!look.look || current?.color === look.color);
 		const key = current ? `${current.look}/${current.color}/${current.source}` : "";
 		// A look of its own that Botsun doesn't have yet goes over once (a refusal stands), and only if
@@ -313,9 +314,11 @@ export default function (pi: ExtensionAPI) {
 		const look = choice.kind === "set" ? choice.look : null;
 		const had = current;
 		if (!held) own = had;
+		const waited = held;
+		held = true;
 		const answer = await core.host.choose(asked, choice);
 		if (stopped || sessionId !== asked) return true;
-		held = !!answer.held;
+		held = !!answer.held || (held && waited);
 		if (!answer.ok) ctx.ui.notify(answer.error ?? "Botsun refused the icon", "error");
 		else if (answer.held === "offline") {
 			const kept = look ? color ?? had?.color ?? null : null;
