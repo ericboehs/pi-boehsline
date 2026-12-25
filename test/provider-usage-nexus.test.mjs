@@ -267,7 +267,8 @@ test("Nexus fetch: a non-loopback http override falls back to the default https 
 });
 
 test("Nexus fetch: a fixture timeout after headers uses the same safe message", async t => {
-  await setupNexus(t, { key: "key-fixture-stream" });
+  const env = await setupNexus(t, { key: "key-fixture-stream" });
+  writeFileSync(env.userFile, JSON.stringify({ name: USER }));
   t.mock.method(globalThis, "fetch", async () => new Response(new ReadableStream({
     start(controller) { controller.error(new DOMException("fixture details", "TimeoutError")); },
   })));
@@ -275,7 +276,8 @@ test("Nexus fetch: a fixture timeout after headers uses the same safe message", 
 });
 
 test("Nexus fetch: a chunked fixture over the byte cap is cancelled without content-length", async t => {
-  await setupNexus(t, { key: "key-fixture-stream" });
+  const env = await setupNexus(t, { key: "key-fixture-stream" });
+  writeFileSync(env.userFile, JSON.stringify({ name: USER }));
   let cancelled = false;
   const chunk = Buffer.from("é".repeat(262145));
   let sent = 0;
