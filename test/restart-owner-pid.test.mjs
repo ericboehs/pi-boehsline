@@ -302,7 +302,7 @@ setInterval(() => {}, 1000);
 	const all = [];
 	t.after(() => {
 		for (const { name } of all) spawnSync(TOOLS.tmux, ["-L", name, "kill-server"], { env });
-		rmSync(root, { recursive: true, force: true });
+		rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); // its shells may still be leaving
 	});
 	for (let i = 0; i < count; i++) {
 		const name = `p6e-${process.pid}-${i}`;
