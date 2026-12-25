@@ -12,6 +12,7 @@
 
 import "./helpers/acme-settings.mjs";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -107,11 +108,22 @@ else done("[]");`,
 	return bin;
 }
 
+/** Whether a command from that folder's bin (a fake slk) still runs. */
+const fakesRunning = (dir) => spawnSync("ps", ["-A", "-o", "args="], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).stdout.includes(`${dir}/bin/`);
+
 /** A real /watch start against the fake slk, scaled down (fast settings merged over the defaults). */
 async function startWatch(t, fast, initial, poll = {}) {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "watch-fast-"));
-	// Retries: a stopped watch's last writes can land while rm walks the tree (ENOTEMPTY under load).
-	t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+	let stop = () => {};
+	let saved = {};
+	// One hook, in this order (after hooks run as registered): the watch stops, its last reads end, and only then
+	// the fake slk leaves the PATH (a read started later would run the real one) and the folder it writes to goes.
+	t.after(async () => {
+		await stop();
+		for (let quiet = 0; quiet < 2; await sleep(50)) quiet = fakesRunning(dir) ? 0 : quiet + 1;
+		for (const [k, v] of Object.entries(saved)) v === undefined ? delete process.env[k] : (process.env[k] = v);
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
 	const state = (o) => fs.writeFileSync(path.join(dir, "state.json"), JSON.stringify(o));
 	const activity = (o) => fs.writeFileSync(path.join(dir, "activity.json"), JSON.stringify(o));
 	state(initial);
@@ -127,11 +139,8 @@ async function startWatch(t, fast, initial, poll = {}) {
 		PI_WATCH_PREP: "off",
 		XDG_CACHE_HOME: path.join(dir, "cache"),
 	};
-	const saved = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+	saved = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
 	Object.assign(process.env, env);
-	t.after(() => {
-		for (const [k, v] of Object.entries(saved)) v === undefined ? delete process.env[k] : (process.env[k] = v);
-	});
 	const mod = await import(`../extensions/opt-in/watch/index.ts?fast=${Date.now()}-${Math.random()}`);
 	const { default: watch, FAST, POLL } = mod;
 	// Scaled down 20x-50x, and active around the clock so the test runs any day.
@@ -162,8 +171,8 @@ async function startWatch(t, fast, initial, poll = {}) {
 		ui: { notify: (m, level) => notes.push(`${level}: ${m}`), setWidget: () => {}, getEditorText: () => "" },
 	};
 	handlers.session_start({}, ctx);
+	stop = () => commands.watch.handler("stop", ctx);
 	await commands.watch.handler("start", ctx);
-	t.after(() => commands.watch.handler("stop", ctx));
 	const calls = () =>
 		fs.existsSync(path.join(dir, "calls.jsonl"))
 			? fs.readFileSync(path.join(dir, "calls.jsonl"), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l))
@@ -172,6 +181,18 @@ async function startWatch(t, fast, initial, poll = {}) {
 	const polls = () => calls().filter((c) => c.cmd === "activity" && c.ws === "guild");
 	return { dir, state, activity, commands, ctx, notes, calls, polls, POLL };
 }
+
+test("a test that ends mid-poll leaves nothing behind: the watch stops before its folder and PATH go", async () => {
+	const hooks = [];
+	const before = process.env.PATH;
+	const { dir } = await startWatch({ after: (hook) => hooks.push(hook) }, { tickMs: 50, gapMs: 100 }, { channels: [], dms: [] });
+	await until(() => fakesRunning(dir), 5000, "a read in flight");
+	for (const hook of hooks) await hook();
+	assert.equal(fakesRunning(dir), false);
+	assert.equal(process.env.PATH, before);
+	await sleep(600);
+	assert.equal(fs.existsSync(dir), false, "and nothing writes it again");
+});
 
 test("the fast check: only unread, no full poll before the floor unless it changes, a change brings one within a tick, no overlap", async (t) => {
 	const { state, commands, ctx, notes, calls, polls } = await startWatch(
