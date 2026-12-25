@@ -1,7 +1,7 @@
 // Nexus plan meter: the API key against a local test server only. Synthetic keys; no real network.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createServer } from "node:http";
+import { createServer, Server } from "node:http";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -72,7 +72,7 @@ const usageBody = () => ({
 });
 
 /** A gateway that answers like api.fireworks.ai for one key; `routes` may override a path per test. */
-async function setupNexus(t, { key, secretCommand } = {}) {
+async function setupNexus(t, { key, secretCommand, offline = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "nexus-"));
   const config = join(dir, "boehsline.json");
   writeFileSync(config, JSON.stringify({ secrets: { command: secretCommand ?? [] } }));
@@ -100,11 +100,11 @@ async function setupNexus(t, { key, secretCommand } = {}) {
     res.statusCode = 404;
     res.end("{}");
   });
-  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  if (!offline) await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const keys = ["PI_CODING_AGENT_DIR", "BOEHSLINE_CONFIG", KEY_ENV, "NEXUS_GATEWAY_URL"];
   const saved = Object.fromEntries(keys.map(k => [k, process.env[k]]));
   Object.assign(process.env, {
-    PI_CODING_AGENT_DIR: dir, BOEHSLINE_CONFIG: config, NEXUS_GATEWAY_URL: `http://127.0.0.1:${server.address().port}`,
+    PI_CODING_AGENT_DIR: dir, BOEHSLINE_CONFIG: config, NEXUS_GATEWAY_URL: offline ? "" : `http://127.0.0.1:${server.address().port}`,
   });
   delete process.env[KEY_ENV];
   if (key && !secretCommand) process.env[KEY_ENV] = key;
@@ -113,8 +113,10 @@ async function setupNexus(t, { key, secretCommand } = {}) {
       if (saved[k] === undefined) delete process.env[k];
       else process.env[k] = saved[k];
     }
-    server.closeAllConnections?.();
-    await new Promise(resolve => server.close(resolve));
+    if (server.listening) {
+      server.closeAllConnections?.();
+      await new Promise(resolve => server.close(resolve));
+    }
     rmSync(dir, { recursive: true, force: true });
   });
   const userFile = join(dir, "nexus-user.json");
@@ -267,7 +269,8 @@ test("Nexus fetch: a non-loopback http override falls back to the default https 
 });
 
 test("Nexus fetch: a fixture timeout after headers uses the same safe message", async t => {
-  const env = await setupNexus(t, { key: "key-fixture-stream" });
+  t.mock.method(Server.prototype, "listen", () => assert.fail("mock stream must not listen"));
+  const env = await setupNexus(t, { key: "key-fixture-stream", offline: true });
   writeFileSync(env.userFile, JSON.stringify({ name: USER }));
   t.mock.method(globalThis, "fetch", async () => new Response(new ReadableStream({
     start(controller) { controller.error(new DOMException("fixture details", "TimeoutError")); },
@@ -276,7 +279,8 @@ test("Nexus fetch: a fixture timeout after headers uses the same safe message", 
 });
 
 test("Nexus fetch: a chunked fixture over the byte cap is cancelled without content-length", async t => {
-  const env = await setupNexus(t, { key: "key-fixture-stream" });
+  t.mock.method(Server.prototype, "listen", () => assert.fail("mock stream must not listen"));
+  const env = await setupNexus(t, { key: "key-fixture-stream", offline: true });
   writeFileSync(env.userFile, JSON.stringify({ name: USER }));
   let cancelled = false;
   const chunk = Buffer.from("é".repeat(262145));
