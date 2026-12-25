@@ -4536,6 +4536,7 @@ function main(pi: ExtensionAPI): void {
 			// And what the phone shows from hello: context use and the stash, fresh, not after the next run.
 			write(conn, "context", { context: (() => { try { return context(); } catch { return null; } })() });
 			write(conn, "stash", { stash: stashLine(conn) });
+			if ("coreP2" in conn) afterCore();
 			// A replaced session isn't running or waiting on anything.
 			if (conn.busy) { conn.busy = false; writeIdle(conn); }
 			if (conn.prompt) { conn.prompt = null; conn.promptDepth = 0; write(conn, "prompt_end"); }
@@ -4733,6 +4734,17 @@ function main(pi: ExtensionAPI): void {
 	const stopCatalog = provideIconCatalog(() => namingCatalogFor(conn));
 	const stopSuggestions = onIconSuggestion((suggestion) => suggestIconLine(conn, suggestion));
 	const stopPicks = onIconPick((pick) => pickIconLine(conn, pick));
+	// Botsun's core had the connection: what ended between the two loads is still on the phone.
+	const afterCore = () => {
+		if (!conn) return;
+		const statuses = statusesLine(), todo = todoLine(), usage = usageLine();
+		[lastStatuses, lastTodo, lastUsage] = [statuses, todo, usage].map((said) => JSON.stringify(said)) as [string, string, string];
+		write(conn, "statuses", { statuses });
+		write(conn, "todo", { todo });
+		write(conn, "usage", { usage });
+		lastAsk = "unknown";
+		reportAsk();
+	};
 	// The session's subagents (lib/children.ts): a start or an end at once, progress at most once a second.
 	bindChildren(pi.events);
 	let subagentsTimer: ReturnType<typeof setTimeout> | undefined;

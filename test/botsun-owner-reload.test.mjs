@@ -823,3 +823,36 @@ test("a warning after the reload is sent once, by the new copy", async () => {
 	await until(() => notices().length === 2, "the new copy's notice, its repeat guard its own");
 	assert.deepEqual(shown, ["same words", "same words"]);
 });
+
+for (const [who, core] of [["Botsun's core", true], ["botsun-owner", false]]) {
+	test(`taking over from ${who}, ${core ? "what ended in between is cleared on the phone" : "nothing extra is sent"}`, async () => {
+		const { publishStatuses } = await import("../lib/footer-snapshot.ts");
+		const { publishTodo } = await import("../lib/todo-snapshot.ts");
+		const { offerPrompt } = await import("../lib/remote-prompts.ts");
+		const srv = await botsun();
+		publishStatuses([["one", "old status"]]);
+		publishTodo([{ text: "old task", status: "open" }]);
+		const old = offerPrompt([{ question: "Old?", options: [{ label: "Yes" }] }], {});
+		cleanups.push(() => { old.dispose(); publishStatuses([]); publishTodo([]); });
+		const a = await first(srv, "A");
+		const hello = srv.lines.find((l) => l.type === "hello");
+		assert.deepEqual([hello.statuses.length, hello.todo.total, hello.ask.id], [1, 1, old.id]);
+		const at = srv.lines.length;
+		await a.stop("reload");
+		if (core) held().coreP2 = { version: 1, phase: "yielding", generation: {} };
+		publishStatuses([]);
+		publishTodo([]);
+		old.dispose();
+		const b = await mount("B");
+		await b.start("reload");
+		await until(() => srv.lines.slice(at).some((l) => l.type === "stash"), "the takeover's lines");
+		await new Promise((r) => setTimeout(r, 50));
+		const shown = srv.lines.slice(at).filter((l) => ["statuses", "todo", "ask", "ask_end"].includes(l.type));
+		assert.deepEqual(shown.map((l) => [l.type, l.statuses ?? l.todo]), core ? [["statuses", []], ["todo", null], ["ask_end", undefined]] : []);
+		if (!core) return;
+		const next = offerPrompt([{ question: "Next?", options: [{ label: "Yes" }] }], {});
+		await until(() => srv.lines.at(-1).ask?.id === next.id, "a new question");
+		next.dispose();
+		await until(() => srv.lines.at(-1).type === "ask_end", "its end");
+	});
+}
