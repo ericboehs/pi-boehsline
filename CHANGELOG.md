@@ -30,6 +30,7 @@
 
 ### Fixed
 
+- botsun-owner: a call's record is acknowledged to Botsun only once it is on disk. pi writes a new session's file with the first reply, so a record sent before that was confirmed and then lost if pi quit first. Tests: `test/botsun-owner-reload.test.mjs`.
 - session-icon: an `/icon` that Botsun's core fails on says so, and a later refusal no longer puts back a look from before it. Tests: `test/botsun-adapter-looks.test.mjs`.
 - botsun-adapter: when Botsun's core lets go, the icon catalog, suggestions and picks go back to botsun-owner if it is still loaded; naming got no catalog until `/reload`. Tests: `test/botsun-adapter-looks.test.mjs`.
 - botsun-owner: Resume clears "The phone that queued this isn't paired any more" from every waiting message, not only from the next one as it goes. Tests: `test/botsun-owner.test.mjs`.

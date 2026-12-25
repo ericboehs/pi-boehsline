@@ -297,6 +297,8 @@ interface Conn {
 	events?: EventState;
 	sendMessage?: EventSink["sendMessage"];
 	calls?: CallSink;
+	/** Answers for call records pi has only in memory so far: they go once its session file is written. */
+	callAcks?: Map<string, Record<string, unknown>>;
 	/** Words a compaction held that go back to the phone (its 10-minute cap, or a session ending on them),
 	 * kept until Botsun says the phone has them (a returned_ack line): they never go to pi again, and
 	 * never vanish. Sent again after every hello. */
@@ -1221,7 +1223,8 @@ export function serverLine(c: Conn, line: string): boolean {
 		try {
 			const ack = acceptCall(frame, c.calls);
 			if (!ack) return false;
-			c.sock.write(JSON.stringify(ack) + "\n");
+			(c.callAcks ??= new Map()).set(ack.id, ack);
+			flushCallAcks(c);
 			return true;
 		} catch { return false; }
 	}
@@ -1251,6 +1254,14 @@ export function serverLine(c: Conn, line: string): boolean {
 	if (c.boundId !== c.sessionId) return true; // for a conversation pi has left: read, not kept
 	c.sandboxToken = { token, expiresAt: Date.now() + ttl * 1000 };
 	return true;
+}
+
+/** pi writes a session's file with the first reply, so a call's record in a new one can still be lost: Botsun
+ * hears it was taken only once the file is there (and sends it again to the next connection until then). */
+function flushCallAcks(c: Conn): void {
+	if (!c.callAcks?.size || !c.connected || !c.sock || !c.sessionFile || !existsSync(c.sessionFile)) return;
+	for (const ack of c.callAcks.values()) c.sock.write(JSON.stringify(ack) + "\n");
+	c.callAcks.clear();
 }
 
 /** As many host features as Botsun's own list keeps (OwnerSessions::MAX_FEATURES). */
@@ -4151,6 +4162,7 @@ function main(pi: ExtensionAPI): void {
 	const flushPendingIcon = async (ctx: ExtensionContext) => {
 		const c = conn;
 		if (!c) return;
+		flushCallAcks(c);
 		if (!c.iconPending) flushSuggestion(c); // a suggestion held for the file goes once it is written
 		flushPending(c, (error) => {
 			try { ctx.ui.notify(error, "error"); } catch {}
@@ -4479,6 +4491,7 @@ function main(pi: ExtensionAPI): void {
 				conn.icon = undefined; // the look was the session pi left; the next icons line says this one's
 				conn.iconPending = undefined;
 				conn.iconSuggested = undefined;
+				conn.callAcks = undefined; // never written: Botsun still has them
 			}
 			const left = info.sessionId !== conn.sessionId;
 			if (!("boundId" in conn)) conn.boundId = conn.sessionId; // a connection from before boundId: its hello's
