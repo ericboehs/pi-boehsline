@@ -22,6 +22,8 @@
 #
 # Usage: pi-restart-all [--dry-run] [--foreground] [--wait SECONDS] [--only PANE]
 #                      [--session FILE] [--cd DIR] [--reload-old]
+#        pi-restart-all --only PANE --owner-pid PID [--dry-run] [--foreground] [--wait SECONDS]
+#   --owner-pid restarts that one idle pi in that pane, or nothing.
 #   Runs detached by default (it may restart the pi that started it); the log is
 #   ~/.local/state/pi-restart/last.log.
 set -u
@@ -40,7 +42,7 @@ while [ $# -gt 0 ]; do
     --owner-pid) owner_pid="${2:?--owner-pid needs a process id}"; shift ;;
     --session) session_opt="${2:?--session needs a session file}"; shift ;;
     --cd) cd_opt="${2:?--cd needs a directory}"; shift ;;
-    -h|--help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) awk 'NR == 1 { next } !/^#/ { exit } { sub(/^# ?/, ""); print }' "$0"; exit 0 ;;
     *) echo "pi-restart-all: unknown option $1" >&2; exit 2 ;;
   esac
   shift

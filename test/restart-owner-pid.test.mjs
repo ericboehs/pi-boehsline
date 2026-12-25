@@ -269,7 +269,16 @@ test("--only alone hands over exactly as before", async (t) => {
 	const q = (value) => spawnSync("bash", ["-c", 'printf "%q" "$1"', "_", value], { encoding: "utf8" }).stdout;
 	assert.equal(f.tmuxCalls().trim(), `run-shell -b env ${q(`PATH=${f.env.PATH}`)} SHELL=/bin/bash ${q(`XDG_STATE_HOME=${f.state}`)} ${q(SCRIPT)} ` +
 		`--foreground --wait 900 --only %12  >${q(path.join(f.state, "pi-restart", "last.log"))} 2>&1 </dev/null`);
-	assert.doesNotMatch(f.run(["--help"]).stdout, /owner-pid/);
+});
+
+test("--help says all of the header, --owner-pid and where the log is included", async (t) => {
+	const f = await fake(t);
+	const { status, stdout } = f.run(["--help"]);
+	assert.equal(status, 0);
+	assert.match(stdout, /^pi-restart-all: restart every pi/);
+	assert.match(stdout, /--only PANE --owner-pid PID/);
+	assert.match(stdout, /pi-restart\/last\.log\.\n$/);
+	assert.doesNotMatch(stdout, /set -u|^#/m);
 });
 
 test("--owner-pid knows its pi by its start time whatever the locale and time zone it was asked in", async (t) => {

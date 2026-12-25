@@ -30,6 +30,7 @@
 
 ### Fixed
 
+- restart: `pi-restart-all --help` shows its whole header, `--owner-pid` and the log's path included; it stopped mid-sentence. Tests: `test/restart-owner-pid.test.mjs`.
 - restart: `--owner-pid` compares a pi's start time in one locale and time zone, so a caller with `LC_TIME` or `TZ` set no longer gets a restart refused. Tests: `test/restart-owner-pid.test.mjs`.
 - restart, botsun-owner: a pi asked to restart twice at once (Restart tapped twice, or tapped while `pi-restart-all` runs) comes back once. Both runs used to resume it: the second typed the command into the starting pi, or opened a second pi on the same session. A run now claims the pi first and any other says "already restarting"; a claim left by a killed run doesn't count. The owner refuses a second Restart within 20 s. Tests: `test/restart-owner-pid.test.mjs`, `test/botsun-owner.test.mjs`.
 - restart, cd, botsun-owner: a restart no longer loses a pi whose pane was left scrolled back (copy mode swallowed the typed command), and never types into a pane with `synchronize-panes` on: that pi is left running, and the log and output say so. Every use of `pi-restart-all`, `/cd` included; `--reload-old` skips such a pane too.
