@@ -198,6 +198,14 @@ function logLine(message: string): Promise<void> {
 /** For the .catch of a background refresh nothing awaits: a rethrow there is an
  *  unhandled rejection, which ends pi. A stale ctx is the session going away;
  *  anything else is logged and dropped, and the next poll tries again. */
+/** Records how a fetch ended. The lease can be gone by then (a fetch, or a sleeping Mac, past the hold cap):
+ *  the fetch's own error is still the one to report. */
+function markFailed(mark: ReturnType<typeof begin> | undefined, err: unknown): void {
+  try {
+    mark?.(err instanceof MissingBillingCredential ? 'skipped' : 'failed', err instanceof Error && isRateLimitError(err));
+  } catch {}
+}
+
 function dropBackgroundError(driverId: string): (err: unknown) => void {
   return (err) => {
     if (isStaleCtxError(err)) return;
@@ -658,7 +666,7 @@ async function refreshDriver(
     if (driver.updateEvent) safeEmit(pi, driver.updateEvent);
     return display;
   } catch (err) {
-    mark?.(err instanceof MissingBillingCredential ? 'skipped' : 'failed', err instanceof Error && isRateLimitError(err));
+    markFailed(mark, err);
     // Session went away mid-fetch (reload/switch): bail silently, no backoff.
     if (isStaleCtxError(err)) {
       if (options.surfaceError) throw new Error("session context is stale");
@@ -839,7 +847,7 @@ export async function backgroundPollOnce(
     if (backgroundWarned.delete(driver.id)) await logLine(`[${driver.id}] background poll recovered`);
     return "fetched";
   } catch (err) {
-    mark?.(err instanceof MissingBillingCredential ? 'skipped' : 'failed', err instanceof Error && isRateLimitError(err));
+    markFailed(mark, err);
     if (err instanceof MissingBillingCredential) return "signed-out";
     if (!isStaleCtxError(err) && !backgroundWarned.has(driver.id)) {
       backgroundWarned.add(driver.id);

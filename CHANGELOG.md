@@ -30,6 +30,7 @@
 
 ### Fixed
 
+- provider-usage: a usage fetch that ends after its lock ran out (a fetch hung for 10 minutes, a Mac that slept) is a failed fetch with its own reason, not a "lost usage lease" error. Tests: `test/provider-usage-background.test.mjs`.
 - botsun-owner: a call's record is acknowledged to Botsun only once it is on disk. pi writes a new session's file with the first reply, so a record sent before that was confirmed and then lost if pi quit first. Tests: `test/botsun-owner-reload.test.mjs`.
 - session-icon: an `/icon` that Botsun's core fails on says so, and a later refusal no longer puts back a look from before it. Tests: `test/botsun-adapter-looks.test.mjs`.
 - botsun-adapter: when Botsun's core lets go, the icon catalog, suggestions and picks go back to botsun-owner if it is still loaded; naming got no catalog until `/reload`. Tests: `test/botsun-adapter-looks.test.mjs`.

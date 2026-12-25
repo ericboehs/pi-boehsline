@@ -213,6 +213,15 @@ test("a hung fetch times out and counts as failed; the cache lock stays held, ke
   assert.equal(existsSync(lock), false, "released once the fetch settled");
 });
 
+test("a fetch that times out after its lock's hold cap is still a failed poll, with its own reason", async (t) => {
+  const env = setup(t);
+  env.writeCache(Date.now() - 2 * INTERVAL);
+  // Another driver's id: a failure is logged once a streak, and grok's is under way above.
+  const slow = { ...grok, id: "codex-window", fetch: () => new Promise(() => {}) };
+  assert.equal(await backgroundPollOnce(ctxWith("oauth"), slow, INTERVAL, 120, 5, 20), "failed");
+  assert.match(readFileSync(path.join(env.dir, "provider-usage.log"), "utf8"), /\[codex-window\] background poll failed: timed out/);
+});
+
 test("a fetch hung past the hold cap stops being kept fresh, and its lock is no longer released by it", async (t) => {
   const env = setup(t);
   env.writeCache(Date.now() - 2 * INTERVAL);
