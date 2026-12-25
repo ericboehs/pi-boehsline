@@ -268,6 +268,47 @@ test("a reload keeps the connection: no bye, no second hello, the same socket fi
 	assert.deepEqual(srv.types().filter((t) => t === "hello" || t === "bye"), ["hello"]);
 });
 
+const saysBack = (srv) => srv.lines.filter((l) => "reloaded" in l).map((l) => [l.type, l.reloaded]);
+
+test("a reload says it is back once, on its features line, with no hello; the next features line doesn't", async () => {
+	const srv = await botsun();
+	const a = await first(srv, "A");
+	const b = await swap(a, "B");
+	await answersAlone(srv, "B");
+	assert.deepEqual(saysBack(srv), [["features", true]]);
+	assert.equal(srv.types().filter((t) => t === "hello").length, 1);
+	const lines = () => srv.lines.filter((l) => l.type === "features");
+	const before = lines().length;
+	held().reload = undefined;
+	await b.fire("session_start", { reason: "startup" });
+	await until(() => lines().length > before, "a second features line");
+	await answersAlone(srv, "B");
+	assert.deepEqual(saysBack(srv), [["features", true]]);
+});
+
+for (const [reason, sid] of [["new", "sid-b"], ["resume", "sid-b"], ["fork", "sid-b"], ["reload", "sid-b"]]) {
+	test(`a ${reason} into another conversation doesn't say it is back from a reload`, async () => {
+		const srv = await botsun();
+		const a = await first(srv, "A");
+		await swap(a, "B", { reason, sid });
+		await answersAlone(srv, "B");
+		assert.ok(srv.types().includes("features"));
+		assert.deepEqual(saysBack(srv), []);
+	});
+}
+
+test("a reload while Botsun is away says only hello once it is back", async () => {
+	const srv = await botsun();
+	const a = await first(srv, "A");
+	await srv.stop();
+	await until(() => held().retryTimer, "a retry");
+	await swap(a, "B");
+	const again = await botsun(srv.path);
+	await until(() => again.types().includes("hello"), "a hello");
+	await answersAlone(again, "B");
+	assert.deepEqual(saysBack(again), []);
+});
+
 test("the socket is 0600 as soon as it is there, in a 0700 folder", async () => {
 	await botsun();
 	mkdirSync(ownerDir, { recursive: true });

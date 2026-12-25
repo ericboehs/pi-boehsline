@@ -3421,13 +3421,13 @@ function featureList(c: Conn): string[] {
 }
 
 /** A features line; unless forced, only when they changed since Botsun was last told (restart comes and goes). */
-function reportFeatures(c: Conn, force = true): void {
+function reportFeatures(c: Conn, force = true, reloaded = false): void {
 	const features = featureList(c);
 	const queue = queueStamp(c);
 	const key = JSON.stringify({ features, queue });
 	if (!force && key === c.featuresSent) return;
 	c.featuresSent = key;
-	write(c, "features", { features, queue });
+	write(c, "features", { features, queue, ...(reloaded ? { reloaded } : {}) });
 }
 
 /** The conversation a sandbox template's pi was started in, from its first session: Botsun starts it
@@ -4536,7 +4536,7 @@ function main(pi: ExtensionAPI): void {
 			reportSubagents(conn);
 			// A reload may have added or dropped commands: the phone's "/" list follows.
 			try { write(conn, "commands", { commands: commands() }); } catch {}
-			try { reportFeatures(conn); publishQueue(conn); } catch {}
+			try { reportFeatures(conn, true, _event.reason === "reload" && !left && !!conn.server?.listening); publishQueue(conn); } catch {}
 			try { sendModels(conn, models()); } catch {}
 			// And what the phone shows from hello: context use and the stash, fresh, not after the next run.
 			write(conn, "context", { context: (() => { try { return context(); } catch { return null; } })() });
