@@ -1,6 +1,8 @@
 # botsun-adapter
 
-Shares footer statuses, todo progress, the message stash and the session's workers with an elected full-mode Botsun core through version 1 of its extension API. No commands or tools. Without that API, including when botsun-owner wins, it does not subscribe to the stores.
+Shares footer statuses, todo progress, the message stash, the session's workers and its look with an elected full-mode Botsun core through version 1 of its extension API. No commands or tools. Without that API, including when botsun-owner wins, it does not subscribe to the stores.
+
+The looks group joins core to `/icon`, the footer picture and auto-session-name: core gets their picks and suggestions, and its announcements go out as the same `botsun:icon` events botsun-owner sends. The looks' words are kept on disk for naming with Botsun away. Core decides what may be sent; the adapter keeps no look of its own and takes back only what it registered.
 
 The stash group lists the last 50 drafts of a session as previews and pushes, takes or drops one for a phone. Core has checked the phone's signature by then; the adapter never sees the request. `lib/stash-store.ts` stays the only writer. A draft too long for one reply is refused under the store's lock and stays in the stash. A phone that never got its answer can take the same draft again for a week.
 

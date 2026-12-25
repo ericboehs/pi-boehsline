@@ -68,6 +68,11 @@ export function iconLineFields(req: { kind: "clear" } | { kind: "set"; look: str
 /** Said when /icon has neither Botsun nor its icon export to pick from. */
 export const ICON_NO_CATALOG = "/icon needs Botsun or its icon export (~/.local/share/botsun/icons)";
 
+/** What /icon says it set. */
+export function iconSaid(look: string | null | undefined, color: string | null | undefined): string {
+	return look ? (color ? `icon: ${look}, ${color}` : `icon: ${look}`) : "icon: automatic";
+}
+
 /** Looks as ids ("heart", "hyrule.fairy") back into a catalog's shapes and sets; null with none. */
 export function catalogOfLooks(ids: string[], colors: string[]): IconCatalog | null {
 	const shapes: string[] = [];

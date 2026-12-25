@@ -15,10 +15,16 @@
  *     "automatic", rather than lost; a look the user set that Botsun hasn't taken yet is offered
  *     to it whenever it says otherwise. Each is offered once a run: a refusal stands.
  *
+ * With Botsun's core instead of botsun-owner (extensions/botsun-adapter), the same events come from
+ * core, plus "botsun:icon-unsaved": Botsun has nothing saved for this session, so a look of its own
+ * goes over then, once a run.
+ *
  * "session-icon:query" ({reply}) answers the look drawn now, for /icon's picker.
  *
  * /icon: botsun-owner's when it's enabled (it sets the look on Botsun too). Without it, this one:
- * the same picker and arguments, from Botsun's icon export on this Mac, kept in the session.
+ * the same picker and arguments. While Botsun's core holds the session the choice goes there and
+ * reads as botsun-owner's does; that is looked up each time, as core can come up late. With neither,
+ * it is from Botsun's icon export on this Mac, kept in the session.
  *
  * The look is kept in the session (a custom entry, never sent to the model), so a resumed session
  * shows it again without Botsun. It's drawn with Kitty graphics placeholders (Ghostty, Kitty,
@@ -32,9 +38,9 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { frameFor, hostFrames, iconsDir, kittyBlinking, kittyDelete, kittyLoop, localCatalog, placeholderRow, takeStrip, terminalDrawsIcons, type Frames, type HostStrip } from "../../lib/botsun-icons.ts";
 import { enabled } from "../../lib/config.ts";
 // /icon's parsing and picker, shared with botsun-owner's /icon so the two read the same.
-import { catalogOfLooks, iconCompletions, looksOf, parseIconArgs, type IconCatalog } from "../../lib/icon-catalog.ts";
+import { catalogOfLooks, ICON_NO_CATALOG, iconCompletions, iconSaid, looksOf, parseIconArgs, withCustom, type IconCatalog } from "../../lib/icon-catalog.ts";
 import { pickIcon } from "../../lib/icon-picker.ts";
-import { sendIconPick, suggestIcon } from "../../lib/icon-suggestion.ts";
+import { iconHost, sendIconPick, suggestIcon, type IconChoice, type IconHostState } from "../../lib/icon-suggestion.ts";
 
 export const ENTRY_TYPE = "session-icon";
 export const SUGGEST_EVENT = "session-icon:suggest";
@@ -42,6 +48,7 @@ export const SET_EVENT = "session-icon:set";
 export const QUERY_EVENT = "session-icon:query";
 const BOTSUN_ICON_EVENT = "botsun:icon";
 const BOTSUN_QUERY_EVENT = "botsun:icon-query";
+const BOTSUN_UNSAVED_EVENT = "botsun:icon-unsaved";
 const BADGE_EVENT = "footer:name-badge";
 
 const LOOK_ID = /^[a-z0-9_-]{1,40}(\.[a-z0-9_-]{1,40})?$/;
@@ -111,6 +118,9 @@ export function botsunOwnsIcon(): boolean {
 	try { return enabled("botsun-owner"); } catch { return false; }
 }
 
+/** The catalog core has, with its custom looks and their labels. */
+const catalogOf = (state: IconHostState): IconCatalog | null => state.catalog && withCustom(state.catalog, state.members);
+
 const BADGE_COLS = 2;
 const BADGE_PX = 64;
 
@@ -122,9 +132,13 @@ export default function (pi: ExtensionAPI) {
 	let strip: HostStrip | undefined; // the picture Botsun drew of the current look
 	let shown: { frames: Frames; idle: number; busy?: number } | undefined; // the images sent
 	let working = false;
+	let stopped = false;
 	let drawSeq = 0;
 	// Looks offered to Botsun this run ("look/color/source"): each once, so a refusal stands.
 	const offered = new Set<string>();
+	// What a choice core took replaced, for a refusal when Botsun has nothing saved to put back.
+	let own: Look | null = null;
+	let held = false;
 
 	const write = (s: string) => {
 		try { process.stdout.write(s); } catch {}
@@ -198,6 +212,8 @@ export default function (pi: ExtensionAPI) {
 		try { sessionId = ctx.sessionManager.getSessionId?.() || undefined; } catch { sessionId = undefined; }
 		try { current = lookFromBranch(ctx.sessionManager.getBranch?.() ?? []); } catch { current = null; }
 		offered.clear();
+		stopped = held = false;
+		own = null;
 		strip = undefined;
 		working = false;
 		// After a /reload Botsun has nothing new to say: botsun-owner still holds the picture it named.
@@ -229,6 +245,12 @@ export default function (pi: ExtensionAPI) {
 	pi.events.on(BOTSUN_ICON_EVENT, (data: unknown) => {
 		const look = takeLook(data);
 		if (!look) return;
+		const outcome = (data as { outcome?: unknown }).outcome;
+		if (outcome === "saved" || outcome === "refused") held = false;
+		if (outcome === "refused" && !look.look && own?.look) {
+			set(own);
+			return;
+		}
 		const same = current?.look === look.look && (!look.look || current?.color === look.color);
 		const key = current ? `${current.look}/${current.color}/${current.source}` : "";
 		// A look of its own that Botsun doesn't have yet goes over once (a refusal stands), and only if
@@ -250,6 +272,17 @@ export default function (pi: ExtensionAPI) {
 		set({ ...look, source: "botsun" }, look.look ? stripOf(data) : undefined);
 	});
 
+	pi.events.on(BOTSUN_UNSAVED_EVENT, () => {
+		if (!current?.look || current.source === "botsun" || !sessionId) return;
+		const key = `${current.look}/${current.color}/${current.source}`;
+		if (offered.has(key)) return;
+		offered.add(key);
+		if (!held) own = current;
+		const offer = { look: current.look, ...(current.color ? { color: current.color } : {}), sessionId };
+		if (current.source === "pick") sendIconPick(offer);
+		else suggestIcon(offer);
+	});
+
 	pi.events.on(SET_EVENT, (data: unknown) => {
 		const look = takeLook(data);
 		if (!look) return;
@@ -261,6 +294,7 @@ export default function (pi: ExtensionAPI) {
 		// doesn't hold is offered once Botsun says otherwise.
 		if ((data as { held?: unknown }).held === true) offered.add(key);
 		else offered.delete(key);
+		if (!held) own = current;
 		set({ ...look, source: "pick" });
 	});
 
@@ -270,35 +304,76 @@ export default function (pi: ExtensionAPI) {
 		try { reply(current ? { look: current.look, color: current.color } : null); } catch {}
 	});
 
+	/** /icon through Botsun's core. False when core let go of the session before it was asked. */
+	async function choose(ctx: ExtensionContext, choice: IconChoice): Promise<boolean> {
+		const asked = sessionId;
+		const core = iconHost(asked);
+		if (!core || !asked) return false;
+		const color = choice.kind === "set" ? choice.color ?? null : null;
+		const look = choice.kind === "set" ? choice.look : null;
+		const had = current;
+		if (!held) own = had;
+		const answer = await core.host.choose(asked, choice);
+		if (stopped || sessionId !== asked) return true;
+		held = !!answer.held;
+		if (!answer.ok) ctx.ui.notify(answer.error ?? "Botsun refused the icon", "error");
+		else if (answer.held === "offline") {
+			const kept = look ? color ?? had?.color ?? null : null;
+			offered.add(`${look}/${kept}/pick`); // core holds it: a refusal's own look must not send it again
+			set({ look, color: kept, source: "pick" });
+			ctx.ui.notify(`${iconSaid(look, kept)} (Botsun gets it when it's back)`, "info");
+		} else if (answer.held) ctx.ui.notify(`${iconSaid(look, color)} (Botsun saves it after your first message)`, "info");
+		else ctx.ui.notify(iconSaid(answer.look, answer.color), "info");
+		return true;
+	}
+
 	if (!botsunOwnsIcon()) {
 		pi.registerCommand("icon", {
 			description: "Set this session's icon (from Botsun's icon export)",
-			getArgumentCompletions: (prefix) => iconCompletions(prefix, exportCatalog()),
+			getArgumentCompletions: (prefix) => {
+				const state = iconHost(sessionId)?.state;
+				const known = state && catalogOf(state);
+				return iconCompletions(prefix, known || state?.connected ? known ?? null : exportCatalog());
+			},
 			handler: async (args, ctx) => {
+				const asked = sessionId;
+				const core = iconHost(asked)?.state;
+				if (core?.waiting) {
+					ctx.ui.notify("an icon change is already on its way", "info");
+					return;
+				}
 				const parsed = parseIconArgs(args);
 				if (parsed.kind === "bad") {
 					ctx.ui.notify(parsed.error, "error");
 					return;
 				}
-				const catalog = exportCatalog();
+				if (core?.connected) {
+					const request = parsed.kind === "pick" ? await pickIcon(ctx, catalogOf(core), core.look ?? undefined) : parsed;
+					if (!request || stopped || sessionId !== asked) return;
+					if (!(await choose(ctx, request))) ctx.ui.notify("Botsun let go of this session: run /icon again", "info");
+					return;
+				}
+				const catalog = (core && catalogOf(core)) ?? exportCatalog();
 				if (!catalog) {
-					ctx.ui.notify(NO_EXPORT, "error");
+					ctx.ui.notify(core ? ICON_NO_CATALOG : NO_EXPORT, "error");
 					return;
 				}
 				const now = current ? { look: current.look, color: current.color } : undefined;
 				const request = parsed.kind === "pick" ? await pickIcon(ctx, catalog, now) : parsed;
-				if (!request) return;
-				if (request.kind === "clear") {
-					set({ look: null, color: null, source: "pick" });
-					ctx.ui.notify("icon: none", "info");
-					return;
-				}
-				if (!looksOf(catalog).includes(request.look)) {
+				if (!request || stopped || sessionId !== asked) return;
+				if (request.kind === "set" && !looksOf(catalog).includes(request.look)) {
 					ctx.ui.notify("unknown look", "error");
 					return;
 				}
-				if (request.color && !catalog.colors.includes(request.color)) {
+				if (request.kind === "set" && request.color && !catalog.colors.includes(request.color)) {
 					ctx.ui.notify("unknown color", "error");
+					return;
+				}
+				// Core may have come up while the picker was open: it takes the choice then.
+				if (await choose(ctx, request)) return;
+				if (request.kind === "clear") {
+					set({ look: null, color: null, source: "pick" });
+					ctx.ui.notify("icon: none", "info");
 					return;
 				}
 				// Keep color: the session's, else the picker's own default (gray, else the first).
@@ -310,6 +385,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	pi.on("session_shutdown", () => {
+		stopped = true;
 		drawSeq++;
 		dropImages(shown);
 		badge("");

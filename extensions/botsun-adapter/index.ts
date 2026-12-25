@@ -1,6 +1,9 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { readLookNotes, saveLookNotes } from '../../lib/botsun-icons.ts';
 import { bindChildren, type ChildInfo, childTranscript, listChildren, onChildrenChange, stopChild, stopExactJob } from '../../lib/children.ts';
 import { latestStatuses, onStatusesChange, publishStatuses } from '../../lib/footer-snapshot.ts';
+import { ICON_EVENT } from '../../lib/icon-catalog.ts';
+import { type IconHost, type NamingCatalog, onIconPick, onIconSuggestion, provideIconCatalog, provideIconHost } from '../../lib/icon-suggestion.ts';
 import { onStashChange, pushStash, StashError, stashStack, takeStash } from '../../lib/stash-store.ts';
 import { latestTodo, onTodoChange } from '../../lib/todo-snapshot.ts';
 
@@ -8,6 +11,14 @@ type Core = {
 	version: 1;
 	onActive(fn: () => void): void;
 	provide(name: 'boehsline', groups: ReturnType<typeof provider>): false | (() => void);
+};
+
+type Offer = { look: string | null; color: string | null; sessionId: string | null };
+type Door = IconHost & {
+	look(session: string): Record<string, unknown> | null;
+	naming(): NamingCatalog | null;
+	offer(pick: Offer): boolean;
+	suggest(pick: Offer): boolean;
 };
 
 const gone = { error: 'that stash is gone' };
@@ -38,7 +49,50 @@ function jobsOf(events: ExtensionAPI['events'], session: string) {
 		.map(({ id, startedAt, endedAt }) => ({ id, startedAt, ended: endedAt !== undefined }));
 }
 
+function looksOf(open: () => boolean, events: ExtensionAPI['events']) {
+	let door: Door | undefined;
+	let missed: string | undefined;
+	events.on('botsun:icon-query', (data: unknown) => {
+		const { sessionId, reply } = (data ?? {}) as { sessionId?: unknown; reply?: unknown };
+		if (typeof sessionId !== 'string' || typeof reply !== 'function') return;
+		const held = open() ? door?.look(sessionId) : undefined;
+		if (held) reply(held);
+		else if (!door) missed = sessionId;
+	});
+	const announce = (look: Record<string, unknown> | null) => {
+		if (open()) events.emit(look ? ICON_EVENT : 'botsun:icon-unsaved', { ...look });
+	};
+	const offer = ({ look, color, sessionId }: { look: string | null; color?: string; sessionId?: string }) =>
+		({ look, color: color ?? null, sessionId: sessionId ?? null });
+	return {
+		bind(core: Door) {
+			door = core;
+			const asked = missed;
+			missed = undefined;
+			const stops = [
+				provideIconHost({ state: session => open() ? core.state(session) : null, choose: (session, choice) => core.choose(session, choice) }),
+				provideIconCatalog(() => open() ? core.naming() : null),
+				onIconSuggestion(pick => open() && core.suggest(offer(pick))),
+				onIconPick(pick => open() && core.offer(offer(pick))),
+			];
+			if (asked) queueMicrotask(() => {
+				const held = door === core && open() ? core.look(asked) : null;
+				if (held) announce(held);
+			});
+			return () => {
+				if (door === core) door = undefined;
+				for (const stop of stops) stop();
+			};
+		},
+		announce,
+		saveNotes(notes: Record<string, string>) {
+			if (JSON.stringify(notes) !== JSON.stringify(readLookNotes())) saveLookNotes(notes);
+		},
+	};
+}
+
 const provider = (open: () => boolean, events: ExtensionAPI['events']) => ({
+	looks: looksOf(open, events),
 	workers: {
 		list: (session: string) => listChildren(session).filter(k => /^[A-Za-z0-9][\w.-]{0,39}$/.test(k.id)).map(child),
 		jobs: (session: string) => jobsOf(events, session),

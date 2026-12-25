@@ -46,7 +46,40 @@ export interface IconPick {
 	sessionId?: string;
 }
 
+/** A choice /icon made: automatic, or a look with (or without) a color. */
+export type IconChoice = { kind: "clear" } | { kind: "set"; look: string; color?: string };
+
+/** What became of a choice: saved as this, kept for later (held), or refused. */
+export interface IconAnswer {
+	ok: boolean;
+	/** Not sent yet: Botsun is away, or the session's file isn't written. */
+	held?: "offline" | "file";
+	look?: string | null;
+	color?: string | null;
+	error?: string;
+}
+
+/** What /icon needs to know of a session Botsun's core holds. */
+export interface IconHostState {
+	connected: boolean;
+	/** A choice or suggestion is on its way to Botsun. */
+	waiting: boolean;
+	catalog: { shapes: string[]; sets: Record<string, string[]>; colors: string[] } | null;
+	/** The custom looks of Botsun's icon_sets pages. */
+	members: { slug: string; label: string }[];
+	look: { look: string | null; color: string | null } | null;
+}
+
+/** Botsun's core, for session-icon's /icon (the botsun-adapter puts it here while core has the session). */
+export interface IconHost {
+	/** Null when core doesn't hold this session. */
+	state(sessionId: string): IconHostState | null;
+	choose(sessionId: string, choice: IconChoice): Promise<IconAnswer>;
+}
+
 interface Store {
+	/** The adapter's: Botsun's core, while it holds the session. */
+	host?: IconHost;
 	/** botsun-owner's: the catalog as of now, or null when it has none to offer. */
 	catalog?: () => NamingCatalog | null;
 	/** botsun-owner's: take one suggestion (it sends it as an icon line); false when it can't now. */
@@ -61,10 +94,34 @@ function store(): Store {
 	return g[KEY];
 }
 
-/** botsun-owner says where the catalog comes from; null (or on shutdown) unregisters. */
-export function provideIconCatalog(read: (() => NamingCatalog | null) | null): void {
+/** botsun-owner says where the catalog comes from; null (or on shutdown) unregisters. The returned
+ * function unregisters this one only. */
+export function provideIconCatalog(read: (() => NamingCatalog | null) | null): () => void {
 	if (read) store().catalog = read;
 	else delete store().catalog;
+	return () => {
+		if (read && store().catalog === read) delete store().catalog;
+	};
+}
+
+/** The adapter offers Botsun's core to /icon; the returned function takes this one back. */
+export function provideIconHost(host: IconHost): () => void {
+	store().host = host;
+	return () => {
+		if (store().host === host) delete store().host;
+	};
+}
+
+/** Botsun's core for this session, or undefined: botsun-owner has it, or nothing does. */
+export function iconHost(sessionId: string | undefined): { host: IconHost; state: IconHostState } | undefined {
+	const host = store().host;
+	if (!host || !sessionId) return undefined;
+	try {
+		const state = host.state(sessionId);
+		return state ? { host, state } : undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 /** The catalog now, or null when Botsun isn't connected or hasn't sent one. */
