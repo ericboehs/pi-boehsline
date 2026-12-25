@@ -56,7 +56,7 @@ export interface BgStartRequest {
 	reply: (result: BgReply) => void;
 }
 
-export type BgReply = { id: string; logPath: string } | { error: string };
+export type BgReply = { id: string; logPath: string; startedAt?: number } | { error: string };
 
 const RUNNER = fileURLToPath(import.meta.url);
 const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;

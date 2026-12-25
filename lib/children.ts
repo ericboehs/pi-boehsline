@@ -150,6 +150,7 @@ const RESULT_TEXT = 1_000;
 const THINK_TEXT = 4_000;
 const ARG_TEXT = 2_000;
 const LIVE_TEXT = 4_000;
+const LIVE_MAX = 512 * 1024;
 const BLOCKS_MAX = 64;
 const POLL_MS = 2_000;
 const READ_MAX = 256 * 1024;
@@ -160,8 +161,12 @@ export const WRITING = "Writing…";
 interface BgSource {
 	id: string;
 	logPath: string;
+	/** When bg says that job started: a stop names it with the id. */
+	startedAt?: number;
 	offset: number;
 	carry: string;
+	/** Past an overlong line's cut: its rest is dropped, since a secret's other half may be in it. */
+	skip?: boolean;
 	/** A pi child's sidecar of each turn's calls in full (the progress filter's argument):
 	 * read up to the turn its log line names, so a command is shown whole, not cut to 110. */
 	calls?: { path: string; offset: number; carry: string; pending: Map<number, number>; turns: Map<number, { name: string; arguments: Record<string, unknown> }[]> };
@@ -611,15 +616,15 @@ export function childTranscript(sessionId: string | null, id: string, since = -1
 	}
 	let live = "";
 	if (rec.state === "running" && rec.live) {
-		const masked = maskSecrets(rec.live.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "")).trim();
-		live = masked.length > LIVE_TEXT ? `…${masked.slice(-(LIVE_TEXT - 1))}` : masked;
+		const masked = maskedText(rec.live);
+		live = masked.length > LIVE_TEXT ? `…${masked.slice(-(LIVE_TEXT - 1)).replace(/^[\uDC00-\uDFFF]/, "")}` : masked;
 	}
 	return { entries, last: rec.seq - 1, more, live, state: rec.state };
 }
 
-/** The streaming reply, its newest REPLY_TEXT characters kept. */
+/** The streaming reply, whole: it is masked before it is cut. One too long to mask often isn't served. */
 function setLive(rec: Rec, text: string): void {
-	rec.live = text.length > REPLY_TEXT ? text.slice(-REPLY_TEXT) : text;
+	rec.live = text.length > LIVE_MAX ? "" : text;
 }
 
 /** Every child this process tracks (or only one session's), oldest first. */
@@ -681,7 +686,7 @@ export interface ChildStart {
 	/** Aborts a foreground child (its own AbortController). */
 	stop?: () => void;
 	/** A background child: its bg job, followed through the log and bg:jobs. */
-	bg?: { id: string; logPath: string; callsPath?: string };
+	bg?: { id: string; logPath: string; startedAt?: number; callsPath?: string };
 }
 
 /** What a child's tracker can do: its source feeds it, then it ends. */
@@ -781,7 +786,7 @@ export function trackChild(start: ChildStart): ChildHandle {
 	};
 	addEntry(rec, { role: "user", content: [{ type: "text", text: cleanText(start.task, TASK_TEXT) }] });
 	if (start.bg) {
-		rec.bg = { id: start.bg.id, logPath: start.bg.logPath, offset: 0, carry: "", result: false, resultLines: [], full: false, keep: false };
+		rec.bg = { id: start.bg.id, logPath: start.bg.logPath, startedAt: start.bg.startedAt, offset: 0, carry: "", result: false, resultLines: [], full: false, keep: false };
 		if (start.bg.callsPath) rec.bg.calls = { path: start.bg.callsPath, offset: 0, carry: "", pending: new Map(), turns: new Map() };
 	}
 	s.children.set(rec.id, rec);
@@ -1286,7 +1291,14 @@ function readLog(rec: Rec): void {
 		bg.offset += n;
 		const lines = (bg.carry + buf.subarray(0, n).toString("utf8")).split("\n");
 		bg.carry = lines.pop() ?? "";
-		if (bg.carry.length > READ_MAX) bg.carry = "";
+		if (bg.skip && lines.length) {
+			lines.shift();
+			bg.skip = false;
+		}
+		if (bg.skip || bg.carry.length > READ_MAX) {
+			bg.carry = "";
+			bg.skip = true;
+		}
 		for (const l of lines) (rec.kind === "cursor" ? cursorLogLine : piLogLine)(rec, l.replace(/\r$/, ""));
 	} catch {
 		// Not there yet, or gone: the next read tries again.
@@ -1380,17 +1392,19 @@ export type StopResult = "stopped" | "not_found" | "ended" | "unstoppable";
 
 /**
  * Stop one of this session's children: its own abort (foreground) or its bg job's kill
- * (background). Anything not in `sessionId`'s list is not found.
+ * (background). Anything not in `sessionId`'s list is not found. With `startedAt` (Botsun core's
+ * phone stop) it must be that very child, and bg checks its job's session and start time too.
  */
-export function stopChild(sessionId: string | null, id: string): StopResult {
+export function stopChild(sessionId: string | null, id: string, startedAt?: number): StopResult {
+	const exact = startedAt !== undefined;
 	const rec = store().children.get(id);
-	if (!rec || sessionId === null || rec.sessionId !== sessionId) return "not_found";
+	if (!rec || sessionId === null || rec.sessionId !== sessionId || (exact && rec.startedAt !== startedAt)) return "not_found";
 	if (rec.state !== "running") return "ended";
 	if (rec.bg) {
 		const events = store().events;
-		if (!events) return "unstoppable";
+		if (!events || (exact && rec.bg.startedAt === undefined)) return "unstoppable";
 		let killed = false;
-		const req = { id: rec.bg.id, wake: true, accepted: false, reply: (r: { killed: boolean }) => { killed = r.killed; } };
+		const req = { id: rec.bg.id, ...(exact ? { session: sessionId, startedAt: rec.bg.startedAt } : {}), wake: true, accepted: false, reply: (r: { killed: boolean }) => { killed = r.killed; } };
 		try {
 			events.emit("bg:kill", req);
 		} catch {
@@ -1406,7 +1420,12 @@ export function stopChild(sessionId: string | null, id: string): StopResult {
 	rec.stopping = true;
 	try {
 		rec.stop();
-	} catch {}
+	} catch {
+		if (exact) {
+			rec.stopping = false;
+			return "unstoppable";
+		}
+	}
 	return "stopped";
 }
 

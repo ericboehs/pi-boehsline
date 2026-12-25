@@ -70,6 +70,9 @@
  *   x in /bg does (sets `accepted`, replies `{ killed }`). `wake: true` still
  *   wakes the model with "killed", for a stop the model didn't ask for (a
  *   subagent stopped from Eric's phone), so it doesn't wait on that result.
+ *   Both take an optional `session`: the list then has only that session's jobs,
+ *   each with its `sessionId`, and a kill with `session` or `startedAt` takes
+ *   only the job that matches both. Anything else is left unaccepted.
  *
  * Surviving /reload and restarts:
  *   Every job runs under a tiny /bin/sh wrapper that writes its exit status to
@@ -385,6 +388,8 @@ interface Job extends JobRecord {
 	quiet: boolean;
 	/** This instance holds the ChildProcess, whose exit event reports the job. */
 	own: boolean;
+	/** The session it was started in, persisted or not: never written to the registry. */
+	startedIn?: string;
 	/** Ended while no pi had it; said in the wake. */
 	whileDown?: boolean;
 	/** The last signal a stop sent, for a stopped job whose status went unrecorded. */
@@ -962,7 +967,7 @@ interface BgStartRequest {
 	/** `false`: never reopen a closed session for this job (see JobRecord.wake). */
 	wake?: boolean;
 	accepted?: boolean;
-	reply?: (result: { id: string; logPath: string } | { error: string }) => void;
+	reply?: (result: { id: string; logPath: string; startedAt: number } | { error: string }) => void;
 }
 
 function tailFile(
@@ -1423,6 +1428,9 @@ export default function (pi: ExtensionAPI) {
 			.map(({ id, name, title, command, cwd, logPath, startedAt, endedAt, exitCode, signal, killedByUser }) => ({
 				id, name, ...(title ? { title } : {}), command, cwd, logPath, startedAt, endedAt, exitCode, signal, killedByUser,
 			}));
+	/** A job belongs to the open session only when both are known: an unknown owner is nobody's. */
+	const mine = (job: Job, session: unknown) =>
+		!disposed && sessionId !== undefined && session === sessionId && (job.sessionId ?? job.startedIn) === sessionId;
 
 	function renderWidget(): void {
 		const ctx = ctxRef;
@@ -1502,8 +1510,13 @@ export default function (pi: ExtensionAPI) {
 		} = {},
 	): Promise<{ job: Job; exited: Promise<void> }> {
 		if (!bgDirReady()) throw new Error(`${BG_DIR} is not a directory only you can write to; not running jobs in it`);
-		const id = crypto.randomBytes(3).toString("hex");
-		const logPath = path.join(BG_DIR, `${id}.log`);
+		let id: string;
+		let logPath: string;
+		// A stop names a job by id, so one still known here or with a log is never given out again.
+		do {
+			id = crypto.randomBytes(3).toString("hex");
+			logPath = path.join(BG_DIR, `${id}.log`);
+		} while (jobs.has(id) || fs.existsSync(logPath));
 		const fd = fs.openSync(logPath, "a");
 		// A reused id must not inherit an earlier job's status.
 		removeExitFile(logPath);
@@ -1534,6 +1547,7 @@ export default function (pi: ExtensionAPI) {
 			logPath,
 			pid: child.pid,
 			sessionId: registryId,
+			startedIn: sessionId,
 			startedAt: Date.now(),
 			killedByUser: false,
 			quiet: opts.quiet === true,
@@ -2328,14 +2342,25 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.events.on("bg:list", (data) => {
-		const req = data as { includeQuiet?: boolean; reply?: (jobs: unknown) => void } | undefined;
+		const req = data as { includeQuiet?: boolean; session?: unknown; reply?: (jobs: unknown) => void } | undefined;
+		if (req && "session" in req) {
+			const { session } = req;
+			req.reply?.(snapshot().flatMap((row) => {
+				const job = jobs.get(row.id);
+				return job && mine(job, session) ? [{ ...row, sessionId: session }] : [];
+			}));
+			return;
+		}
 		req?.reply?.(snapshot(req.includeQuiet));
 	});
 	pi.events.on("bg:kill", (data) => {
-		const req = data as { id?: unknown; wake?: unknown; accepted?: boolean; reply?: (r: { killed: boolean }) => void } | undefined;
+		const req = data as {
+			id?: unknown; session?: unknown; startedAt?: unknown; wake?: unknown; accepted?: boolean; reply?: (r: { killed: boolean }) => void;
+		} | undefined;
 		if (!req || typeof req.id !== "string" || req.accepted) return;
 		const job = jobs.get(req.id);
 		if (!job) return; // another instance (an adopted job's) may hold it
+		if (("session" in req || "startedAt" in req) && (job.quiet || !mine(job, req.session) || req.startedAt !== job.startedAt)) return;
 		req.accepted = true;
 		if (req.wake === true && job.endedAt === undefined) job.wakeOnKill = true;
 		req.reply?.({ killed: kill(job) });
@@ -2363,7 +2388,7 @@ export default function (pi: ExtensionAPI) {
 			if (job.endedAt !== undefined && job.exitCode === 127) {
 				req.reply?.({ error: `failed to start; see ${job.logPath}` });
 			} else {
-				req.reply?.({ id: job.id, logPath: job.logPath });
+				req.reply?.({ id: job.id, logPath: job.logPath, startedAt: job.startedAt });
 			}
 		} catch (error) {
 			req.reply?.({ error: error instanceof Error ? error.message : String(error) });
@@ -2400,7 +2425,8 @@ export default function (pi: ExtensionAPI) {
 			for (const raw of records) {
 				const record = parseRecord(raw);
 				if (!record || jobs.has(record.id)) continue;
-				const job = jobFrom(record);
+				const { startedIn } = raw as { startedIn?: unknown };
+				const job: Job = { ...jobFrom(record), ...(typeof startedIn === "string" ? { startedIn } : {}) };
 				jobs.set(job.id, job);
 				if (job.endedAt !== undefined && !job.reported) toReport.push(job);
 			}
@@ -2448,7 +2474,7 @@ export default function (pi: ExtensionAPI) {
 			take: () => {
 				if (taken) return [];
 				taken = true;
-				return [...jobs.values()].filter((job) => !job.quiet).map(toRecord);
+				return [...jobs.values()].filter((job) => !job.quiet).map((job) => ({ ...toRecord(job), ...(job.startedIn ? { startedIn: job.startedIn } : {}) }));
 			},
 		};
 		handoff = mine;

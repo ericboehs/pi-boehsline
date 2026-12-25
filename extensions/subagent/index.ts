@@ -573,7 +573,7 @@ function register(pi: ExtensionAPI, description: string) {
 					const callsPath = path.join(os.tmpdir(), `pi-subagent-calls-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.jsonl`);
 					const tier = fast ? "PI_CODEX_FAST=1 " : process.env.PI_CODEX_FAST ? "env -u PI_CODEX_FAST " : "";
 					const command = `PI_SUBAGENT_CHILD=1 ${envPrefix}${tier}${[inv.cmd, ...inv.args].map(q).join(" ")} | ${q(process.execPath)} -e ${q(PROGRESS_FILTER)} ${q(callsPath)} ${q(childId)}`;
-					const reply = await new Promise<{ id: string; logPath: string } | { error: string } | null>((resolve) => {
+					const reply = await new Promise<{ id: string; logPath: string; startedAt?: number } | { error: string } | null>((resolve) => {
 						const req = {
 							command,
 							cwd: job.cwd ?? ctx.cwd,

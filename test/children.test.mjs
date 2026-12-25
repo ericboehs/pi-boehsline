@@ -648,3 +648,61 @@ test("a Cursor child's conversation: its steps as calls, a failed one an error, 
 	]);
 	assert.deepEqual(cursorCall("mcp thing"), { name: "mcp", args: { summary: "thing" } });
 });
+
+test("the reply on its way is masked whole before it is cut, and never starts with half a character", () => {
+	const c = trackChild({ kind: "pi", agent: "a", task: "t", sessionId: "s" });
+	const say = (text) => c.piEvent({ type: "message_update", message: { role: "assistant", content: [{ type: "text", text }] } });
+	const value = "Zq9".repeat(1000);
+	// The old cut kept the last 16,000 characters: it fell inside the value and left its end bare.
+	say(`API_TOKEN=${value} ${"password=x ".repeat(1400)}${"y".repeat(100)}`);
+	for (let extra = 0; extra < 3000; extra += 500) {
+		say(`API_TOKEN=${value} ${"y".repeat(16_000 - 3001 + extra)}`);
+		assert.doesNotMatch(childTranscript("s", c.id).live, /Zq9/);
+	}
+	say(`API_TOKEN=${value}${"Zq9".repeat(6000)} short end`);
+	assert.equal(childTranscript("s", c.id).live, "API_TOKEN=••• short end");
+	say(`${"\u{1f600}".repeat(3000)}y`);
+	const { live } = childTranscript("s", c.id);
+	assert.ok(live.isWellFormed() && live.startsWith("…\u{1f600}"));
+	say("z".repeat(512 * 1024 + 1));
+	assert.equal(childTranscript("s", c.id).live, "", "too long to mask at every read: not shown");
+});
+
+test("a log line too long to keep is dropped to its end, not just its start", () => {
+	const log = join(dir, "long-line.log");
+	writeFileSync(log, `── result · 1 turns · 1k in (0 cached) / 1k out ──\nTOKEN=${"Zq9".repeat(120_000)}`);
+	const c = trackChild({ kind: "pi", agent: "a", task: "t", sessionId: "s", bg: { id: "aa11ee", logPath: log } });
+	for (let i = 0; i < 3; i++) pollOnce();
+	writeFileSync(log, `${readFileSync(log, "utf8")}Zq9Zq9\nafter it\n`);
+	for (let i = 0; i < 3; i++) pollOnce();
+	assert.equal(one(c.id).lastText, "after it");
+});
+
+test("a stop with a start time takes that very child, and names its job's session and start to bg", () => {
+	const events = bus();
+	bindChildren(events);
+	let aborts = 0;
+	const id = "p-00000000aa";
+	const first = trackChild({ id, kind: "pi", agent: "a", task: "t", sessionId: "s", stop: () => assert.fail("the finished one") });
+	const began = one(id).startedAt;
+	first.finish("done");
+	assert.equal(stopChild("s", id, began), "ended");
+	trackChild({ id, kind: "pi", agent: "a", task: "t", sessionId: "s", stop: () => aborts++ });
+	assert.equal(stopChild("s", id, began - 1), "not_found", "the id came back on another child");
+	assert.equal(aborts, 0);
+	assert.equal(stopChild("s", id, one(id).startedAt), "stopped");
+	assert.equal(aborts, 1);
+
+	const bg = { id: "abc123", logPath: join(dir, "exact.log"), startedAt: 77 };
+	const exact = trackChild({ kind: "pi", agent: "a", task: "t", sessionId: "s", bg });
+	assert.equal(stopChild("s", exact.id, one(exact.id).startedAt), "stopped");
+	const kill = events.emitted.find(([ch]) => ch === "bg:kill")[1];
+	assert.deepEqual([kill.id, kill.session, kill.startedAt, kill.wake], ["abc123", "s", 77, true]);
+	const unknown = trackChild({ kind: "pi", agent: "a", task: "t", sessionId: "s", bg: { ...bg, startedAt: undefined } });
+	assert.equal(stopChild("s", unknown.id, one(unknown.id).startedAt), "unstoppable", "a job whose start isn't known");
+	assert.equal(events.emitted.filter(([ch]) => ch === "bg:kill").length, 1);
+	const broken = trackChild({ kind: "pi", agent: "a", task: "t", sessionId: "s", stop: () => { throw Error("no"); } });
+	assert.equal(stopChild("s", broken.id, one(broken.id).startedAt), "unstoppable");
+	broken.finish("done");
+	assert.equal(one(broken.id).state, "done", "a stop that failed doesn't call it stopped");
+});

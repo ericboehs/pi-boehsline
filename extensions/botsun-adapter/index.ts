@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { bindChildren, type ChildInfo, childTranscript, listChildren, onChildrenChange, stopChild } from '../../lib/children.ts';
 import { latestStatuses, onStatusesChange, publishStatuses } from '../../lib/footer-snapshot.ts';
 import { onStashChange, pushStash, StashError, stashStack, takeStash } from '../../lib/stash-store.ts';
 import { latestTodo, onTodoChange } from '../../lib/todo-snapshot.ts';
@@ -23,7 +24,39 @@ function preview(text: string) {
 	return text.slice(0, split ? 3999 : 4000).toWellFormed();
 }
 
-const provider = (open: () => boolean) => ({
+const child = (k: ChildInfo) => ({
+	id: k.id, kind: k.kind, agent: k.agent, task: k.task, title: k.title, model: k.model ?? null, state: k.state,
+	startedAt: k.startedAt, endedAt: k.endedAt ?? null, turns: k.turns, activity: k.activity, lastText: k.lastText, tail: k.tail,
+	usage: k.usage ? { input: k.usage.input, output: k.usage.output, cacheRead: k.usage.cacheRead, cacheWrite: k.usage.cacheWrite, cost: k.usage.cost } : null,
+	context: k.usage?.context ?? null, window: k.window ?? null, worktree: k.worktree ?? null,
+});
+
+function jobsOf(events: ExtensionAPI['events'], session: string) {
+	const rows: Record<string, unknown>[] = [];
+	events.emit('bg:list', { session, reply: (jobs: unknown) => { if (Array.isArray(jobs)) rows.push(...jobs); } });
+	return rows.filter(job => job?.sessionId === session)
+		.map(({ id, startedAt, endedAt }) => ({ id, startedAt, ended: endedAt !== undefined }));
+}
+
+const provider = (open: () => boolean, events: ExtensionAPI['events']) => ({
+	workers: {
+		list: (session: string) => listChildren(session).filter(k => /^[A-Za-z0-9][\w.-]{0,39}$/.test(k.id)).map(child),
+		jobs: (session: string) => jobsOf(events, session),
+		page: childTranscript,
+		stop: (session: string, id: string, startedAt: number) => stopChild(session, id, startedAt),
+		stopJob(session: string, id: string, startedAt: number) {
+			let killed: boolean | undefined;
+			const request = { id, session, startedAt, wake: true, accepted: false, reply: (r: { killed: boolean }) => { killed = r.killed; } };
+			events.emit('bg:kill', request);
+			if (!request.accepted || killed === undefined) return 'unstoppable';
+			return killed ? 'stopped' : 'ended';
+		},
+		watch(invalidate: (now: boolean) => void) {
+			bindChildren(events);
+			const stop = onChildrenChange(now => { if (open()) invalidate(now); });
+			return () => { stop(); };
+		},
+	},
 	stash: {
 		list: (session: string) => stashStack(session).filter(row => /^[\w-]{1,40}$/.test(row.id)).slice(-50)
 			.map(({ id, text, ts }) => ({ id, text: preview(text), ts })),
@@ -56,7 +89,7 @@ export default function adapter(pi: ExtensionAPI) {
 	const leases = new Map<Core, (() => void) | undefined>();
 	let supplied = false;
 	let open = true;
-	const handlers = provider(() => open);
+	const handlers = provider(() => open, pi.events);
 	function register(value: unknown) {
 		const api = value as Core;
 		if (api?.version !== 1 || typeof api.onActive !== 'function' || typeof api.provide !== 'function' || seen.has(api)) return;

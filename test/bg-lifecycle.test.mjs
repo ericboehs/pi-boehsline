@@ -1331,3 +1331,108 @@ test("a completion forwarded while session_start still checks the registry waits
   assert.equal(next.sent.length, 1);
   assert.match(next.sent[0].message.content, new RegExp(`\\[bg ${task.id}\\] .*succeeded`));
 });
+
+/** A phone's stop, as Botsun core's adapter sends it. */
+function scopedKill(h, id, session, startedAt) {
+  const req = { id, session, startedAt, wake: true, accepted: false, reply: (r) => (req.got = r) };
+  h.emit("bg:kill", req);
+  return req.accepted ? req.got.killed : "refused";
+}
+const scopedList = (h, session) => {
+  let rows;
+  h.emit("bg:list", { session, reply: (value) => (rows = value) });
+  return rows;
+};
+
+test("reused job id across new cannot wake", async (t) => {
+  const [before, after] = [sid("before"), sid("after")];
+  const h = await mount(t, { session: before });
+  await h.run({ command: "npm run dev", background: true });
+  const task = h.children[0];
+  const { startedAt } = h.list()[0];
+  assert.deepEqual(scopedList(h, before).map((j) => [j.id, j.sessionId, j.startedAt]), [[task.id, before, startedAt]]);
+  assert.deepEqual(scopedList(h, after), []);
+  assert.equal(Object.hasOwn(h.list()[0], "sessionId"), false, "the plain list is as before");
+  const killed = mockKill(t);
+  for (const args of [[after, startedAt], [undefined, startedAt], [before, startedAt - 1], [before, undefined]]) {
+    assert.equal(scopedKill(h, task.id, ...args), "refused", JSON.stringify(args));
+  }
+  const bare = { id: task.id, startedAt, accepted: false, reply: () => assert.fail("no session given") };
+  h.emit("bg:kill", bare);
+  assert.equal(bare.accepted, false);
+
+  await h.shutdown("new");
+  assert.equal(scopedKill(h, task.id, before, startedAt), "refused", "a session that closed");
+  assert.deepEqual(scopedList(h, before), []);
+  h.goStale();
+  // The next conversation has a job of the same id, still running.
+  t.mock.timers.tick(1000);
+  const twin = { ...liveEntry({ startedAt: startedAt + 1000 }), id: task.id, logPath: task.logPath, sessionId: after };
+  procs.set(twin.pid, { start: PS_START, args: `/bin/sh -c wrapper ${task.logPath}.exit /bin/bash -c npm test` });
+  writeRegistry(after, [twin]);
+  const next = await boot(t, h.backgroundTasks, { session: after, reason: "new" });
+  assert.deepEqual(scopedList(next, after).map((j) => j.id), [task.id]);
+  assert.equal(scopedKill(next, task.id, before, startedAt), "refused");
+  assert.equal(scopedKill(next, task.id, after, startedAt), "refused", "the finished job's start time");
+  assert.deepEqual(killed, []);
+  procs.delete(twin.pid);
+  writeExit(task.logPath, 0);
+  t.mock.timers.tick(60_000);
+  assert.ok(next.list()[0].endedAt);
+  assert.equal(next.list()[0].killedByUser, false);
+  assert.match(next.sent.at(-1)?.message.content ?? "", /succeeded/, "no refused stop marked it");
+});
+
+test("a scoped stop takes one job, not its neighbor, and never one still in the foreground", async (t) => {
+  const session = sid("exact");
+  const h = await mount(t, { session });
+  await h.run({ command: "npm run dev", background: true });
+  await h.run({ command: "npm run other", background: true });
+  const [mine, other] = h.children;
+  void h.run({ command: "npm run slow" });
+  await settle();
+  const front = h.children[2];
+  const { startedAt } = h.list()[0];
+  const killed = mockKill(t);
+  assert.equal(scopedList(h, session).length, 2);
+  assert.equal(scopedKill(h, front.id, session, startedAt), "refused");
+  assert.equal(scopedKill(h, mine.id, session, startedAt), true);
+  assert.deepEqual(killed, [[-mine.child.pid, "SIGTERM"]]);
+  mine.exit(null, "SIGTERM");
+  assert.equal(scopedKill(h, mine.id, session, startedAt), false, "already ended");
+  assert.equal(h.list().find((j) => j.id === other.id).endedAt, undefined);
+  assert.equal(h.sent.length, 1, "the model hears it was killed");
+});
+
+test("a job of a session without a file is its own, also after a reload, and its id isn't given out again", async (t) => {
+  const session = sid("nofile");
+  const h = await mount(t);
+  h.ctx.sessionManager = { getSessionId: () => session, getSessionFile: () => undefined };
+  await h.start("startup");
+  await h.run({ command: "npm run dev", background: true });
+  const task = h.children[0];
+  const { startedAt } = h.list()[0];
+  assert.equal(scopedList(h, session).length, 1);
+  await h.shutdown("reload");
+  h.goStale();
+  const next = instance(h.backgroundTasks);
+  t.after(() => next.shutdown());
+  next.ctx.sessionManager = h.ctx.sessionManager;
+  await next.start("reload");
+  const killed = mockKill(t);
+  assert.equal(scopedKill(next, task.id, session, startedAt), true);
+  assert.deepEqual(killed, [[-task.child.pid, "SIGTERM"]]);
+
+  const crypto = (await import("node:crypto")).default;
+  const real = crypto.randomBytes;
+  let first = true;
+  t.mock.method(crypto, "randomBytes", (n, ...rest) => {
+    if (n !== 3 || !first) return real(n, ...rest);
+    first = false;
+    return Buffer.from(task.id, "hex");
+  });
+  syncBuiltinESMExports();
+  await next.run({ command: "npm run next", background: true });
+  assert.equal(first, false);
+  assert.notEqual(h.children.at(-1).id, task.id);
+});
