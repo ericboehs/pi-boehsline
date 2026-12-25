@@ -266,6 +266,30 @@ test("Nexus fetch: a non-loopback http override falls back to the default https 
   assert.ok(seen[0].startsWith("https://api.fireworks.ai/verifyApiKey"), seen[0]);
 });
 
+test("Nexus fetch: a fixture timeout after headers uses the same safe message", async t => {
+  await setupNexus(t, { key: "key-fixture-stream" });
+  t.mock.method(globalThis, "fetch", async () => new Response(new ReadableStream({
+    start(controller) { controller.error(new DOMException("fixture details", "TimeoutError")); },
+  })));
+  await assert.rejects(driver.fetch(ctx), /^Error: Nexus request timed out after \d+s$/);
+});
+
+test("Nexus fetch: a chunked fixture over the byte cap is cancelled without content-length", async t => {
+  await setupNexus(t, { key: "key-fixture-stream" });
+  let cancelled = false;
+  const chunk = Buffer.from("é".repeat(262145));
+  let sent = 0;
+  t.mock.method(globalThis, "fetch", async () => new Response(new ReadableStream({
+    pull(controller) {
+      if (sent++ < 2) controller.enqueue(chunk);
+      else controller.close();
+    },
+    cancel() { cancelled = true; },
+  }, { highWaterMark: 0 })));
+  await assert.rejects(driver.fetch(ctx), /invalid Nexus response/);
+  assert.equal(cancelled, true);
+});
+
 test("Nexus fetch: an oversized body is rejected by content-length before reading", async t => {
   const env = await setupNexus(t, { key: "key-fixture-big" });
   writeFileSync(env.userFile, JSON.stringify({ name: USER }));

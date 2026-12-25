@@ -1998,7 +1998,7 @@ const NEXUS_GATEWAY_ENV = "NEXUS_GATEWAY_URL";
 const NEXUS_GATEWAY = "https://api.fireworks.ai";
 const NEXUS_USER_FILE = "nexus-user.json";
 const NEXUS_REJECTED = "Nexus API key rejected";
-const NEXUS_MAX_BODY_CHARS = 1024 * 1024;
+const NEXUS_MAX_BODY_BYTES = 1024 * 1024;
 const NEXUS_USER_RE = /^accounts\/([^/\s]{1,256})\/users\/([^/\s]{1,256})$/;
 /** Scrape-polite drivers poll in the background no more often than this. */
 export const SCRAPE_BACKGROUND_MIN_INTERVAL_MS = 15 * 60 * 1000;
@@ -2048,7 +2048,7 @@ function nexusGet(url: string, key: string): Promise<Response> {
 
 async function nexusJson(response: Response): Promise<unknown> {
   const declared = Number(response.headers.get("content-length") ?? "");
-  if (Number.isFinite(declared) && declared > NEXUS_MAX_BODY_CHARS) {
+  if (Number.isFinite(declared) && declared > NEXUS_MAX_BODY_BYTES) {
     await response.body?.cancel().catch(() => {});
     throw new Error("invalid Nexus response");
   }
@@ -2059,10 +2059,12 @@ async function nexusJson(response: Response): Promise<unknown> {
     let total = 0;
     try {
       for (;;) {
-        const { done, value } = await reader.read();
+        const { done, value } = await reader.read().catch((err) => {
+          throw nexusRequestError(err);
+        });
         if (done) break;
         total += value.byteLength;
-        if (total > NEXUS_MAX_BODY_CHARS) {
+        if (total > NEXUS_MAX_BODY_BYTES) {
           await reader.cancel().catch(() => {});
           throw new Error("invalid Nexus response");
         }
