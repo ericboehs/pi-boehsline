@@ -1,0 +1,23 @@
+{
+  "version": 3,
+  "test_key": true,
+  "device_id": 7,
+  "nonce": "n0nce-AAAAbbbbCCCCddddEEEEffff0123",
+  "host": "botsun.test:8443",
+  "public_key_b64": "BB7++DVdyS7gV7HtItBvojkAsZ8hzKDzFYyz+WTHbO/k6QD8306SNSzbEv5pCed7p0WxYrIflIghuU7QRVqkjcI=",
+  "note": "TEST KEY ONLY: made by test/fixtures/core_swap/make_vectors.mjs with a throwaway key it never saves. No device has it. The same bytes are in Botsun and pi-boehsline (test/fixtures). inputs: the request body fields the payload is built from.",
+  "vectors": [
+    {
+      "name": "restart",
+      "host": "botsun.test:8443",
+      "kind": "session",
+      "scope": "3f2a9c10-77e1-4c1b-9d55-0a1b2c3d4e5f",
+      "decision": "restart",
+      "inputs": {},
+      "expect_payload": "restart",
+      "expect_digest": "3ace60b0a0c1b6c9345e31494142947aa97d4ef4912e895d8795663393819759",
+      "expect_message": "botsun-sign-v3\nbotsun.test:8443\n7\nn0nce-AAAAbbbbCCCCddddEEEEffff0123\nsession\n3f2a9c10-77e1-4c1b-9d55-0a1b2c3d4e5f\nrestart\n3ace60b0a0c1b6c9345e31494142947aa97d4ef4912e895d8795663393819759",
+      "signature_der_b64": "MEUCIDjNXW+3xbrdFrChjr3ejOFnMNZw8aLcbfb8M4h4WVMwAiEA3z68vZpjvhPbTrqGlXqEYhwIWUWvZ5RbfskVupUYaYk="
+    }
+  ]
+}

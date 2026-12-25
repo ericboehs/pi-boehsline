@@ -26,7 +26,7 @@ set -u
 state="${XDG_STATE_HOME:-$HOME/.local/state}/pi-restart"
 live="$state/live"
 log="$state/last.log"
-dry=0 fg=0 wait_s=900 only="" reload_old=0 session_opt="" cd_opt=""
+dry=0 fg=0 wait_s=900 only="" owner_pid="" reload_old=0 session_opt="" cd_opt=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) dry=1 ;;
@@ -34,6 +34,7 @@ while [ $# -gt 0 ]; do
     --reload-old) reload_old=1 ;;
     --wait) wait_s="${2:?--wait needs seconds}"; shift ;;
     --only) only="${2:?--only needs a pane id like %12}"; shift ;;
+    --owner-pid) owner_pid="${2:?--owner-pid needs a process id}"; shift ;;
     --session) session_opt="${2:?--session needs a session file}"; shift ;;
     --cd) cd_opt="${2:?--cd needs a directory}"; shift ;;
     -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -43,6 +44,11 @@ while [ $# -gt 0 ]; do
 done
 case "$wait_s" in ''|*[!0-9]*) echo "pi-restart-all: --wait takes whole seconds" >&2; exit 2 ;; esac
 case "$only" in '') ;; %*) case "${only#%}" in ''|*[!0-9]*) echo "pi-restart-all: --only takes a pane id like %12" >&2; exit 2 ;; esac ;; *) echo "pi-restart-all: --only takes a pane id like %12" >&2; exit 2 ;; esac
+if [ -n "$owner_pid" ]; then
+  case "$owner_pid" in *[!0-9]*|0*|???????????*) echo "pi-restart-all: --owner-pid takes a process id" >&2; exit 2 ;; esac
+  [ -n "$only" ] || { echo "pi-restart-all: --owner-pid needs --only" >&2; exit 2; }
+  [ -z "$session_opt$cd_opt" ] && [ "$reload_old" = 0 ] || { echo "pi-restart-all: --owner-pid can't be combined with --session, --cd or --reload-old" >&2; exit 2; }
+fi
 if [ -n "$session_opt" ] || [ -n "$cd_opt" ]; then
   [ -n "$only" ] || { echo "pi-restart-all: --session and --cd need --only" >&2; exit 2; }
 fi
@@ -64,7 +70,7 @@ fi
 mkdir -p "$state" && chmod 700 "$state"
 self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 
-if [ "$dry" = 0 ] && [ "$fg" = 0 ]; then
+if [ "$dry" = 0 ] && [ "$fg" = 0 ] && [ -z "$owner_pid" ]; then
   args=(--foreground --wait "$wait_s")
   [ -n "$only" ] && args+=(--only "$only")
   [ -n "$session_opt" ] && args+=(--session "$session_opt")
@@ -108,6 +114,26 @@ pi_in_pane() {
   [ "$args" = "pi" ] || return 1
   [ "/dev/$(ps -o tty= -p "$pid" 2>/dev/null | tr -d ' ')" = "$tty" ]
 }
+
+only_mine() { [ -e "$1" ] && [ ! -L "$1" ] && [ -O "$1" ] && [ -z "$(find "$1" -maxdepth 0 \( -perm -020 -o -perm -002 \))" ]; }
+
+owner_binding() {
+  local f="$live/$owner_pid.json" socket session server start
+  only_mine "$live" && only_mine "$f" && [ "$(wc -c <"$f")" -le 65536 ] && sane_record "$f" || return 1
+  [ "$(field "$f" pid)" = "$owner_pid" ] && [ "$(field "$f" pane)" = "$only" ] || return 1
+  [ "$(field "$f" exiting)" != true ] && [ "$(field "$f" idle)" = true ] || return 1
+  socket=$(field "$f" socket); session=$(field "$f" sessionFile)
+  [ -O "$socket" ] || return 1
+  case "${TMUX:-$socket,}" in "$socket",*) ;; *) return 1 ;; esac
+  case "$session" in *[[:cntrl:]]*) return 1 ;; /*) [ -f "$session" ] || return 1 ;; *) return 1 ;; esac
+  alive "$owner_pid" && pi_in_pane "$socket" "$only" "$owner_pid" || return 1
+  server=$(tmux -S "$socket" display-message -p -t "$only" '#{pid} #{pane_id} #{pane_tty}' 2>/dev/null) || return 1
+  start=$(ps -o lstart= -p "$owner_pid" 2>/dev/null) || return 1
+  [ -n "$server" ] && [ -n "$start" ] || return 1
+  printf '%s\n' "$server" "$socket" "$session" "$start" | jq -Rrs @base64
+}
+owner_same() { [ -n "$owner_bound" ] && [ "$(owner_binding)" = "$owner_bound" ]; }
+owner_gone="$only isn't running that idle pi any more: nothing restarted"
 
 # Waits for the new pi's record in this pane (another pid, the same session file when given),
 # verified as above; prints its path.
@@ -219,6 +245,7 @@ restart_one() {
   place=$(pane_place "$socket" "$pane"); tsession=${place%%$'\t'*}; wname=${place#*$'\t'}
   [ -n "$tsession" ] || tsession=pi
   [ -n "$wname" ] && [ "$wname" != node ] && [ "$wname" != pi ] || wname=$(basename "$cwd")
+  if [ -n "$owner_pid" ] && ! owner_same; then say "$owner_gone"; return; fi
   say "$name: asking pid $pid to stop when idle"
   kill -USR2 "$pid" 2>/dev/null || { say "$name: pid $pid is gone"; return; }
   local deadline=$((SECONDS + wait_s))
@@ -239,6 +266,10 @@ restart_one() {
 
   local sh="${SHELL:-/bin/zsh}" pi_cmd
   pi_cmd=$(resume_command "$session" "$resume" "$cd_opt")
+  if [ -n "$owner_pid" ]; then
+    local server; server=$(tmux -S "$socket" display-message -p '#{pid}' 2>/dev/null)
+    if [ -n "$server" ] && [ "${server%% *}" != "$owner_server" ]; then say "$name: another tmux server runs there now, not resumed ($pi_cmd)"; return; fi
+  fi
   # A pane that closed with pi, or runs something else now: pi goes into a new window instead.
   # A dead pane (remain-on-exit) is respawned; a pane back at its shell gets the command typed.
   local how
@@ -285,6 +316,28 @@ restart_one() {
   fi
   say "$name: resumed as pid $new_pid"
 }
+
+if [ -n "$owner_pid" ]; then
+  owner_bound=$(owner_binding) || { echo "$owner_gone" >&2; exit 1; }
+  if [ "$dry" = 0 ] && [ "$fg" = 0 ]; then
+    socket=$(field "$live/$owner_pid.json" socket)
+    cmd="env -i $(printf '%q ' "HOME=$HOME" "PATH=$PATH" "SHELL=${SHELL:-/bin/zsh}" "XDG_STATE_HOME=${XDG_STATE_HOME:-$HOME/.local/state}" "LANG=${LANG:-}" "LC_ALL=${LC_ALL:-}" "PI_RESTART_BOUND=$(date +%s):$owner_bound" "$self" --foreground --only "$only" --owner-pid "$owner_pid" --wait "$wait_s") >$(printf '%q' "$log") 2>&1 </dev/null"
+    tmux -S "$socket" run-shell -b "${cmd//\#/##}" 2>/dev/null || { echo "pi-restart-all: couldn't hand the restart to tmux: nothing restarted" >&2; exit 1; }
+    echo "pi-restart-all: restarting in the background (tmux run-shell); log: $log"
+    exit 0
+  fi
+  if [ -n "${PI_RESTART_BOUND+x}" ]; then
+    asked=${PI_RESTART_BOUND%%:*}
+    case "$asked" in ''|0*|*[!0-9]*|???????????*) asked=0 ;; esac
+    late=$(($(date +%s) - asked))
+    [ "${PI_RESTART_BOUND#*:}" = "$owner_bound" ] && [ "$late" -ge 0 ] && [ "$late" -le 15 ] || { say "$owner_gone"; exit 1; }
+  fi
+  owner_server=$(jq -Rr '@base64d | split(" ")[0]' <<<"$owner_bound")
+  say "restarting pid $owner_pid in $only$([ "$dry" = 1 ] && echo ' (dry run)')"
+  restart_one "$live/$owner_pid.json"
+  say "done"
+  exit 0
+fi
 
 # One record per pane: the verified, live one.
 records=() panes=" "

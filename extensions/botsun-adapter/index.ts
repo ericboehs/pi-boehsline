@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { readLookNotes, saveLookNotes } from '../../lib/botsun-icons.ts';
 import { bindChildren, type ChildInfo, childTranscript, listChildren, onChildrenChange, stopChild, stopExactJob } from '../../lib/children.ts';
@@ -10,7 +11,7 @@ import { latestTodo, onTodoChange } from '../../lib/todo-snapshot.ts';
 type Core = {
 	version: 1;
 	onActive(fn: () => void): void;
-	provide(name: 'boehsline', groups: ReturnType<typeof provider>): false | (() => void);
+	provide(name: 'boehsline', groups: Omit<ReturnType<typeof provider>, 'restart'>): false | (() => void);
 };
 
 type Offer = { look: string | null; color: string | null; sessionId: string | null };
@@ -21,6 +22,7 @@ type Door = IconHost & {
 	suggest(pick: Offer): boolean;
 };
 
+const RESTART_ALL = fileURLToPath(new URL('../../bin/pi-restart-all', import.meta.url));
 const gone = { error: 'that stash is gone' };
 
 function attempt<T>(change: () => T): T | { error: string } {
@@ -92,6 +94,7 @@ function looksOf(open: () => boolean, events: ExtensionAPI['events']) {
 }
 
 const provider = (open: () => boolean, events: ExtensionAPI['events']) => ({
+	restart: { path: () => RESTART_ALL },
 	looks: looksOf(open, events),
 	workers: {
 		list: (session: string) => listChildren(session).filter(k => /^[A-Za-z0-9][\w.-]{0,39}$/.test(k.id)).map(child),
@@ -138,6 +141,7 @@ export default function adapter(pi: ExtensionAPI) {
 	let supplied = false;
 	let open = true;
 	const handlers = provider(() => open, pi.events);
+	const { restart: _restart, ...older } = handlers;
 	function register(value: unknown) {
 		const api = value as Core;
 		if (api?.version !== 1 || typeof api.onActive !== 'function' || typeof api.provide !== 'function' || seen.has(api)) return;
@@ -145,7 +149,7 @@ export default function adapter(pi: ExtensionAPI) {
 		leases.set(api, undefined);
 		api.onActive(() => {
 			if (!leases.has(api) || leases.get(api)) return;
-			const release = api.provide('boehsline', handlers);
+			const release = api.provide('boehsline', handlers) || api.provide('boehsline', older);
 			if (typeof release !== 'function') return;
 			if (!leases.has(api)) return release();
 			supplied = true;

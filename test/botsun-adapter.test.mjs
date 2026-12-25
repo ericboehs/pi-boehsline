@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { after } from 'node:test';
@@ -55,6 +55,31 @@ test('stash: previews are cut whole, the last fifty', async () => {
 	assert.equal(rows.length, 50);
 	assert.ok(rows[0].text.startsWith('2x') && rows.at(-1).text.startsWith('51x'));
 	assert.ok(rows.every(row => row.text.length === 3999 && row.text.isWellFormed()));
+});
+
+test('restart: only the path of this package\'s own script', async () => {
+	const { restart } = await groups();
+	assert.deepEqual(Object.keys(restart), ['path']);
+	assert.equal(restart.path(), join(import.meta.dirname, '../bin/pi-restart-all'));
+	assert.match(readFileSync(restart.path(), 'utf8'), /--owner-pid\)/);
+});
+
+test('an older core that knows no restart still gets every other group, once', async () => {
+	const { default: adapter } = await import('../extensions/botsun-adapter/index.ts');
+	delete process.env.PI_SUBAGENT_CHILD;
+	process.env.BOTSUN_CORE_FULL = '1';
+	const events = new EventEmitter();
+	const offers = [];
+	let releases = 0;
+	const api = { version: 1, onActive: fn => fn(), provide(_name, given) {
+		offers.push(Object.keys(given).sort());
+		return 'restart' in given ? false : () => { releases++; };
+	} };
+	events.on('botsun:register', fn => fn(api));
+	adapter({ events, on: events.on.bind(events) });
+	assert.deepEqual(offers, [['display', 'looks', 'restart', 'stash', 'workers'], ['display', 'looks', 'stash', 'workers']]);
+	events.emit('botsun:detach', api);
+	assert.equal(releases, 1);
 });
 
 test('stock and child factories never register', async () => {

@@ -32,6 +32,7 @@ const SHARED = {
 	"signing-stop-child.json": "ac54c55b570fe36c8e036ed2e775bc2447c7d3b02b89d1418316ed8da8491a13",
 	"signing-stop-job.json": "bcf81276144a5c818d9733dbd823adff1ac92e8dd1bacb7c2e4e304180a1b0e6",
 	"signing-cancel-ask.json": "0fd4fc2596ae6cd915445102554de90c2093805f5a2d7aa885a14ee20c90fc72",
+	"signing-restart.json": "ab94999fef3301df835c7e7b81001ea9057b25696eef58512c339f0dd753638b",
 };
 const bytesOf = (file) => readFileSync(new URL(`./fixtures/${file}`, import.meta.url));
 const load = (file) => JSON.parse(bytesOf(file).toString("utf8"));
@@ -52,9 +53,9 @@ function verifies(fx, vector) {
 	return verify("sha256", Buffer.from(vector.expect_message, "utf8"), { key, dsaEncoding: "der" }, Buffer.from(vector.signature_der_b64, "base64"));
 }
 
-function send(fx, vector, request) {
+function send(fx, vector, request, more = {}) {
 	writeFileSync(process.env.BOTSUN_OWNER_KEYS, JSON.stringify({ host: fx.host, devices: { [fx.device_id]: fx.public_key_b64 }, call_devices: {} }), { mode: 0o600 });
-	const conn = { sessionId: vector.scope, issued: new Map([[fx.nonce, Date.now() + 60_000]]), stopJob: () => "stopped" };
+	const conn = { sessionId: vector.scope, issued: new Map([[fx.nonce, Date.now() + 60_000]]), stopJob: () => "stopped", ...more };
 	return handleOwnerRequest(conn, { nonce: fx.nonce, device_id: fx.device_id, sig_v: 3, signature: vector.signature_der_b64, ...request });
 }
 
@@ -94,6 +95,20 @@ test("answer: a dialog's d line is signed, and owner takes the vector's own sign
 		assert.deepEqual(send(fx, v, request), { error: "signature does not verify" }, `${v.name}: another body`);
 		assert.deepEqual(reworded, []);
 	}
+});
+
+test("restart: owner takes the vector's own signature, and never as a reload", () => {
+	for (const name of ["TMUX", "TMUX_PANE"]) delete process.env[name];
+	const fx = load("signing-restart.json");
+	assert.equal(fx.test_key, true);
+	assert.deepEqual(fx.vectors.map((v) => v.decision), ["restart"]);
+	const [v] = fx.vectors;
+	assert.equal(digestHex(v.expect_payload), v.expect_digest);
+	assert.equal(messageV3({ host: v.host, deviceId: String(fx.device_id), nonce: fx.nonce, kind: v.kind, scope: v.scope, decision: v.decision, payload: v.expect_payload }), v.expect_message);
+	assert.ok(verifies(fx, v));
+	const never = { reload: assert.fail, restart: assert.fail };
+	assert.deepEqual(send(fx, v, { type: "restart" }, never), { error: "this session can't restart from the phone: it isn't running in tmux" });
+	assert.deepEqual(send(fx, v, { type: "reload" }, never), { error: "signature does not verify" });
 });
 
 const REQUESTS = {
