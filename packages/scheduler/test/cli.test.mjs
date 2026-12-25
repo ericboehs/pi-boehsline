@@ -651,7 +651,7 @@ test("stop ends a running run's whole process tree and the run is recorded as st
   const logged = (c) => c.runningSince !== undefined && existsSync(logOf(c)) && /started/.test(readFileSync(logOf(c), "utf8"));
   while (Date.now() < deadline) {
     claim = JSON.parse(readFileSync(tasksPath, "utf8")).tasks[0];
-    if (claim.runChildPid && existsSync(grandchild) && logged(claim)) break;
+    if (claim.runChildPid && existsSync(grandchild) && /^[1-9]\d*\n$/.test(readFileSync(grandchild, "utf8")) && logged(claim)) break;
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   assert.ok(claim.runChildPid, "the runner recorded its child");
@@ -661,9 +661,18 @@ test("stop ends a running run's whole process tree and the run is recorded as st
   assert.equal(statSync(logPath).mode & 0o777, 0o600);
   const sleeper = Number(readFileSync(grandchild, "utf8"));
 
+  assert.ok(Number.isSafeInteger(sleeper) && sleeper > 1);
   const stop = await cli(dir, ["stop", "nightly", "--json"]);
   assert.deepEqual(JSON.parse(stop.stdout), { task: "nightly", stopped: true });
   await running;
+  const reapBy = Date.now() + 5_000;
+  while (Date.now() < reapBy) {
+    try { process.kill(sleeper, 0); } catch (err) {
+      if (err.code === "ESRCH") break;
+      throw err;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
   assert.throws(() => process.kill(sleeper, 0), /ESRCH/, "the grandchild went with the group");
   const [settled] = JSON.parse(readFileSync(tasksPath, "utf8")).tasks;
   assert.equal(settled.lastStatus, "stopped");
