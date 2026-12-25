@@ -701,14 +701,13 @@ emoji, a `::skin-tone-N` suffix merges into its base name with the counts
 summed, and a name with no emoji shows as `:name:`. A count is tappable, and
 the small smiley-plus beside it sends the check reaction.
 
-One message with no `threadTs` (or a `threadTs` equal to its own `ts`) is a
-single message: no reply divider and no reply count. The "Also send to"
-checkbox appears only when the reply goes to a thread (`reply.direct.thread`,
-a `threadTs` even when it is the root's own `ts`, or two or more messages),
-never for a `D...` direct message, and its spec default (`broadcastDefault`)
-counts only while the box is actually shown. Its composer still says "Reply in
-thread to #name...", because a reply starts the thread. A top-level channel
-message is therefore passed alone, with `reply.direct.thread` set to its `ts`.
+One message has no reply divider or count. For a top-level channel message,
+pass it alone and set both `threadTs` and `reply.direct.thread` to its `ts`.
+A direct reply without a thread posts at top level. Without a direct reply,
+`threadTs` names the thread; a lone channel post can start one at its own `ts`.
+Multiple posts without a thread stay separate. The "Also send to" checkbox
+appears only for a channel thread, never a DM or group DM. `broadcastDefault`
+counts only while the box is shown.
 
 **A Teams card.** A `teams-thread` widget is a channel post (`team`, `channel`,
 `subject`, all required) or a chat: `chatType` `group`, `oneOnOne` or `meeting`,
