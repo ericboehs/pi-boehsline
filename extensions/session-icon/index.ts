@@ -40,7 +40,7 @@ import { enabled } from "../../lib/config.ts";
 // /icon's parsing and picker, shared with botsun-owner's /icon so the two read the same.
 import { catalogOfLooks, ICON_NO_CATALOG, iconCompletions, iconSaid, looksOf, parseIconArgs, withCustom, type IconCatalog } from "../../lib/icon-catalog.ts";
 import { pickIcon } from "../../lib/icon-picker.ts";
-import { iconHost, sendIconPick, suggestIcon, type IconChoice, type IconHostState } from "../../lib/icon-suggestion.ts";
+import { iconHost, sendIconPick, suggestIcon, type IconAnswer, type IconChoice, type IconHostState } from "../../lib/icon-suggestion.ts";
 
 export const ENTRY_TYPE = "session-icon";
 export const SUGGEST_EVENT = "session-icon:suggest";
@@ -316,7 +316,8 @@ export default function (pi: ExtensionAPI) {
 		if (!held) own = had;
 		const waited = held;
 		held = true;
-		const answer = await core.host.choose(asked, choice);
+		let answer: IconAnswer;
+		try { answer = await core.host.choose(asked, choice); } catch { answer = { ok: false, error: "couldn't change the icon: try again" }; }
 		if (stopped || sessionId !== asked) return true;
 		held = !!answer.held || (held && waited);
 		if (!answer.ok) ctx.ui.notify(answer.error ?? "Botsun refused the icon", "error");
