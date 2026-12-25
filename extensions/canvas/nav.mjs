@@ -978,7 +978,7 @@ export const reactionNameOk = (emoji) => {
   return Intl.Segmenter ? [...new Intl.Segmenter("en", { granularity: "grapheme" }).segment(text)].length === 1 : [...text].length === 1;
 };
 
-const PROMPT_UNSAFE = /["`\\\p{Pi}\p{Pf}\p{Ps}\p{Pe}\uFF02\uFF07\uFF40\uFF1C\uFF1E\u2033\u2036\u05F4\u3003\u02DD\u275D\u275E]/gu;
+const PROMPT_UNSAFE = /["`\\\p{Pi}\p{Pf}\p{Ps}\p{Pe}\uFF02\uFF07\uFF40\uFF1C\uFF1E\u2033\u2036\u05F4\u3003\u02BA\u02DD\u275D\u275E]/gu;
 
 /** A name a sender controls, made safe to sit between quotes in a prompt. */
 const promptSafe = (v, max = 80) =>
@@ -1154,15 +1154,15 @@ function teamsPrompt(spec, a) {
     return kind ? `Post this message to ${there}:\n\n${quoted(text)}` : `Post this reply to the Teams thread in ${there}:\n\n${quoted(text)}`;
   }
   if (a.kind === "reaction" && !reactionNameOk(oneText(a.emoji, 50))) return "";
-  if (a.kind === "reaction") return `${a.on ? "Add" : "Remove"} the ${oneText(a.emoji, 50)} reaction on ${who(promptSafe(a.author, 60))}'s ${kind ? "message in" : "Teams message in"} ${there}.`;
+  if (a.kind === "reaction") return `${a.on ? "Add" : "Remove"} the ${oneText(a.emoji, 50)} reaction on "${who(promptSafe(a.author, 60))}"'s ${kind ? "message in" : "Teams message in"} ${there}.`;
   if (a.kind === "draft") {
     const target = promptSafe(a.author, 80);
-    const to = target && !/^(you|me|self)$/i.test(target) ? ` to ${who(target)}` : "";
+    const to = target && !/^(you|me|self)$/i.test(target) ? ` to "${who(target)}"` : "";
     return `Draft a reply${to} in ${kind ? "" : "Teams in "}${there}, and show it to me before sending.`;
   }
   if (a.kind === "followup") {
     const target = promptSafe(a.author, 80);
-    const owner = target && !/^(you|me|self)$/i.test(target) ? `${who(target)}'s ` : "the ";
+    const owner = target && !/^(you|me|self)$/i.test(target) ? `"${who(target)}"'s ` : "the ";
     return kind
       ? `Remind me tomorrow at 8:30 AM to follow up on ${owner}message in ${there}.`
       : `Remind me tomorrow at 8:30 AM to follow up on ${owner}${thread}${there}.`;

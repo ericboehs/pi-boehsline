@@ -2033,7 +2033,7 @@ test("renderWidget's teams-thread inserts a mention and sends the reply", () => 
   assert.equal(sent.pop()[0], 'Post this reply to the Teams thread in Platform Operations / General ("Q4 Maintenance Window Confirmation"):\n\n> @Jordan Lee @Alex Rivera Tuesday works');
   click(buttonWith(el, "Follow up tomorrow"));
   click(el.querySelector(".cw-confirm"));
-  assert.equal(sent.pop()[0], 'Remind me tomorrow at 8:30 AM to follow up on @Jordan Lee\'s Teams thread in Platform Operations / General ("Q4 Maintenance Window Confirmation").');
+  assert.equal(sent.pop()[0], 'Remind me tomorrow at 8:30 AM to follow up on "@Jordan Lee"\'s Teams thread in Platform Operations / General ("Q4 Maintenance Window Confirmation").');
 
   const selfLast = render.renderWidget(
     {
@@ -2048,7 +2048,7 @@ test("renderWidget's teams-thread inserts a mention and sends the reply", () => 
     opts,
   );
   click(buttonWith(selfLast, "Draft for me"));
-  assert.equal(sent.pop()[0], 'Draft a reply to @Jordan Lee in Teams in Platform Operations / General ("Q4 Maintenance Window Confirmation"), and show it to me before sending.', "Draft for me targets the last non-self participant");
+  assert.equal(sent.pop()[0], 'Draft a reply to "@Jordan Lee" in Teams in Platform Operations / General ("Q4 Maintenance Window Confirmation"), and show it to me before sending.', "Draft for me targets the last non-self participant");
 
   const onlySelf = render.renderWidget({ ...TEAMS_SPEC, messages: [{ name: "You", text: "Note to self" }] }, opts);
   click(buttonWith(onlySelf, "Draft for me"));
@@ -2057,7 +2057,7 @@ test("renderWidget's teams-thread inserts a mention and sends the reply", () => 
   for (const me of [{ name: "Casey Example", self: true, text: "One more" }, { name: "Casey Example", from: "me", text: "One more" }]) {
     const lastMine = render.renderWidget({ ...TEAMS_SPEC, messages: [...TEAMS_SPEC.messages, me] }, opts);
     click(buttonWith(lastMine, "Draft for me"));
-    assert.equal(sent.pop()[0], 'Draft a reply to @Jordan Lee in Teams in Platform Operations / General ("Q4 Maintenance Window Confirmation"), and show it to me before sending.', "a self message is never the draft target");
+    assert.equal(sent.pop()[0], 'Draft a reply to "@Jordan Lee" in Teams in Platform Operations / General ("Q4 Maintenance Window Confirmation"), and show it to me before sending.', "a self message is never the draft target");
   }
 });
 
@@ -7126,13 +7126,13 @@ test("renderWidget's teams-thread draws a group or 1:1 chat without a team or su
   assert.equal(sent.pop()[0], 'Post this message to the Teams group chat "Release crew" (chat 19:abc123@thread.v2):\n\n> Nice work');
   click(buttonWith(group, "Follow up tomorrow"));
   click(group.querySelector(".cw-confirm"));
-  assert.equal(sent.pop()[0], 'Remind me tomorrow at 8:30 AM to follow up on @Jordan Lee\'s message in the Teams group chat "Release crew" (chat 19:abc123@thread.v2).');
+  assert.equal(sent.pop()[0], 'Remind me tomorrow at 8:30 AM to follow up on "@Jordan Lee"\'s message in the Teams group chat "Release crew" (chat 19:abc123@thread.v2).');
 
   const dm = render.renderWidget({ type: "teams-thread", chatType: "oneOnOne", channel: "Jordan Lee", messages: [{ name: "Jordan Lee", text: "Got a minute?" }] }, opts);
   assert.ok(text(dm).includes("Chat") && text(dm).includes("Jordan Lee"));
   assert.equal(dm.querySelector(".cw-compose textarea").placeholder, "Message Jordan Lee\u2026");
   click(buttonWith(dm, "Draft for me"));
-  assert.equal(sent.pop()[0], "Draft a reply to @Jordan Lee in the Teams chat with \"Jordan Lee\", and show it to me before sending.");
+  assert.equal(sent.pop()[0], "Draft a reply to \"@Jordan Lee\" in the Teams chat with \"Jordan Lee\", and show it to me before sending.");
 
   const meeting = render.renderWidget({ type: "teams-thread", chatType: "meeting", channel: "Weekly sync", messages: [{ name: "Jordan Lee", text: "Notes posted" }] }, opts);
   assert.ok(text(meeting).includes("Meeting chat"));
