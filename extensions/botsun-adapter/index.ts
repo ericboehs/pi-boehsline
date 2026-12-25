@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { bindChildren, type ChildInfo, childTranscript, listChildren, onChildrenChange, stopChild } from '../../lib/children.ts';
+import { bindChildren, type ChildInfo, childTranscript, listChildren, onChildrenChange, stopChild, stopExactJob } from '../../lib/children.ts';
 import { latestStatuses, onStatusesChange, publishStatuses } from '../../lib/footer-snapshot.ts';
 import { onStashChange, pushStash, StashError, stashStack, takeStash } from '../../lib/stash-store.ts';
 import { latestTodo, onTodoChange } from '../../lib/todo-snapshot.ts';
@@ -44,13 +44,7 @@ const provider = (open: () => boolean, events: ExtensionAPI['events']) => ({
 		jobs: (session: string) => jobsOf(events, session),
 		page: childTranscript,
 		stop: (session: string, id: string, startedAt: number) => stopChild(session, id, startedAt),
-		stopJob(session: string, id: string, startedAt: number) {
-			let killed: boolean | undefined;
-			const request = { id, session, startedAt, wake: true, accepted: false, reply: (r: { killed: boolean }) => { killed = r.killed; } };
-			events.emit('bg:kill', request);
-			if (!request.accepted || killed === undefined) return 'unstoppable';
-			return killed ? 'stopped' : 'ended';
-		},
+		stopJob: (session: string, id: string, startedAt: number) => stopExactJob(events, id, session, startedAt),
 		watch(invalidate: (now: boolean) => void) {
 			bindChildren(events);
 			const stop = onChildrenChange(now => { if (open()) invalidate(now); });

@@ -31,6 +31,7 @@
 
 import { randomBytes } from "node:crypto";
 import { closeSync, openSync, readSync, rmSync } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
 import { maskSecrets } from "../extensions/opt-in/op-broker/broker.ts";
 import { jobTitle } from "./job-title.ts";
 import { commandRunsCursorRunner, type CursorDiffInfo, type CursorEditArg, maskDiffSecrets, readJobDetails, trustCursorDiff, trustEdit } from "./cursor-diff.ts";
@@ -165,11 +166,14 @@ interface BgSource {
 	startedAt?: number;
 	offset: number;
 	carry: string;
+	/** Holds back a character cut at the end of a read until the next one. Made at the first read: a
+	 * child tracked before a /reload has none. */
+	text?: StringDecoder;
 	/** Past an overlong line's cut: its rest is dropped, since a secret's other half may be in it. */
 	skip?: boolean;
 	/** A pi child's sidecar of each turn's calls in full (the progress filter's argument):
 	 * read up to the turn its log line names, so a command is shown whole, not cut to 110. */
-	calls?: { path: string; offset: number; carry: string; pending: Map<number, number>; turns: Map<number, { name: string; arguments: Record<string, unknown> }[]> };
+	calls?: { path: string; offset: number; carry: string; text?: StringDecoder; pending: Map<number, number>; turns: Map<number, { name: string; arguments: Record<string, unknown> }[]> };
 	/** In the result block (pi: after the banner; cursor: the answer under its banner). */
 	result: boolean;
 	resultLines: string[];
@@ -1220,7 +1224,7 @@ function fullCalls(rec: Rec, turn?: number): { name: string; arguments: Record<s
 				const n = readSync(fd, buf, 0, READ_MAX, side.offset);
 				if (n <= 0) break;
 				side.offset += n;
-				const lines = (side.carry + buf.subarray(0, n).toString("utf8")).split("\n");
+				const lines = (side.carry + (side.text ??= new StringDecoder("utf8")).write(buf.subarray(0, n))).split("\n");
 				side.carry = lines.pop() ?? "";
 				if (side.carry.length > READ_MAX) side.carry = "";
 				for (const l of lines) {
@@ -1289,7 +1293,7 @@ function readLog(rec: Rec): void {
 		const n = readSync(fd, buf, 0, READ_MAX, bg.offset);
 		if (n <= 0) return;
 		bg.offset += n;
-		const lines = (bg.carry + buf.subarray(0, n).toString("utf8")).split("\n");
+		const lines = (bg.carry + (bg.text ??= new StringDecoder("utf8")).write(buf.subarray(0, n))).split("\n");
 		bg.carry = lines.pop() ?? "";
 		if (bg.skip && lines.length) {
 			lines.shift();
@@ -1391,20 +1395,42 @@ export function bindChildren(events: Bus | undefined): void {
 export type StopResult = "stopped" | "not_found" | "ended" | "unstoppable";
 
 /**
+ * Stop the one bg job with this id, session and start time. "unstoppable" when bg left it running
+ * (not that job, or its pid couldn't be checked); "unknown" when bg took it and never said how it went.
+ */
+export function stopExactJob(events: Bus, id: string, session: string, startedAt: number): StopResult | "unknown" {
+	let answer: { killed: boolean; ended?: boolean } | undefined;
+	const req = { id, session, startedAt, wake: true, accepted: false, reply: (r: { killed: boolean; ended?: boolean }) => { answer = r; } };
+	try {
+		events.emit("bg:kill", req);
+	} catch {}
+	if (!req.accepted) return "unstoppable";
+	if (!answer) return "unknown";
+	if (answer.killed) return "stopped";
+	return answer.ended === false ? "unstoppable" : "ended";
+}
+
+/**
  * Stop one of this session's children: its own abort (foreground) or its bg job's kill
  * (background). Anything not in `sessionId`'s list is not found. With `startedAt` (Botsun core's
  * phone stop) it must be that very child, and bg checks its job's session and start time too.
  */
-export function stopChild(sessionId: string | null, id: string, startedAt?: number): StopResult {
+export function stopChild(sessionId: string | null, id: string, startedAt?: number): StopResult | "unknown" {
 	const exact = startedAt !== undefined;
 	const rec = store().children.get(id);
 	if (!rec || sessionId === null || rec.sessionId !== sessionId || (exact && rec.startedAt !== startedAt)) return "not_found";
 	if (rec.state !== "running") return "ended";
 	if (rec.bg) {
 		const events = store().events;
-		if (!events || (exact && rec.bg.startedAt === undefined)) return "unstoppable";
+		if (!events) return "unstoppable";
+		if (exact) {
+			if (rec.bg.startedAt === undefined) return "unstoppable";
+			const result = stopExactJob(events, rec.bg.id, sessionId, rec.bg.startedAt);
+			if (result === "stopped") rec.stopping = true;
+			return result;
+		}
 		let killed = false;
-		const req = { id: rec.bg.id, ...(exact ? { session: sessionId, startedAt: rec.bg.startedAt } : {}), wake: true, accepted: false, reply: (r: { killed: boolean }) => { killed = r.killed; } };
+		const req = { id: rec.bg.id, wake: true, accepted: false, reply: (r: { killed: boolean }) => { killed = r.killed; } };
 		try {
 			events.emit("bg:kill", req);
 		} catch {

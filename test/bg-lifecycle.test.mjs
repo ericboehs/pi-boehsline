@@ -1383,6 +1383,29 @@ test("reused job id across new cannot wake", async (t) => {
   assert.match(next.sent.at(-1)?.message.content ?? "", /succeeded/, "no refused stop marked it");
 });
 
+test("a scoped stop that couldn't check the pid says the job still runs", async (t) => {
+  const session = sid("scoped-ps-down");
+  const entry = liveEntry({ sessionId: session });
+  writeRegistry(session, [entry]);
+  newProcess();
+  const killed = mockKill(t);
+  const h = await mount(t, { session });
+  assert.equal(scopedList(h, session).length, 1);
+  psDown.add(entry.pid);
+  t.after(() => psDown.delete(entry.pid));
+  const ask = () => {
+    const req = { id: entry.id, session, startedAt: entry.startedAt, wake: true, accepted: false, reply: (r) => (req.got = r) };
+    h.emit("bg:kill", req);
+    return req.got;
+  };
+  assert.deepEqual(ask(), { killed: false, ended: false });
+  assert.deepEqual(killed, []);
+  psDown.delete(entry.pid);
+  procs.delete(entry.pid);
+  assert.deepEqual(ask(), { killed: false, ended: true });
+  assert.deepEqual(killed, []);
+});
+
 test("a scoped stop takes one job, not its neighbor, and never one still in the foreground", async (t) => {
   const session = sid("exact");
   const h = await mount(t, { session });

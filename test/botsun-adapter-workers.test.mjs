@@ -100,6 +100,25 @@ test('wrong session ended foreground and mapped bg', async t => {
 	await until(() => !alive(pid) && workers.list('session-a')[0].state === 'stopped');
 });
 
+test('a stop bg took but did not carry out is never called ended', () => {
+	const events = new EventEmitter();
+	let workers, act;
+	events.on('botsun:register', fn => fn({ version: 1, onActive: run => run(), provide(_name, groups) { workers = groups.workers; return () => {}; } }));
+	adapter({ events, on() {} });
+	events.on('bg:kill', q => { q.accepted = true; act(q); });
+	const end = workers.watch(() => {});
+	const child = kids.trackChild({ kind: 'pi', agent: 'a', task: 't', sessionId: 'session-a', bg: { id: 'a1b2c3', logPath: join(root, 'none.log'), startedAt: 5 } });
+	const [{ startedAt }] = workers.list('session-a');
+	for (const [how, want] of [[q => q.reply({ killed: false, ended: false }), 'unstoppable'], [() => {}, 'unknown'], [() => { throw Error('half way'); }, 'unknown'],
+		[q => q.reply({ killed: false, ended: true }), 'ended'], [q => q.reply({ killed: true, ended: false }), 'stopped']]) {
+		act = how;
+		assert.equal(workers.stopJob('session-a', 'a1b2c3', 5), want);
+		assert.equal(workers.stop('session-a', child.id, startedAt), want);
+	}
+	end();
+	kids.resetChildren();
+});
+
 test('masked pi cursor args patches and split live', async t => {
 	const { workers } = await mount(t);
 	const pi = kids.trackChild({ kind: 'pi', agent: 'scout', task: 'Use password=hunter22 now', sessionId: 'session-a' });

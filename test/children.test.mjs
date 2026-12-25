@@ -4,7 +4,7 @@
  * here in a temp dir. No child process, no model.
  */
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
@@ -676,6 +676,31 @@ test("a log line too long to keep is dropped to its end, not just its start", ()
 	writeFileSync(log, `${readFileSync(log, "utf8")}Zq9Zq9\nafter it\n`);
 	for (let i = 0; i < 3; i++) pollOnce();
 	assert.equal(one(c.id).lastText, "after it");
+});
+
+test("a character split between two reads of a log or its sidecar stays whole", () => {
+	const log = join(dir, "split.log");
+	const calls = join(dir, "split-calls.jsonl");
+	const READ = 256 * 1024;
+	const row = (turn, command) => `${JSON.stringify({ turn, calls: [{ name: "bash", arguments: { command } }] })}\n`;
+	const first = row(1, "x");
+	const lead = Buffer.byteLength(row(2, "")) - '"}}]}\n'.length;
+	const pad = "x".repeat(READ - lead - Buffer.byteLength(first) - 5);
+	writeFileSync(calls, `${row(1, pad)}${row(2, "echo \u{1f600}")}`);
+	assert.equal(readFileSync(calls).indexOf(0xf0), READ - 1);
+	writeFileSync(log, "\u00b7 turn 1 \u00b7 bash x\n\u00b7 turn 2 \u00b7 bash y\n");
+	const c = trackChild({ kind: "pi", agent: "a", task: "t", sessionId: "s", bg: { id: "5p1175", logPath: log, callsPath: calls } });
+	pollOnce();
+	assert.match(JSON.stringify(childTranscript("s", c.id)), /echo \u{1f600}/u);
+	const short = join(dir, "half.log");
+	const line = Buffer.from("\u00b7 turn 1 \u00b7 half \u{1f600} done\n");
+	const at = line.indexOf(0xf0) + 2;
+	writeFileSync(short, line.subarray(0, at));
+	const d = trackChild({ kind: "pi", agent: "a", task: "t", sessionId: "s", bg: { id: "4a1f00", logPath: short } });
+	pollOnce();
+	appendFileSync(short, line.subarray(at));
+	pollOnce();
+	assert.equal(one(d.id).lastText, "half \u{1f600} done");
 });
 
 test("a stop with a start time takes that very child, and names its job's session and start to bg", () => {

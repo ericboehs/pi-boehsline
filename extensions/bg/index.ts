@@ -72,7 +72,9 @@
  *   subagent stopped from Eric's phone), so it doesn't wait on that result.
  *   Both take an optional `session`: the list then has only that session's jobs,
  *   each with its `sessionId`, and a kill with `session` or `startedAt` takes
- *   only the job that matches both. Anything else is left unaccepted.
+ *   only the job that matches both, and replies `{ killed, ended }` (not killed
+ *   and not ended: its pid couldn't be checked, so it was left running).
+ *   Anything else is left unaccepted.
  *
  * Surviving /reload and restarts:
  *   Every job runs under a tiny /bin/sh wrapper that writes its exit status to
@@ -2355,15 +2357,17 @@ export default function (pi: ExtensionAPI) {
 	});
 	pi.events.on("bg:kill", (data) => {
 		const req = data as {
-			id?: unknown; session?: unknown; startedAt?: unknown; wake?: unknown; accepted?: boolean; reply?: (r: { killed: boolean }) => void;
+			id?: unknown; session?: unknown; startedAt?: unknown; wake?: unknown; accepted?: boolean; reply?: (r: { killed: boolean; ended?: boolean }) => void;
 		} | undefined;
 		if (!req || typeof req.id !== "string" || req.accepted) return;
 		const job = jobs.get(req.id);
 		if (!job) return; // another instance (an adopted job's) may hold it
-		if (("session" in req || "startedAt" in req) && (job.quiet || !mine(job, req.session) || req.startedAt !== job.startedAt)) return;
+		const scoped = "session" in req || "startedAt" in req;
+		if (scoped && (job.quiet || !mine(job, req.session) || req.startedAt !== job.startedAt)) return;
 		req.accepted = true;
 		if (req.wake === true && job.endedAt === undefined) job.wakeOnKill = true;
-		req.reply?.({ killed: kill(job) });
+		const killed = kill(job);
+		req.reply?.({ killed, ...(scoped ? { ended: job.endedAt !== undefined } : {}) });
 	});
 	// Subscribing is not a resource (pi tracks and drops it on reload); the job
 	// itself only starts when a request arrives, after session_start.
