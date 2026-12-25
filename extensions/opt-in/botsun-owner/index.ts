@@ -225,6 +225,8 @@ interface Conn {
 	restart?: (pane: string) => { run: () => void } | string | null;
 	/** Starts `pi-restart-all --only <pane>` (spawnRestartAll); tests put a fake here. */
 	spawnRestart?: (pane: string) => void;
+	/** When (performance.now) a restart asked for counts as not coming: until then another is refused. */
+	restartingUntil?: number;
 	/** The features Botsun was last told (JSON): a change to them is reported. */
 	featuresSent?: string;
 	/** A call's verified words, held until the voice helper releases them (session-voice plan). */
@@ -2914,6 +2916,9 @@ export const RESTART_BUSY = "this session is running a turn: restart once it end
 /** What would be lost with this pi, in the words of Botsun's core (pi-extension/botsun-core). */
 export const RESTART_ENDS = "something here would end with a restart (a background script, goal, watch or meeting): finish or stop it first";
 export const RESTART_BASH = "a ! command is still running on the computer: restart once it ends";
+/** Botsun's core says the same, and waits as long for the script's signal. */
+export const RESTARTING = "this session is already restarting";
+export const RESTARTING_MS = 20_000;
 export const RESTART_NO_TMUX = "this session can't restart from the phone: it isn't running in tmux";
 export const dialogOpen = (what: "reload" | "restart"): string => `this session has a dialog open: ${what} once it's answered`;
 export const v2OnlyRefused = (what: "reload" | "restart"): string =>
@@ -4388,13 +4393,16 @@ function main(pi: ExtensionAPI): void {
 			reloadToken = randomBytes(18).toString("base64url");
 			pi.sendUserMessage(`/${RELOAD_COMMAND} ${reloadToken}`, { expandPromptTemplates: true });
 		});
-		const restart = (pane: string) => (settled() && restartEnds(ctx)) || whenIdle("restart", () => {
+		const restarting = () => performance.now() < (conn?.restartingUntil ?? 0);
+		const restart = (pane: string) => (restarting() && RESTARTING) || (settled() && restartEnds(ctx)) || whenIdle("restart", () => {
+			if (restarting()) return; // two were taken before either began
 			const why = restartEnds(ctx);
 			if (why) {
 				debug(`restart: ${why}; not done`);
 				try { ctx.ui.notify(`Restart cancelled: ${why}`, "warning"); } catch {}
 				return;
 			}
+			if (conn) conn.restartingUntil = performance.now() + RESTARTING_MS;
 			(conn?.spawnRestart ?? spawnRestartAll)(pane);
 		});
 		const command = (text: string, busy: boolean, observe?: ObserveCommand) =>

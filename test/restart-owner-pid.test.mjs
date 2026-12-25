@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -272,6 +272,69 @@ test("--only alone hands over exactly as before", async (t) => {
 	assert.doesNotMatch(f.run(["--help"]).stdout, /owner-pid/);
 });
 
+const ALREADY = /already restarting \(another pi-restart-all has it\): left to that one/;
+const FAKE_START = "Thu Dec 24 23:00:00 2026";
+const claimOf = (f) => path.join(f.state, "pi-restart", `claim-${f.pid}`);
+const claimed = (file) => { try { return readlinkSync(file); } catch { return null; } };
+
+test("a pi another run is restarting is left to that one, and that run's log is added to, not replaced", async (t) => {
+	const f = await fake(t);
+	const log = path.join(f.state, "pi-restart", "last.log");
+	writeFileSync(log, "the first run's words\n");
+	symlinkSync(`${process.pid} ${FAKE_START}`, claimOf(f));
+	const asked = f.narrow();
+	assert.equal(asked.status, 1);
+	assert.match(asked.stderr, ALREADY);
+	assert.match(readFileSync(log, "utf8"), new RegExp(`^the first run's words\\n.*${ALREADY.source}\\n$`));
+	assert.doesNotMatch(f.tmuxCalls(), /run-shell/);
+	for (const args of [["--only", "%12", "--owner-pid", String(f.pid)], ["--only", "%12"], []]) {
+		const { stdout } = f.run([...args, "--foreground", "--wait", "3"]);
+		assert.match(stdout, ALREADY, args.join(" "));
+		assert.doesNotMatch(stdout, /asking pid/);
+	}
+	assert.equal(f.alive(), true);
+	assert.equal(claimed(claimOf(f)), `${process.pid} ${FAKE_START}`, "not the loser's to remove");
+});
+
+test("the record of a pi that just left stays for the run that has it", async (t) => {
+	const f = await fake(t);
+	symlinkSync(`${process.pid} ${FAKE_START}`, claimOf(f));
+	process.kill(f.pid, "SIGKILL");
+	await until(() => !f.alive(), "it is gone");
+	f.run(["--foreground"]);
+	assert.ok(existsSync(f.file));
+	rmSync(claimOf(f));
+	f.run(["--foreground"]);
+	assert.equal(existsSync(f.file), false, "nobody's: swept");
+});
+
+for (const [name, left] of Object.entries({
+	"its run was killed": () => `${spawnSync("/bin/sh", ["-c", "echo $$"], { encoding: "utf8" }).stdout.trim()} ${FAKE_START}`,
+	"its pid is another process's now": () => `${process.pid} Thu Dec 24 01:00:00 2026`,
+	"it says nothing": () => "x",
+})) {
+	test(`a claim left behind doesn't keep a pi from restarting: ${name}`, async (t) => {
+		const f = await fake(t);
+		symlinkSync(left(), claimOf(f));
+		const { stdout } = f.narrow(["--foreground", "--wait", "3"]);
+		assert.match(stdout, /asking pid/);
+		assert.equal(f.alive(), false);
+		assert.equal(claimed(claimOf(f)), null, "its own claim goes with it");
+		assert.equal(existsSync(`${claimOf(f)}.reap`), false);
+	});
+}
+
+test("a run that gives the pi up leaves it to one that waited", async (t) => {
+	const f = await fake(t);
+	symlinkSync(`${process.pid} ${FAKE_START}`, claimOf(f));
+	const asked = spawn(SCRIPT, ["--only", "%12", "--owner-pid", String(f.pid)], { env: f.env, stdio: "ignore" });
+	const left = new Promise((done) => asked.on("exit", done));
+	await sleep(500);
+	rmSync(claimOf(f));
+	assert.equal(await left, 0);
+	assert.match(f.tmuxCalls(), /run-shell/);
+});
+
 /** Throwaway tmux servers on sockets of their own, each with a stand-in "pi" in its first pane. */
 async function servers(t, count) {
 	const root = realpathSync(mkdtempSync("/tmp/p6e-"));
@@ -319,6 +382,28 @@ setInterval(() => {}, 1000);
 		await until(() => existsSync(path.join(live, `${all[i].pid}.json`)), `record ${i}`);
 	}
 	return { root, env, live, starts, all };
+}
+
+for (const [name, first, second] of [
+	["two Restarts from the phone", "owner", "owner"],
+	["a Restart from the phone and pi-restart-all on the computer", "owner", "plain"],
+]) {
+	test(`one pi asked for twice at once comes back once, in its own pane: ${name}`, { skip: noTmux, timeout: 90_000 }, async (t) => {
+		const { root, env, starts, all: [a] } = await servers(t, 1);
+		const args = { owner: ["--only", "%0", "--owner-pid", String(a.pid)], plain: ["--only", "%0"] };
+		const run = (which) => new Promise((done) => {
+			let said = "";
+			const child = spawn(SCRIPT, [...args[which], "--foreground"], { env, stdio: ["ignore", "pipe", "pipe"] });
+			for (const out of [child.stdout, child.stderr]) out.on("data", (d) => { said += d; });
+			child.on("close", () => done(said));
+		});
+		const said = await Promise.all([run(first), run(second)]);
+		assert.equal(said.filter((text) => /asking pid/.test(text)).length, 1, said.join("---\n"));
+		assert.equal(said.filter((text) => /resumed as pid/.test(text)).length, 1, said.join("---\n"));
+		assert.equal(starts().length, 2, "the first pi and the one that came back");
+		assert.equal(a.tmux("list-panes", "-a").stdout.trim().split("\n").length, 1, "no second window");
+		assert.deepEqual(readdirSync(path.join(root, "state", "pi-restart")).filter((name) => name.startsWith("claim")), []);
+	});
 }
 
 test("a pane left scrolled back still gets its pi again", { skip: noTmux, timeout: 90_000 }, async (t) => {

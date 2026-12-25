@@ -17,6 +17,8 @@
 # process on the pane's tty. Sessions without the extension are listed: /reload them once.
 # --reload-old types /reload into those that agent-link shows idle (~/.claude/sessions/<pid>.json);
 # text left unsent in such a pane's editor would be sent along with it.
+# One restart of a pi at a time: the first run to claim it (claim-<pid> in the state folder) does it,
+# any other says it is already restarting and leaves it alone.
 #
 # Usage: pi-restart-all [--dry-run] [--foreground] [--wait SECONDS] [--only PANE]
 #                      [--session FILE] [--cd DIR] [--reload-old]
@@ -94,6 +96,32 @@ command -v jq >/dev/null || { echo "pi-restart-all: needs jq" >&2; exit 1; }
 say() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
 field() { jq -r --arg k "$2" '.[$k] // empty' "$1" 2>/dev/null; }
 alive() { kill -0 "$1" 2>/dev/null; }
+# When a process started, spelled the same whatever locale and time zone this run has.
+started() { LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null; }
+
+# The claim on a pi: a symlink whose text is the claiming process and its start time, so making it
+# is one atomic step and one left by a run that was killed is known by its dead process.
+claim_held() {
+  local by; by=$(readlink "$state/claim-$1" 2>/dev/null) || return 1
+  alive "${by%% *}" && [ "$(started "${by%% *}")" = "${by#* }" ]
+}
+claimed=""
+take_claim() {
+  local file="$state/claim-$1" me; me=$(exec sh -c 'echo $PPID') # a run in the background has a pid of its own
+  me="$me $(started "$me")"
+  if ! ln -sn "$me" "$file" 2>/dev/null; then
+    claim_held "$1" && return 1
+    # Left behind. Only one run removes it, or a second could remove the first one's new claim.
+    find "$file.reap" -maxdepth 0 -mmin +1 -exec rmdir {} \; 2>/dev/null
+    mkdir "$file.reap" 2>/dev/null || return 1
+    claim_held "$1" || rm -f "$file"
+    rmdir "$file.reap"
+    ln -sn "$me" "$file" 2>/dev/null || return 1
+  fi
+  claimed="$file"
+  trap 'rm -f "$claimed"' EXIT
+}
+already="already restarting (another pi-restart-all has it): left to that one"
 
 # A record file we can trust as far as files go: ours, regular (no symlink), named <pid>.json for
 # the pid inside, with a pane id and a socket path that are just that.
@@ -146,9 +174,19 @@ owner_in_time() {
 owner_same() { [ -n "$owner_bound" ] && [ "$(owner_binding)" = "$owner_bound" ] && owner_in_time; }
 owner_gone="$only isn't running that idle pi any more: nothing restarted"
 owner_no() {
-  [ "$dry$fg" != 00 ] || say "$1" >"$log"
+  if [ "$dry$fg" = 00 ]; then
+    claim_held "$owner_pid" || : >"$log" # else it is the log of the run that has it
+    say "$1" >>"$log"
+  fi
   echo "$1" >&2
   exit 1
+}
+
+# Whether another run has that pi, given a moment to signal it or give it up: Botsun's core takes a
+# refusal for "didn't happen" unless the signal came first.
+owner_taken() {
+  for _ in 1 2 3; do claim_held "$owner_pid" || return 1; sleep 1; done
+  claim_held "$owner_pid"
 }
 
 # Waits for the new pi's record in this pane (another pid, the same session file when given),
@@ -258,6 +296,8 @@ restart_one() {
     return
   fi
 
+  # Before the checks: a run that comes second, once the first is through, finds that pi gone.
+  take_claim "$pid" || { say "$name: $already"; return; }
   pi_in_pane "$socket" "$pane" "$pid" || { say "$name: pid $pid is no longer that pane's pi"; return; }
   local place tsession wname
   place=$(pane_place "$socket" "$pane"); tsession=${place%%$'\t'*}; wname=${place#*$'\t'}
@@ -342,10 +382,12 @@ restart_one() {
 
 if [ -n "$owner_pid" ]; then
   owner_started=$(date +%s) owner_asked=""
+  if [ "$dry$fg" = 00 ] && owner_taken; then owner_no "$only: $already"; fi
   owner_bound=$(owner_binding) || owner_no "$owner_gone"
   if [ "$dry" = 0 ] && [ "$fg" = 0 ]; then
     socket=$(field "$live/$owner_pid.json" socket)
-    cmd="env -i $(printf '%q ' "HOME=$HOME" "PATH=$PATH" "SHELL=${SHELL:-/bin/zsh}" "XDG_STATE_HOME=${XDG_STATE_HOME:-$HOME/.local/state}" "LANG=${LANG:-}" "LC_ALL=${LC_ALL:-}" "PI_RESTART_BOUND=$owner_started:$owner_bound" "$self" --foreground --only "$only" --owner-pid "$owner_pid" --wait "$wait_s") >$(printf '%q' "$log") 2>&1 </dev/null"
+    cmd="env -i $(printf '%q ' "HOME=$HOME" "PATH=$PATH" "SHELL=${SHELL:-/bin/zsh}" "XDG_STATE_HOME=${XDG_STATE_HOME:-$HOME/.local/state}" "LANG=${LANG:-}" "LC_ALL=${LC_ALL:-}" "PI_RESTART_BOUND=$owner_started:$owner_bound" "$self" --foreground --only "$only" --owner-pid "$owner_pid" --wait "$wait_s") >>$(printf '%q' "$log") 2>&1 </dev/null"
+    : >"$log"
     tmux -S "$socket" run-shell -b "${cmd//\#/##}" 2>/dev/null || owner_no "pi-restart-all: couldn't hand the restart to tmux: nothing restarted"
     echo "pi-restart-all: restarting in the background (tmux run-shell); log: $log"
     exit 0
@@ -366,6 +408,10 @@ fi
 records=() panes=" "
 for f in "$live"/*.json; do
   [ -e "$f" ] || continue
+  if claim_held "$(basename "$f" .json)"; then # its run still reads that record
+    [ -n "$only" ] && [ "$(field "$f" pane)" != "$only" ] || say "$(field "$f" pane): $already"
+    continue
+  fi
   if ! sane_record "$f"; then [ -f "$f" ] && [ ! -L "$f" ] && [ -O "$f" ] && ! alive "$(field "$f" pid)" && rm -f "$f"; continue; fi
   pid=$(field "$f" pid); pane=$(field "$f" pane)
   if ! alive "$pid"; then rm -f "$f"; continue; fi
@@ -404,6 +450,6 @@ fi
 
 [ ${#records[@]} -eq 0 ] && { say "no restartable pi sessions"; exit 0; }
 say "restarting ${#records[@]} pi session(s)$([ "$dry" = 1 ] && echo ' (dry run)')"
-for f in "${records[@]}"; do restart_one "$f" & done
+for f in "${records[@]}"; do (restart_one "$f") & done # in ( ): bash 3.2 runs its EXIT trap only then
 wait
 say "done"

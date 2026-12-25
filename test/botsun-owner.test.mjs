@@ -2921,15 +2921,15 @@ test("reload and restart reply first and act after; a turn started in between st
 	};
 	for (const [type, done] of [["reload", () => m.sent.length], ["restart", () => spawned.length]]) {
 		let reply = request(type);
+		idle = false; // a typed prompt started meanwhile
+		reply[m.mod.AFTER_REPLY]();
+		assert.equal(done(), 0, `${type}: skipped`);
+		idle = true;
+		reply = request(type);
 		assert.equal(reply.ok, true, type);
 		assert.equal(done(), 0, `${type}: nothing before the reply is written`);
 		reply[m.mod.AFTER_REPLY]();
 		assert.equal(done(), 1, `${type}: done after it`);
-		reply = request(type);
-		idle = false; // a typed prompt started meanwhile
-		reply[m.mod.AFTER_REPLY]();
-		assert.equal(done(), 1, `${type}: skipped`);
-		idle = true;
 	}
 	assert.deepEqual(spawned, ["%12"]);
 });
@@ -2987,6 +2987,20 @@ test("restart: refused while a ! command runs on the computer; reload isn't", as
 	r.entries.push({ type: "message", message: { role: "bashExecution" } });
 	r.after(r.ask("restart").reply);
 	assert.deepEqual(r.spawned, ["%12"]);
+});
+
+test("restart: tapped twice, the script starts once; again once the first didn't come", async () => {
+	const r = await restartable();
+	const [one, two] = [r.ask("restart").reply, r.ask("restart").reply];
+	assert.deepEqual([one.ok, two.ok], [true, true]);
+	r.after(one);
+	r.after(two);
+	assert.deepEqual(r.spawned, ["%12"]);
+	assert.deepEqual(r.ask("restart").reply, { error: r.m.mod.RESTARTING });
+	r.conn.restartingUntil -= r.m.mod.RESTARTING_MS;
+	r.after(r.ask("restart").reply);
+	assert.deepEqual(r.spawned, ["%12", "%12"]);
+	assert.deepEqual(r.notes, []);
 });
 
 test("restart: a check that can't be answered refuses", async () => {
