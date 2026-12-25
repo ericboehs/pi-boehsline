@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
-import { publishStatuses } from '../lib/footer-snapshot.ts';
+import { latestStatuses, publishStatuses } from '../lib/footer-snapshot.ts';
 import { publishTodo } from '../lib/todo-snapshot.ts';
 
 test('stock and child factories never register', async () => {
@@ -13,6 +13,29 @@ test('stock and child factories never register', async () => {
 	process.env.BOTSUN_CORE_FULL = '1';
 	process.env.PI_SUBAGENT_CHILD = '1';
 	try { adapter(pi); } finally { delete process.env.PI_SUBAGENT_CHILD; }
+});
+
+for (const reason of ['reload', 'new', 'quit']) test(`${reason} goes quiet and leaves the lease to core`, async t => {
+	const { default: adapter } = await import('../extensions/botsun-adapter/index.ts');
+	delete process.env.PI_SUBAGENT_CHILD;
+	process.env.BOTSUN_CORE_FULL = '1';
+	const events = new EventEmitter();
+	let stop, releases = 0, changes = 0;
+	const api = { version: 1, onActive: fn => fn(), provide(_name, { display }) {
+		stop = display.watch(() => changes++);
+		return () => { releases++; stop(); };
+	} };
+	events.on('botsun:register', fn => fn(api));
+	t.after(() => { stop(); publishStatuses([]); publishTodo([]); });
+	adapter({ events, on: events.on.bind(events) });
+	publishStatuses([['a', 'old']]);
+	assert.equal(changes, 1);
+	events.emit('session_shutdown', { reason });
+	publishTodo([{ text: 'late', status: 'open' }]);
+	assert.deepEqual([releases, changes], [0, 1]);
+	assert.equal(latestStatuses().length, reason === 'new' ? 0 : 1);
+	events.emit('botsun:detach', api);
+	assert.equal(releases, 1);
 });
 
 for (const first of [true, false]) for (const owner of [true, false]) {

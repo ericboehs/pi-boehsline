@@ -5,26 +5,29 @@ import { latestTodo, onTodoChange } from '../../lib/todo-snapshot.ts';
 type Core = {
 	version: 1;
 	onActive(fn: () => void): void;
-	provide(name: 'boehsline', groups: typeof handlers): false | (() => void);
+	provide(name: 'boehsline', groups: ReturnType<typeof provider>): false | (() => void);
 };
 
-const handlers = {
+const provider = (open: () => boolean) => ({
 	display: {
 		statuses: () => latestStatuses().filter(row => /^[a-z0-9_-]{1,40}$/.test(row.key)),
 		todo: latestTodo,
 		watch(invalidate: () => void) {
-			const statuses = onStatusesChange(invalidate);
-			const todo = onTodoChange(invalidate);
+			const changed = () => { if (open()) invalidate(); };
+			const statuses = onStatusesChange(changed);
+			const todo = onTodoChange(changed);
 			return () => { statuses(); todo(); };
 		},
 	},
-};
+});
 
 export default function adapter(pi: ExtensionAPI) {
 	if (process.env.BOTSUN_CORE_FULL !== '1' || process.env.PI_SUBAGENT_CHILD === '1') return;
 	const seen = new WeakSet<Core>();
 	const leases = new Map<Core, (() => void) | undefined>();
 	let supplied = false;
+	let open = true;
+	const handlers = provider(() => open);
 	function register(value: unknown) {
 		const api = value as Core;
 		if (api?.version !== 1 || typeof api.onActive !== 'function' || typeof api.provide !== 'function' || seen.has(api)) return;
@@ -49,7 +52,7 @@ export default function adapter(pi: ExtensionAPI) {
 	pi.events.on('botsun:detach', detach);
 	pi.events.emit('botsun:register', register);
 	pi.on('session_shutdown', event => {
-		for (const api of leases.keys()) detach(api);
+		open = false;
 		if (supplied && ['new', 'fork', 'resume'].includes(event.reason)) publishStatuses([]);
 		supplied = false;
 	});
