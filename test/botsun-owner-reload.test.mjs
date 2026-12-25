@@ -856,3 +856,24 @@ for (const [who, core] of [["Botsun's core", true], ["botsun-owner", false]]) {
 		await until(() => srv.lines.at(-1).type === "ask_end", "its end");
 	});
 }
+
+test("taking over from Botsun's core, a connection that came back in between hears a hello", async () => {
+	const { offerPrompt } = await import("../lib/remote-prompts.ts");
+	const srv = await botsun();
+	const a = await first(srv, "A");
+	const card = offerPrompt([{ question: "Open?", options: [{ label: "Yes" }] }], {});
+	cleanups.push(() => card.dispose());
+	const hellos = () => srv.lines.filter((l) => l.type === "hello");
+	await a.stop("reload");
+	held().coreP2 = { version: 1, phase: "yielding", generation: {}, needsHello: true };
+	const b = await mount("B");
+	await b.start("reload");
+	await until(() => hellos().length === 2, "a hello");
+	assert.deepEqual(copyIn(hellos()[1].features), ["B"]);
+	assert.equal(hellos()[1].ask.id, card.id);
+	card.dispose();
+	await until(() => srv.types().includes("ask_end"), "the question's end");
+	await swap(b, "C");
+	await until(() => srv.types().includes("features"), "the next reload");
+	assert.equal(hellos().length, 2, "once");
+});

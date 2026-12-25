@@ -4483,7 +4483,10 @@ function main(pi: ExtensionAPI): void {
 			}
 			const left = info.sessionId !== conn.sessionId;
 			if (!("boundId" in conn)) conn.boundId = conn.sessionId; // a connection from before boundId: its hello's
-			const rehello = helloOnSwitch(conn, info, conn.launch);
+			// Botsun's core says no hello while it hands over: a connection made in between still waits for one.
+			const core = (conn as Conn & { coreP2?: { needsHello?: boolean } }).coreP2;
+			const rehello = helloOnSwitch(conn, info, conn.launch) || !!core?.needsHello;
+			if (core) core.needsHello = false;
 			Object.assign(conn, info);
 			// Once the new session's id is in, so whoever waits sees that pi has moved.
 			if (left) failIconWait(conn, "pi moved to another session");
@@ -4508,6 +4511,7 @@ function main(pi: ExtensionAPI): void {
 				conn.prompt = null;
 				conn.promptDepth = 0;
 				conn.model = modelOf(ctx);
+				if (core) lastAsk = askLine()?.id ?? "";
 				sendHello(conn);
 				// The catalogue follows once, not twice: a host that takes pages answers this hello
 				// with its features line (applyHostFeatures), and that send is the one.
@@ -4536,7 +4540,7 @@ function main(pi: ExtensionAPI): void {
 			// And what the phone shows from hello: context use and the stash, fresh, not after the next run.
 			write(conn, "context", { context: (() => { try { return context(); } catch { return null; } })() });
 			write(conn, "stash", { stash: stashLine(conn) });
-			if ("coreP2" in conn) afterCore();
+			if (core) afterCore();
 			// A replaced session isn't running or waiting on anything.
 			if (conn.busy) { conn.busy = false; writeIdle(conn); }
 			if (conn.prompt) { conn.prompt = null; conn.promptDepth = 0; write(conn, "prompt_end"); }
