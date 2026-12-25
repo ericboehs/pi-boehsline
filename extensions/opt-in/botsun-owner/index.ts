@@ -230,7 +230,7 @@ interface Conn {
 	/** The features Botsun was last told (JSON): a change to them is reported. */
 	featuresSent?: string;
 	/** A call's verified words, held until the voice helper releases them (session-voice plan). */
-	callWords?: Map<string, { text: string; at: number; proposal?: string; sigV?: 1 | 2 | 3; deviceId?: string }>;
+	callWords?: Map<string, { text: string; at: number; /** Signed for this conversation. */ sessionId?: string | null; proposal?: string; sigV?: 1 | 2 | 3; deviceId?: string }>;
 	/** Where a version from before `callWords` keeps and looks for them: emptied at a takeover. */
 	held?: Conn["callWords"];
 	/** A reply whose video frames are still being extracted: later replies wait for it, to keep their order. */
@@ -1935,7 +1935,7 @@ function sayAudio(c: Conn, r: Record<string, unknown>): Record<string, unknown> 
 		const id = randomBytes(6).toString("hex");
 		// A v2-signed utterance carries a v2 proposal hash (canonicalAnswerV2 for an ask).
 		// The device too: a v1 reply held before the device ratcheted isn't confirmed after (confirmHeld).
-		held.set(id, { text, at: Date.now(), ...(proposal ? { proposal, sigV: sigVersion(r) ?? 1, deviceId: deviceIdOf(r) } : {}) });
+		held.set(id, { text, at: Date.now(), sessionId: c.sessionId, ...(proposal ? { proposal, sigV: sigVersion(r) ?? 1, deviceId: deviceIdOf(r) } : {}) });
 		writeHeld(c);
 		debug(`owner say_audio held (${text.length} chars)`);
 		return { ok: true, held: id };
@@ -2009,7 +2009,7 @@ function confirmHeld(c: Conn, r: Record<string, unknown>): Record<string, unknow
 		: typeof askId !== "string" || !Array.isArray(answers)) return { error: "bad request" };
 	if (isText && !c.deliver) return { error: "this session can't take released words yet; run /reload" };
 	pruneHeld(c);
-	const h = c.callWords?.get(id);
+	const h = heldHere(c, id);
 	if (!h) return { error: `not waiting: ${id}` };
 	if (!h.proposal) return { error: "those words weren't a reply to a proposal" };
 	// v2: the answer's hash covers the prompt's own questions, so find the prompt first.
@@ -2064,6 +2064,22 @@ function pruneHeld(c: Conn): void {
 	for (const [id, h] of c.callWords ?? []) if (now - h.at > HELD_TTL_MS) c.callWords?.delete(id);
 }
 
+/** Held words this conversation may take: only those signed for it. */
+function heldHere(c: Conn, id: string) {
+	const h = c.callWords?.get(id);
+	return h && h.sessionId === c.sessionId ? h : undefined;
+}
+
+/** Held words of a conversation pi has left (all of them, once the connection closes) go back to the phone. */
+function returnHeld(c: Conn, all = false): void {
+	const out = [...c.callWords ?? []].filter(([, h]) => all || h.sessionId !== c.sessionId);
+	if (!out.length) return;
+	for (const [id] of out) c.callWords?.delete(id);
+	// At a switch the lines go after the `session` line (or hello), with the rest of the escrow.
+	handBack(c, out.map(([, h]) => ({ 0: h.text })), "stopped", all);
+	writeHeld(c);
+}
+
 function writeHeld(c: Conn): void {
 	// Ids, sizes and times only: Botsun has the words already, from its own transcription.
 	const held = [...(c.callWords ?? new Map()).entries()].map(([id, h]) => ({ id, chars: h.text.length, at: new Date(h.at).toISOString() }));
@@ -2080,7 +2096,7 @@ function releaseHeld(c: Conn, r: Record<string, unknown>): Record<string, unknow
 	if (!Array.isArray(ids) || !ids.length || ids.length > HELD_MAX || !ids.every((i) => typeof i === "string")) return { error: "bad request" };
 	if (mode !== "queue" && mode !== "steer" && mode !== "interrupt") return { error: "mode must be queue, steer or interrupt" };
 	pruneHeld(c);
-	const missing = (ids as string[]).filter((i) => !c.callWords?.has(i));
+	const missing = (ids as string[]).filter((i) => !heldHere(c, i));
 	if (missing.length) return { error: `not waiting: ${missing.join(", ")}` };
 	if (!c.deliver) return { error: "this session can't take released words yet; run /reload" };
 	const texts = (ids as string[]).map((i) => c.callWords?.get(i)?.text ?? "");
@@ -3632,6 +3648,7 @@ function close(c: Conn): void {
 	if (c.closed) return;
 	clearInterval(c.holdScan);
 	handBack(c, c.waiting?.splice(0) ?? []);
+	returnHeld(c, true);
 	write(c, "bye", { incarnation: c.queue?.incarnation });
 	releaseSession(c.activeLease);
 	releaseSession(c.resumeLease);
@@ -4452,6 +4469,7 @@ function main(pi: ExtensionAPI): void {
 			conn.issued = new Map(); // a nonce was for the session it was issued in
 			if (conn.held) conn.callWords = new Map([...(conn.callWords ?? []), ...conn.held]);
 			conn.held = undefined;
+			for (const h of conn.callWords?.values() ?? []) h.sessionId ??= conn.sessionId; // held by a version that didn't say
 			conn.pinPrompts = undefined; // pi took the open dialog away, and its promise never settles
 			listenOwner(conn);
 			const changed = info.sessionFile !== conn.sessionFile || info.sessionId !== conn.sessionId || info.cwd !== conn.cwd;
@@ -4475,8 +4493,10 @@ function main(pi: ExtensionAPI): void {
 			clearTimeout(conn.handoffTimer);
 			conn.handoffTimer = undefined;
 			const waiting = conn.waiting?.splice(0) ?? [];
-			if (left) handBack(conn, waiting, "stopped", false);
-			else for (const [content, , steer] of waiting) inject(content, false, steer);
+			if (left) {
+				handBack(conn, waiting, "stopped", false);
+				returnHeld(conn);
+			} else for (const [content, , steer] of waiting) inject(content, false, steer);
 			conn.canSteerQueue = () => !!conn && !conn.framing && !pendingCompact(ctx) && !held.length && !afterStop.length && !queuedCompact;
 			bindQueue(conn, ctx, queueReady, invoke, _event.reason);
 			if (rehello) {

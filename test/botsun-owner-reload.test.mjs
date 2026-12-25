@@ -382,7 +382,7 @@ test("between shutdown and start nothing signed is taken, and no nonce is given 
 	const say = phone();
 	const a = await first(srv, "A");
 	const old = await nonce();
-	held().callWords = new Map([["w1", { text: "call words", at: Date.now() }]]);
+	held().callWords = new Map([["w1", { text: "call words", at: Date.now(), sessionId: "sid-a" }]]);
 	await a.stop("reload");
 	assert.equal((await ask(say(old, "hi", ID))).error, "nonce is expired or used");
 	assert.equal((await ask({ type: "nonce" })).error, "this session has no id yet");
@@ -464,6 +464,85 @@ test("words ready while pi moves to another conversation go back to the phone", 
 
 const returned = (srv) => srv.lines.filter((l) => l.type === "returned").flatMap((l) => l.steers.map((s) => [l.session_id, s.id, s.text, s.why]));
 const BACK = [["sid-b", ID, "behind a video", "stopped"]];
+
+function callPhone() {
+	const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+	writeFileSync(keysFile, JSON.stringify({ devices: {}, call_devices: { 7: publicKey.export({ format: "der", type: "spki" }).subarray(-65).toString("base64") } }));
+	chmodSync(keysFile, 0o600);
+	const sha = (s) => createHash("sha256").update(s).digest("hex");
+	return async (text, { sid = "sid-a", proposal } = {}) => {
+		const n = await nonce();
+		const wav = sha(`audio of ${text}`);
+		const message = ["botsun-sign-v2", "7", n, "session", sid, "say_audio", sha([wav, ...(proposal ? [proposal] : [])].join("\n"))].join("\n");
+		const signature = cryptoSign("sha256", Buffer.from(message), { key: privateKey, dsaEncoding: "der" }).toString("base64");
+		const reply = await ask({ type: "say_audio", text, nonce: n, device_id: 7, sig_v: 2, wav_sha256: wav, signature, hold: true, ...(proposal ? { proposal_sha256: proposal } : {}) });
+		assert.equal(reply.ok, true, reply.error);
+		return reply.held;
+	};
+}
+const REWORDED = createHash("sha256").update("botsun-propose-text-v1\nreworded").digest("hex");
+const wordsBack = (srv) => returned(srv).map(([sid, , text, why]) => [sid, text, why]);
+const waitingIds = (srv) => srv.lines.filter((l) => l.type === "held").at(-1).held.map((h) => h.id);
+
+for (const reason of ["new", "resume", "fork"]) test(`a call's held words go back to the phone at a /${reason}, and never into the other conversation`, async () => {
+	const srv = await botsun();
+	const hold = callPhone();
+	const a = await first(srv, "A");
+	const words = await hold("call words");
+	const yes = await hold("yes", { proposal: REWORDED });
+	const b = await swap(a, "B", { reason, sid: "sid-b" });
+	assert.deepEqual(await ask({ type: "release", ids: [words], mode: "queue" }), { error: `not waiting: ${words}` });
+	assert.deepEqual(await ask({ type: "confirm", id: yes, text: "reworded", mode: "queue" }), { error: `not waiting: ${yes}` });
+	await until(() => returned(srv).length === 2, "the words");
+	assert.deepEqual(wordsBack(srv), [["sid-b", "call words", "stopped"], ["sid-b", "yes", "stopped"]]);
+	assert.deepEqual(waitingIds(srv), []);
+	assert.ok(srv.types().indexOf("session") < srv.types().indexOf("returned"), "to the conversation the phone follows now");
+	assert.equal(a.sent.length + b.sent.length, 0);
+	const own = await hold("said here", { sid: "sid-b" });
+	assert.equal((await ask({ type: "release", ids: [own], mode: "queue" })).ok, true);
+	assert.deepEqual(b.sent.map((s) => s.content), ["said here"]);
+});
+
+test("a call's held words wait through a reload of the same conversation, and nothing goes back", async () => {
+	const srv = await botsun();
+	const hold = callPhone();
+	const a = await first(srv, "A");
+	const words = await hold("call words");
+	const b = await swap(a, "B");
+	assert.equal((await ask({ type: "release", ids: [words], mode: "queue" })).ok, true);
+	assert.deepEqual(b.sent.map((s) => s.content), ["call words"]);
+	assert.deepEqual(returned(srv), []);
+});
+
+test("words held by a version that didn't say for which conversation go back at a /new too", async () => {
+	const srv = await botsun();
+	const a = await first(srv, "A");
+	held().callWords = new Map([["w1", { text: "call words", at: Date.now() }]]);
+	const b = await swap(a, "B", { reason: "new", sid: "sid-b" });
+	assert.deepEqual(await ask({ type: "release", ids: ["w1"], mode: "queue" }), { error: "not waiting: w1" });
+	await until(() => returned(srv).length === 1, "the words");
+	assert.deepEqual(wordsBack(srv), [["sid-b", "call words", "stopped"]]);
+	assert.equal(b.sent.length, 0);
+});
+
+test("words held for another conversation are refused even if they are still here", async () => {
+	const srv = await botsun();
+	const a = await first(srv, "A");
+	held().callWords = new Map([["w1", { text: "yes", at: Date.now(), sessionId: "sid-b", proposal: REWORDED, sigV: 2, deviceId: "7" }]]);
+	assert.deepEqual(await ask({ type: "release", ids: ["w1"], mode: "steer" }), { error: "not waiting: w1" });
+	assert.deepEqual(await ask({ type: "confirm", id: "w1", text: "reworded", mode: "queue" }), { error: "not waiting: w1" });
+	assert.equal(a.sent.length, 0);
+});
+
+test("a call's held words go back to the phone when pi quits", async () => {
+	const srv = await botsun();
+	const hold = callPhone();
+	const a = await first(srv, "A");
+	await hold("call words");
+	await a.stop("quit");
+	await until(() => srv.types().includes("bye"), "bye");
+	assert.deepEqual(wordsBack(srv), [["sid-a", "call words", "stopped"]]);
+});
 
 for (const reason of ["new", "resume", "fork"]) test(`words behind a video go back to the phone after a /${reason}, not into the other conversation`, async () => {
 	const { srv, a, open, waiting } = await openSay();
