@@ -77,7 +77,10 @@ export function mutate(store: Store, device: number, m: Mutation, safeNow: boole
 			if (!q.paused || q.items.some((i) => i.state === "blocked")) return { status: 409 };
 			delete q.uncertain;
 			q.paused = false;
-			for (const waiting of q.items) waiting.vouched = device;
+			for (const waiting of q.items) {
+				waiting.vouched = device;
+				delete waiting.failure;
+			}
 			break;
 		case "send_now":
 			if (!safeNow || store.unsettled?.size || q.items.some((i) => i.state !== "waiting") || q.items.slice(0, index + 1).some(barrier)) return { status: 409 };

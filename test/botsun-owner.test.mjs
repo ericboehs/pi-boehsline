@@ -347,6 +347,7 @@ for (const mode of ["removed", "unreadable"]) test(`a waiting message whose phon
 	assert.equal(q.revision, revision);
 	writeKeysWithHost({ 8: phoneKey().raw.toString("base64") });
 	assert.equal(change({ op: "resume", expected: q.revision }).status, 200);
+	assert.deepEqual(q.items.map(i => [i.text, i.failure]), [["one", undefined], ["two", undefined]], "vouched for: the reason is over for each");
 	c.drainQueue();
 	assert.deepEqual(m.sent.map(i => i.content), ["one"]);
 	assert.equal(q.items[0].by, 7);

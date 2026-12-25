@@ -30,6 +30,7 @@
 
 ### Fixed
 
+- botsun-owner: Resume clears "The phone that queued this isn't paired any more" from every waiting message, not only from the next one as it goes. Tests: `test/botsun-owner.test.mjs`.
 - botsun-owner: a `!` command that couldn't start because the session's folder is gone no longer keeps Restart from the phone refused as "still running". Tests: `test/botsun-owner.test.mjs`.
 - Security: botsun-owner: a call's held words stay in the conversation they were signed for. After a `/new`, `/resume` or `/fork` in the same pi, releasing or confirming them put them into the new one. They now go back to the phone when pi leaves their conversation or quits, and a release or confirm there is refused. A `/reload` keeps them. Tests: `test/botsun-owner-reload.test.mjs`.
 - restart: `pi-restart-all --help` shows its whole header, `--owner-pid` and the log's path included; it stopped mid-sentence. Tests: `test/restart-owner-pid.test.mjs`.
