@@ -4031,10 +4031,11 @@ function main(pi: ExtensionAPI): void {
 	});
 	pi.on("agent_end", () => tools.clear());
 	// pi says when a `!` command starts, not when it ends: it has ended once its result is an entry.
+	// In a folder that is gone pi refuses to run it, and records nothing.
 	let bashSeen: number | undefined;
 	const bashRuns = (ctx: ExtensionContext) =>
 		ctx.sessionManager.getEntries().filter((e) => e.type === "message" && e.message.role === "bashExecution").length;
-	pi.on("user_bash", (_event, ctx) => { bashSeen = bashRuns(ctx); });
+	pi.on("user_bash", (event, ctx) => { bashSeen = event.cwd && !existsSync(event.cwd) ? undefined : bashRuns(ctx); });
 	/** Why a restart would lose work that isIdle doesn't count, or undefined. */
 	const restartEnds = (ctx: ExtensionContext): string | undefined => {
 		try {

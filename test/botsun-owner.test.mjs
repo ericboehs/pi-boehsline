@@ -2989,6 +2989,19 @@ test("restart: refused while a ! command runs on the computer; reload isn't", as
 	assert.deepEqual(r.spawned, ["%12"]);
 });
 
+test("restart: a ! command that couldn't start, its folder gone, doesn't count as running", async () => {
+	const r = await restartable();
+	await r.m.fire("user_bash", { command: "sleep 60", cwd: home });
+	assert.deepEqual(r.ask("restart").reply, { error: BASH });
+	await r.m.fire("agent_start");
+	await r.m.fire("agent_settled");
+	assert.deepEqual(r.ask("restart").reply, { error: BASH }, "a turn beside it doesn't end it");
+	r.entries.push({ type: "message", message: { role: "bashExecution" } });
+	await r.m.fire("user_bash", { command: "ls", cwd: join(home, "deleted") });
+	r.after(r.ask("restart").reply);
+	assert.deepEqual(r.spawned, ["%12"]);
+});
+
 test("restart: tapped twice, the script starts once; again once the first didn't come", async () => {
 	const r = await restartable();
 	const [one, two] = [r.ask("restart").reply, r.ask("restart").reply];
