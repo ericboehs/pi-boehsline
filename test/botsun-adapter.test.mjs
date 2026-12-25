@@ -116,6 +116,24 @@ test('stock and child factories never register', async () => {
 	try { adapter(pi); } finally { delete process.env.PI_SUBAGENT_CHILD; }
 });
 
+for (const full of [true, false]) test(`without the variable core decides: ${full ? 'full' : 'stock'}`, async t => {
+	const { default: adapter } = await import('../extensions/botsun-adapter/index.ts');
+	delete process.env.PI_SUBAGENT_CHILD;
+	delete process.env.BOTSUN_CORE_FULL;
+	t.after(() => publishStatuses([]));
+	const events = new EventEmitter();
+	const given = [];
+	const api = { onActive: fn => fn(), ...(full ? { version: 1, provide(_name, groups) { given.push(Object.keys(groups).sort()); return () => {}; } } : {}) };
+	events.on('botsun:register', fn => fn(api));
+	adapter({ events, on: events.on.bind(events) });
+	events.emit('botsun:ready', api);
+	assert.deepEqual(given, full ? [['display', 'looks', 'restart', 'stash', 'workers']] : []);
+	assert.equal(events.listenerCount('botsun:icon-query'), full ? 1 : 0);
+	publishStatuses([['a', 'kept']]);
+	events.emit('session_shutdown', { reason: 'new' });
+	assert.equal(latestStatuses().length, full ? 0 : 1);
+});
+
 for (const reason of ['reload', 'new', 'quit']) test(`${reason} goes quiet and leaves the lease to core`, async t => {
 	const { default: adapter } = await import('../extensions/botsun-adapter/index.ts');
 	delete process.env.PI_SUBAGENT_CHILD;

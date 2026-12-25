@@ -1,6 +1,6 @@
 # botsun-adapter
 
-Shares footer statuses, todo progress, the message stash, the session's workers, its look and the way to restart it with an elected full-mode Botsun core through version 1 of its extension API. No commands or tools. Without that API, including when botsun-owner wins, it does not subscribe to the stores.
+Shares footer statuses, todo progress, the message stash, the session's workers, its look and the way to restart it with an elected full-mode Botsun core through version 1 of its extension API. No commands or tools. Core decides whether full mode is on (`BOTSUN_CORE_FULL`, or its file when that is unset) and shows it by offering that API. Without the API, including when botsun-owner wins, the adapter does not subscribe to the stores. `BOTSUN_CORE_FULL` set to anything but `1` keeps it from registering at all.
 
 The restart group is this package's `bin/pi-restart-all` and `busy()`: whether a `codemode_bg` script, goal, watch or meeting would end with this pi, asked with the `fresh:check` event `/fresh` uses. Core checks the script, decides whether pi may restart and starts it itself, with [`--owner-pid`](../restart/README.md). A core that doesn't know this group refuses the whole offer, so the adapter then offers the others without it.
 

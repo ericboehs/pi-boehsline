@@ -142,21 +142,22 @@ const provider = (open: () => boolean, events: ExtensionAPI['events']) => ({
 });
 
 export default function adapter(pi: ExtensionAPI) {
-	if (process.env.BOTSUN_CORE_FULL !== '1' || process.env.PI_SUBAGENT_CHILD === '1') return;
+	if (!['1', undefined].includes(process.env.BOTSUN_CORE_FULL) || process.env.PI_SUBAGENT_CHILD === '1') return;
 	const seen = new WeakSet<Core>();
 	const leases = new Map<Core, (() => void) | undefined>();
 	let supplied = false;
 	let open = true;
-	const handlers = provider(() => open, pi.events);
-	const { restart: _restart, ...older } = handlers;
+	let handlers: ReturnType<typeof provider> | undefined;
 	function register(value: unknown) {
 		const api = value as Core;
 		if (api?.version !== 1 || typeof api.onActive !== 'function' || typeof api.provide !== 'function' || seen.has(api)) return;
 		seen.add(api);
+		const groups = handlers ??= provider(() => open, pi.events);
+		const { restart: _restart, ...older } = groups;
 		leases.set(api, undefined);
 		api.onActive(() => {
 			if (!leases.has(api) || leases.get(api)) return;
-			const release = api.provide('boehsline', handlers) || api.provide('boehsline', older);
+			const release = api.provide('boehsline', groups) || api.provide('boehsline', older);
 			if (typeof release !== 'function') return;
 			if (!leases.has(api)) return release();
 			supplied = true;
