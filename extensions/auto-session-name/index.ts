@@ -485,7 +485,7 @@ export default function (pi: ExtensionAPI) {
       : undefined;
     attempted = fork
       ? !!(process.env.PI_SUBAGENT_CHILD || process.env.PI_BOTSUN_PARENT)
-      : event.reason === "resume" || event.reason === "reload" || protectedName() || hasHistory(branch);
+      : event.reason === "resume" || protectedName() || hasHistory(branch);
   });
 
   pi.on("session_shutdown", () => {

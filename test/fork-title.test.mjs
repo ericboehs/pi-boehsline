@@ -111,6 +111,17 @@ test("a manual fork name before the prompt costs no call, even if identical", as
   assert.deepEqual([f.calls, f.writes], [[], []]);
 });
 
+test("reload before the first prompt still names a fresh temporary session", async t => {
+  const f = await tempFork(t);
+  f.child.newSession();
+  assert.deepEqual(f.child.getBranch(), []);
+  await f.fire("session_start", { reason: "reload" });
+  await f.start();
+  await f.finish();
+  assert.deepEqual(f.calls, [`user: ${prompt}`]);
+  assert.deepEqual(f.writes, ["Garden Hose Plumber"]);
+});
+
 for (const event of ["resume", "reload", "session_compact", "session_tree"]) {
   test(`${event} does not retitle a fork`, async (t) => {
     const f = await tempFork(t);
