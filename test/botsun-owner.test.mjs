@@ -2709,18 +2709,32 @@ for (const change of ['concurrent', 'session', 'connection', 'drop']) test(`temp
 	tempProvider(m, () => { checks++; return pending.promise; });
 	const release = () => ask({ type: 'release', ids: [held], mode: 'queue' });
 	const first = release();
-	await settle(25);
+	await until(() => checks || m.sent.length);
 	assert.equal(checks, 1);
-	if (change === 'concurrent') assert.match((await release()).error, /already/);
+	const second = change === 'concurrent' ? m.mod.handleOwnerRequest(c, { type: 'release', ids: [held], mode: 'queue' }) : undefined;
 	if (change === 'session') c.sessionId = 'other';
 	if (change === 'connection') c.providerMissing = undefined;
 	if (change === 'drop') await ask({ type: 'drop', ids: [held] });
 	pending.resolve({});
 	const result = await first;
+	if (second) assert.match((await second).error, /already/);
 	assert.equal(checks, 1);
 	if (change === 'concurrent') assert.equal(result.delivered, 'prompt');
 	else assert.match(result.error, /session changed|not waiting/);
 	assert.deepEqual(m.sent.map(s => s.content), change === 'concurrent' ? ['sample'] : []);
+});
+
+test('temporary voice provider waiting on verified words extends the short reply timeout', async () => {
+	const { m, hold } = await heldCall();
+	const c = globalThis[Symbol.for('botsun-owner.v1')];
+	const { held } = await hold('sample');
+	tempProvider(m, async () => undefined);
+	let extensions = 0;
+	const release = id => m.mod.handleOwnerRequest(c, { type: 'release', ids: [id], mode: 'queue' }, { longerTimeout: () => extensions++ });
+	assert.match((await release('absent')).error, /not waiting/);
+	assert.equal(extensions, 0);
+	assert.match((await release(held)).error, /login/);
+	assert.equal(extensions, 1);
 });
 
 test('temporary voice provider timeout allows uncertain delivery after ten seconds', async t => {
@@ -3517,7 +3531,7 @@ test('temporary fresh owner announces restart once after first reply', async () 
 	env.record();
 	await m.fire('agent_settled');
 	await m.fire('agent_settled');
-	await settle(30);
+	await until(() => srv.lines.some(l => l.type === 'features' && l.features.includes('restart')));
 	assert.equal(srv.lines.filter(l => l.type === 'features' && l.features.includes('restart')).length, 1);
 });
 

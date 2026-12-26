@@ -145,6 +145,7 @@ interface Conn {
 	missingModel?: (command?: string) => boolean;
 	providerMissing?: (command?: string) => Promise<boolean> | undefined;
 	checking?: Set<fifo.Item>;
+	releasingIds?: Set<string>;
 	queue?: fifo.Store;
 	holdScan?: ReturnType<typeof setInterval>;
 	fences?: Map<string, string>;
@@ -305,7 +306,7 @@ interface Conn {
 }
 
 /** What inject is told about a message: see Conn.inject. */
-export interface SteerMeta { id?: string; text?: string; attachments?: number; discard?: () => void }
+export interface SteerMeta { markJoined?: boolean; id?: string; text?: string; attachments?: number; discard?: () => void }
 /** A steer on its way back to the phone, and the conversation it was said in. */
 export interface ReturnedSteer { id: string; text: string; at: number; sessionId: string | null; why: "withdrawn" | "stopped" | "switched"; by?: number; attachments?: number }
 /** Steers kept for Botsun at most (the oldest go first): its own escrow takes as many per session. */
@@ -943,11 +944,15 @@ export function handleOwnerRequest(c: Conn, req: unknown, opts: { longerTimeout?
 	}
 	if (r.type === "queue_item") return queueItem(c, r);
 	if (r.type === "queue_mutate") return queueRequest(c, r);
-	if (r.type === "say_audio") return sayAudio(c, r);
-	if (r.type === "release") return releaseHeld(c, r);
+	const voice = (reply: VoiceReply) => {
+		if (reply instanceof Promise) opts.longerTimeout?.();
+		return reply;
+	};
+	if (r.type === "say_audio") return voice(sayAudio(c, r));
+	if (r.type === "release") return voice(releaseHeld(c, r));
 	if (r.type === "drop") return dropHeld(c, r);
 	if (r.type === "call_end") return dropHeld(c, {});
-	if (r.type === "confirm") return confirmHeld(c, r);
+	if (r.type === "confirm") return voice(confirmHeld(c, r));
 	if (r.type === "answer") return r.key !== undefined ? answerCall(c, r) : answerAsk(c, r);
 	if (r.type === "cancel_ask") return cancelAsk(c, r);
 	if (r.type === "stash") return stashRequest(c, r);
@@ -962,7 +967,7 @@ export function handleOwnerRequest(c: Conn, req: unknown, opts: { longerTimeout?
 	// A read, as Botsun reads a session's own transcript: not signed, and only this session's child.
 	if (r.type === "child_transcript") return childTranscriptRequest(c, r);
 	if (r.type !== "say") return { error: "unknown request" };
-	if (r.key !== undefined) return sayCall(c, r);
+	if (r.key !== undefined) return voice(sayCall(c, r));
 	const { text } = r;
 	const images = imagesOf(r.images);
 	if (typeof images === "string") return { error: images };
@@ -1699,12 +1704,28 @@ export function sessionToken(): string | undefined {
 }
 Object.defineProperty(globalThis, SESSION_TOKEN, { value: sessionToken, configurable: true, writable: true });
 
+type VoiceReply = Record<string, unknown> | Promise<Record<string, unknown>>;
+
+function withVoiceModel(c: Conn, ids: string[], send: () => VoiceReply): VoiceReply {
+	const releasing = c.releasingIds ??= new Set();
+	if (ids.some(id => releasing.has(id))) return { error: 'already releasing those words' };
+	const { sessionId, providerMissing } = c;
+	const pending = providerMissing?.();
+	if (!pending) return c.missingModel?.() ? { error: NO_MODEL } : send();
+	for (const id of ids) releasing.add(id);
+	return pending.then(missing => {
+		if (c.closed || c.sessionId !== sessionId || c.providerMissing !== providerMissing) return { error: 'session changed' };
+		if (missing || c.missingModel?.()) return { error: NO_MODEL };
+		return send();
+	}).finally(() => { for (const id of ids) releasing.delete(id); });
+}
+
 /**
  * A text reply signed with the phone's call key (key: "call"), so the Watch can answer while the
  * phone is locked. Text only, v2 only, its own decision "say_call" over the same payload as a
  * text say: a main-key "say" signature never verifies here, nor this one as a "say".
  */
-function sayCall(c: Conn, r: Record<string, unknown>): Record<string, unknown> | Promise<Record<string, unknown>> {
+function sayCall(c: Conn, r: Record<string, unknown>): VoiceReply {
 	if (r.key !== "call") return { error: "bad request" };
 	if (r.images !== undefined || r.files !== undefined || r.attachments !== undefined) return { error: "a call-key reply is text only" };
 	if (!atLeastV2(r)) return { error: "a call-key reply must be signed v2" };
@@ -1717,8 +1738,7 @@ function sayCall(c: Conn, r: Record<string, unknown>): Record<string, unknown> |
 	const denied = verifyDevice(c, r, { decision: "say_call", digest: () => sha256hex(payload()),
 		v2: { kind: "session", decision: "say_call", payload } }, "call");
 	if (denied) return { error: denied };
-	if (c.missingModel?.()) return { error: NO_MODEL };
-	return deliverSay(c, text, [], [], { noCommands: true });
+	return withVoiceModel(c, [], () => deliverSay(c, text, [], [], { noCommands: true }));
 }
 
 /** What a locked-phone reply may not start with: "/" (commands, skills, templates) or "!" (bash). */
@@ -1932,7 +1952,7 @@ function wholeBlock(s: string, t: string, from: number): number {
  * T5, a call into this session: Eric's utterance, transcribed by Botsun. The phone signed the
  * audio (its sha256) and this session's nonce with its call key; the words go in as his.
  */
-function sayAudio(c: Conn, r: Record<string, unknown>): Record<string, unknown> {
+function sayAudio(c: Conn, r: Record<string, unknown>): VoiceReply {
 	const { text, wav_sha256: wav } = r;
 	// A reply to a proposal on the call (an `ask` answer read back to him): its hash is signed too.
 	const proposal = typeof r.proposal_sha256 === "string" && /^[0-9a-f]{64}$/.test(r.proposal_sha256) ? r.proposal_sha256 : undefined;
@@ -1957,10 +1977,11 @@ function sayAudio(c: Conn, r: Record<string, unknown>): Record<string, unknown> 
 		return { ok: true, held: id };
 	}
 	// A compaction (announced or not) holds these too: the phone hears "held", not a steer it lost.
-	if (c.missingModel?.()) return { error: NO_MODEL };
-	const kept = c.inject(text, c.busy);
-	debug(`owner say_audio accepted (${text.length} chars)`);
-	return { ok: true, delivered: kept === "held" ? "held" : c.busy ? "steer" : "prompt" };
+	return withVoiceModel(c, [], () => {
+		const kept = c.inject(text, c.busy);
+		debug(`owner say_audio accepted (${text.length} chars)`);
+		return { ok: true, delivered: kept === "held" ? "held" : c.busy ? "steer" : "prompt" };
+	});
 }
 
 const HELD_MAX = 20;
@@ -2018,7 +2039,7 @@ export function proposalTextHash(text: string): string {
  * from his words ({text, mode}: queue after the turn, or steer in as typed). Either way the
  * hash is recomputed here from what's about to go in. Never a sensitive prompt.
  */
-function confirmHeld(c: Conn, r: Record<string, unknown>): Record<string, unknown> {
+function confirmHeld(c: Conn, r: Record<string, unknown>, checked = false): VoiceReply {
 	const { id, ask_id: askId, answers, text, mode } = r;
 	const isText = typeof text === "string";
 	if (typeof id !== "string") return { error: "bad request" };
@@ -2050,9 +2071,12 @@ function confirmHeld(c: Conn, r: Record<string, unknown>): Record<string, unknow
 			refused = isPinsError(e) ? (e as Error).message : "couldn't read the device's signing version";
 		}
 	}
-	if (!refused && isText && digest === h.proposal && saysYes(h.text) && c.missingModel?.()) return { error: NO_MODEL };
-	c.callWords?.delete(id);
-	writeHeld(c);
+	if (!refused && isText && digest === h.proposal && saysYes(h.text)) {
+		if (!checked) return withVoiceModel(c, [id], () => confirmHeld(c, r, true));
+	} else {
+		c.callWords?.delete(id);
+		writeHeld(c);
+	}
 	if (refused) return { error: refused };
 	if (v2 && !prompt) return { error: "that question was already answered" };
 	if (digest !== h.proposal) return { error: `that yes was for a different ${isText ? "message" : "answer"}` };
@@ -2067,6 +2091,8 @@ function confirmHeld(c: Conn, r: Record<string, unknown>): Record<string, unknow
 		} catch {
 			return { error: "couldn't put it in" };
 		}
+		c.callWords?.delete(id);
+		writeHeld(c);
 		debug(`owner confirm sent a reworded message (${text.length} chars, ${delivered})`);
 		return { ok: true, delivered };
 	}
@@ -2109,7 +2135,7 @@ function writeHeld(c: Conn): void {
  * this session verified itself. queue: after the turn. steer: into it. interrupt: steer, or
  * stop the run first when the released words themselves say stop.
  */
-function releaseHeld(c: Conn, r: Record<string, unknown>): Record<string, unknown> {
+function releaseHeld(c: Conn, r: Record<string, unknown>, checked = false): VoiceReply {
 	const { ids, mode } = r;
 	if (!Array.isArray(ids) || !ids.length || ids.length > HELD_MAX || !ids.every((i) => typeof i === "string")) return { error: "bad request" };
 	if (new Set(ids).size !== ids.length) return { error: "bad request" };
@@ -2118,7 +2144,7 @@ function releaseHeld(c: Conn, r: Record<string, unknown>): Record<string, unknow
 	const missing = (ids as string[]).filter((i) => !heldHere(c, i));
 	if (missing.length) return { error: `not waiting: ${missing.join(", ")}` };
 	if (!c.deliver) return { error: "this session can't take released words yet; run /reload" };
-	if (c.missingModel?.()) return { error: NO_MODEL };
+	if (!checked) return withVoiceModel(c, ids, () => releaseHeld(c, r, true));
 	const texts = (ids as string[]).map((i) => c.callWords?.get(i)?.text ?? "");
 	const text = texts.join("\n\n");
 	// Stop only when one of his utterances, on its own, says stop.
@@ -4625,8 +4651,7 @@ function main(pi: ExtensionAPI): void {
 			if (left) {
 				handBack(conn, waiting, "stopped", false);
 				returnHeld(conn);
-			} else if (waiting.length && missingModel()) handBack(conn, waiting);
-			else for (const [content, , steer] of waiting) inject(content, false, steer);
+			} else for (const [content, , steer] of waiting) holdWords(ctx, content, steer);
 			conn.canSteerQueue = () => !!conn && !conn.framing && !pendingCompact(ctx) && !held.length && !afterStop.length && !queuedCompact;
 			bindQueue(conn, ctx, queueReady, invoke, _event.reason);
 			if (rehello) {
@@ -4948,17 +4973,7 @@ function main(pi: ExtensionAPI): void {
 			afterStop = [];
 			const id = afterStopId;
 			afterStopId = undefined;
-			if (conn?.missingModel?.()) handBack(conn, [{ 0: text, 2: { id, text } }]);
-			else {
-				try {
-					// The steers the interrupt took back go in after all, inside these words: the first one's id too.
-					if (id) pi.appendEntry("botsun-steer", { text: headOf(text), at: Date.now(), client_id: id });
-				} catch {}
-				try {
-					if (conn && !conn.closed) conn.inject(text, false);
-					else sendOrHold(ctx, text);
-				} catch {}
-			}
+			holdWords(ctx, text, { id, text, markJoined: true });
 		}
 		if (conn && !conn.closed && conn.busy) {
 			conn.busy = false;
@@ -5033,6 +5048,9 @@ function main(pi: ExtensionAPI): void {
 		const cancel = conn && notePhoneSay(conn, content, steer?.id);
 		try { sendUser(pi, content, options); }
 		catch (error) { cancel?.(); throw error; }
+		if (steer?.markJoined && steer.id && steer.text) {
+			try { pi.appendEntry("botsun-steer", { text: headOf(steer.text), at: Date.now(), client_id: steer.id }); } catch {}
+		}
 	};
 	const holdWords = (ctx: ExtensionContext, content: string | UserContent[], steer?: SteerMeta): void => {
 		if (!held.length) heldAt = Date.now(); // the wait's clock starts with the first word
@@ -5114,19 +5132,20 @@ function main(pi: ExtensionAPI): void {
 			releaseTimer.unref();
 			return; // still releasing: one poll at a time
 		}
-		const pending = !checked && !conn?.busy && conn?.providerMissing?.();
+		const c = conn, sessionId = c?.sessionId, check = c?.providerMissing;
+		const pending = !checked && check?.();
 		if (pending) {
 			const waiting = held;
 			void pending.then(missing => {
 				if (waiting !== held || !conn) return;
-				if (!missing) return releaseHeld(ctx, true);
+				if (!missing && conn === c && !conn.closed && conn.sessionId === sessionId && conn.providerMissing === check) return releaseHeld(ctx, true);
 				releasing = false;
 				dropHeld();
 			});
 			return;
 		}
 		releasing = false;
-		if (!conn?.busy && conn?.missingModel?.()) return dropHeld();
+		if (conn?.missingModel?.()) return dropHeld();
 		const idle = ctx.isIdle();
 		const out = held;
 		held = [];
