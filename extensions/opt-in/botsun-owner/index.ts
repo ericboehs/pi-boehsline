@@ -1868,10 +1868,15 @@ export function contentTextOf(content: unknown): string {
 }
 
 /** Remembers a phone message until pi's input event for it (takePhoneSay). Newest last, capped. */
-export function notePhoneSay(c: Pick<Conn, "phoneSays">, content: string | UserContent[], id?: string, now = Date.now()): void {
+export function notePhoneSay(c: Pick<Conn, "phoneSays">, content: string | UserContent[], id?: string, now = Date.now()): () => void {
 	const says = (c.phoneSays ??= []);
-	says.push({ text: contentTextOf(content), ...(id ? { id } : {}), at: now });
+	const mark = { text: contentTextOf(content), ...(id ? { id } : {}), at: now };
+	says.push(mark);
 	while (says.length > PHONE_SAYS_MAX) says.shift();
+	return () => {
+		const i = says.indexOf(mark);
+		if (i >= 0) says.splice(i, 1);
+	};
 }
 
 /** The phone message pi's input event is for (the oldest with that text, not stale), taken; else undefined. */
@@ -4423,16 +4428,6 @@ function main(pi: ExtensionAPI): void {
 		// pi at once, as one typed at the keyboard does (pi queues it and reads it as its loop goes); it
 		// only waits behind a compaction's words, or for one pi hasn't announced yet.
 		const inject = (content: string | UserContent[], busy: boolean, steer?: SteerMeta): "held" | undefined => {
-			const c = conn;
-			// Words still waiting (a compaction just ended, see releaseHeld) or a compaction pi hasn't
-			// announced yet (pendingCompact): stay behind them, in order.
-			if (pendingCompact(ctx) || held.length > 0) {
-				// Remembered until pi's input event for it: its steer mark takes the id, and a Stop gives it back.
-				if (c) notePhoneSay(c, content, steer?.id);
-				holdWords(ctx, content, steer);
-				return "held";
-			}
-			if (c) notePhoneSay(c, content, steer?.id);
 			return sendOrHold(ctx, content, busy ? { deliverAs: "steer" } : promptOptions(ctx), steer) ? undefined : "held";
 		};
 		// Released call words. queue: a follow-up once the turn ends (a prompt when idle). steer: as a
@@ -5023,6 +5018,11 @@ function main(pi: ExtensionAPI): void {
 		!ctx.isIdle() || promptStarting() ? { deliverAs: "followUp" } : undefined;
 	// The phone's words a compaction holds: they wait in `held`, in order, until pi takes a prompt
 	// again (releaseHeld). Never sent blind, and never dropped without going back to the phone.
+	const dispatchWords = (content: string | UserContent[], options?: Parameters<ExtensionAPI["sendUserMessage"]>[1], steer?: SteerMeta) => {
+		const cancel = conn && notePhoneSay(conn, content, steer?.id);
+		try { sendUser(pi, content, options); }
+		catch (error) { cancel?.(); throw error; }
+	};
 	const holdWords = (ctx: ExtensionContext, content: string | UserContent[], steer?: SteerMeta): void => {
 		if (!held.length) heldAt = Date.now(); // the wait's clock starts with the first word
 		held.push({ content, ...(steer ? { steer } : {}) });
@@ -5042,7 +5042,7 @@ function main(pi: ExtensionAPI): void {
 			return false;
 		}
 		try {
-			sendUser(pi, content, options);
+			dispatchWords(content, options, steer);
 			return true;
 		} catch {
 			holdWords(ctx, content, steer);
@@ -5123,7 +5123,7 @@ function main(pi: ExtensionAPI): void {
 			// A prompt still on its way in (a keyboard one reads as idle): a follow-up, never a second bare one.
 			const options = i > 0 || promptStarting() ? { deliverAs: "followUp" as const } : idle ? undefined : { deliverAs: "steer" as const };
 			// One pi still won't take stays held, for the next hold or compaction's end.
-			try { sendUser(pi, content, options); } catch { held.push({ content, ...(steer ? { steer } : {}) }); }
+			try { dispatchWords(content, options, steer); } catch { held.push({ content, ...(steer ? { steer } : {}) }); }
 		});
 		// Nothing left: the next hold starts the wait's clock again.
 		if (!held.length) heldAt = 0;

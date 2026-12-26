@@ -2366,6 +2366,27 @@ for (const mode of ['signed out', 'fallback', 'unknown', 'command']) test(`temp 
 	assert.deepEqual(m.sent.map(s => s.content), [text]);
 });
 
+test('temporary held return cannot claim the next identical steer ID', async () => {
+	const { m, c, srv } = await queueHarness();
+	m.ctx.isIdle = () => false;
+	await m.fire('session_before_compact', { reason: 'manual' });
+	const text = 'same words';
+	c.inject(text, false, { id: SAID, text });
+	m.ctx.model = undefined;
+	m.ctx.isIdle = () => true;
+	await m.fire('session_compact', { reason: 'manual' });
+	await until(() => srv.types().includes('returned'));
+	assert.equal(srv.lines.find(l => l.type === 'returned').steers[0].id, SAID);
+	assert.deepEqual(m.sent, []);
+	m.ctx.model = { provider: 'sample', id: 'demo' };
+	await m.fire('agent_start');
+	const id = crypto.randomUUID();
+	c.inject(text, true, { id, text });
+	await m.fire('input', { type: 'input', text, source: 'extension', streamingBehavior: 'steer' });
+	assert.equal(m.entries.at(-1).data.client_id, id);
+	assert.equal(c.phoneSays.length, 0);
+});
+
 test('temp provider signed out at compaction release returns the prompt', async () => {
 	const { m, c, srv } = await queueHarness();
 	tempProvider(m, async () => undefined);
