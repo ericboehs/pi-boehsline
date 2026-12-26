@@ -96,6 +96,20 @@ test("--owner-pid takes a pid, needs --only, and goes with nothing that redirect
 	assert.equal(f.alive(), true);
 });
 
+test("temporary owner argv selects its own server when pane numbers coincide", async t => {
+	const f = await fake(t);
+	const other = await fake(t);
+	copyFileSync(other.file, path.join(f.live, `${other.pid}.json`));
+	const source = readFileSync(new URL("../extensions/opt-in/botsun-owner/index.ts", import.meta.url), "utf8");
+	const body = source.match(/function spawnRestartAll[^\{]+\{([\s\S]+?)\n\}/)[1];
+	let args;
+	Function("spawn", "RESTART_ALL", "process", "pane", body)((_, argv) => { args = argv; return { on() {}, unref() {} }; }, SCRIPT, { pid: f.pid }, "%12");
+	const { stdout } = f.run([...args, "--dry-run"], { TMUX: `${f.socket},77,0` });
+	assert.match(stdout, new RegExp(`would restart pid ${f.pid},`));
+	assert.doesNotMatch(stdout, /more than one record/);
+	assert.ok(!f.tmuxCalls().includes(other.socket));
+});
+
 test("--owner-pid --dry-run names that pi's session", async (t) => {
 	const f = await fake(t);
 	const { status, stdout, stderr } = f.narrow(["--dry-run"]);

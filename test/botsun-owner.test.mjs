@@ -2991,6 +2991,8 @@ async function restartEnv() {
 	const state = mkdtempSync(join(home, "state-"));
 	const live = join(state, "pi-restart", "live");
 	const socket = join(state, "tmux.sock");
+	const sessionFile = join(state, "session.jsonl");
+	writeFileSync(sessionFile, "{}\n");
 	const tmux = createServer(() => {});
 	await new Promise((r) => tmux.listen(socket, r));
 	process.env.XDG_STATE_HOME = state;
@@ -3005,11 +3007,21 @@ async function restartEnv() {
 		record: (over = {}) => {
 			mkdirSync(live, { recursive: true });
 			writeFileSync(join(live, `${process.pid}.json`),
-				JSON.stringify({ pid: process.pid, sessionFile: "/tmp/sessions/a.jsonl", cwd: "/tmp/work/proj", pane: "%12", socket, bypass: false, idle: true, at: "", ...over }));
+				JSON.stringify({ pid: process.pid, sessionFile, cwd: state, pane: "%12", socket, bypass: false, idle: true, at: "", ...over }));
 		},
 		noRecord: () => rmSync(join(live, `${process.pid}.json`), { force: true }),
 	};
 }
+
+test("temporary owner restart availability requires a resumable file", async () => {
+	const env = await restartEnv();
+	env.inTmux();
+	env.record({ sessionFile: join(home, "missing.jsonl") });
+	const m = await owner();
+	assert.equal(m.mod.restartTarget(), null);
+	env.record();
+	assert.deepEqual(m.mod.restartTarget(), { pane: "%12" });
+});
 
 test("reload: v2 only, its own decision; refused while a turn runs (nonce spent); then pi's reload through its command", async () => {
 	const decide = phoneKey();

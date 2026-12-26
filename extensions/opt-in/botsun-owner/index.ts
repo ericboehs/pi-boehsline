@@ -224,7 +224,7 @@ interface Conn {
 	 * is sent, and is skipped if something has started since. A string: why a restart is refused (restartEnds). */
 	reload?: () => { run: () => void } | null;
 	restart?: (pane: string) => { run: () => void } | string | null;
-	/** Starts `pi-restart-all --only <pane>` (spawnRestartAll); tests put a fake here. */
+	/** Starts `pi-restart-all --only <pane> --owner-pid <pid>` (spawnRestartAll); tests put a fake here. */
 	spawnRestart?: (pane: string) => void;
 	/** The features Botsun was last told (JSON): a change to them is reported. */
 	featuresSent?: string;
@@ -2984,6 +2984,7 @@ export function restartTarget(env: NodeJS.ProcessEnv = process.env, pid: number 
 		if (!lstatSync(path).isFile()) return null;
 		const rec = JSON.parse(readFileSync(path, "utf8"));
 		if (rec?.pid !== pid || rec.pane !== pane || rec.socket !== socket || rec.exiting === true) return null;
+		if (typeof rec.sessionFile !== 'string' || !rec.sessionFile.startsWith('/') || /[\x00-\x1f\x7f]/.test(rec.sessionFile) || !statSync(rec.sessionFile).isFile()) return null;
 		accessSync(bin, fsConstants.X_OK);
 	} catch {
 		return null;
@@ -2991,9 +2992,9 @@ export function restartTarget(env: NodeJS.ProcessEnv = process.env, pid: number 
 	return { pane };
 }
 
-/** `pi-restart-all --only <pane>`: it hands itself to the tmux server (run-shell -b), so it outlives this pi. */
+/** `pi-restart-all --only <pane> --owner-pid <pid>`: it hands itself to the tmux server (run-shell -b), so it outlives this pi. */
 function spawnRestartAll(pane: string): void {
-	const child = spawn(RESTART_ALL, ["--only", pane], { detached: true, stdio: "ignore" });
+	const child = spawn(RESTART_ALL, ["--only", pane, "--owner-pid", String(process.pid)], { detached: true, stdio: "ignore" });
 	child.on("error", (e) => debug(`restart: ${e.message}`));
 	child.unref();
 }
