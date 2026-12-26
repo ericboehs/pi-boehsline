@@ -4927,6 +4927,7 @@ function main(pi: ExtensionAPI): void {
 		if (event.outcome === "error") pauseQueue(conn);
 	});
 	pi.on("agent_settled", (event, ctx) => {
+		if (conn && !conn.closed) try { reportFeatures(conn, false); } catch {}
 		if (event.aborted) pauseQueue(conn);
 		inputAt = 0;
 		// A settled run has delivered its steers, or an Esc at the keyboard put them in the editor
