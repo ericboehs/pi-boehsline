@@ -5488,6 +5488,23 @@ test("mail body lookup keeps all 254 characters of a wrapped Message-ID", async 
   assert.equal(asked[0].messageId, messageId);
 });
 
+for (const state of ["cached", "inflight"]) for (const peek of [true, false]) {
+  test(`temporary DOM reused UID ${state} peek=${peek} fetches the new Message-ID`, async () => {
+    const asked = [];
+    const show = messageId => {
+      const card = { ...EMAIL_SPEC, body: "", account: state + Number(peek), id: "81", messageId };
+      const spec = peek ? { type: "triage-deck", layout: "stack", items: [{ ...card, source: "email", title: "Agenda" }] } : card;
+      return render.renderWidget(spec, { onDirectAction: async d => (asked.push(d.messageId), { ok: true, body: d.messageId }) });
+    };
+    show("old@example.org");
+    if (state === "cached") await tick();
+    const el = show("new@example.org");
+    await tick();
+    assert.deepEqual(asked, ["old@example.org", "new@example.org"]);
+    assert.doesNotMatch(text(el), /old@example/);
+  });
+}
+
 test("a card asks for its message's html with the card's own Message-ID, and a text-only peek sends none", async () => {
   const asked = [];
   const card = { ...EMAIL_SPEC, body: "", account: "acme", id: "60", messageId: " <abc.123@example.com>" };

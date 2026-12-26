@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- Canvas keeps the instruction and card after Undo, copy or a failed send.
+- Canvas keeps the instruction and card after Undo, copy or a failed send. Redrawing a deck preserves edits. Deck mail can fetch and reply to numbered messages, and a changed Message-ID fetches a fresh body.
 
 ### Added
 

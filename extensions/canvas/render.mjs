@@ -4547,13 +4547,13 @@ const cwMailDirectFor = (spec, direct) => {
   return messageId ? { ...direct, messageId } : direct;
 };
 
-// Message bodies live once per account, folder and id for the life of the page,
+// Message bodies live once per account, folder, uid and Message-ID for the life of the page,
 // with the request still in flight kept alongside them: a redraw draws from here
 // rather than asking again.
 const CW_MAIL_BODY = new Map();
 const cwMailBodyKey = (spec) => {
   const direct = cwMailBodyDirect(spec);
-  return direct ? `${direct.account}\n${direct.folder ?? ""}\n${direct.id}` : "";
+  return direct ? `${direct.account}\n${direct.folder ?? ""}\n${direct.id}\n${direct.messageId ?? ""}` : "";
 };
 const cwMailBodyTextKey = (spec) => {
   const key = cwMailBodyKey(spec);
@@ -4894,7 +4894,7 @@ function cwMailParts(spec, opts, cfg = {}) {
   const specPlain = Boolean(cwText(spec.body).trim());
   const memo = cwMailMemo(spec, opts);
   const bodyDirect = specHtml || specPlain ? null : cwMailBodyDirect(spec);
-  const bodyKey = bodyDirect ? `${bodyDirect.account}\n${bodyDirect.folder ?? ""}\n${bodyDirect.id}` : "";
+  const bodyKey = bodyDirect ? cwMailBodyKey(spec) : "";
   const textKey = bodyKey ? `${bodyKey}\ntext` : "";
   // A body fetched by an earlier draw of this card is this card's body too.
   const bodyHeld = () => (bodyKey ? (CW_MAIL_BODY.get(bodyKey) ?? null) : null);
