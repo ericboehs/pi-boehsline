@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Signed-out providers no longer consume idle phone prompts. Queued video captions and attachment counts come back on quit. Returned prompts and edited withdrawals no longer mark later messages with the old phone ID.
 - Phone restart targets the selected pi and requires a saved session. `--reload-old` skips sessions another run is restarting.
 - Canvas keeps the instruction and card after Undo, copy or a failed send. Redrawing a deck preserves edits. Deck mail can fetch and reply to numbered messages, and a changed Message-ID fetches a fresh body.
 

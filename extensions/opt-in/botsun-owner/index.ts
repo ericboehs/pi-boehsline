@@ -4091,7 +4091,7 @@ function main(pi: ExtensionAPI): void {
 		handedBack = [];
 		queuedSteers = [];
 		try {
-			if (left.length && ctx?.hasPendingMessages() === false) out.push(...takenOf(left, takeQueued(ctx.ui.getEditorText(), left.map((s) => s.text)).taken));
+			if (left.length && ctx?.hasPendingMessages() === false) out.push(...left);
 		} catch {}
 		if (!out.length) return;
 		const ids = out.flatMap((s) => s.id ?? []);

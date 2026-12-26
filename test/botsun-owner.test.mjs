@@ -2952,6 +2952,16 @@ test("withdrawn: a Close names it too, also when pi quits before the run settles
 	assert.deepEqual(withdrawn(), [{ client_ids: [SAID] }]);
 });
 
+for (const draft of ['edited', '']) test(`withdrawn: temporary dequeued steer after editor becomes '${draft}'`, async () => {
+	const { m, setEditor, settled, withdrawn } = await queuedSteer();
+	m.ctx.abort();
+	setEditor(draft);
+	await settled();
+	await settled();
+	assert.deepEqual(withdrawn(), [{ client_ids: [SAID] }]);
+	assert.equal(m.ctx.ui.getEditorText(), draft);
+});
+
 test("withdrawn: an Esc at the keyboard names the phone's steer it put in the editor", async () => {
 	const { m, settled, withdrawn } = await queuedSteer();
 	m.ctx.abort();
