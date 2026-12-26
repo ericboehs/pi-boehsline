@@ -4076,6 +4076,7 @@ function main(pi: ExtensionAPI): void {
 	let steerHook = false;
 	// The phone's steers in pi's queue now (not delivered yet), oldest first: what an abort drops.
 	let queuedSteers: PhoneSay[] = [];
+	let deliveryUncertain = false;
 	// Those a Stop or Close handed back. pi's loop may already hold one it is about to deliver, so they
 	// are called withdrawn only once the run settles without them.
 	let handedBack: PhoneSay[] = [];
@@ -4091,7 +4092,10 @@ function main(pi: ExtensionAPI): void {
 		handedBack = [];
 		queuedSteers = [];
 		try {
-			if (left.length && ctx?.hasPendingMessages() === false) out.push(...left);
+			if (left.length && ctx?.hasPendingMessages() === false) {
+				if (deliveryUncertain) out.push(...takenOf(left, takeQueued(ctx.ui.getEditorText(), left.map(s => s.text)).taken));
+				else out.push(...left);
+			}
 		} catch {}
 		if (!out.length) return;
 		const ids = out.flatMap((s) => s.id ?? []);
@@ -4321,6 +4325,7 @@ function main(pi: ExtensionAPI): void {
 					const said = event?.source === "extension" ? takePhoneSay(conn, text) : undefined;
 					if (event?.streamingBehavior !== "steer") return;
 					if (said) {
+						if (!queuedSteers.length) deliveryUncertain = false;
 						queuedSteers.push(said);
 						if (queuedSteers.length > PHONE_SAYS_MAX) queuedSteers.shift();
 					}
@@ -4337,6 +4342,7 @@ function main(pi: ExtensionAPI): void {
 					const i = list.findIndex((s) => s.text === text || text.startsWith(`${s.text}\n\n[Image`));
 					if (i >= 0) return void list.splice(i, 1);
 				}
+				if (queuedSteers.length) deliveryUncertain = true;
 			});
 		}
 		const info = sessionInfo(ctx);
@@ -4450,14 +4456,15 @@ function main(pi: ExtensionAPI): void {
 		const abortTaking = (): PhoneSay[] => {
 			pauseQueue(conn);
 			const phone = ctx.hasPendingMessages?.() === true ? queuedSteers : [];
-			queuedSteers = [];
 			ctx.abort();
 			if (!phone.length || typeof ctx.ui?.getEditorText !== "function" || typeof ctx.ui?.setEditorText !== "function") return [];
 			try {
 				const before = ctx.ui.getEditorText();
 				const { editor, taken } = takeQueued(before, phone.map((s) => s.text));
 				if (taken.length) ctx.ui.setEditorText(editor);
-				return takenOf(phone, taken);
+				const removed = takenOf(phone, taken);
+				queuedSteers = queuedSteers.filter(s => !removed.includes(s));
+				return removed;
 			} catch {
 				return [];
 			}
