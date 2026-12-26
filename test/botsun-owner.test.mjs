@@ -278,6 +278,27 @@ for (const scenario of ["target", "picker", "occupied", "cancel", "dead", "stuck
 	}
 });
 
+for (const mode of ['restart', 'quit']) test(`temporary claimed queue video: ${mode}`, async () => {
+	const { m, c, q, srv } = await queueHarness();
+	const { mutate } = await import('../extensions/opt-in/botsun-owner/queue.ts');
+	const dir = mkdtempSync(join(home, 'video-stage-'));
+	process.env.BOTSUN_UPLOADS_DIR = dir;
+	cleanups.push(() => { delete process.env.BOTSUN_UPLOADS_DIR; });
+	const uid = 'b'.repeat(32), item = crypto.randomUUID(), op = crypto.randomUUID();
+	const uploads = [{ uid, class: 'video', name: 'sample.mp4', mime: 'video/mp4', bytes: 3, sha256: sha('abc') }];
+	writeFileSync(join(dir, 'queue-holds'), JSON.stringify([{ pid: process.pid, session: q.session, epoch: q.epoch, incarnation: c.queue.incarnation, item, op, device: 7, uploads, pinned: true }]));
+	writeFileSync(join(dir, `${uid}.part`), 'abc');
+	assert.equal(mutate(c.queue, 7, { op: 'enqueue', epoch: q.epoch, op_id: op, item_id: item, expected: 0, attempt_id: crypto.randomUUID(), text: 'sample caption', uploads }, true).status, 200);
+	c.drainQueue();
+	assert.equal(q.items[0].state, 'claimed');
+	if (mode === 'restart') assert.equal(c.restart('%12'), null);
+	await m.fire('session_shutdown', { reason: 'quit' });
+	await until(() => srv.types().includes('bye'));
+	await settle(25);
+	assert.deepEqual(m.sent, []);
+	assert.deepEqual(srv.lines.slice(0, srv.types().indexOf('bye')).filter(l => l.type === 'returned').flatMap(l => l.steers.map(s => [s.id, s.text, s.attachments])), [[item, 'sample caption', 1]]);
+});
+
 for (const mode of ["missing", "corrupt", "accepted", "throw", "socket", "switch", "ledger", "unheld"]) test(`queue pinned photo ${mode}`, async () => {
 	const { m, c, q, srv } = await queueHarness();
 	const { mutate } = await import("../extensions/opt-in/botsun-owner/queue.ts");

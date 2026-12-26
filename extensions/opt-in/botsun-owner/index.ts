@@ -2453,6 +2453,7 @@ async function queueAttachment(c: Conn, store: fifo.Store, claim: fifo.Claim, re
 	let copies: Saved[] = [];
 	let result: "sent" | "yield" | "failed" | "blocked" = "failed";
 	try {
+		(c.checking ??= new Set()).add(item);
 		const held = await hasQueueHold(c, store, item, queue.epoch);
 		if (held === undefined) return;
 		result = "blocked";
@@ -2472,17 +2473,21 @@ async function queueAttachment(c: Conn, store: fifo.Store, claim: fifo.Claim, re
 			else saved.push({ ...taken[i]!, upload: d.class === "video" });
 		}
 		const framed = await withFrames(saved, runFile);
+		const signedOut = !c.closed && !c.busy && await c.providerMissing?.();
 		result = "yield";
 		if (c.closed || c.sessionId !== queue.session || store.active !== queue.session || !queue.items.includes(item) || !ready()) return;
 		result = "failed";
-		if (!c.busy && c.missingModel?.()) { item.failure = NO_MODEL; return; }
+		if (!c.busy && (signedOut || c.missingModel?.())) { item.failure = NO_MODEL; return; }
 		const text = framed.notes.length ? `${item.text.trim() ? item.text + "\n\n" : ""}${NOTES_MARK}\n${framed.notes.join("\n\n")}` : item.text;
 		const pics = [...images.map(i => ({ type: "image" as const, mimeType: i.mime_type, data: i.data })), ...framed.frames];
+		c.checking?.delete(item);
 		c.inject(pics.length ? [...(text.trim() ? [{ type: "text" as const, text }] : []), ...pics] : text, c.busy, { id: item.id, text: item.text, attachments: uploads.length });
 		copies = copies.filter((_, i) => uploads[i]!.class === "image");
 		result = "sent";
 	} catch {} finally {
+		c.checking?.delete(item);
 		dropTaken(copies);
+		if (c.closed) return;
 		if (fifo.finish(store, claim, result)) {
 			publishQueue(c);
 			if (result === "yield") c.drainQueue?.();
@@ -3706,7 +3711,7 @@ function close(c: Conn): void {
 	returnHeld(c, true);
 	if (c.queue?.schema === 1 && c.queue.active === c.sessionId) {
 		const items = fifo.active(c.queue).items.filter(i => i.state !== 'claimed' || c.checking?.has(i));
-		sendReturned(c, queueReturns(c, items), true);
+		sendReturned(c, queueReturns(c, [...new Set([...items, ...c.checking ?? []])]), true);
 	}
 	write(c, "bye", { incarnation: c.queue?.incarnation });
 	releaseSession(c.activeLease);
