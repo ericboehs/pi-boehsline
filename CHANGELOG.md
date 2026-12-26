@@ -4,6 +4,8 @@
 
 ### Added
 
+- canvas: edit a triage card’s suggested instruction before sending it to pi. Cancel keeps the card in place in both stack and list views. Direct actions are unchanged. Tests: `test/canvas-render.test.mjs`.
+
 - auto-session-name: a fork gets its own title from its first new exchange. The parent's title stays put, and a name you choose in the fork wins. Tests: `test/fork-title.test.mjs`.
 
 - botsun-adapter: full mode can be on without `BOTSUN_CORE_FULL` in the environment. The adapter asks Botsun's core instead of reading the variable, and stays quiet with a stock core or botsun-owner. Tests: `test/botsun-adapter.test.mjs`.

@@ -5128,9 +5128,11 @@ function cwMailParts(spec, opts, cfg = {}) {
     const live = Boolean(direct) && typeof opts?.onDirectAction === "function";
     const btn = direct && typeof cfg.onDirect === "function" && typeof opts?.onDirectAction === "function"
       ? cfg.onDirect(icon, title, { ...act, direct })
-      : direct
-        ? cwDirectBtn(icon, "cw-tool", { opts, direct, prompt, itemId: cwMailItemId(spec), name: title, onDone: live ? (r) => markDone(role, title, r, direct) : null })
-        : cwPillAction(icon, "cw-tool", prompt, opts);
+      : act?.prompt && cfg.promptButton
+        ? cfg.promptButton(icon, title, prompt)
+        : direct
+          ? cwDirectBtn(icon, "cw-tool", { opts, direct, prompt, itemId: cwMailItemId(spec), name: title, onDone: live ? (r) => markDone(role, title, r, direct) : null })
+          : cwPillAction(icon, "cw-tool", prompt, opts);
     btn.title = title;
     btn.setAttribute("aria-label", title);
     (ui.tools ??= new Map()).set(role, btn);
@@ -5933,6 +5935,48 @@ function cwTriageDeck(spec, opts) {
     return out;
   }
 
+  let closePrompt;
+  function promptButton(it, face, cls, label, prompt) {
+    if (!prompt || !cwSendable(opts)) return cwDirectBtn(face, cls, { opts });
+    let draft;
+    const btn = h("button", { class: cls, type: "button", "aria-expanded": "false" }, face);
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const host = btn.closest(".cw-deck-item, .cw-deck-stack");
+      if (!host) return;
+      closePrompt?.();
+      const fill = draft ?? prompt();
+      const cancel = h("button", { class: "cw-btn", type: "button" }, "Cancel");
+      const composer = cwComposer(opts, {
+        placeholder: "Instruction for pi", label: "Send", fill, extras: cancel,
+        send: (text) => text,
+        onSent: () => {
+          st.hidden.add(it.id);
+          if (st.open === it.id) st.open = null;
+          st.handled.push({ id: it.id, word: "handled" });
+          draw();
+        },
+      });
+      composer.ta.setAttribute("aria-label", `${label}: instruction for pi`);
+      closePrompt = () => {
+        draft = composer.ta.value;
+        composer.el.remove();
+        btn.setAttribute("aria-expanded", "false");
+        closePrompt = null;
+      };
+      cancel.addEventListener("click", () => {
+        closePrompt();
+        draft = undefined;
+        btn.focus();
+      });
+      btn.setAttribute("aria-expanded", "true");
+      host.append(composer.el);
+      composer.ta.focus();
+    });
+    return btn;
+  }
+
   function inlineBtn(it, slot, asText = false) {
     const { icon, label, act } = slot;
     const cls = asText ? `cw-btn cw-deck-stack-btn cw-deck-stack-${icon}` : `cw-deck-ia-btn cw-deck-ia-${icon}`;
@@ -5960,7 +6004,7 @@ function cwTriageDeck(spec, opts) {
         queueDirect(it, direct, label);
       });
     } else {
-      btn = cwDirectBtn(face, cls, { opts, prompt, itemId: it.id, name: label });
+      btn = promptButton(it, face, cls, label, prompt);
     }
     btn.title = label;
     btn.setAttribute("aria-label", label);
@@ -6014,6 +6058,7 @@ function cwTriageDeck(spec, opts) {
       showRead: Boolean(read),
       readAct: read?.act,
       readIcon: "readopen",
+      promptButton: (icon, title, prompt) => promptButton(it, icon, "cw-tool", title, prompt),
       onDirect: (icon, title, act) => {
         const b = h("button", { class: "cw-tool cw-deck-ia-btn", type: "button" }, icon);
         b.addEventListener("click", (e) => {
@@ -6073,7 +6118,7 @@ function cwTriageDeck(spec, opts) {
         acts.append(btn);
         continue;
       }
-      acts.append(cwDirectBtn(label, cls, { opts, prompt, itemId: it.id }));
+      acts.append(promptButton(it, label, cls, label, prompt));
     }
     return acts.children.length ? acts : null;
   }
@@ -6120,6 +6165,7 @@ function cwTriageDeck(spec, opts) {
     };
     row.addEventListener("click", toggle);
     row.addEventListener("keydown", (e) => {
+      if (e.target !== row) return;
       if (e.key === "Enter" || e.key === " ") toggle(e);
     });
     return h("div", { class: `cw-deck-item${open ? " open" : ""}` }, row, open ? detail(it, inline.map((slot) => slot.act)) : null);
@@ -6365,6 +6411,7 @@ function cwTriageDeck(spec, opts) {
 
   function drawList() {
     const focused = list.contains(document.activeElement);
+    closePrompt?.();
     st.rows.clear();
     for (const card of list.querySelectorAll(".cw-mail")) card.cwMailStop?.();
     list.replaceChildren();

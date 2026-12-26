@@ -3285,11 +3285,79 @@ test("a deck row's inline slots match a role or a whole label, never a word insi
   const rows = [...el.querySelectorAll(".cw-deck-row")];
   assert.deepEqual(labels(rows[0]), ["Mark read"]);
   click(rows[0].querySelector(".cw-deck-ia-btn"));
+  assert.deepEqual(sent, []);
+  click(buttonWith(el, "Send"));
   assert.equal(sent.pop(), "Mark it read", "'Open thread' is not the Mark read slot");
   assert.deepEqual(labels(rows[1]), ["Reply"], "a chat's trash role is not the mail Trash slot");
   assert.deepEqual(labels(rows[2]), ["Trash"], "a mail trash role still fills it, whatever its label says");
-  click(rows[2].querySelector(".cw-deck-ia-btn"));
+  click(el.querySelector('.cw-deck-ia-btn[aria-label="Trash"]'));
+  assert.deepEqual(sent, []);
+  click(buttonWith(el, "Send"));
   assert.equal(sent.pop(), "Delete it");
+});
+
+for (const layout of ["stack", "list"]) {
+  for (const path of ["inline", "detail", "mail"]) {
+    test(`temporary DOM deck prompt ${layout} ${path}: cancel keeps the card, Send handles only the edited instruction`, (t) => {
+      const sent = [];
+      const calls = [];
+      const mail = path === "mail";
+      const label = mail ? "Archive" : path === "inline" ? "Reply" : "Review";
+      const item = { id: "17", source: mail ? "email" : "slack", title: "Plans", body: "Review these plans", actions: [
+        { label, prompt: "Review the plan", ...(mail ? { role: "archive" } : {}) },
+        { label: "Trash", role: "trash", direct: { op: "mail.trash", account: "example", id: "17" } },
+      ] };
+      const el = render.renderWidget({ type: "triage-deck", layout, items: [item] }, { onSend: (p) => sent.push(p), onDirectAction: (d) => calls.push(d) });
+      document.body.append(el);
+      t.after(() => el.remove());
+      if (path !== "inline") click(el.querySelector(".cw-deck-stack-top, .cw-deck-row"));
+      const trigger = el.querySelector(mail ? '.cw-mail-tools [aria-label="Archive"]' : path === "inline" ? '[aria-label="Reply"]' : '.cw-deck-act');
+      const key = (target, key) => target.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      key(trigger, "Enter");
+      click(trigger);
+      assert.deepEqual(sent, []);
+      const ta = el.querySelector(".cw-compose textarea");
+      assert.equal(ta.value, "Review the plan");
+      assert.equal(document.activeElement, ta);
+      assert.match(ta.getAttribute("aria-label"), /pi/);
+      for (const k of ["ArrowLeft", "ArrowRight", "Enter", " ", "Escape"]) key(ta, k);
+      assert.equal(document.activeElement, ta);
+      click(buttonWith(el.querySelector(".cw-compose"), "Cancel"));
+      assert.equal(document.activeElement, trigger);
+      assert.equal(el.querySelector(".cw-compose"), null);
+      assert.equal(text(el.querySelector(".cw-deck-count")), "1 left");
+      assert.deepEqual(sent, []);
+      click(trigger);
+      const box = el.querySelector(".cw-compose");
+      const input = box.querySelector("textarea");
+      input.value = " ";
+      input.dispatchEvent(new window.Event("input"));
+      assert.ok(buttonWith(box, "Send").disabled);
+      input.value = "Check the date";
+      input.dispatchEvent(new window.Event("input"));
+      click(buttonWith(box, "Send"));
+      assert.deepEqual(sent, ["Check the date"]);
+      assert.deepEqual(calls, []);
+      assert.equal(text(el.querySelector(".cw-deck-done-count")), "1 handled");
+      assert.equal(el.querySelector(".cw-compose"), null);
+    });
+  }
+}
+
+test("temporary DOM deck prompt switches instructions without sending the wrong draft", () => {
+  const sent = [];
+  const el = render.renderWidget({ type: "triage-deck", layout: "stack", items: [{ id: "7", source: "slack", title: "Agenda", actions: [
+    { label: "Reply", prompt: "Reply tomorrow" }, { label: "Mark read", prompt: "Mark this read" },
+  ] }] }, { onSend: (p) => sent.push(p) });
+  const reply = buttonWith(el, "Reply");
+  click(reply);
+  el.querySelector("textarea").value = "Reply today";
+  click(buttonWith(el, "Mark read"));
+  assert.equal(el.querySelector("textarea").value, "Mark this read");
+  assert.equal(reply.getAttribute("aria-expanded"), "false");
+  click(reply);
+  assert.equal(el.querySelector("textarea").value, "Reply today");
+  assert.deepEqual(sent, []);
 });
 
 test("the deck keeps no view toggle, no source pill and no always-on reply box", () => {
@@ -3834,8 +3902,10 @@ test("renderWidget's direct controls fall back to their prompt, or stay disabled
   const el = render.renderWidget(DECK_SPEC, { onSend: (p) => sent.push(p) });
   click(el.querySelector(".cw-deck-row"));
   click(buttonWith(el, "Remind me"));
-  assert.equal(sent.pop(), "Create a reminder to follow up");
   assert.equal(el.querySelector('.cw-deck-ia-btn[aria-label="Mark read"]').disabled, true, "a direct-only action has no prompt to fall back to");
+  assert.deepEqual(sent, []);
+  click(buttonWith(el.querySelector(".cw-compose"), "Send"));
+  assert.equal(sent.pop(), "Create a reminder to follow up");
 
   const readOnly = render.renderWidget(DECK_SPEC, {});
   click(readOnly.querySelector(".cw-deck-row"));
