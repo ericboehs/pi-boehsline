@@ -2660,8 +2660,77 @@ async function heldCall() {
 		const signature = cryptoSign("sha256", Buffer.from(lines.join("\n")), { key: call.privateKey, dsaEncoding: "der" }).toString("base64");
 		return ask({ type: "say_audio", text, nonce, device_id: 7, wav_sha256: wav, signature });
 	};
-	return { m, hold, say, busy, setIdle: (v) => { idle = v; }, aborts: () => aborts };
+	return { m, call, hold, say, busy, setIdle: (v) => { idle = v; }, aborts: () => aborts };
 }
+
+for (const path of ['call', 'Watch', 'yes', 'release', 'reload', 'Stop']) test(`temporary voice provider signed out: ${path}`, async () => {
+	const { m, call, hold, say, busy } = await heldCall();
+	const c = globalThis[Symbol.for('botsun-owner.v1')];
+	const text = 'stop';
+	tempProvider(m, async () => undefined);
+	if (path === 'reload' || path === 'Stop') {
+		if (path === 'reload') {
+			await m.fire('session_shutdown', { reason: 'reload' });
+			assert.equal(c.inject(text, false), 'held');
+			await m.fire('session_start', { reason: 'reload' });
+		} else {
+			await busy(true);
+			const { held } = await hold(text);
+			assert.equal((await ask({ type: 'release', mode: 'interrupt', ids: [held] })).delivered, 'stopped');
+			await busy(false);
+		}
+		await settle(20);
+		assert.deepEqual(m.sent, []);
+		assert.deepEqual(c.returned.map(s => s.text), [text]);
+		return;
+	}
+	const id = path === 'yes' ? (await hold('yes', m.mod.proposalTextHash(text))).held : path === 'release' ? (await hold(text)).held : undefined;
+	const send = async () => {
+		if (path === 'yes') return ask({ type: 'confirm', id, text, mode: 'steer' });
+		if (path === 'release') return ask({ type: 'release', ids: [id], mode: 'queue' });
+		if (path === 'Watch') return say(text);
+		const { nonce } = await ask({ type: 'nonce' });
+		return ask({ type: 'say', key: 'call', text, nonce, device_id: 7, sig_v: 2,
+			signature: signV2(call, nonce, 'session', 'say_call', `botsun-propose-text-v1\n${text}`) });
+	};
+	assert.match((await send()).error, /login/);
+	assert.deepEqual(m.sent, []);
+	m.ctx.modelRegistry.hasConfiguredAuth = () => true;
+	assert.equal((await send()).delivered, 'prompt');
+	assert.deepEqual(m.sent.map(s => s.content), [text]);
+});
+
+for (const change of ['concurrent', 'session', 'connection', 'drop']) test(`temporary voice provider release: ${change}`, async () => {
+	const { m, hold } = await heldCall();
+	const c = globalThis[Symbol.for('botsun-owner.v1')];
+	const { held } = await hold('sample');
+	const pending = Promise.withResolvers();
+	let checks = 0;
+	tempProvider(m, () => { checks++; return pending.promise; });
+	const release = () => ask({ type: 'release', ids: [held], mode: 'queue' });
+	const first = release();
+	await settle(25);
+	assert.equal(checks, 1);
+	if (change === 'concurrent') assert.match((await release()).error, /already/);
+	if (change === 'session') c.sessionId = 'other';
+	if (change === 'connection') c.providerMissing = undefined;
+	if (change === 'drop') await ask({ type: 'drop', ids: [held] });
+	pending.resolve({});
+	const result = await first;
+	assert.equal(checks, 1);
+	if (change === 'concurrent') assert.equal(result.delivered, 'prompt');
+	else assert.match(result.error, /session changed|not waiting/);
+	assert.deepEqual(m.sent.map(s => s.content), change === 'concurrent' ? ['sample'] : []);
+});
+
+test('temporary voice provider timeout allows uncertain delivery after ten seconds', async t => {
+	const { m } = await heldCall();
+	const c = globalThis[Symbol.for('botsun-owner.v1')];
+	tempProvider(m, () => new Promise(() => {}));
+	const timer = globalThis.setTimeout;
+	t.mock.method(globalThis, 'setTimeout', (fn, ms) => timer(fn, ms === 10000 ? 1 : ms));
+	assert.equal(await Promise.race([c.providerMissing(), sleep(100).then(() => 'stuck')]), false);
+});
 
 test('made-up held audio in temp: a missing model leaves the confirmed words waiting', async () => {
 	const { proposalTextHash } = await import('../extensions/opt-in/botsun-owner/index.ts');
@@ -2960,6 +3029,33 @@ for (const draft of ['edited', '']) test(`withdrawn: temporary dequeued steer af
 	await settled();
 	assert.deepEqual(withdrawn(), [{ client_ids: [SAID] }]);
 	assert.equal(m.ctx.ui.getEditorText(), draft);
+});
+
+test('temporary steer edited before phone Stop is retired once', async () => {
+	const { m, setEditor, stop, settled, withdrawn } = await queuedSteer();
+	m.ctx.abort();
+	setEditor('edited');
+	assert.equal((await stop()).dropped, undefined);
+	await settled();
+	await settled();
+	assert.deepEqual(withdrawn(), [{ client_ids: [SAID] }]);
+	assert.equal(m.ctx.ui.getEditorText(), 'edited');
+});
+
+for (const editor of ['typed', 'Hi\n\ntyped']) test(`temporary steer transformed with editor ${editor.slice(0, 2)}`, async () => {
+	const { m, goesIn, setEditor, settled, withdrawn, steer } = await queuedSteer();
+	await goesIn('Hi', 'expanded input');
+	setEditor(editor);
+	await settled();
+	const expected = editor === 'typed' ? [] : [{ client_ids: [SAID] }];
+	assert.deepEqual(withdrawn(), expected);
+	await m.fire('agent_start');
+	const second = crypto.randomUUID();
+	await steer('again', second);
+	m.ctx.abort();
+	setEditor('edited');
+	await settled();
+	assert.deepEqual(withdrawn(), [...expected, { client_ids: [second] }]);
 });
 
 test("withdrawn: an Esc at the keyboard names the phone's steer it put in the editor", async () => {
@@ -3408,6 +3504,21 @@ test("restart: only in tmux with the restart extension's record; pi-restart-all 
 	await until(() => spawned.length === 1);
 	assert.deepEqual(spawned, ["%12"]);
 	assert.equal(m.sent.length, 0);
+});
+
+test('temporary fresh owner announces restart once after first reply', async () => {
+	const env = await restartEnv();
+	env.inTmux();
+	env.record({ sessionFile: join(home, 'missing.jsonl') });
+	const { m, srv } = await ownerWith({});
+	await settle(30);
+	assert.ok(!srv.lines.find(l => l.type === 'hello').features.includes('restart'));
+	await m.fire('agent_start');
+	env.record();
+	await m.fire('agent_settled');
+	await m.fire('agent_settled');
+	await settle(30);
+	assert.equal(srv.lines.filter(l => l.type === 'features' && l.features.includes('restart')).length, 1);
 });
 
 test("features: restart is said when it becomes possible, after every session_start handler ran", async () => {
