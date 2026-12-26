@@ -348,7 +348,9 @@ for (const type of ["close", "reload", "restart"]) test(`a signed ${type} on a c
 	process.title = "pi";
 	const live = join(home, "state", "pi-restart", "live");
 	mkdirSync(live, { recursive: true });
-	writeFileSync(join(live, `${process.pid}.json`), JSON.stringify({ pid: process.pid, pane: "%12", socket }));
+	const sessionFile = join(home, "temporary-session.jsonl");
+	writeFileSync(sessionFile, "{}\n");
+	writeFileSync(join(live, `${process.pid}.json`), JSON.stringify({ pid: process.pid, pane: "%12", socket, sessionFile }));
 	const srv = await botsun();
 	const say = phone();
 	const a = await first(srv, "A");
