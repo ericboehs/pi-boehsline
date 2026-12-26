@@ -913,7 +913,7 @@ async function sectionBody(id, sec) {
     case "options":
       return renderOptions(JSON.parse(await (await fetch(url)).text()), { onSend: sendHook((prompt, e) => sendOrCopy(prompt, e)) });
     case "widget":
-      return renderWidget(JSON.parse(await (await fetch(url)).text()), { sectionId: sec.id, done: sec.done, onSend: sendHook((prompt, e) => sendOrCopy(prompt, e)), onDirectAction: directHook(), onUndone: undoneHook(), onCopy: copyText });
+      return renderWidget(JSON.parse(await (await fetch(url)).text()), { sectionId: sec.id, done: sec.done, onSend: sendHook((prompt, e) => new Promise(resolve => sendOrCopy(prompt, e, () => resolve(true), () => resolve(false)))), onDirectAction: directHook(), onUndone: undoneHook(), onCopy: copyText });
     case "tracker":
       return renderTracker(JSON.parse(await (await fetch(url)).text()));
     case "pdf":
@@ -1358,27 +1358,26 @@ function talkUpdate(state) {
  * with 3 s to undo before it goes; while a turn runs it waits for the turn to
  * end. Copied instead on ⌥-click or when the session isn't running.
  */
-function sendOrCopy(text, e, onSent) {
-  if (!canSend()) return;
-  if (CFG.readonly) return void undoToast(`Sending to pi: “${shortText(text, 50)}”`, () => postToPi(text, "steer", true).then((ok) => ok && onSent?.()));
-  if (!talk.live || e?.altKey) {
+function sendOrCopy(text, e, onSent, onCancel) {
+  if (!canSend()) return onCancel?.();
+  if (!CFG.readonly && (!talk.live || e?.altKey)) {
     copyText(text).then(
       () => toast(talk.live ? "Copied" : "Copied: the session isn't running, so paste it into pi"),
       () => toast("Copy failed"),
     );
-    return;
+    return onCancel?.();
   }
-  undoToast(`Sending to pi: “${shortText(text, 50)}”`, () => postToPi(text, talk.busy ? "followUp" : "steer", true).then((ok) => ok && onSent?.()));
+  undoToast(`Sending to pi: “${shortText(text, 50)}”`, () => postToPi(text, !CFG.readonly && talk.busy ? "followUp" : "steer", true).then((ok) => ok ? onSent?.() : onCancel?.()), onCancel);
 }
 
 let undoing = null; // { el, timer, fire }
-function undoToast(text, fire) {
+function undoToast(text, fire, onCancel) {
   if (undoing) (clearTimeout(undoing.timer), undoing.el.remove(), undoing.fire()); // a second click sends the first now
   const btn = h("button", { class: "btn", type: "button" }, "Undo");
   const el = h("div", { class: "toast undo-toast show", role: "status" }, h("span", {}, text), btn);
   const done = () => (clearTimeout(cur.timer), el.remove(), undoing === cur && (undoing = null));
   const cur = { el, fire, timer: setTimeout(() => (done(), fire()), 3000) };
-  btn.addEventListener("click", () => (done(), toast("Not sent")));
+  btn.addEventListener("click", () => (done(), onCancel?.(), toast("Not sent")));
   document.body.append(el);
   undoing = cur;
 }

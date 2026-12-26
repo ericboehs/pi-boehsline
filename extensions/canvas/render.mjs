@@ -2951,7 +2951,14 @@ function cwComposer(opts, { placeholder, label, send, draft = null, cls = "", fi
     if (!canDirect()) {
       const p = send(text);
       if (!p) return;
-      opts.onSend(p, e);
+      const delivery = opts.onSend(p, e);
+      if (delivery?.then) {
+        ta.disabled = btn.disabled = true;
+        const ok = await Promise.resolve(delivery).catch(() => false);
+        ta.disabled = false;
+        refresh();
+        if (!ok) return;
+      }
       onSent?.(text, e);
       ta.value = "";
       refresh();
@@ -5945,6 +5952,7 @@ function cwTriageDeck(spec, opts) {
       e.stopPropagation();
       const host = btn.closest(".cw-deck-item, .cw-deck-stack");
       if (!host) return;
+      if (root.querySelector(".cw-compose textarea:disabled")) return;
       closePrompt?.();
       const fill = draft ?? prompt();
       const cancel = h("button", { class: "cw-btn", type: "button" }, "Cancel");
@@ -5966,6 +5974,7 @@ function cwTriageDeck(spec, opts) {
         closePrompt = null;
       };
       cancel.addEventListener("click", () => {
+        if (composer.ta.disabled) return;
         closePrompt();
         draft = undefined;
         btn.focus();

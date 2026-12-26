@@ -3296,6 +3296,41 @@ test("a deck row's inline slots match a role or a whole label, never a word insi
   assert.equal(sent.pop(), "Delete it");
 });
 
+for (const mode of ["undo", "copy", "offline", "failed", "sent"]) {
+  test(`temporary DOM page deck send: ${mode}`, async (t) => {
+    const page = readFileSync(new URL("../extensions/canvas/page.mjs", import.meta.url), "utf8");
+    const hook = page.match(/return renderWidget\(.+?onSend: sendHook\((.+?)\), onDirectAction/)[1];
+    const posts = [], copies = [];
+    const onSend = Function("h", "talk", "copyText", "postToPi", "setTimeout", `
+      const CFG = {}, canSend = () => true, shortText = String, toast = () => {};
+      ${page.slice(page.indexOf("function sendOrCopy("), page.indexOf("// ── review mode"))}
+      return ${hook};`)(render.h, { live: mode !== "offline" }, async p => copies.push(p), async p => (posts.push(p), mode !== "failed"), fn => { t.fire = fn; });
+    const el = render.renderWidget({ type: "triage-deck", layout: "stack", items: [{ id: "8", source: "slack", title: "Agenda", actions: [{ label: "Reply", prompt: "Reply tomorrow" }] }] }, { onSend });
+    click(buttonWith(el, "Reply"));
+    el.querySelector("textarea").value = "today";
+    const send = buttonWith(el, "Send");
+    send.dispatchEvent(new window.MouseEvent("click", { altKey: mode === "copy" }));
+    t.after(() => document.querySelector(".undo-toast")?.remove());
+    assert.equal(text(el.querySelector(".cw-deck-count")), "1 left");
+    if (t.fire) {
+      assert.ok(send.disabled);
+      send.click();
+      assert.deepEqual(posts, []);
+      if (mode === "undo") click(document.querySelector(".undo-toast button"));
+      else t.fire();
+    }
+    await new Promise(setImmediate);
+    assert.deepEqual(posts, ["failed", "sent"].includes(mode) ? ["today"] : []);
+    assert.deepEqual(copies, ["copy", "offline"].includes(mode) ? ["today"] : []);
+    if (mode === "sent") assert.equal(text(el.querySelector(".cw-deck-done-count")), "1 handled");
+    else {
+      assert.equal(el.querySelector("textarea").value, "today");
+      assert.equal(send.disabled, false);
+      assert.equal(text(el.querySelector(".cw-deck-count")), "1 left");
+    }
+  });
+}
+
 for (const layout of ["stack", "list"]) {
   for (const path of ["inline", "detail", "mail"]) {
     test(`temporary DOM deck prompt ${layout} ${path}: cancel keeps the card, Send handles only the edited instruction`, (t) => {

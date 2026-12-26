@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Canvas keeps the instruction and card after Undo, copy or a failed send.
+
 ### Added
 
 - canvas: edit a triage card’s suggested instruction before sending it to pi. Cancel keeps the card in place in both stack and list views. Direct actions are unchanged. Tests: `test/canvas-render.test.mjs`.
