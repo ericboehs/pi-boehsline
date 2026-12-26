@@ -3379,6 +3379,23 @@ for (const layout of ["stack", "list"]) {
   }
 }
 
+test("temporary DOM deck prompt redraw keeps focus and separate action drafts", (t) => {
+  const el = render.renderWidget({ type: "triage-deck", layout: "stack", items: [{ id: "9", source: "slack", title: "Agenda", actions: [
+    { label: "Reply", prompt: "Reply tomorrow" }, { label: "Mark read", prompt: "Read" },
+  ] }] }, { sectionId: "draft-redraw", onSend: assert.fail });
+  document.body.append(el);
+  t.after(() => el.remove());
+  click(buttonWith(el, "Reply"));
+  el.querySelector("textarea").value = "edited reply";
+  click(buttonWith(el, "Mark read"));
+  el.querySelector("textarea").value = "edited read";
+  render.updateWidgetDone("draft-redraw", []);
+  assert.equal(el.querySelector("textarea")?.value, "edited read");
+  assert.equal(document.activeElement, el.querySelector("textarea"));
+  click(buttonWith(el, "Reply"));
+  assert.equal(el.querySelector("textarea").value, "edited reply");
+});
+
 test("temporary DOM deck prompt switches instructions without sending the wrong draft", () => {
   const sent = [];
   const el = render.renderWidget({ type: "triage-deck", layout: "stack", items: [{ id: "7", source: "slack", title: "Agenda", actions: [

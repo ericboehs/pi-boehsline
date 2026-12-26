@@ -5794,7 +5794,7 @@ function cwTriageDeck(spec, opts) {
     st.noteTimer = setTimeout(() => {
       st.noteTimer = null;
       if (st.toast === t) st.toast = null;
-      draw();
+      drawToast();
     }, undoMs);
     st.noteTimer?.unref?.();
     collapseRow(it);
@@ -5820,7 +5820,7 @@ function cwTriageDeck(spec, opts) {
     p.timer = setTimeout(() => {
       st.pending.delete(it.id);
       if (st.toast?.id === it.id) st.toast = null;
-      draw();
+      drawToast();
       runPending(p);
     }, undoMs);
     p.timer?.unref?.();
@@ -5942,24 +5942,37 @@ function cwTriageDeck(spec, opts) {
     return out;
   }
 
-  let closePrompt;
+  const editors = new Map();
+  let activeEditor;
+  const showEditor = (editor, btn, focus) => {
+    const host = btn.closest(".cw-deck-item, .cw-deck-stack");
+    if (!host) return;
+    activeEditor?.trigger.setAttribute("aria-expanded", "false");
+    activeEditor?.el.remove();
+    activeEditor = editor;
+    editor.trigger = btn;
+    btn.setAttribute("aria-expanded", "true");
+    host.append(editor.el);
+    if (focus) editor.ta.focus();
+  };
   function promptButton(it, face, cls, label, prompt) {
     if (!prompt || !cwSendable(opts)) return cwDirectBtn(face, cls, { opts });
-    let draft;
+    const key = JSON.stringify([it.id, label, prompt()]);
     const btn = h("button", { class: cls, type: "button", "aria-expanded": "false" }, face);
+    if (activeEditor && editors.get(key) === activeEditor) activeEditor.next = btn;
     btn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      const host = btn.closest(".cw-deck-item, .cw-deck-stack");
-      if (!host) return;
-      if (root.querySelector(".cw-compose textarea:disabled")) return;
-      closePrompt?.();
-      const fill = draft ?? prompt();
+      if (activeEditor?.ta.disabled || editors.get(key)?.ta.disabled) return;
+      if (editors.has(key)) return showEditor(editors.get(key), btn, true);
+      const fill = prompt();
       const cancel = h("button", { class: "cw-btn", type: "button" }, "Cancel");
       const composer = cwComposer(opts, {
         placeholder: "Instruction for pi", label: "Send", fill, extras: cancel,
         send: (text) => text,
         onSent: () => {
+          editors.delete(key);
+          if (activeEditor === composer) activeEditor = null;
           st.hidden.add(it.id);
           if (st.open === it.id) st.open = null;
           st.handled.push({ id: it.id, word: "handled" });
@@ -5967,21 +5980,16 @@ function cwTriageDeck(spec, opts) {
         },
       });
       composer.ta.setAttribute("aria-label", `${label}: instruction for pi`);
-      closePrompt = () => {
-        draft = composer.ta.value;
-        composer.el.remove();
-        btn.setAttribute("aria-expanded", "false");
-        closePrompt = null;
-      };
+      editors.set(key, composer);
       cancel.addEventListener("click", () => {
         if (composer.ta.disabled) return;
-        closePrompt();
-        draft = undefined;
-        btn.focus();
+        editors.delete(key);
+        activeEditor = null;
+        composer.el.remove();
+        composer.trigger.setAttribute("aria-expanded", "false");
+        composer.trigger.focus();
       });
-      btn.setAttribute("aria-expanded", "true");
-      host.append(composer.el);
-      composer.ta.focus();
+      showEditor(composer, btn, true);
     });
     return btn;
   }
@@ -6420,7 +6428,7 @@ function cwTriageDeck(spec, opts) {
 
   function drawList() {
     const focused = list.contains(document.activeElement);
-    closePrompt?.();
+    if (activeEditor) activeEditor.next = null;
     st.rows.clear();
     for (const card of list.querySelectorAll(".cw-mail")) card.cwMailStop?.();
     list.replaceChildren();
@@ -6435,6 +6443,8 @@ function cwTriageDeck(spec, opts) {
         st.rows.set(it.id, el);
         list.append(el);
       }
+    if (activeEditor?.next) showEditor(activeEditor, activeEditor.next, focused);
+    else activeEditor = null;
     if (focused && !list.contains(document.activeElement)) list.querySelector(".cw-deck-stack-top")?.focus?.({ preventScroll: true });
   }
 
