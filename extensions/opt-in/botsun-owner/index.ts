@@ -143,6 +143,8 @@ const P256_SPKI = Buffer.from("3059301306072a8648ce3d020106082a8648ce3d030107034
  */
 interface Conn {
 	missingModel?: (command?: string) => boolean;
+	providerMissing?: (command?: string) => Promise<boolean> | undefined;
+	checking?: Set<fifo.Item>;
 	queue?: fifo.Store;
 	holdScan?: ReturnType<typeof setInterval>;
 	fences?: Map<string, string>;
@@ -1059,7 +1061,15 @@ export function handleOwnerRequest(c: Conn, req: unknown, opts: { longerTimeout?
 			await job;
 		}
 	};
-	return said && c.said?.get(said) === digest && c.saidPending?.get(said) ? onItsWay() : deliver();
+	const accept = () => said && c.said?.get(said) === digest && c.saidPending?.get(said) ? onItsWay() : deliver();
+	const check = c.providerMissing;
+	const pending = check?.(images.length || files.length || uploads.length ? undefined : text);
+	if (!pending) return accept();
+	return pending.then(missing => {
+		if (c.closed || c.sessionId !== sessionId || check !== c.providerMissing) return { error: 'session changed' };
+		if (missing && !(said && c.said?.get(said) === digest)) return { error: NO_MODEL };
+		return accept();
+	});
 }
 
 /** A verified say with long videos: the take starts at once (hashing Botsun's own file needs nothing
@@ -2412,13 +2422,30 @@ function validQueueUploads(list: unknown): list is fifo.Upload[] {
 
 const NO_MODEL = "pi has no model to use yet. Run /login in pi on your computer.";
 
-function refusedPrompt(c: Conn, store: fifo.Store, claim: fifo.Claim): boolean {
-	const { item } = claim;
-	if (c.busy || !c.missingModel?.(item.uploads ? undefined : item.text)) return false;
-	item.failure = NO_MODEL;
-	fifo.finish(store, claim, 'failed');
-	publishQueue(c);
-	return true;
+function withModel(c: Conn, store: fifo.Store, claim: fifo.Claim, send: () => void): void {
+	const { item, queue } = claim;
+	const text = item.uploads ? undefined : item.text;
+	const check = c.providerMissing;
+	const finish = (missing: boolean) => {
+		if (c.busy || (!missing && !c.missingModel?.(text))) return send();
+		item.failure = NO_MODEL;
+		fifo.finish(store, claim, 'failed');
+		publishQueue(c);
+	};
+	const pending = !c.busy && check?.(text);
+	if (!pending) return finish(false);
+	(c.checking ??= new Set()).add(item);
+	void pending.then(missing => {
+		c.checking?.delete(item);
+		if (c.closed) return;
+		if (queue !== fifo.active(store) || !queue.items.includes(item)) return escrow(c, queueReturns(c, [item]));
+		if (check !== c.providerMissing || (!claim.now && (c.busy || queue.paused)) || !c.canSteerQueue?.()) {
+			fifo.finish(store, claim, 'yield');
+			publishQueue(c);
+			return c.drainQueue?.();
+		}
+		finish(missing);
+	});
 }
 
 async function queueAttachment(c: Conn, store: fifo.Store, claim: fifo.Claim, ready: () => boolean): Promise<void> {
@@ -2540,7 +2567,7 @@ async function queueRequest(c: Conn, r: Record<string, unknown>): Promise<Record
 	if (result.claim) {
 		const { claim } = result;
 		const { item } = claim;
-		if (!refusedPrompt(c, store, claim)) {
+		withModel(c, store, claim, () => {
 			if (item.uploads) void queueAttachment(c, store, claim, () => c.canSteerQueue?.() === true);
 			else {
 				try {
@@ -2549,7 +2576,7 @@ async function queueRequest(c: Conn, r: Record<string, unknown>): Promise<Record
 				} catch { fifo.finish(store, claim, "failed"); }
 				publishQueue(c);
 			}
-		}
+		});
 	} else if (revision === fifo.active(store).revision) c.drainQueue?.();
 	return { ok: true, status: 200, epoch, revision, outcome: "accepted" };
 }
@@ -2669,7 +2696,10 @@ function bindQueue(c: Conn, ctx: ExtensionContext, ready: (settled: boolean) => 
 		publishQueue(c);
 		const { item } = claim;
 		if (fifo.barrier(item)) return invoke(claim);
-		if (refusedPrompt(c, store, claim)) return;
+		withModel(c, store, claim, () => dispatch(claim));
+	};
+	const dispatch = (claim: fifo.Claim) => {
+		const { item, queue } = claim;
 		if (item.uploads?.length) {
 			void queueAttachment(c, store, claim, () => c.drainQueue === drain && !queue.paused && ready(false));
 			return;
@@ -3675,7 +3705,7 @@ function close(c: Conn): void {
 	handBack(c, c.waiting?.splice(0) ?? []);
 	returnHeld(c, true);
 	if (c.queue?.schema === 1 && c.queue.active === c.sessionId) {
-		const items = fifo.active(c.queue).items.filter(i => i.state !== 'claimed');
+		const items = fifo.active(c.queue).items.filter(i => i.state !== 'claimed' || c.checking?.has(i));
 		sendReturned(c, queueReturns(c, items), true);
 	}
 	write(c, "bye", { incarnation: c.queue?.incarnation });
@@ -4446,7 +4476,7 @@ function main(pi: ExtensionAPI): void {
 		// not started yet) or messages wait in pi's queue, and the same again at shutdown (a typed
 		// prompt, a follow-up or a trigger may have started one since the reply).
 		const running = () =>
-			!ctx.isIdle() || compacting !== null || conn?.busy === true || conn?.framing !== undefined ||
+			!ctx.isIdle() || compacting !== null || conn?.busy === true || conn?.framing !== undefined || !!conn?.checking?.size ||
 			held.length > 0 || promptStarting() || ctx.hasPendingMessages?.() === true;
 		const close = (opts?: { idleOnly?: boolean }) => {
 			if (opts?.idleOnly && running()) return null;
@@ -4492,12 +4522,22 @@ function main(pi: ExtensionAPI): void {
 		const command = (text: string, busy: boolean, observe?: ObserveCommand) =>
 			compacting && /^\//.test(text.trim()) && !/^\/(model|thinking|name|bypass)\b/.test(text.trim()) ? "wait for the compaction to finish" : runCommand(pi, ctx, text, busy, observe,
 				() => pendingCompact(ctx) || held.length > 0 ? "held" : promptOptions(ctx) ? "followUp" : "now");
+		const needsPrompt = (text?: string) => {
+			const name = text && slashCommand(text)?.name;
+			return !name || !(BUILTINS.has(name) || name === 'bypass' || pi.getCommands().find(row => row.name === name)?.source === 'extension');
+		};
+		const providerMissing = (text?: string) => {
+			try {
+				const model = ctx.model, registry = ctx.modelRegistry;
+				if (!model?.provider || !ctx.isIdle() || !needsPrompt(text) || registry?.hasConfiguredAuth?.(model) !== false) return;
+				return registry.getProviderAuth(model.provider).then(auth => auth === undefined && ctx.model === model && registry.hasConfiguredAuth(model) === false).catch(() => false);
+			} catch { return; }
+		};
 		const missingModel = (text?: string) => {
 			if (!ctx.isIdle() || !('model' in ctx)) return false;
 			const model = ctx.model;
 			if (model && (model.id !== 'unknown' || model.provider !== 'unknown')) return false;
-			const name = text && slashCommand(text)?.name;
-			return !name || !(BUILTINS.has(name) || name === 'bypass' || pi.getCommands().find(row => row.name === name)?.source === 'extension');
+			return needsPrompt(text);
 		};
 		const commands = () => phoneCommands(pi).filter(({ name }) => iconSets.enabled || (name !== "icon-sets" && name !== "icon-add"));
 		const models = () => phoneModels(ctx);
@@ -4521,6 +4561,7 @@ function main(pi: ExtensionAPI): void {
 			conn.sessionName = sessionName;
 			conn.setSessionName = setSessionName;
 			conn.missingModel = missingModel;
+			conn.providerMissing = providerMissing;
 			conn.inject = inject;
 			conn.pendingCompact = () => pendingCompact(ctx);
 			conn.deliver = deliver;
@@ -4622,7 +4663,7 @@ function main(pi: ExtensionAPI): void {
 		}
 		conn = {
 			clearIconSet, iconSets,
-			missingModel,
+			missingModel, providerMissing,
 			canSteerQueue: () => !!conn && !conn.framing && !pendingCompact(ctx) && !held.length && !afterStop.length && !queuedCompact,
 			line: serverLine, connected: false, closed: false, delay: retryBase(),
 			busy: false, prompt: null, promptDepth: 0, sessionName, setSessionName, ...info, launch: g[LAUNCH],
@@ -5027,17 +5068,17 @@ function main(pi: ExtensionAPI): void {
 	 * announced reads the same way (pendingCompact) and is waited out; after HELD_MAX_MS the words go
 	 * back to the phone (dropHeld) instead, so nothing waits forever and nothing vanishes.
 	 */
-	const releaseHeld = (ctx: ExtensionContext): void => {
+	const releaseHeld = (ctx: ExtensionContext, checked = false): void => {
 		// A stale ctx (a /new, /resume, /fork or /reload under the poll) throws in here, and a throw
 		// inside a timer is uncaught, which takes pi down: the poll just stops.
 		try {
-			releaseWords(ctx);
+			releaseWords(ctx, checked);
 		} catch (e) {
 			stopRelease();
 			debug(`release poll stopped: ${(e as Error).message}`);
 		}
 	};
-	const releaseWords = (ctx: ExtensionContext): void => {
+	const releaseWords = (ctx: ExtensionContext, checked: boolean): void => {
 		// An announced compaction ends with session_compact, which starts this again (endCompaction).
 		if (compacting || held.length === 0) {
 			releasing = false;
@@ -5056,6 +5097,17 @@ function main(pi: ExtensionAPI): void {
 			}, 250);
 			releaseTimer.unref();
 			return; // still releasing: one poll at a time
+		}
+		const pending = !checked && !conn?.busy && conn?.providerMissing?.();
+		if (pending) {
+			const waiting = held;
+			void pending.then(missing => {
+				if (waiting !== held || !conn) return;
+				if (!missing) return releaseHeld(ctx, true);
+				releasing = false;
+				dropHeld();
+			});
+			return;
 		}
 		releasing = false;
 		if (!conn?.busy && conn?.missingModel?.()) return dropHeld();
@@ -5126,6 +5178,7 @@ function main(pi: ExtensionAPI): void {
 		c.drainQueue = undefined;
 		c.canSteerQueue = undefined;
 		delete c.missingModel;
+		delete c.providerMissing;
 		if (c.queue?.schema === 1 && c.queue.transition) fifo.detach(c.queue.transition);
 		iconSets.changed = undefined;
 		iconSets.cancel();

@@ -2315,6 +2315,61 @@ test("a chip tap from the phone flips the footer's display, display chips only",
 // The held words go out a tick after session_compact (releaseHeld), once pi takes a prompt again.
 const settle = (ms = 5) => new Promise((r) => setTimeout(r, ms));
 
+function tempProvider(m, fallback) {
+	m.ctx.model = { provider: 'sample', id: 'demo' };
+	m.ctx.modelRegistry = { hasConfiguredAuth: () => false, getProviderAuth: fallback, getAvailable: () => [] };
+}
+
+for (const mode of ['signed out', 'fallback', 'unknown', 'command']) test(`temp provider idle prompt: ${mode}`, async () => {
+	const key = phoneKey();
+	writeKeys({ 7: key.raw.toString('base64') });
+	const m = await owner();
+	tempProvider(m, async () => {
+		if (mode === 'unknown') throw Error('unavailable');
+		return mode === 'fallback' ? {} : undefined;
+	});
+	const text = mode === 'command' ? '/model' : 'sample prompt';
+	const say = async () => {
+		const { nonce } = await ask({ type: 'nonce' });
+		return ask({ type: 'say', text, nonce, device_id: 7, sig_v: 2, client_id: SAID,
+			signature: signV2(key, nonce, 'session', 'say', botsunSayPayload(text, SAID)) });
+	};
+	if (mode === 'signed out') {
+		assert.match((await say()).error, /login/);
+		assert.deepEqual(m.sent, []);
+		m.ctx.modelRegistry.hasConfiguredAuth = () => true;
+	}
+	const result = await say();
+	if (mode === 'command') return assert.doesNotMatch(result.error ?? '', /login/);
+	assert.equal(result.delivered, 'prompt');
+	assert.deepEqual(m.sent.map(s => s.content), [text]);
+});
+
+test('temp provider signed out at compaction release returns the prompt', async () => {
+	const { m, c, srv } = await queueHarness();
+	tempProvider(m, async () => undefined);
+	m.ctx.isIdle = () => false;
+	await m.fire('session_before_compact', { reason: 'manual' });
+	c.inject('sample', false, { id: SAID, text: 'sample' });
+	m.ctx.isIdle = () => true;
+	await m.fire('session_compact', { reason: 'manual' });
+	await settle(40);
+	assert.deepEqual(m.sent, []);
+	assert.equal(srv.lines.find(l => l.type === 'returned').steers[0].text, 'sample');
+});
+
+test('temp provider signed out pauses the FIFO with its head intact', async () => {
+	const { m, c, q, add } = await queueHarness();
+	tempProvider(m, async () => undefined);
+	add('sample prompt');
+	c.drainQueue();
+	await settle(20);
+	assert.deepEqual(m.sent, []);
+	assert.ok(q.paused);
+	assert.match(q.items[0].failure, /login/);
+	assert.equal(q.items[0].text, 'sample prompt');
+});
+
 for (const mode of ['missing','held']) test(`made-up owner refuses a prompt: ${mode}`, async () => {
 	const key = phoneKey();
 	writeKeys({7:key.raw.toString('base64')});
