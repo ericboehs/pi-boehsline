@@ -913,7 +913,7 @@ async function sectionBody(id, sec) {
     case "options":
       return renderOptions(JSON.parse(await (await fetch(url)).text()), { onSend: sendHook((prompt, e) => sendOrCopy(prompt, e)) });
     case "widget":
-      return renderWidget(JSON.parse(await (await fetch(url)).text()), { sectionId: sec.id, done: sec.done, onSend: sendHook((prompt, e) => new Promise(resolve => sendOrCopy(prompt, e, () => resolve(true), () => resolve(false)))), onDirectAction: directHook(), onUndone: undoneHook(), onCopy: copyText });
+      return renderWidget(JSON.parse(await (await fetch(url)).text()), { sectionId: sec.id, done: sec.done, onSend: sendHook((prompt, e) => sendOrCopy(prompt, e)), onDirectAction: directHook(), onUndone: undoneHook(), onCopy: copyText });
     case "tracker":
       return renderTracker(JSON.parse(await (await fetch(url)).text()));
     case "pdf":
@@ -1358,16 +1358,22 @@ function talkUpdate(state) {
  * with 3 s to undo before it goes; while a turn runs it waits for the turn to
  * end. Copied instead on ⌥-click or when the session isn't running.
  */
-function sendOrCopy(text, e, onSent, onCancel) {
-  if (!canSend()) return onCancel?.();
+async function sendOrCopy(text, e, onSent) {
+  if (!canSend()) return false;
   if (!CFG.readonly && (!talk.live || e?.altKey)) {
     copyText(text).then(
       () => toast(talk.live ? "Copied" : "Copied: the session isn't running, so paste it into pi"),
       () => toast("Copy failed"),
     );
-    return onCancel?.();
+    return false;
   }
-  undoToast(`Sending to pi: “${shortText(text, 50)}”`, () => postToPi(text, !CFG.readonly && talk.busy ? "followUp" : "steer", true).then((ok) => ok ? onSent?.() : onCancel?.()), onCancel);
+  return new Promise((resolve) => {
+    undoToast(`Sending to pi: “${shortText(text, 50)}”`, async () => {
+      const ok = await postToPi(text, !CFG.readonly && talk.busy ? "followUp" : "steer", true);
+      resolve(ok);
+      if (ok) onSent?.();
+    }, () => resolve(false));
+  });
 }
 
 let undoing = null; // { el, timer, fire }

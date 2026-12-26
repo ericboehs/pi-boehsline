@@ -3303,7 +3303,7 @@ for (const mode of ["undo", "copy", "offline", "failed", "sent"]) {
     const posts = [], copies = [];
     const onSend = Function("h", "talk", "copyText", "postToPi", "setTimeout", `
       const CFG = {}, canSend = () => true, shortText = String, toast = () => {};
-      ${page.slice(page.indexOf("function sendOrCopy("), page.indexOf("// ── review mode"))}
+      ${page.slice(page.lastIndexOf("\n", page.indexOf("function sendOrCopy(")), page.indexOf("// ── review mode"))}
       return ${hook};`)(render.h, { live: mode !== "offline" }, async p => copies.push(p), async p => (posts.push(p), mode !== "failed"), fn => { t.fire = fn; });
     const el = render.renderWidget({ type: "triage-deck", layout: "stack", items: [{ id: "8", source: "slack", title: "Agenda", actions: [{ label: "Reply", prompt: "Reply tomorrow" }] }] }, { onSend });
     click(buttonWith(el, "Reply"));
