@@ -310,6 +310,37 @@ const FAKE_START = "Thu Dec 24 23:00:00 2026";
 const claimOf = (f) => path.join(f.state, "pi-restart", `claim-${f.pid}`);
 const claimed = (file) => { try { return readlinkSync(file); } catch { return null; } };
 
+for (const conflict of ["claimed", "appeared", "changed start", "changed server"]) {
+	test(`temporary --reload-old leaves a ${conflict} pi alone`, async t => {
+		const f = await fake(t);
+		const peers = path.join(f.root, ".claude", "sessions");
+		mkdirSync(peers, { recursive: true });
+		writeFileSync(path.join(peers, `${f.pid}.json`), '{"status":"idle"}');
+		if (conflict === "claimed") symlinkSync(`${process.pid} ${FAKE_START}`, claimOf(f));
+		else rmSync(f.file);
+		executable(path.join(f.root, "bin", "ps"), `#!/bin/bash
+case "$*" in
+  -ax*) echo '${f.pid} 22 pi' ;;
+  *args=*) echo pi ;;
+  *tty=*) echo ttys999 ;;
+  *lstart=*) if [ -e '${f.root}/new-start' ]; then echo different; else echo '${FAKE_START}'; fi ;;
+esac`);
+		executable(path.join(f.root, "bin", "tmux"), `#!/bin/bash
+printf '%s\\n' "$*" >> '${f.log}'
+case "$*" in
+  list-panes*) echo '%12 22 test'; ${conflict === "appeared" ? `touch '${f.file}'` : ":"} ;;
+  *socket_path*) echo '${f.socket}' ;;
+  *'#{pid}'*) echo '77 %12 /dev/ttys999 0'
+    ${conflict === "changed start" ? `touch '${f.root}/new-start'` : conflict === "changed server" ? `if [ -e '${f.root}/once' ]; then echo changed; fi\n    touch '${f.root}/once'` : ":"} ;;
+  *pane_tty*) echo /dev/ttys999 ;;
+esac`);
+		const result = f.run(["--reload-old", "--foreground"]);
+		assert.equal(result.status, 0);
+		assert.doesNotMatch(f.tmuxCalls(), /send-keys/);
+		assert.doesNotMatch(result.stdout, /sent \/reload/);
+	});
+}
+
 test("a pi another run is restarting is left to that one, and that run's log is added to, not replaced", async (t) => {
 	const f = await fake(t);
 	const log = path.join(f.state, "pi-restart", "last.log");

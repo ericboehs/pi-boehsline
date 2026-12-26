@@ -232,16 +232,27 @@ resume_command() {
 }
 editor_cleared() { ! tmux -S "$1" capture-pane -p -t "$2" | grep -v "^[[:space:]]*$" | tail -n 3 | grep -qF -- "$3"; }
 
+reload_binding() {
+  local start server
+  start=$(started "$pi_pid") && [ -n "$start" ] || return 1
+  pi_in_pane "$sock" "$pane" "$pi_pid" || return 1
+  server=$(tmux -S "$sock" display-message -p -t "$pane" '#{pid} #{pane_id} #{pane_tty} #{pane_synchronized}') || return 1
+  case "$server" in *" $pane /dev/"*' 0') ;; *) return 1 ;; esac
+  [ ! -e "$live/$pi_pid.json" ] || return 1
+  printf '%s\n' "$start" "$server"
+}
 # Types a slash command into the pane and presses Enter until the check (a function and its
 # arguments) passes: the first Enter can go to the command's autocomplete. Ctrl+E Ctrl+U first
 # empties the editor line, so the command does not append to text left unsent there.
 type_command() {
   local socket="$1" pane="$2" text="$3"; shift 3
-  tmux -S "$socket" send-keys -t "$pane" C-e C-u
-  tmux -S "$socket" send-keys -t "$pane" -l "$text"
+  take_claim "$pi_pid" || return 1
+  [ "$(reload_binding)" = "$binding" ] || return 1
+  tmux -S "$socket" send-keys -t "$pane" C-e C-u \; send-keys -t "$pane" -l "$text" || return 1
   for _ in 1 2 3; do
     sleep 1
-    tmux -S "$socket" send-keys -t "$pane" Enter
+    [ "$(reload_binding)" = "$binding" ] || return 1
+    tmux -S "$socket" send-keys -t "$pane" Enter || return 1
     sleep 2
     "$@" && return 0
   done
@@ -434,12 +445,15 @@ if [ -z "$only" ] && command -v tmux >/dev/null; then
     case "$panes" in *" $pane "*) continue ;; esac
     pi_pid=$(awk -v p="$ppid" '$2 == p { print $1; exit }' <<<"$pis")
     [ -n "$pi_pid" ] || continue
+    claim_held "$pi_pid" && continue
+    [ ! -e "$live/$pi_pid.json" ] || continue
     if [ "$reload_old" = 1 ] && [ "$dry" = 0 ] && keys_shared "$sock" "$pane"; then
       say "$target ($pane): no restart extension yet, and keys typed there go to other panes too (synchronize-panes): /reload it yourself"
     elif [ "$reload_old" = 1 ] && [ "$dry" = 0 ]; then
+      binding=$(reload_binding) || continue
       status=$(jq -r '.status // empty' "$HOME/.claude/sessions/$pi_pid.json" 2>/dev/null)
       if [ "$status" = idle ]; then
-        type_command "$sock" "$pane" "/reload" editor_cleared "$sock" "$pane" "/reload" >/dev/null
+        (type_command "$sock" "$pane" "/reload" editor_cleared "$sock" "$pane" "/reload") >/dev/null || continue
         say "$target ($pane): no restart extension yet: sent /reload (rerun pi-restart-all after)"
       else
         say "$target ($pane): no restart extension yet, and not idle (${status:-unknown}): /reload it yourself"
