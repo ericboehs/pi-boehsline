@@ -55,6 +55,7 @@ afterEach(async () => {
 beforeEach(() => {
 	rmSync(pinDir, { recursive: true, force: true });
 	delete globalThis[Symbol.for("botsun-owner.launch")];
+	delete globalThis[Symbol.for("botsun-owner.returns.v1")];
 });
 
 async function until(check, what = "it", ms = 3000) {
@@ -712,7 +713,7 @@ test("words returned at timeout never enter the replacement until a manual retry
 	assert.deepEqual(await ask(retryOf(await nonce())), { ok: true, delivered: "prompt" }, "a retry on the new connection");
 	assert.deepEqual(b.sent.map((s) => s.content), ["behind a video"]);
 	assert.equal(b.sent.length, 1);
-	assert.deepEqual(returned(srv), CLOSED_BACK);
+	assert.deepEqual(returned(srv), [...CLOSED_BACK, ...CLOSED_BACK]);
 });
 
 test("words the phone sent again on the new connection don't go in a second time from the old one", async (t) => {
@@ -722,7 +723,7 @@ test("words the phone sent again on the new connection don't go in a second time
 	await ready();
 	await answersAlone(srv, "B");
 	assert.deepEqual(b.sent.map((s) => s.content), ["behind a video"]);
-	assert.deepEqual(returned(srv), CLOSED_BACK);
+	assert.deepEqual(returned(srv), [...CLOSED_BACK, ...CLOSED_BACK]);
 });
 
 test("words returned at timeout stay with their original conversation", async (t) => {
@@ -746,7 +747,7 @@ test("words returned at timeout, with nobody there, go nowhere later", async (t)
 	assert.ok(!log().includes("behind a video"), "never the words");
 	const b = await startAgain(srv);
 	assert.equal(a.sent.length + b.sent.length + old.waiting.length, 0);
-	assert.deepEqual(returned(srv), CLOSED_BACK);
+	assert.deepEqual(returned(srv), [...CLOSED_BACK, ...CLOSED_BACK]);
 });
 
 test("a start that throws between the two takeovers still ends in a bye, with the waiting words back at the phone", async (t) => {

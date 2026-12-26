@@ -80,6 +80,7 @@ const RETRY_MAX_MS = 60_000;
 /** How long a connection handed over by session_shutdown (new/resume/fork/reload) waits for the next session_start. */
 const HANDOFF_MS = 10_000;
 const STORE = Symbol.for("botsun-owner.v1");
+const RETURNS = Symbol.for("botsun-owner.returns.v1");
 const NONCE_TTL_MS = 120_000;
 const NONCES_MAX = 16;
 // A reply with up to ATTACH_MAX files of FILE_B64_MAX each (as Botsun's MAX_SESSION_SAY_BODY), plus slack.
@@ -314,7 +315,7 @@ export interface ReturnedSteer { id: string; text: string; at: number; sessionId
 /** Steers kept for Botsun at most (the oldest go first): its own escrow takes as many per session. */
 export const RETURNED_MAX = 100;
 
-const store = globalThis as unknown as { [STORE]?: Conn };
+const store = globalThis as unknown as { [STORE]?: Conn; [RETURNS]?: ReturnedSteer[] };
 
 export const sockPath = (): string =>
 	process.env.BOTSUN_OWNER_SOCK || join(homedir(), ".local", "state", "botsun", "owner.sock");
@@ -1825,7 +1826,7 @@ function deliverSay(c: Conn, text: string, images: Image[], files: File[], opts:
 	// A reply chained behind an earlier one (`after`) goes in from a promise of its own, even when none
 	// of its files is a video: injecting it now would overtake the video ahead of it.
 	const deferred = saved.some((s) => s.video) || (opts.inOrder ? opts.after !== undefined : c.framing !== undefined);
-	const steer: SteerMeta = { id: opts.clientId, text, attachments: attached };
+	const steer: SteerMeta = { id: opts.clientId, text, attachments: attached, discard: () => dropTaken(saved.splice(0)) };
 	if (c.closed) { dropMine(); return { error: 'the session closed' }; }
 	if (text.length > 10000 && (deferred || delivered === 'held')) {
 		const probe = { id: opts.clientId || randomUUID(), text, attachments: attached, at: new Date().toISOString(), why: 'withdrawn' };
@@ -1842,7 +1843,6 @@ function deliverSay(c: Conn, text: string, images: Image[], files: File[], opts:
 		// they're ready, and queue later replies behind it so they keep their order. `after` is the
 		// queue an inOrder reply's frames wait for (its caller owns c.framing).
 		const queue = opts.after ?? (opts.inOrder ? Promise.resolve() : (c.framing ?? Promise.resolve()));
-		steer.discard = () => dropTaken(saved.splice(0));
 		const work = c.work ??= new Set();
 		const item = { words: [text, c.busy, steer] as Parameters<Conn['inject']>, cancel: new AbortController(), accepted: true };
 		work.add(item);
@@ -2401,7 +2401,7 @@ function handBack(c: Conn, words: { 0: string | UserContent[]; 2?: SteerMeta }[]
 		const n = Math.max(1, steer?.attachments ?? 0);
 		return {
 			id: steer?.id && STEER_ID.test(steer.id) ? steer.id : randomUUID(),
-			text: text || `[${n} attachment${n === 1 ? "" : "s"}]`,
+			text: text.trim() ? text : `[${n} attachment${n === 1 ? "" : "s"}]`,
 			at: Date.now(),
 			sessionId: c.sessionId,
 			why: steer?.pageBy ? 'switched' : why,
@@ -3784,6 +3784,7 @@ function close(c: Conn): void {
 		const items = fifo.active(c.queue).items.filter(i => i.state !== 'claimed' || c.checking?.has(i));
 		sendReturned(c, queueReturns(c, [...new Set([...items, ...c.checking ?? []])]), true);
 	}
+	if (c.handoffTimer && store[STORE] === c && c.returned?.length) store[RETURNS] = c.returned.splice(0);
 	write(c, "bye", { incarnation: c.queue?.incarnation });
 	releaseSession(c.activeLease);
 	releaseSession(c.resumeLease);
@@ -4594,7 +4595,7 @@ function main(pi: ExtensionAPI): void {
 		});
 		const command = (text: string, busy: boolean, observe?: ObserveCommand) =>
 			compacting && /^\//.test(text.trim()) && !/^\/(model|thinking|name|bypass)\b/.test(text.trim()) ? "wait for the compaction to finish" : runCommand(pi, ctx, text, busy, observe,
-				() => pendingCompact(ctx) || held.length > 0 ? "held" : promptOptions(ctx) ? "followUp" : "now");
+				() => willHold(ctx) ? "held" : promptOptions(ctx) ? "followUp" : "now");
 		const needsPrompt = (text?: string) => {
 			const name = text && slashCommand(text)?.name;
 			return !name || !(BUILTINS.has(name) || name === 'bypass' || pi.getCommands().find(row => row.name === name)?.source === 'extension');
@@ -4645,7 +4646,7 @@ function main(pi: ExtensionAPI): void {
 				}
 				return inject(content, busy, steer);
 			};
-			conn.pendingCompact = () => pendingCompact(ctx);
+			conn.pendingCompact = () => willHold(ctx);
 			conn.deliver = deliver;
 			conn.stop = stop;
 			conn.stopReturning = stopReturning;
@@ -4748,10 +4749,14 @@ function main(pi: ExtensionAPI): void {
 			canSteerQueue: () => !!conn && !conn.framing && !pendingCompact(ctx) && !held.length && !afterStop.length && !queuedCompact,
 			line: serverLine, connected: false, closed: false, delay: retryBase(),
 			busy: false, prompt: null, promptDepth: 0, sessionName, setSessionName, ...info, launch: g[LAUNCH],
-			nonces: deadNonces(), inject, pendingCompact: () => pendingCompact(ctx), deliver, stop, stopReturning, close, reload, restart, command, commands, models, context, confirm, color, stopJob, sendMessage, calls,
+			nonces: deadNonces(), inject, pendingCompact: () => willHold(ctx), deliver, stop, stopReturning, close, reload, restart, command, commands, models, context, confirm, color, stopJob, sendMessage, calls,
 			events: newEventState(),
 			model: modelOf(ctx),
 		};
+		if (store[RETURNS]) {
+			if (info.sessionId) conn.returned = store[RETURNS].filter(item => item.sessionId === info.sessionId);
+			delete store[RETURNS];
+		}
 		store[STORE] = conn;
 		bindQueue(conn, ctx, queueReady, invoke, _event.reason);
 		connect(conn);
@@ -5080,6 +5085,7 @@ function main(pi: ExtensionAPI): void {
 	 */
 	const pendingCompact = (ctx: ExtensionContext): boolean =>
 		compacting !== null || (!ctx.isIdle() && conn?.busy !== true && !promptStarting());
+	const willHold = (ctx: ExtensionContext) => pendingCompact(ctx) || held.length > 0;
 	/**
 	 * A prompt's options where pi may already be busy with one: none when it is idle and takes a plain
 	 * prompt (pi ignores deliverAs then), a follow-up while it isn't (a turn's start, a prompt in its
@@ -5112,7 +5118,7 @@ function main(pi: ExtensionAPI): void {
 	const sendOrHold = (ctx: ExtensionContext, content: string | UserContent[], options?: Parameters<ExtensionAPI["sendUserMessage"]>[1], steer?: SteerMeta): boolean => {
 		// Words still waiting go first, in order: one sent now would jump ahead of them (and a bare
 		// prompt racing a released one loses one of them).
-		if (pendingCompact(ctx) || held.length > 0) {
+		if (willHold(ctx)) {
 			holdWords(ctx, content, steer);
 			return false;
 		}
