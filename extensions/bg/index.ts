@@ -939,15 +939,19 @@ function sessionEnv(ctx: unknown): Record<string, string> {
  * setting. Extensions get no settings API, so read it straight from the
  * settings files (project overrides global) to keep parity.
  */
-function shellCommandPrefix(settingsPath: string): string | undefined {
+function shellSettings(settingsPath: string): { shellCommandPrefix?: string; shellPath?: unknown } {
 	try {
-		const parsed = JSON.parse(fs.readFileSync(settingsPath, "utf8")) as {
-			shellCommandPrefix?: string;
-		};
-		return parsed.shellCommandPrefix || undefined;
+		return JSON.parse(fs.readFileSync(settingsPath, "utf8")) ?? {};
 	} catch {
-		return undefined; // missing or invalid settings file
+		return {}; // missing or invalid settings file
 	}
+}
+
+function globalShellSettings() {
+	const settings = shellSettings(path.join(agentDir(), "settings.json"));
+	const value = typeof settings.shellPath === "string" ? settings.shellPath.trim() : "";
+	const shellPath = value === "~" || value.startsWith("~/") ? path.join(os.homedir(), value.slice(1)) : value || undefined;
+	return { shellPath, commandPrefix: settings.shellCommandPrefix || undefined };
 }
 
 /** Read the last `count` lines without slurping a huge log into memory. */
@@ -1497,6 +1501,7 @@ export default function (pi: ExtensionAPI) {
 		command: string,
 		cwd: string,
 		opts: {
+			shellPath: string | undefined;
 			quiet?: boolean;
 			ctx?: unknown;
 			name?: string;
@@ -1509,8 +1514,9 @@ export default function (pi: ExtensionAPI) {
 			details?: boolean;
 			meta?: unknown;
 			wake?: boolean;
-		} = {},
+		},
 	): Promise<{ job: Job; exited: Promise<void> }> {
+		const shellConfig = getShellConfig(opts.shellPath);
 		if (!bgDirReady()) throw new Error(`${BG_DIR} is not a directory only you can write to; not running jobs in it`);
 		let id: string;
 		let logPath: string;
@@ -1523,8 +1529,6 @@ export default function (pi: ExtensionAPI) {
 		// A reused id must not inherit an earlier job's status.
 		removeExitFile(logPath);
 
-		// Same shell the built-in bash tool uses (bash -c), not /bin/sh.
-		const shellConfig = getShellConfig();
 		const stdinTransport = shellConfig.commandTransport === "stdin";
 		const shellArgs = stdinTransport ? shellConfig.args : [...shellConfig.args, command];
 		// /bin/sh only wraps it: the job runs in shellConfig.shell as before.
@@ -2050,16 +2054,16 @@ export default function (pi: ExtensionAPI) {
 	 * memoizes so we are not rebuilding a definition per invocation.
 	 */
 	const baseByCwd = new Map<string, ReturnType<typeof createBashToolDefinition>>();
-	function baseFor(cwd: string, commandPrefix: string | undefined): ReturnType<typeof createBashToolDefinition> {
-		const key = JSON.stringify([cwd, commandPrefix]);
+	function baseFor(cwd: string, commandPrefix?: string, shellPath?: string): ReturnType<typeof createBashToolDefinition> {
+		const key = JSON.stringify([cwd, commandPrefix, shellPath]);
 		let definition = baseByCwd.get(key);
 		if (definition === undefined) {
-			definition = createBashToolDefinition(cwd, { commandPrefix });
+			definition = createBashToolDefinition(cwd, { commandPrefix, shellPath });
 			baseByCwd.set(key, definition);
 		}
 		return definition;
 	}
-	const base = baseFor(process.cwd(), undefined); // for its description and schema
+	const base = baseFor(process.cwd()); // for its description and schema
 
 	/**
 	 * The session folder's own prefix, read once at session_start and only if pi
@@ -2067,10 +2071,6 @@ export default function (pi: ExtensionAPI) {
 	 * arrives later (a branch switch) is one nobody was asked about.
 	 */
 	let projectPrefix: { cwd: string; prefix: string | undefined } | undefined;
-	function prefixFor(cwd: string, ctx: unknown): string | undefined {
-		const own = projectPrefix?.cwd === cwd && projectTrusted(ctx) ? projectPrefix.prefix : undefined;
-		return own ?? shellCommandPrefix(path.join(agentDir(), "settings.json"));
-	}
 	const baseProperties = (base.parameters as unknown as { properties: Record<string, unknown> })
 		.properties;
 
@@ -2101,8 +2101,9 @@ export default function (pi: ExtensionAPI) {
 			// Follow the session, not the launch directory.
 			const cwd = (ctx as { cwd?: string } | undefined)?.cwd ?? process.cwd();
 
+			const { shellPath, commandPrefix } = globalShellSettings();
 			if (input.background) {
-				const { job } = await start(input.command, cwd, { ctx, name: input.name });
+				const { job } = await start(input.command, cwd, { ctx, name: input.name, shellPath });
 				if (job.endedAt !== undefined && job.exitCode === 127) {
 					return {
 						content: [{ type: "text", text: `bg job failed to start; see ${job.logPath}` }],
@@ -2121,6 +2122,8 @@ export default function (pi: ExtensionAPI) {
 				};
 			}
 
+			const own = projectPrefix?.cwd === cwd && projectTrusted(ctx) ? projectPrefix.prefix : undefined;
+			const prefix = own ?? commandPrefix;
 			// Auto-backgrounding is only the fallback for commands with no deadline.
 			// An explicit timeout keeps pi's built-in hard-deadline semantics and
 			// kills the process tree if it expires. Passing only built-in fields also
@@ -2131,7 +2134,7 @@ export default function (pi: ExtensionAPI) {
 					input.timeout === undefined
 						? undefined
 						: Math.min(timeoutToSeconds(input.timeout), MAX_TIMEOUT_SECS);
-				return baseFor(cwd, prefixFor(cwd, ctx)).execute(
+				return baseFor(cwd, prefix, shellPath).execute(
 					toolCallId,
 					{
 						command: input.command,
@@ -2147,9 +2150,8 @@ export default function (pi: ExtensionAPI) {
 			// instead of killed if it outlives the budget (non-idempotent commands
 			// keep running rather than being re-run).
 			const budgetSecs = FG_TIMEOUT_SECS;
-			const prefix = prefixFor(cwd, ctx);
 			const command = prefix ? `${prefix}\n${input.command}` : input.command;
-			const { job, exited } = await start(command, cwd, { quiet: true, ctx, name: input.name, label: input.command });
+			const { job, exited } = await start(command, cwd, { quiet: true, ctx, name: input.name, label: input.command, shellPath });
 
 			// Stream the job log into partial tool updates so live output in the
 			// TUI matches the built-in tool.
@@ -2379,6 +2381,7 @@ export default function (pi: ExtensionAPI) {
 			const ctx = req.ctx ?? ctxRef;
 			const cwd = req.cwd ?? (ctx as { cwd?: string } | undefined)?.cwd ?? process.cwd();
 			const { job } = await start(req.command, cwd, {
+				shellPath: globalShellSettings().shellPath,
 				ctx,
 				name: req.name,
 				summary: req.summary,
@@ -2406,7 +2409,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", async (_event, ctx) => {
 		ctxRef = ctx;
 		const cwd = ctx.cwd ?? process.cwd();
-		projectPrefix = projectTrusted(ctx) ? { cwd, prefix: shellCommandPrefix(path.join(cwd, ".pi", "settings.json")) } : undefined;
+		projectPrefix = projectTrusted(ctx) ? { cwd, prefix: shellSettings(path.join(cwd, ".pi", "settings.json")).shellCommandPrefix || undefined } : undefined;
 		disposed = false;
 		handoff = undefined;
 		starting = true;
