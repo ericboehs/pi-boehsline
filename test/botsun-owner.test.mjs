@@ -2320,7 +2320,12 @@ for (const mode of ['missing','held','unconfigured']) test(`made-up owner refuse
 	writeKeys({7:key.raw.toString('base64')});
 	const m = await owner();
 	m.ctx.model = mode === 'unconfigured' ? {id:'made',provider:'up'} : undefined;
-	m.ctx.modelRegistry = {hasConfiguredAuth:()=>false,runtime:{checkAuth:async()=>undefined}};
+	let checks = 0;
+	m.ctx.modelRegistry = {hasConfiguredAuth:()=>false,runtime:{checkAuth:async()=>{ checks++; }}};
+	if (mode === 'unconfigured') {
+		await m.fire('model_select',{model:m.ctx.model});
+		assert.equal(checks,1);
+	}
 	if(mode === 'held') {
 		m.ctx.isIdle = () => false;
 		await m.fire('session_before_compact',{reason:'manual'});
@@ -2334,6 +2339,7 @@ for (const mode of ['missing','held','unconfigured']) test(`made-up owner refuse
 		await m.fire('session_compact',{reason:'manual'});
 		await settle(30);
 	} else assert.match(reply.error,/login/);
+	assert.equal(checks, mode === 'unconfigured' ? 2 : 0);
 	assert.deepEqual(m.sent,[]);
 });
 
@@ -2566,6 +2572,31 @@ async function heldCall() {
 	};
 	return { m, hold, say, busy, setIdle: (v) => { idle = v; }, aborts: () => aborts };
 }
+
+test('made-up held audio in temp: a missing model leaves the confirmed words waiting', async () => {
+	const { proposalTextHash } = await import('../extensions/opt-in/botsun-owner/index.ts');
+	const {m,hold} = await heldCall();
+	const text = 'made up';
+	const {held:id} = await hold('yes',proposalTextHash(text));
+	const confirm = () => ask({type:'confirm',mode:'steer',id,text});
+	m.ctx.model = undefined;
+	assert.match((await confirm()).error,/login/);
+	assert.deepEqual(m.sent,[]);
+	m.ctx.model = {id:'made',provider:'up'};
+	assert.equal((await confirm()).delivered,'prompt');
+	assert.equal(m.sent.length,1);
+});
+
+test('made-up held audio in temp: interrupt returns words when the model disappears', async () => {
+	const {m,hold,busy} = await heldCall();
+	await busy(true);
+	const {held} = await hold('stop');
+	assert.equal((await ask({type:'release',mode:'interrupt',ids:[held]})).delivered,'stopped');
+	m.ctx.model = undefined;
+	await busy(false);
+	assert.deepEqual(m.sent,[]);
+	assert.equal(globalThis[Symbol.for('botsun-owner.v1')].returned.at(-1).text,'stop');
+});
 
 test("say_audio: a compaction holds the call's words too, and the phone hears held", async () => {
 	const { m, say, setIdle } = await heldCall();
