@@ -16,8 +16,10 @@ model `github-copilot/claude-opus-5.5`, median of 9 boots after one warm-up.
 | config | wall ms | pi startup ms | tools | system ~tok | tools ~tok | total ~tok |
 |---|---|---|---|---|---|---|
 | stock pi | 440 | 105 | 4 | 1,528 | 801 | **2,329** |
-| + Boehsline (defaults) | 548 (+107) | 205 (+100) | 9 | 2,116 | 2,992 | **5,108** (+2779) |
+| + Boehsline (defaults) | 548 (+107) | 205 (+100) | 14 | 1,526 | 4,187 | **5,712** (+4227) |
 | + Boehsline, all opt-ins on | 553 (+113) | 222 (+117) | 11 | 2,116 | 3,486 | **5,603** (+3274) |
+
+The Boehsline row's context was measured again on 2026-12-26 (pi 1.11.0, `--offline --context-only`; stock pi was 1,485 tokens then, so +4,227). Since October five small tools came in by default: `codemode_bg`, `notify_user`, `todo`, `compact_context` and `context_usage`, about 700 tokens together. Canvas grew by the kinds and mail and Slack actions it now has, and was cut from 2,190 to about 1,650 tokens. The boot times and the rows below are still October's.
 
 - **Boot:** Boehsline adds about 100ms to pi's startup (24% of a 440ms launch). Every opt-in on adds another ~17ms.
 - **Context:** every conversation starts about 2,779 tokens larger (2,329 → 5,108). It's part of every request's prefix: written to the provider's cache once per session, then read from it at a fraction of the price.
