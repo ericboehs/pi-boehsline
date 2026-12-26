@@ -2,7 +2,7 @@
  * Auto-name a session after the first turn if the user did not already.
  *
  * `--name` / `/name foo` win, and a resumed session is never re-titled
- * automatically — only a fresh session with no history gets an auto title.
+ * automatically. A fork gets a title from its own first exchange.
  * `/auto-name` regenerates on demand.
  * Names that look like pi-agent-link's derived peer
  * ids (`pi-dotfiles`, `pi-dotfiles-2`) are treated as unnamed so they still
@@ -434,17 +434,25 @@ export function catalogForNaming(env: NodeJS.ProcessEnv = process.env): NamingCa
 export default function (pi: ExtensionAPI) {
   let attempted = false;
   let failures = 0;
+  let fork: { inherited: string | undefined; entries: Set<string> } | undefined;
+  let revision = 0;
+
+  function protectedName() {
+    const name = pi.getSessionName();
+    return fork ? name !== fork.inherited : isUserGivenName(name);
+  }
   const namer: NamerState = {};
   /** The look the last naming picked ("look, color"), for /auto-name's note; "" for none. */
   let lastLook = "";
 
   async function applyGeneratedName(ctx: ExtensionContext, opts: { force: boolean; source?: string }): Promise<string> {
+    const started = revision;
     const source = opts.source ?? recentContext(ctx.sessionManager.getBranch() || []);
     if (!source) return "";
     // What the session may be dressed in: Botsun's offer, else its export here; null, a name alone.
     const naming = await generateNaming(ctx, source, namer, undefined, catalogForNaming());
     if (!naming.name) return "";
-    if (!opts.force && isUserGivenName(pi.getSessionName())) return "";
+    if (started !== revision || (!opts.force && protectedName())) return "";
     pi.setSessionName(naming.name);
     lastLook = naming.look ? (naming.color ? `${naming.look}, ${naming.color}` : naming.look) : "";
     // Handed to botsun-owner, which sends it only when nothing is saved (and Botsun stores it only
@@ -468,18 +476,29 @@ export default function (pi: ExtensionAPI) {
     return naming.name;
   }
 
-  pi.on("session_start", (_event, ctx) => {
-    // A resumed session keeps whatever title it already had; only /auto-name
-    // re-titles it. Fresh sessions (new, /new) still get one automatically.
+  pi.on("session_start", (event, ctx) => {
+    revision++;
     failures = 0;
-    attempted =
-      isUserGivenName(pi.getSessionName()) ||
-      hasHistory(ctx.sessionManager.getBranch() || []);
+    const branch = ctx.sessionManager.getBranch() || [];
+    fork = event.reason === "fork"
+      ? { inherited: pi.getSessionName(), entries: new Set(branch.map((entry) => entry.id)) }
+      : undefined;
+    attempted = fork
+      ? !!(process.env.PI_SUBAGENT_CHILD || process.env.PI_BOTSUN_PARENT)
+      : event.reason === "resume" || event.reason === "reload" || protectedName() || hasHistory(branch);
+  });
+
+  pi.on("session_shutdown", () => {
+    revision++;
+    attempted = true;
   });
 
   pi.on("session_info_changed", (event) => {
-    const name = (event as { name?: string })?.name ?? pi.getSessionName();
-    if (isUserGivenName(name)) attempted = true;
+    const name = event.name ?? pi.getSessionName();
+    if (fork || isUserGivenName(name)) {
+      revision++;
+      attempted = true;
+    }
   });
 
   // One automatic try per fresh session (a few on real failures): as soon as the first assistant
@@ -489,16 +508,24 @@ export default function (pi: ExtensionAPI) {
     // A subagent's child goes by its task title (agent-link registers it under that), not a
     // generated name, and it skips the naming model's round trip.
     if (isTitledSubagent()) return;
-    if (attempted || isUserGivenName(pi.getSessionName())) {
+    if (attempted || protectedName()) {
       attempted = true;
       return;
     }
+    if (fork && !source) {
+      const inherited = fork.entries;
+      const fresh = ctx.sessionManager.getBranch().filter((entry) => !inherited.has(entry.id));
+      if (!fresh.some((entry) => entry.type === "message" && entry.message.role === "user")) return;
+      source = recentContext(fresh);
+    }
     attempted = true;
+    const started = revision;
     try {
       const title = await applyGeneratedName(ctx, { force: false, source });
       if (title) failures = 0;
-      else attempted = false;
+      else if (started === revision) attempted = false;
     } catch (e) {
+      if (started !== revision) return;
       // A quiet miss (no naming model with credentials here, say a window started without them,
       // or only the session's own model and it couldn't) is still a miss: a later turn tries
       // again, up to MAX_AUTO_FAILURES, without a warning. /auto-name still reports it.
