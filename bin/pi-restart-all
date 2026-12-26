@@ -450,10 +450,10 @@ if [ -z "$only" ] && command -v tmux >/dev/null; then
     if [ "$reload_old" = 1 ] && [ "$dry" = 0 ] && keys_shared "$sock" "$pane"; then
       say "$target ($pane): no restart extension yet, and keys typed there go to other panes too (synchronize-panes): /reload it yourself"
     elif [ "$reload_old" = 1 ] && [ "$dry" = 0 ]; then
-      binding=$(reload_binding) || continue
+      binding=$(reload_binding) || { say "$target ($pane): cannot verify pi, left alone"; continue; }
       status=$(jq -r '.status // empty' "$HOME/.claude/sessions/$pi_pid.json" 2>/dev/null)
       if [ "$status" = idle ]; then
-        (type_command "$sock" "$pane" "/reload" editor_cleared "$sock" "$pane" "/reload") >/dev/null || continue
+        (type_command "$sock" "$pane" "/reload" editor_cleared "$sock" "$pane" "/reload") >/dev/null || { say "$target ($pane): could not confirm /reload"; continue; }
         say "$target ($pane): no restart extension yet: sent /reload (rerun pi-restart-all after)"
       else
         say "$target ($pane): no restart extension yet, and not idle (${status:-unknown}): /reload it yourself"
