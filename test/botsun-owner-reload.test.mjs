@@ -682,6 +682,9 @@ async function closedEarly(t) {
 	t.mock.timers.tick(10_000);
 	t.mock.timers.reset();
 	assert.equal(old.closed, true);
+	await until(() => srv.types().includes('bye'), 'the final bye');
+	assert.deepEqual(srv.types().slice(-2), ['returned', 'bye']);
+	assert.deepEqual(returned(srv), CLOSED_BACK);
 	const ready = async () => {
 		open();
 		await until(() => !old.saidPending.size, "the delivery");
@@ -696,17 +699,20 @@ async function startAgain(srv, sid) {
 	return b;
 }
 
-test("words ready after the handoff gave up go to the connection that replaced it, once", async (t) => {
+const CLOSED_BACK = [['sid-a', ID, 'behind a video', 'stopped']];
+
+test("words returned at timeout never enter the replacement until a manual retry", async (t) => {
 	const { srv, a, old, ready } = await closedEarly(t);
 	const b = await startAgain(srv);
 	assert.ok(held() !== old, "a new connection");
 	assert.deepEqual(await ready(), { ok: true, delivered: "duplicate" });
 	assert.equal(a.sent.length, 0);
-	assert.deepEqual(b.sent.map((s) => s.content), ["behind a video"]);
+	assert.equal(b.sent.length, 0);
 	assert.equal(old.waiting.length, 0);
-	assert.deepEqual(await ask(retryOf(await nonce())), { ok: true, delivered: "duplicate" }, "a retry on the new connection");
+	assert.deepEqual(await ask(retryOf(await nonce())), { ok: true, delivered: "prompt" }, "a retry on the new connection");
+	assert.deepEqual(b.sent.map((s) => s.content), ["behind a video"]);
 	assert.equal(b.sent.length, 1);
-	assert.deepEqual(returned(srv), []);
+	assert.deepEqual(returned(srv), CLOSED_BACK);
 });
 
 test("words the phone sent again on the new connection don't go in a second time from the old one", async (t) => {
@@ -716,31 +722,31 @@ test("words the phone sent again on the new connection don't go in a second time
 	await ready();
 	await answersAlone(srv, "B");
 	assert.deepEqual(b.sent.map((s) => s.content), ["behind a video"]);
-	assert.deepEqual(returned(srv), []);
+	assert.deepEqual(returned(srv), CLOSED_BACK);
 });
 
-test("words ready after the handoff gave up go back to the phone when pi is in another conversation", async (t) => {
+test("words returned at timeout stay with their original conversation", async (t) => {
 	const { srv, ready } = await closedEarly(t);
 	const b = await startAgain(srv, "sid-b");
 	await ready();
 	await answersAlone(srv, "B");
 	assert.equal(b.sent.length, 0);
-	assert.deepEqual(returned(srv), BACK);
+	assert.deepEqual(returned(srv), CLOSED_BACK);
 });
 
-test("words ready after the handoff gave up, with nobody there, are logged and go nowhere later", async (t) => {
+test("words returned at timeout, with nobody there, go nowhere later", async (t) => {
 	process.env.BOTSUN_OWNER_DEBUG = "1";
 	cleanups.push(() => { delete process.env.BOTSUN_OWNER_DEBUG; });
 	const logs = join(home, ".local", "state", "botsun");
 	mkdirSync(logs, { recursive: true });
 	const log = () => (existsSync(join(logs, "owner-client.log")) ? readFileSync(join(logs, "owner-client.log"), "utf8") : "");
 	const { srv, a, old, ready } = await closedEarly(t);
-	assert.deepEqual(await ready(), { error: "bad request" }, "the retry that waited hears it didn't go in");
-	await until(() => /owner say with a video: .*closed/.test(log()), "a line in the log");
+	assert.deepEqual(await ready(), { ok: true, delivered: 'duplicate' }, 'the retry cannot take the returned words');
+	assert.ok(!/owner say with a video: .*closed/.test(log()));
 	assert.ok(!log().includes("behind a video"), "never the words");
 	const b = await startAgain(srv);
 	assert.equal(a.sent.length + b.sent.length + old.waiting.length, 0);
-	assert.deepEqual(returned(srv), []);
+	assert.deepEqual(returned(srv), CLOSED_BACK);
 });
 
 test("a start that throws between the two takeovers still ends in a bye, with the waiting words back at the phone", async (t) => {

@@ -237,6 +237,8 @@ interface Conn {
 	held?: Conn["callWords"];
 	/** A reply whose video frames are still being extracted: later replies wait for it, to keep their order. */
 	framing?: Promise<void>;
+	finalizing?: boolean;
+	work?: Set<{ words: Parameters<Conn['inject']>; cancel: AbortController; accepted: boolean }>;
 	/** The keyboard's yes/no (ctx.ui.confirm), for pinning a device whose key changed or that's new. */
 	confirm?: (title: string, message: string) => Promise<boolean>;
 	/** Pin confirms open now (kind:device; at most one), so retries and minted keys don't stack dialogs. */
@@ -306,7 +308,7 @@ interface Conn {
 }
 
 /** What inject is told about a message: see Conn.inject. */
-export interface SteerMeta { markJoined?: boolean; id?: string; text?: string; attachments?: number; discard?: () => void }
+export interface SteerMeta { pageBy?: number; job?: Promise<void>; markJoined?: boolean; id?: string; text?: string; attachments?: number; discard?: () => void }
 /** A steer on its way back to the phone, and the conversation it was said in. */
 export interface ReturnedSteer { id: string; text: string; at: number; sessionId: string | null; why: "withdrawn" | "stopped" | "switched"; by?: number; attachments?: number }
 /** Steers kept for Botsun at most (the oldest go first): its own escrow takes as many per session. */
@@ -1014,6 +1016,7 @@ export function handleOwnerRequest(c: Conn, req: unknown, opts: { longerTimeout?
 			if (saidBefore(c, said, digest)) return { ok: true, delivered: "duplicate" };
 		}
 		if (c.missingModel?.(images.length || files.length || uploads.length ? undefined : text)) return { error: NO_MODEL };
+		const by = Number(deviceIdOf(r));
 		const checked = checkUploads(uploads);
 		if (typeof checked === "string") return { error: checked };
 		// In progress from here, not from the reply: a long video hashes for a second or two, and a
@@ -1022,7 +1025,7 @@ export function handleOwnerRequest(c: Conn, req: unknown, opts: { longerTimeout?
 		// Long videos: copied into the inbox and hashed again here before anything goes in (a second or
 		// two for 500 MB; Botsun waits up to 30 s), so the reply says whether this session has them.
 		if (uploads.length) {
-			const uploadsSay = deliverUploads(c, text, images, files, uploads, checked?.dir, clientId, said, digest, sessionId);
+			const uploadsSay = deliverUploads(c, text, images, files, uploads, checked?.dir, clientId, said, digest, sessionId, by);
 			// On its way from now, not only once the take is done: a retry that arrives while a long
 			// video is copied and hashed must wait for that delivery, not be answered "duplicate" for
 			// a message that may still fail. deliverUploads hands the wait over to its frames below
@@ -1035,7 +1038,7 @@ export function handleOwnerRequest(c: Conn, req: unknown, opts: { longerTimeout?
 		try {
 			// A queued say's frames are injected from a promise of their own: a throw there never reaches
 			// this reply, so it forgets the id through onFail.
-			outcome = deliverSay(c, text, images, files, { clientId, sessionId, said: said ? { key: said, digest } : undefined, onFail: () => saidForget(c, said, digest) });
+			outcome = deliverSay(c, text, images, files, { clientId, sessionId, by, said: said ? { key: said, digest } : undefined, onFail: () => saidForget(c, said, digest) });
 		} catch (e) {
 			// A delivery that threw didn't go in: forget the id, so the phone's next try is delivered.
 			saidForget(c, said, digest);
@@ -1083,7 +1086,7 @@ export function handleOwnerRequest(c: Conn, req: unknown, opts: { longerTimeout?
  * socket's idle timeout. The queue is held from the moment the take starts, so a text say sent while
  * the video is hashed can't overtake it, and the id stays on its way until the frames are in. */
 async function deliverUploads(c: Conn, text: string, images: Image[], files: File[], uploads: Upload[], dir: string | undefined,
-	clientId: string | undefined, said: string | undefined, digest: string, sessionId: string | null): Promise<Record<string, unknown>> {
+	clientId: string | undefined, said: string | undefined, digest: string, sessionId: string | null, by: number): Promise<Record<string, unknown>> {
 	// What was ahead before this take (nothing, usually): only an inject with something ahead of it
 	// is handed to a promise of its own, so a refusal with nothing ahead reaches the reply and the
 	// phone keeps its copy to try again.
@@ -1114,7 +1117,7 @@ async function deliverUploads(c: Conn, text: string, images: Image[], files: Fil
 	// and handed back on the reply rather than on c.framing (below the phone never sees them).
 	let reply: Record<string, unknown>;
 	try {
-		reply = deliverSay(c, text, images, files, { clientId, sessionId, said: said ? { key: said, digest } : undefined, uploads: taken, inOrder: true, after: earlier }) as Record<string, unknown>;
+		reply = deliverSay(c, text, images, files, { clientId, sessionId, by, said: said ? { key: said, digest } : undefined, uploads: taken, inOrder: true, after: earlier }) as Record<string, unknown>;
 	} catch (e) {
 		// pi refused the message as it went in (a video's frames are the only other way to throw, and
 		// that is below): nothing went in, so the copies go, the id is forgotten, and the queue this
@@ -1780,7 +1783,7 @@ function putIn(c: Conn, sessionId: string | null, said: Said | undefined, conten
 interface Said { key: string; digest: string }
 
 /** `opts.sessionId`: the conversation the words were signed for, when that wasn't checked just now. */
-function deliverSay(c: Conn, text: string, images: Image[], files: File[], opts: { noCommands?: boolean; clientId?: string; sessionId?: string | null; said?: Said; uploads?: Saved[]; inOrder?: boolean; after?: Promise<void>; onFail?: () => void } = {}): Record<string, unknown> | Promise<Record<string, unknown>> {
+function deliverSay(c: Conn, text: string, images: Image[], files: File[], opts: { by?: number; noCommands?: boolean; clientId?: string; sessionId?: string | null; said?: Said; uploads?: Saved[]; inOrder?: boolean; after?: Promise<void>; onFail?: () => void } = {}): Record<string, unknown> | Promise<Record<string, unknown>> {
 	// The copies this call made itself (opts.uploads are its caller's: deliverUploads drops those).
 	let mine: Saved[] = [];
 	let saved: Saved[];
@@ -1821,17 +1824,39 @@ function deliverSay(c: Conn, text: string, images: Image[], files: File[], opts:
 	const delivered = moved || c.pendingCompact?.() ? "held" : c.busy ? "steer" : "prompt";
 	// A reply chained behind an earlier one (`after`) goes in from a promise of its own, even when none
 	// of its files is a video: injecting it now would overtake the video ahead of it.
-	if (saved.some((s) => s.video) || (opts.inOrder ? opts.after !== undefined : c.framing !== undefined)) {
+	const deferred = saved.some((s) => s.video) || (opts.inOrder ? opts.after !== undefined : c.framing !== undefined);
+	const steer: SteerMeta = { id: opts.clientId, text, attachments: attached };
+	if (c.closed) { dropMine(); return { error: 'the session closed' }; }
+	if (text.length > 10000 && (deferred || delivered === 'held')) {
+		const probe = { id: opts.clientId || randomUUID(), text, attachments: attached, at: new Date().toISOString(), why: 'withdrawn' };
+		if (Buffer.byteLength(wireLine(c, 'returned', {session_id: sessionId, steers: [probe]})) > 64 * 1024) {
+			if (!queueStamp(c) || !c.hostFeatures?.has('model_pages') || !opts.by || !Number.isSafeInteger(opts.by) || opts.by <= 0) {
+				dropMine();
+				return { error: 'message too large to return: send a shorter message' };
+			}
+			steer.pageBy = opts.by;
+		}
+	}
+	if (deferred) {
 		// Frames take ffmpeg a few seconds: reply now (the socket and Botsun don't wait), deliver when
 		// they're ready, and queue later replies behind it so they keep their order. `after` is the
 		// queue an inOrder reply's frames wait for (its caller owns c.framing).
 		const queue = opts.after ?? (opts.inOrder ? Promise.resolve() : (c.framing ?? Promise.resolve()));
-		const frames: Promise<void> = queue
-			.then(() => withFrames(saved, runFile))
-			.then(({ notes, frames }) => {
-				const put = putIn(c, sessionId, opts.said, compose(notes, frames), { id: opts.clientId, text, attachments: attached, discard: () => dropTaken(saved.splice(0)) });
-				if (put === "elsewhere") dropTaken(saved);
-			});
+		steer.discard = () => dropTaken(saved.splice(0));
+		const work = c.work ??= new Set();
+		const item = { words: [text, c.busy, steer] as Parameters<Conn['inject']>, cancel: new AbortController(), accepted: true };
+		work.add(item);
+		const frames: Promise<void> = queue.then(async () => {
+			if (!work.has(item)) return;
+			const result = await withFrames(saved, runFile);
+			if (!work.delete(item)) return;
+			const put = putIn(c, sessionId, opts.said, compose(result.notes, result.frames), steer);
+			if (put === "elsewhere") dropTaken(saved);
+		}).catch(error => {
+			if (work.delete(item)) return handBack(c, [item.words]);
+			if (!item.cancel.signal.aborted) throw error;
+		});
+		steer.job = frames;
 		if (opts.inOrder) {
 			// This job is the framing queue (deliverUploads' take), so nothing is chained here: hand the
 			// frames' promise back on the reply. The reply itself goes now (Botsun doesn't wait for
@@ -1858,7 +1883,7 @@ function deliverSay(c: Conn, text: string, images: Image[], files: File[], opts:
 	}
 	let kept: ReturnType<typeof putIn>;
 	try {
-		kept = putIn(c, sessionId, opts.said, compose(notes, []), { id: opts.clientId, text, attachments: attached });
+		kept = putIn(c, sessionId, opts.said, compose(notes, []), steer);
 	} catch (e) {
 		// pi refused it: nothing went in, so the copies this reply made go with it.
 		dropMine();
@@ -2365,20 +2390,22 @@ export function escrow(c: Conn, out: ReturnedSteer[], publish = true): void {
 	const all = (c.returned ??= []);
 	all.push(...out);
 	if (all.length > RETURNED_MAX) all.splice(0, all.length - RETURNED_MAX);
-	if (publish) sendReturned(c, out);
+	if (publish) sendReturned(c, out, c.finalizing);
 }
 
 function handBack(c: Conn, words: { 0: string | UserContent[]; 2?: SteerMeta }[], why: ReturnedSteer["why"] = "stopped", publish = true): void {
 	escrow(c, words.map(({ 0: content, 2: steer }) => {
 		steer?.discard?.();
-		const text = (steer?.text ?? contentTextOf(content)).trim();
+		const original = steer?.text ?? contentTextOf(content);
+		const text = steer?.job || steer?.pageBy ? original : original.trim();
 		const n = Math.max(1, steer?.attachments ?? 0);
 		return {
 			id: steer?.id && STEER_ID.test(steer.id) ? steer.id : randomUUID(),
 			text: text || `[${n} attachment${n === 1 ? "" : "s"}]`,
 			at: Date.now(),
 			sessionId: c.sessionId,
-			why,
+			why: steer?.pageBy ? 'switched' : why,
+			by: steer?.pageBy, attachments: steer?.attachments,
 		};
 	}), publish);
 }
@@ -3349,9 +3376,13 @@ export function currentName(c: Conn): string {
 	return (link || pi || basename(c.cwd) || c.cwd).slice(0, NAME_MAX);
 }
 
+function wireLine(c: Conn, type: string, extra: Record<string, unknown>): string {
+	return JSON.stringify({ v: 1, type, pid: process.pid, at: new Date().toISOString(), name: currentName(c), ...extra }) + "\n";
+}
+
 function write(c: Conn, type: string, extra: Record<string, unknown> = {}): boolean {
 	if (!c.connected || !c.sock) return false;
-	const line = JSON.stringify({ v: 1, type, pid: process.pid, at: new Date().toISOString(), name: currentName(c), ...extra }) + "\n";
+	const line = wireLine(c, type, extra);
 	if (type === "returned" && Buffer.byteLength(line) > 64 * 1024) return false;
 	if ((type === "icon_draft" || type === "icon_op") && Buffer.byteLength(line) > (c.iconSets?.enabled ? 160 : 64) * 1024) return false;
 	try { c.sock.write(line); } catch { return false; }
@@ -3737,8 +3768,17 @@ function endSocket(sock: Socket): void {
 /** Stop for good: bye if connected, end the socket, clear timers. */
 function close(c: Conn): void {
 	if (c.closed) return;
+	c.finalizing = true;
 	clearInterval(c.holdScan);
-	handBack(c, c.waiting?.splice(0) ?? []);
+	const pending = c.waiting?.splice(0) ?? [];
+	const work = [...c.work ?? []];
+	c.work?.clear();
+	for (const item of work) {
+		item.cancel.abort();
+		if (item.accepted) pending.push(item.words);
+		else item.words[2]?.discard?.();
+	}
+	handBack(c, pending);
 	returnHeld(c, true);
 	if (c.queue?.schema === 1 && c.queue.active === c.sessionId) {
 		const items = fifo.active(c.queue).items.filter(i => i.state !== 'claimed' || c.checking?.has(i));
@@ -4598,7 +4638,13 @@ function main(pi: ExtensionAPI): void {
 			conn.setSessionName = setSessionName;
 			conn.missingModel = missingModel;
 			conn.providerMissing = providerMissing;
-			conn.inject = inject;
+			conn.inject = (content, busy, steer) => {
+				if (steer?.job && missingModel()) {
+					handBack(prev, [{ 0: content, 2: steer }]);
+					return undefined;
+				}
+				return inject(content, busy, steer);
+			};
 			conn.pendingCompact = () => pendingCompact(ctx);
 			conn.deliver = deliver;
 			conn.stop = stop;
