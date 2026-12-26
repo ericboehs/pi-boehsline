@@ -24,7 +24,7 @@ Each extension is a folder under [`extensions/`](extensions) with its own README
 |---|---|---|
 | [ask](extensions/ask/README.md) | A minimal AskUserQuestion: 2–4 options, multi-select, several questions at once | `ask` tool |
 | [aa-info](extensions/aa-info/README.md) | An Artificial Analysis briefing line whenever you switch models |  |
-| [auto-session-name](extensions/auto-session-name/README.md) | Names a fresh session after its first turn | `/auto-name` |
+| [auto-session-name](extensions/auto-session-name/README.md) | Names a new session or fork from its opening prompt | `/auto-name` |
 | [botsun-adapter](extensions/botsun-adapter/README.md) | Shares status, todo progress, the stash, subagents, jobs and looks with full-mode Botsun core in tests | None |
 | [bg](extensions/bg/README.md) | Background jobs through a `background` flag on `bash`, with a widget and logs | `/bg` |
 | [canvas](extensions/canvas/README.md) | A live local web page per session for tables, charts, diffs and diagrams | `canvas` tool, `/canvas` |

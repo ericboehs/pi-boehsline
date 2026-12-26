@@ -4,6 +4,7 @@ Names a fresh session as soon as its first run starts, from your opening prompt 
 
 Names read like a character on the job: the thing being worked on, then one role noun, in Title Case with spaces and at most 30 characters. A chicken coop door that alerts every morning becomes **Chicken Door Alert Tamer**; a flaky CI test, **Flaky CI Wrangler**.
 
+- A fork keeps its inherited title until its first new prompt or reply gives it a title of its own. Copied messages don't count. Subagents and Botsun residents keep their starting titles.
 - `--name` and `/name` always win, and a resumed session is never renamed automatically.
 - A subagent's child with a task title (`PI_SUBAGENT_CHILD` and `PI_SUBAGENT_TITLE`, set by the [subagent extension](../subagent/README.md)) is never named: agent-link registers it under its title.
 - Names that look like agent-link's derived peer ids (`pi-myrepo`, `pi-myrepo-2`) count as unnamed, so they still get a real title.
