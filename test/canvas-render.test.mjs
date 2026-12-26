@@ -5119,6 +5119,37 @@ test("a failed direct reply keeps the typed text and shows the fixed line, and a
   assert.match(text(plain.querySelector(".cw-sent-bar")), /Sent reply to pi/);
 });
 
+for (const op of ["mail.body", "mail.reply"]) {
+  test(`temporary DOM normalized deck passes daemon authorization for ${op}`, async () => {
+    const daemon = readFileSync(new URL("../extensions/canvas/daemon.mjs", import.meta.url), "utf8");
+    const card = JSON.parse(normalizeWidget({ type: "triage-deck", layout: "list", items: [{
+      id: "42", account: "sample", source: "email", title: "Plans", messageId: "test@example.org",
+      reply: { to: "reader@example.org", direct: { op: "mail.reply", account: "sample", id: "42", messageId: "test@example.org" } },
+    }] }));
+    const allowed = Function("readSessionSections", "readSectionSpec", `
+      ${daemon.match(/const FILE_NAME = .+/)[0]}
+      ${daemon.match(/const bareMessageId = .+/)[0]}
+      ${daemon.slice(daemon.indexOf("function storedDirects("), daemon.indexOf("const SEND_ID"))}
+      return directAllowed;`)(() => [{ id: "deck", kind: "widget", file: "deck.widget" }], () => card);
+    const checks = [];
+    const el = render.renderWidget(card, { sectionId: "deck", onDirectAction: (d, m) => nav.postDirectAction({ session: "sample" }, d, m, async (_, req) => {
+      const { direct: { op: action, ...values }, section, itemId } = JSON.parse(req.body);
+      const result = allowed("sample", section, itemId, action, values);
+      if (action === op) checks.push(result);
+      return Response.json({ ok: !!result, body: "Plans" });
+    }) });
+    click(el.querySelector(".cw-deck-row"));
+    await tick();
+    if (op === "mail.reply") {
+      click(el.querySelector(".cw-mail-reply"));
+      typeInto(el.querySelector(".cw-mail-cmp textarea"), "Confirmed.");
+      click(buttonWith(el.querySelector(".cw-deck-item.open"), "Send"));
+      await tick();
+    }
+    assert.deepEqual(checks, [op === "mail.body" ? true : { replyTo: "reader@example.org" }]);
+  });
+}
+
 test("a deck item's reply.direct reaches its open mail card's composer", async () => {
   const seen = [];
   const item = { id: "ev-42", source: "email", from: "Dana Park", title: "Sign-off", summary: "Two items", reply: { direct: { op: "mail.reply", account: "acme", id: "42" } } };

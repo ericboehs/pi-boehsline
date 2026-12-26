@@ -4488,6 +4488,7 @@ const CW_MAIL_ACCOUNT = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
 
 // A done entry or a memo belongs to one message on one account: two accounts can
 // use the same envelope id, and archiving acme:42 must not hide personal:42.
+const deckItemId = Symbol();
 const cwMailItemId = (spec) => {
   const id = cwLine(spec?.id, 40) || cwLine(spec?.messageId, 40);
   const account = cwText(spec?.account ?? spec?.mailbox).trim();
@@ -4608,7 +4609,7 @@ function cwMailBodyAsk(spec, opts, onUpdate, { html = true } = {}) {
   CW_MAIL_BODY.set(key, entry);
   let asked;
   try {
-    asked = cwMailFetch(() => opts.onDirectAction(direct, { itemId: cwMailItemId(spec) }));
+    asked = cwMailFetch(() => opts.onDirectAction(direct, { itemId: spec[deckItemId] ?? cwMailItemId(spec), section: cwSectionOf(opts) }));
   } catch {
     asked = Promise.reject(new Error("no answer"));
   }
@@ -5086,7 +5087,7 @@ function cwMailParts(spec, opts, cfg = {}) {
       ta.disabled = sendBtn.disabled = true;
       let r;
       try {
-        r = await opts.onDirectAction({ ...replyDirect, text }, { itemId: cwMailItemId(spec), label: "Send reply", section: cwSectionOf(opts), ...reply.meta });
+        r = await opts.onDirectAction({ ...replyDirect, text }, { itemId: spec[deckItemId] ?? cwMailItemId(spec), label: "Send reply", section: cwSectionOf(opts), ...reply.meta });
       } catch (err) {
         r = { ok: false, message: err?.message };
       }
@@ -6045,6 +6046,7 @@ function cwTriageDeck(spec, opts) {
       .find((d) => d && typeof d.op === "string" && d.op.startsWith("mail.") && String(d.id) === String(it.id) && cwText(d.account).trim());
     const mailAccount = cwText(it.account ?? it.mailbox).trim() || cwText(actAccount?.account).trim();
     return {
+      [deckItemId]: it.id,
       from: { name: it.from || "" },
       subject: it.title,
       date: it.at,
