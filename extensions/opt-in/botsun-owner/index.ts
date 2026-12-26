@@ -38,6 +38,7 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { optIn } from "../../../lib/opt-in.ts";
 import * as fifo from "./queue.ts";
+import { noModel, NO_MODEL } from "./usable.ts";
 import { ownerName } from "../../../lib/owner-name.ts";
 import { sanitize, sliceChars, squash } from "../../../lib/text.ts";
 import { installRemoteDialogs, originalDialogs, type DialogTool } from "../../../lib/remote-dialogs.ts";
@@ -142,6 +143,8 @@ const P256_SPKI = Buffer.from("3059301306072a8648ce3d020106082a8648ce3d030107034
  * both sockets (listenOwner, takeSocket), so no older version's code stays on them.
  */
 interface Conn {
+	unready?: (command?: string) => Promise<boolean> | undefined;
+	checking?: fifo.Claim;
 	queue?: fifo.Store;
 	holdScan?: ReturnType<typeof setInterval>;
 	fences?: Map<string, string>;
@@ -1057,7 +1060,9 @@ export function handleOwnerRequest(c: Conn, req: unknown, opts: { longerTimeout?
 			await job;
 		}
 	};
-	return said && c.said?.get(said) === digest && c.saidPending?.get(said) ? onItsWay() : deliver();
+	const send = () => said && c.said?.get(said) === digest && c.saidPending?.get(said) ? onItsWay() : deliver();
+	if (said && saidBefore(c, said, digest)) return send();
+	return checkedPrompt(c, images.length || files.length || uploads.length ? undefined : text, send);
 }
 
 /** A verified say with long videos: the take starts at once (hashing Botsun's own file needs nothing
@@ -1705,7 +1710,17 @@ function sayCall(c: Conn, r: Record<string, unknown>): Record<string, unknown> |
 	const denied = verifyDevice(c, r, { decision: "say_call", digest: () => sha256hex(payload()),
 		v2: { kind: "session", decision: "say_call", payload } }, "call");
 	if (denied) return { error: denied };
-	return deliverSay(c, text, [], [], { noCommands: true });
+	return checkedPrompt(c, undefined, () => deliverSay(c, text, [], [], { noCommands: true }));
+}
+
+function checkedPrompt(c: Conn, text: string | undefined, send: () => Record<string, unknown> | Promise<Record<string, unknown>>) {
+	const { unready, sessionId } = c;
+	const check = unready?.(text);
+	if (!check) return send();
+	return check.then(no => {
+		if (c.closed || sessionId !== c.sessionId || unready !== c.unready) return { error: 'the session is switching: try again' };
+		return no ? { error: NO_MODEL } : send();
+	});
 }
 
 /** What a locked-phone reply may not start with: "/" (commands, skills, templates) or "!" (bash). */
@@ -2402,6 +2417,32 @@ function validQueueUploads(list: unknown): list is fifo.Upload[] {
 	return true;
 }
 
+function checkQueue(c: Conn, store: fifo.Store, claim: fifo.Claim, ready: () => boolean, send: () => void) {
+	const { item, queue, now } = claim;
+	const check = !c.busy && c.unready?.(item.uploads ? undefined : item.text);
+	if (!check) return send();
+	c.checking = claim;
+	const epoch = queue.epoch;
+	void check.then(no => {
+		if (c.checking !== claim) return;
+		delete c.checking;
+		if (c.closed || c.queue !== store || fifo.active(store) !== queue || queue.epoch !== epoch || item.state !== 'claimed' || !queue.items.includes(item)) return;
+		let result: 'failed'|'yield' = 'yield';
+		try {
+			if (c.sessionId === queue.session && !store.transition && (now || (!queue.paused && queue.items[0] === item)) && ready()) {
+				result = 'failed';
+				if (!stillPaired(item.vouched ?? item.by)) item.failure = "The phone that queued this isn't paired any more";
+				else if (no && !c.busy) item.failure = NO_MODEL;
+				else return send();
+			}
+		} catch { result = 'failed'; }
+		if (fifo.finish(store, claim, result)) {
+			publishQueue(c);
+			if (result === 'yield') c.drainQueue?.();
+		}
+	});
+}
+
 async function queueAttachment(c: Conn, store: fifo.Store, claim: fifo.Claim, ready: () => boolean): Promise<void> {
 	const { item, queue } = claim;
 	let copies: Saved[] = [];
@@ -2518,16 +2559,17 @@ async function queueRequest(c: Conn, r: Record<string, unknown>): Promise<Record
 	const { epoch, revision } = result.receipt;
 	publishQueue(c);
 	if (result.claim) {
-		const { item } = result.claim;
-		if (item.uploads) {
-			void queueAttachment(c, store, result.claim, () => c.canSteerQueue?.() === true);
-			return { ok: true, status: 200, epoch, revision, outcome: "accepted" };
-		}
-		try {
-			const reply = deliverSay(c, item.text, [], [], { clientId: item.id });
-			fifo.finish(store, result.claim, reply instanceof Promise ? "uncertain" : reply.ok ? "sent" : "failed");
-		} catch { fifo.finish(store, result.claim, "failed"); }
-		publishQueue(c);
+		const { claim } = result;
+		const ready = () => c.canSteerQueue?.() === true;
+		checkQueue(c, store, claim, ready, () => {
+			const { item } = claim;
+			if (item.uploads) return void queueAttachment(c, store, claim, ready);
+			try {
+				const reply = deliverSay(c, item.text, [], [], { clientId: item.id });
+				fifo.finish(store, claim, reply instanceof Promise ? "uncertain" : reply.ok ? "sent" : "failed");
+			} catch { fifo.finish(store, claim, "failed"); }
+			publishQueue(c);
+		});
 	} else if (revision === fifo.active(store).revision) c.drainQueue?.();
 	return { ok: true, status: 200, epoch, revision, outcome: "accepted" };
 }
@@ -2645,6 +2687,10 @@ function bindQueue(c: Conn, ctx: ExtensionContext, ready: (settled: boolean) => 
 		publishQueue(c);
 		const { item } = claim;
 		if (fifo.barrier(item)) return invoke(claim);
+		checkQueue(c, store, claim, () => c.drainQueue === drain && ready(false), () => deliver(claim));
+	};
+	const deliver = (claim: fifo.Claim) => {
+		const { queue, item } = claim;
 		if (item.uploads?.length) {
 			void queueAttachment(c, store, claim, () => c.drainQueue === drain && !queue.paused && ready(false));
 			return;
@@ -4461,6 +4507,10 @@ function main(pi: ExtensionAPI): void {
 		const command = (text: string, busy: boolean, observe?: ObserveCommand) =>
 			compacting && /^\//.test(text.trim()) && !/^\/(model|thinking|name|bypass)\b/.test(text.trim()) ? "wait for the compaction to finish" : runCommand(pi, ctx, text, busy, observe,
 				() => pendingCompact(ctx) || held.length > 0 ? "held" : promptOptions(ctx) ? "followUp" : "now");
+		const unready = (text?: string) => noModel(ctx, () => {
+			const name = text && slashCommand(text)?.name;
+			return !!name && (BUILTINS.has(name) || name === 'bypass' || pi.getCommands().find(row => row.name === name)?.source === 'extension');
+		});
 		const commands = () => phoneCommands(pi).filter(({ name }) => iconSets.enabled || (name !== "icon-sets" && name !== "icon-add"));
 		const models = () => phoneModels(ctx);
 		const context = () => phoneContext(ctx);
@@ -4482,6 +4532,7 @@ function main(pi: ExtensionAPI): void {
 			iconSets.enable(!!conn.hostFeatures?.has("icon_sets"));
 			conn.sessionName = sessionName;
 			conn.setSessionName = setSessionName;
+			conn.unready = unready;
 			conn.inject = inject;
 			conn.pendingCompact = () => pendingCompact(ctx);
 			conn.deliver = deliver;
@@ -4582,6 +4633,7 @@ function main(pi: ExtensionAPI): void {
 		}
 		conn = {
 			clearIconSet, iconSets,
+			unready,
 			canSteerQueue: () => !!conn && !conn.framing && !pendingCompact(ctx) && !held.length && !afterStop.length && !queuedCompact,
 			line: serverLine, connected: false, closed: false, delay: retryBase(),
 			busy: false, prompt: null, promptDepth: 0, sessionName, setSessionName, ...info, launch: g[LAUNCH],
@@ -4993,7 +5045,7 @@ function main(pi: ExtensionAPI): void {
 			debug(`release poll stopped: ${(e as Error).message}`);
 		}
 	};
-	const releaseWords = (ctx: ExtensionContext): void => {
+	const releaseWords = (ctx: ExtensionContext, checked = false): void => {
 		// An announced compaction ends with session_compact, which starts this again (endCompaction).
 		if (compacting || held.length === 0) {
 			releasing = false;
@@ -5012,6 +5064,16 @@ function main(pi: ExtensionAPI): void {
 			}, 250);
 			releaseTimer.unref();
 			return; // still releasing: one poll at a time
+		}
+		const check = !checked && !conn?.busy && noModel(ctx);
+		if (check) {
+			const first = held[0];
+			void check.then(no => {
+				if (!conn || held[0] !== first) return;
+				if (no) { releasing = false; dropHeld(); }
+				else releaseWords(ctx, true);
+			});
+			return;
 		}
 		releasing = false;
 		const idle = ctx.isIdle();
@@ -5080,6 +5142,9 @@ function main(pi: ExtensionAPI): void {
 		clearTimeout(c.queueWake);
 		c.drainQueue = undefined;
 		c.canSteerQueue = undefined;
+		delete c.unready;
+		if (c.checking && c.queue) fifo.finish(c.queue, c.checking, 'yield');
+		delete c.checking;
 		if (c.queue?.schema === 1 && c.queue.transition) fifo.detach(c.queue.transition);
 		iconSets.changed = undefined;
 		iconSets.cancel();

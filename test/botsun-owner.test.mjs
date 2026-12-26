@@ -109,6 +109,19 @@ beforeEach(() => {
 
 const HOST = "botsun.boehs.com:8443"; // up here: the first tests may start before the rest of this file has run
 
+test('made-up owner queue pauses without a model and keeps the same claim for resume', async () => {
+	const {m,c,q,add} = await queueHarness();
+	m.ctx.model = undefined;
+	add('made-up prompt');
+	const item = q.items[0];
+	c.drainQueue();
+	await new Promise(resolve => setTimeout(resolve,20));
+	assert.equal(q.items[0],item);
+	assert.equal(item.state,'waiting');
+	assert.ok(q.paused);
+	assert.match(item.failure,/login/);
+});
+
 async function queueHarness() {
 	writeKeysWithHost({ 7: phoneKey().raw.toString("base64") });
 	const srv = await server();
@@ -2301,6 +2314,28 @@ test("a chip tap from the phone flips the footer's display, display chips only",
 
 // The held words go out a tick after session_compact (releaseHeld), once pi takes a prompt again.
 const settle = (ms = 5) => new Promise((r) => setTimeout(r, ms));
+
+for (const mode of ['missing','held','unconfigured']) test(`made-up owner refuses a prompt: ${mode}`, async () => {
+	const key = phoneKey();
+	writeKeys({7:key.raw.toString('base64')});
+	const m = await owner();
+	m.ctx.model = mode === 'unconfigured' ? {id:'made',provider:'up'} : undefined;
+	m.ctx.modelRegistry = {hasConfiguredAuth:()=>false,runtime:{checkAuth:async()=>undefined}};
+	if(mode === 'held') {
+		m.ctx.isIdle = () => false;
+		await m.fire('session_before_compact',{reason:'manual'});
+	}
+	const {nonce} = await ask({type:'nonce'});
+	const text = 'made-up prompt';
+	const reply = await ask({type:'say',text,nonce,device_id:7,signature:signed(key,7,nonce,'sid-a',text)});
+	if(mode === 'held') {
+		assert.equal(reply.delivered,'held');
+		m.ctx.isIdle = () => true;
+		await m.fire('session_compact',{reason:'manual'});
+		await settle(30);
+	} else assert.match(reply.error,/login/);
+	assert.deepEqual(m.sent,[]);
+});
 
 test("compaction: held words wait until pi stops counting the compaction as running", async () => {
 	const key = phoneKey();
