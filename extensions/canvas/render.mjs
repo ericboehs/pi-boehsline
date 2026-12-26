@@ -3406,7 +3406,7 @@ function cwGithubIssue(spec, opts) {
     onSent: appendSent,
     extras: cwAction("Ask pi to draft fix", "", () => widgetPrompt("github-issue", spec, { kind: "fix" }), opts),
   });
-  const stateBtn = cwAction("", "cw-close", () => widgetPrompt("github-issue", spec, { kind: st.open ? "close" : "reopen", text: composer.ta.value.trim() }), opts, () => {
+  const stateBtn = cwAction("", "cw-close", () => composer.ta.disabled ? null : widgetPrompt("github-issue", spec, { kind: st.open ? "close" : "reopen", text: composer.ta.value.trim() }), opts, () => {
     const text = composer.ta.value.trim();
     if (text) {
       appendSent(text);
@@ -5964,7 +5964,7 @@ function cwTriageDeck(spec, opts) {
     btn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      if (activeEditor?.ta.disabled || editors.get(key)?.ta.disabled) return;
+      if (editors.get(key)?.ta.disabled) return;
       if (editors.has(key)) return showEditor(editors.get(key), btn, true);
       const fill = prompt();
       const cancel = h("button", { class: "cw-btn", type: "button" }, "Cancel");

@@ -1393,6 +1393,21 @@ test("renderWidget's github-pr queues inline review comments and sends the whole
   assert.ok(el.querySelector(".cw-dot.warn") && el.querySelector(".cw-dot.ok"), "each check carries its status");
 });
 
+test("temporary DOM pending issue comment cannot be posted again by closing", async () => {
+  const sent = [], pending = Promise.withResolvers();
+  const el = render.renderWidget(ISSUE_SPEC, { onSend: p => { sent.push(p); return pending.promise; } });
+  const ta = el.querySelector('.cw-compose textarea');
+  typeInto(ta, 'Sample comment');
+  click(buttonWith(el, 'Post comment'));
+  click(buttonWith(el, 'Comment & Close'));
+  assert.equal(sent.length, 1);
+  assert.equal(ta.value, 'Sample comment');
+  pending.resolve(true);
+  await new Promise(setImmediate);
+  assert.equal(ta.value, '');
+  assert.ok(buttonWith(el, 'Comment & Close'));
+});
+
 test("renderWidget's github-issue posts, closes with the comment, and toggles a label on a second tap", () => {
   const opts = {};
   const sent = sends(opts);
@@ -3378,6 +3393,21 @@ for (const layout of ["stack", "list"]) {
     });
   }
 }
+
+test('temporary DOM pending deck send leaves another card editable', async () => {
+  const pending = Promise.withResolvers();
+  const items = ['First', 'Second'].map(id => ({ id, title: id, source: 'slack', actions: [{ label: 'Reply', prompt: `Draft ${id}` }] }));
+  const el = render.renderWidget({ type: 'triage-deck', layout: 'list', items }, { onSend: () => pending.promise });
+  const [first, second] = el.querySelectorAll('[aria-label="Reply"]');
+  click(first);
+  click(buttonWith(el, 'Send'));
+  click(second);
+  assert.equal(el.querySelector('textarea').value, 'Draft Second');
+  el.querySelector('textarea').value = 'edited';
+  pending.resolve(true);
+  await new Promise(setImmediate);
+  assert.equal(el.querySelector('textarea').value, 'edited');
+});
 
 test("temporary DOM deck prompt redraw keeps focus and separate action drafts", (t) => {
   const el = render.renderWidget({ type: "triage-deck", layout: "stack", items: [{ id: "9", source: "slack", title: "Agenda", actions: [
