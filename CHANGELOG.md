@@ -4,6 +4,9 @@
 
 ### Fixed
 
+- Canvas no longer posts a pending issue comment again on Close. Other cards stay editable while an instruction is sending.
+- The phone gets Restart after the first saved reply. `--reload-old` reports when it cannot verify a target or confirm the reload.
+- Signed-out providers leave call and Watch replies retryable or return them. Provider checks time out after ten seconds. Stop retires edited steers without treating rewritten messages as withdrawn.
 - Reloading an empty session still lets pi name it from the first prompt.
 - Signed-out providers no longer consume idle phone prompts. Queued video captions and attachment counts come back on quit. Returned prompts and edited withdrawals no longer mark later messages with the old phone ID.
 - Phone restart targets the selected pi and requires a saved session. `--reload-old` skips sessions another run is restarting.
