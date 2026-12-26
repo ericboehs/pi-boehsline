@@ -2315,17 +2315,11 @@ test("a chip tap from the phone flips the footer's display, display chips only",
 // The held words go out a tick after session_compact (releaseHeld), once pi takes a prompt again.
 const settle = (ms = 5) => new Promise((r) => setTimeout(r, ms));
 
-for (const mode of ['missing','held','unconfigured']) test(`made-up owner refuses a prompt: ${mode}`, async () => {
+for (const mode of ['missing','held']) test(`made-up owner refuses a prompt: ${mode}`, async () => {
 	const key = phoneKey();
 	writeKeys({7:key.raw.toString('base64')});
 	const m = await owner();
-	m.ctx.model = mode === 'unconfigured' ? {id:'made',provider:'up'} : undefined;
-	let checks = 0;
-	m.ctx.modelRegistry = {hasConfiguredAuth:()=>false,runtime:{checkAuth:async()=>{ checks++; }}};
-	if (mode === 'unconfigured') {
-		await m.fire('model_select',{model:m.ctx.model});
-		assert.equal(checks,1);
-	}
+	m.ctx.model = undefined;
 	if(mode === 'held') {
 		m.ctx.isIdle = () => false;
 		await m.fire('session_before_compact',{reason:'manual'});
@@ -2339,7 +2333,6 @@ for (const mode of ['missing','held','unconfigured']) test(`made-up owner refuse
 		await m.fire('session_compact',{reason:'manual'});
 		await settle(30);
 	} else assert.match(reply.error,/login/);
-	assert.equal(checks, mode === 'unconfigured' ? 2 : 0);
 	assert.deepEqual(m.sent,[]);
 });
 

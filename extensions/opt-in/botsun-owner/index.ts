@@ -38,7 +38,6 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { optIn } from "../../../lib/opt-in.ts";
 import * as fifo from "./queue.ts";
-import { modelGuard, NO_MODEL } from "./usable.ts";
 import { ownerName } from "../../../lib/owner-name.ts";
 import { sanitize, sliceChars, squash } from "../../../lib/text.ts";
 import { installRemoteDialogs, originalDialogs, type DialogTool } from "../../../lib/remote-dialogs.ts";
@@ -304,7 +303,7 @@ interface Conn {
 }
 
 /** What inject is told about a message: see Conn.inject. */
-export interface SteerMeta { id?: string; text?: string; attachments?: number }
+export interface SteerMeta { id?: string; text?: string; attachments?: number; discard?: () => void }
 /** A steer on its way back to the phone, and the conversation it was said in. */
 export interface ReturnedSteer { id: string; text: string; at: number; sessionId: string | null; why: "withdrawn" | "stopped" | "switched"; by?: number; attachments?: number }
 /** Steers kept for Botsun at most (the oldest go first): its own escrow takes as many per session. */
@@ -1734,7 +1733,7 @@ function putIn(c: Conn, sessionId: string | null, said: Said | undefined, conten
 		if (saidBefore(to, said.key, said.digest)) return "elsewhere";
 		saidNow(to, said.key, said.digest);
 	}
-	if (to.sessionId === sessionId) {
+	if (to.sessionId === sessionId && !to.missingModel?.()) {
 		try {
 			return to.inject(content, to.busy, steer);
 		} catch (e) {
@@ -1742,7 +1741,7 @@ function putIn(c: Conn, sessionId: string | null, said: Said | undefined, conten
 			throw e;
 		}
 	}
-	debug("owner say handed back: pi moved to another session");
+	debug("owner say handed back: session changed or no model");
 	handBack(to, [{ 0: content, 2: steer }]);
 	return "elsewhere";
 }
@@ -1800,7 +1799,7 @@ function deliverSay(c: Conn, text: string, images: Image[], files: File[], opts:
 		const frames: Promise<void> = queue
 			.then(() => withFrames(saved, runFile))
 			.then(({ notes, frames }) => {
-				const put = putIn(c, sessionId, opts.said, compose(notes, frames), { id: opts.clientId, text, attachments: attached });
+				const put = putIn(c, sessionId, opts.said, compose(notes, frames), { id: opts.clientId, text, attachments: attached, discard: () => dropTaken(saved.splice(0)) });
 				if (put === "elsewhere") dropTaken(saved);
 			});
 		if (opts.inOrder) {
@@ -2098,6 +2097,7 @@ function writeHeld(c: Conn): void {
 function releaseHeld(c: Conn, r: Record<string, unknown>): Record<string, unknown> {
 	const { ids, mode } = r;
 	if (!Array.isArray(ids) || !ids.length || ids.length > HELD_MAX || !ids.every((i) => typeof i === "string")) return { error: "bad request" };
+	if (new Set(ids).size !== ids.length) return { error: "bad request" };
 	if (mode !== "queue" && mode !== "steer" && mode !== "interrupt") return { error: "mode must be queue, steer or interrupt" };
 	pruneHeld(c);
 	const missing = (ids as string[]).filter((i) => !heldHere(c, i));
@@ -2309,10 +2309,10 @@ function stopRequest(c: Conn, r: Record<string, unknown>): Record<string, unknow
 const STEER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** Each steer on its way back to the phone, one `returned` line each (a line stays under MAX_LINE). */
-function sendReturned(c: Conn, items: ReturnedSteer[]): void {
+function sendReturned(c: Conn, items: ReturnedSteer[], final = false): void {
 	for (const s of items) {
 		try {
-			const body = s.why === "switched" ? queueText(s.text) : { text: s.text };
+			const body = !final && s.why === "switched" ? queueText(s.text) : { text: s.text };
 			write(c, "returned", { session_id: s.sessionId, steers: [{ id: s.id, ...body, at: new Date(s.at).toISOString(), why: s.why, by: s.by, attachments: s.attachments }] });
 		} catch {}
 	}
@@ -2329,6 +2329,7 @@ export function escrow(c: Conn, out: ReturnedSteer[], publish = true): void {
 
 function handBack(c: Conn, words: { 0: string | UserContent[]; 2?: SteerMeta }[], why: ReturnedSteer["why"] = "stopped", publish = true): void {
 	escrow(c, words.map(({ 0: content, 2: steer }) => {
+		steer?.discard?.();
 		const text = (steer?.text ?? contentTextOf(content)).trim();
 		const n = Math.max(1, steer?.attachments ?? 0);
 		return {
@@ -2409,6 +2410,8 @@ function validQueueUploads(list: unknown): list is fifo.Upload[] {
 	return true;
 }
 
+const NO_MODEL = "pi has no model to use yet. Run /login in pi on your computer.";
+
 function refusedPrompt(c: Conn, store: fifo.Store, claim: fifo.Claim): boolean {
 	const { item } = claim;
 	if (c.busy || !c.missingModel?.(item.uploads ? undefined : item.text)) return false;
@@ -2445,6 +2448,7 @@ async function queueAttachment(c: Conn, store: fifo.Store, claim: fifo.Claim, re
 		result = "yield";
 		if (c.closed || c.sessionId !== queue.session || store.active !== queue.session || !queue.items.includes(item) || !ready()) return;
 		result = "failed";
+		if (!c.busy && c.missingModel?.()) { item.failure = NO_MODEL; return; }
 		const text = framed.notes.length ? `${item.text.trim() ? item.text + "\n\n" : ""}${NOTES_MARK}\n${framed.notes.join("\n\n")}` : item.text;
 		const pics = [...images.map(i => ({ type: "image" as const, mimeType: i.mime_type, data: i.data })), ...framed.frames];
 		c.inject(pics.length ? [...(text.trim() ? [{ type: "text" as const, text }] : []), ...pics] : text, c.busy, { id: item.id, text: item.text, attachments: uploads.length });
@@ -2619,6 +2623,10 @@ function releaseSession(path?: string): void {
 	try { if (path && readFileSync(path, "utf8") === String(process.pid)) unlinkSync(path); } catch {}
 }
 
+function queueReturns(c: Conn, items: fifo.Item[]): ReturnedSteer[] {
+	return items.map(i => ({ id: i.id, by: i.by, text: i.text, attachments: i.uploads?.length ?? 0, at: Date.now(), why: "switched", sessionId: c.sessionId }));
+}
+
 function bindQueue(c: Conn, ctx: ExtensionContext, ready: (settled: boolean) => boolean, invoke: (claim: fifo.Claim) => void, reason?: string): void {
 	if (!c.sessionId) return;
 	const lease = join(ownerDir(), `active-${sha256hex(c.sessionId)}`);
@@ -2629,9 +2637,7 @@ function bindQueue(c: Conn, ctx: ExtensionContext, ready: (settled: boolean) => 
 	}
 	const store = c.queue ??= fifo.queueStore(c.sessionId);
 	clearInterval(c.holdScan);
-	const recover = (items: fifo.Item[], publish = true) => escrow(c, items.map((i) => ({
-		id: i.id, by: i.by, text: i.text, attachments: i.uploads?.length ?? 0, at: Date.now(), why: "switched", sessionId: c.sessionId,
-	})), publish);
+	const recover = (items: fifo.Item[], publish = true) => escrow(c, queueReturns(c, items), publish);
 	if (store.schema !== 1) {
 		c.drainQueue = undefined;
 		clearTimeout(c.queueWake);
@@ -3279,6 +3285,7 @@ export function currentName(c: Conn): string {
 function write(c: Conn, type: string, extra: Record<string, unknown> = {}): boolean {
 	if (!c.connected || !c.sock) return false;
 	const line = JSON.stringify({ v: 1, type, pid: process.pid, at: new Date().toISOString(), name: currentName(c), ...extra }) + "\n";
+	if (type === "returned" && Buffer.byteLength(line) > 64 * 1024) return false;
 	if ((type === "icon_draft" || type === "icon_op") && Buffer.byteLength(line) > (c.iconSets?.enabled ? 160 : 64) * 1024) return false;
 	try { c.sock.write(line); } catch { return false; }
 	return true;
@@ -3666,6 +3673,10 @@ function close(c: Conn): void {
 	clearInterval(c.holdScan);
 	handBack(c, c.waiting?.splice(0) ?? []);
 	returnHeld(c, true);
+	if (c.queue?.schema === 1 && c.queue.active === c.sessionId) {
+		const items = fifo.active(c.queue).items.filter(i => i.state !== 'claimed');
+		sendReturned(c, queueReturns(c, items), true);
+	}
 	write(c, "bye", { incarnation: c.queue?.incarnation });
 	releaseSession(c.activeLease);
 	releaseSession(c.resumeLease);
@@ -3990,7 +4001,6 @@ function main(pi: ExtensionAPI): void {
 	});
 
 	let conn: Conn | undefined;
-	let guard: ReturnType<typeof modelGuard> | undefined;
 	activateToolSearch(pi);
 	const iconSets = new IconSets();
 	const clearIconSet = registerIconDraw(pi, iconSets, (fields) => !!conn && write(conn, "icon_op", fields), (json, tag) => {
@@ -4481,11 +4491,13 @@ function main(pi: ExtensionAPI): void {
 		const command = (text: string, busy: boolean, observe?: ObserveCommand) =>
 			compacting && /^\//.test(text.trim()) && !/^\/(model|thinking|name|bypass)\b/.test(text.trim()) ? "wait for the compaction to finish" : runCommand(pi, ctx, text, busy, observe,
 				() => pendingCompact(ctx) || held.length > 0 ? "held" : promptOptions(ctx) ? "followUp" : "now");
-		const sessionGuard = guard = modelGuard(ctx);
-		const missingModel = (text?: string) => sessionGuard.missing(() => {
+		const missingModel = (text?: string) => {
+			if (!ctx.isIdle() || !('model' in ctx)) return false;
+			const model = ctx.model;
+			if (model && (model.id !== 'unknown' || model.provider !== 'unknown')) return false;
 			const name = text && slashCommand(text)?.name;
-			return !!name && (BUILTINS.has(name) || name === 'bypass' || pi.getCommands().find(row => row.name === name)?.source === 'extension');
-		});
+			return !name || !(BUILTINS.has(name) || name === 'bypass' || pi.getCommands().find(row => row.name === name)?.source === 'extension');
+		};
 		const commands = () => phoneCommands(pi).filter(({ name }) => iconSets.enabled || (name !== "icon-sets" && name !== "icon-add"));
 		const models = () => phoneModels(ctx);
 		const context = () => phoneContext(ctx);
@@ -4561,7 +4573,8 @@ function main(pi: ExtensionAPI): void {
 			if (left) {
 				handBack(conn, waiting, "stopped", false);
 				returnHeld(conn);
-			} else for (const [content, , steer] of waiting) inject(content, false, steer);
+			} else if (waiting.length && missingModel()) handBack(conn, waiting);
+			else for (const [content, , steer] of waiting) inject(content, false, steer);
 			conn.canSteerQueue = () => !!conn && !conn.framing && !pendingCompact(ctx) && !held.length && !afterStop.length && !queuedCompact;
 			bindQueue(conn, ctx, queueReady, invoke, _event.reason);
 			if (rehello) {
@@ -4718,7 +4731,6 @@ function main(pi: ExtensionAPI): void {
 	// The model (and thinking level) on the phone's header follow /model, Ctrl+P and settings.
 	pi.on("model_select", (event, ctx) => {
 		if (!conn || conn.closed) return;
-		void guard?.refresh();
 		conn.model = modelOf(ctx, (event as { model?: unknown }).model);
 		write(conn, "model", { model: conn.model });
 		// The window is the model's: the info sheet's "of 200k" follows the switch, not the next run.
@@ -5045,7 +5057,7 @@ function main(pi: ExtensionAPI): void {
 			return; // still releasing: one poll at a time
 		}
 		releasing = false;
-		if (!conn?.busy && guard?.missing()) return dropHeld();
+		if (!conn?.busy && conn?.missingModel?.()) return dropHeld();
 		const idle = ctx.isIdle();
 		const out = held;
 		held = [];
