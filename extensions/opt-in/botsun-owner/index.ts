@@ -4530,7 +4530,10 @@ function main(pi: ExtensionAPI): void {
 			try {
 				const model = ctx.model, registry = ctx.modelRegistry;
 				if (!model?.provider || !ctx.isIdle() || !needsPrompt(text) || registry?.hasConfiguredAuth?.(model) !== false) return;
-				return registry.getProviderAuth(model.provider).then(auth => auth === undefined && ctx.model === model && registry.hasConfiguredAuth(model) === false).catch(() => false);
+				const lookup = registry.getProviderAuth(model.provider).then(auth => auth === undefined && ctx.model === model && registry.hasConfiguredAuth(model) === false).catch(() => false);
+				let timer: ReturnType<typeof setTimeout>;
+				const timeout = new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), 10_000); });
+				return Promise.race([lookup, timeout]).finally(() => clearTimeout(timer));
 			} catch { return; }
 		};
 		const missingModel = (text?: string) => {
