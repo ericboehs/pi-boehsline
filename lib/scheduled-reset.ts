@@ -28,6 +28,8 @@ export interface ActiveReset {
 /** Marks a time as an announced extra reset, not the window's own. */
 export const SCHEDULED_MARK = "*";
 const WEEK_MS = 7 * 86_400_000;
+/** A week that started this shortly before the announced time is that reset, come early. */
+const EARLY_RESET_MS = 12 * 3_600_000;
 
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 
@@ -41,7 +43,7 @@ export function activeReset(source: ScheduledResetSource | undefined, nowMs = Da
 	if (!Array.isArray(source?.windows)) return undefined;
 	const weeklyAt = Date.parse(source.windows.find((window) => window?.label === "week")?.resets_at ?? "");
 	const startAt = weeklyAt - WEEK_MS;
-	if (!(reset.at < weeklyAt) || !(reset.at > startAt)) return undefined;
+	if (!(reset.at < weeklyAt) || !(reset.at - startAt > EARLY_RESET_MS)) return undefined;
 	return { at: reset.at, weeklyAt, startAt };
 }
 

@@ -14,7 +14,7 @@ import { usageExhausted, usageResetAt } from "../extensions/failover/index.ts";
 import providerUsage, { fetchCodex, formatUsageCacheReport, summarizeUsageCache } from "../extensions/provider-usage/index.ts";
 import { scheduledChip, usagePace } from "../extensions/footer/index.ts";
 import { checkCodexFast } from "../lib/codex-fast.ts";
-import { activeReset, publishedScheduledReset, publishScheduledReset, scheduledElapsedPercent, scheduledResetNote } from "../lib/scheduled-reset.ts";
+import { activeReset, lateReset, publishedScheduledReset, publishScheduledReset, scheduledElapsedPercent, scheduledResetNote } from "../lib/scheduled-reset.ts";
 
 const SITE = "https://codex-resets.com/api/v1/status";
 const MINUTE = 60_000;
@@ -241,6 +241,9 @@ test("it ends by itself when the time passes, the answer ages, or the week is ov
   assert.equal(activeReset(entry(), NOW + HOUR), undefined);
   assert.equal(activeReset(entry({ scheduledReset: { at: START + WEEK, until: NOW + HOUR } }), NOW), undefined);
   assert.equal(activeReset(entry({ scheduledReset: undefined }), NOW), undefined, "an older cache");
+  const early = { scheduledReset: { at: START + 2 * HOUR, until: START + 6 * HOUR } };
+  assert.equal(activeReset(entry(early), START + HOUR), undefined, "it came early: this week is the one it started");
+  assert.equal(lateReset(entry(early), START + 3 * HOUR), false, "so it isn't late either");
   assert.equal(activeReset(entry({ windows: undefined }), NOW), undefined);
   assert.equal(activeReset(entry({ windows: [{ label: "5h", resets_at: new Date(START + WEEK).toISOString() }] }), NOW), undefined);
   assert.equal(activeReset(entry({ scheduledReset: "soon" }), NOW), undefined);
