@@ -3347,6 +3347,29 @@ test("a deck row's inline slots match a role or a whole label, never a word insi
   assert.equal(sent.pop(), "Delete it");
 });
 
+for (const layout of ['list', 'stack']) {
+  test(`temporary DOM ${layout} done mark leaves another mail reply open`, () => {
+    const sectionId = `sample-mail-${layout}`;
+    const items = ['11', '12'].map(id => ({ id, source: 'email', title: `Sample ${id}`, account: 'demo', folder: 'Inbox', messageId: `<${id}@example.test>`, body: 'Hello' }));
+    const sent = [];
+    const el = render.renderWidget({ type: 'triage-deck', layout, items }, { sectionId, onSend: p => sent.push(p) });
+    click(el.querySelector('.cw-deck-stack-top, .cw-deck-row'));
+    click(el.querySelector('.cw-mail-reply'));
+    click(el.querySelector('[data-mode="forward"]'));
+    const ta = el.querySelector('.cw-draft-body');
+    typeInto(ta, 'sample reply');
+    render.updateWidgetDone(sectionId, [{ id: '12', op: 'mail.archive' }]);
+    assert.equal(el.querySelector('.cw-draft-body') === ta, true);
+    assert.equal(ta.value, 'sample reply');
+    assert.equal(el.querySelector('.cw-mail-cmp').hidden, false);
+    assert.equal(el.querySelector('.cw-seg-btn.active').dataset.mode, 'forward');
+    assert.equal(text(el.querySelector('.cw-deck-count')), '1 left');
+    click(buttonWith(el, 'Send'));
+    assert.match(sent[0], /sample reply/);
+    assert.equal(ta.value, '');
+  });
+}
+
 for (const how of ['failed', 'followUp']) {
   test(`temporary page waits for matching ${how} ack before finishing a deck card`, async () => {
     const page = readFileSync(new URL('../extensions/canvas/page.mjs', import.meta.url), 'utf8');

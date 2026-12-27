@@ -5871,7 +5871,24 @@ function cwTriageDeck(spec, opts) {
         st.hidden.delete(it.id);
       }
     }
-    draw();
+    const open = st.rows.get(st.open);
+    const shown = shownNow();
+    const index = shown.findIndex((it) => it.id === st.open);
+    if (index < 0 || !open?.querySelector('.cw-mail-cmp:not([hidden])')) return draw();
+    drawHead();
+    drawToast();
+    if (st.layout === "stack") return;
+    for (const [id, row] of st.rows) {
+      if (row === open) continue;
+      row.remove();
+      st.rows.delete(id);
+    }
+    for (const [i, it] of shown.entries()) {
+      if (i === index) continue;
+      const row = card(it);
+      st.rows.set(it.id, row);
+      list.insertBefore(row, i < index ? open : null);
+    }
   } };
   let attached = false;
   const observer =
