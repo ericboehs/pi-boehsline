@@ -77,8 +77,7 @@ the review prompt — so a renderer never reaches for a page global.
   prompts, replies and cost, repo status (branch, ahead/behind, staged,
   modified and untracked counts, last commit), UniiChat's live stats, and
   provider usage from `provider-usage.ts`'s shared cache (this session's
-  provider first; entries over a week old left out). The daemon leaves
-  out Codex because it can't verify the session's account. canvas.ts writes
+  provider first; entries over a week old left out). canvas.ts writes
   `info.json` after each reply and on a model, thinking level or compaction
   change; the daemon adds `git status` (with `GIT_OPTIONAL_LOCKS=0`, so it
   never takes the index lock) and the usage cache when the panel opens

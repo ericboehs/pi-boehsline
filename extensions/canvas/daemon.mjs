@@ -1795,10 +1795,6 @@ export async function sessionInfoOf(root, id, usagePath = USAGE_CACHE) {
   const dir = join(root, id);
   const meta = readJson(join(dir, "meta.json"), { id });
   const info = readJson(join(dir, "info.json"), null);
-  const cache = readJson(usagePath, null);
-  for (const key of Object.keys(cache ?? {})) {
-    if (key === "codex-window" || key.startsWith("codex-window:")) delete cache[key];
-  }
   const live = !meta.ended && pidAlive(meta.pid);
   return {
     live,
@@ -1806,7 +1802,7 @@ export async function sessionInfoOf(root, id, usagePath = USAGE_CACHE) {
     cwd: typeof meta.cwd === "string" ? meta.cwd : "",
     started: typeof meta.started === "string" ? meta.started : undefined,
     info,
-    usage: usageRows(cache, info?.model?.provider),
+    usage: usageRows(readJson(usagePath, null), info?.model?.provider),
     git: await gitInfo(meta.cwd),
   };
 }
