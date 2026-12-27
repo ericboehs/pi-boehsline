@@ -34,6 +34,7 @@ import { join } from "node:path";
 import { settingsFor } from "../../lib/config.ts";
 import { activateToolSearch } from "../../lib/tool-search.ts";
 import { latestUsage, publishUsage, type ProviderUsageSnapshot, type UsageWindowSnapshot } from "../../lib/usage-snapshot.ts";
+import { publishScheduledReset, type ScheduledReset } from "../../lib/scheduled-reset.ts";
 import { acquire, waitForLease } from "../../lib/usage-lease.ts";
 import {
   SLOW_BILLING_TIMEOUT_MS, BASETEN_TIMEOUT_MS, HOURLY_CACHE_TTL_MS,
@@ -41,7 +42,7 @@ import {
 } from "./billing.ts";
 import {
   type UsageDisplay, type CopilotQuotaMeta, type CopilotOoo,
-  isRateLimitError, providerApiKey, agentDirectory, parseResetDate, asRecord, asNumber,
+  isRateLimitError, usageDetail, providerApiKey, agentDirectory, parseResetDate, asRecord, asNumber,
   CLAUDE_WINDOW_CACHE_TTL_MS, SCRAPE_BACKGROUND_MIN_INTERVAL_MS, claudeModelFamily, CLAUDE_BILLING_STATUS,
   claudeBillingAlarm, FOOTER_COPILOT_OOO_EVENT, setCopilotOooOverride,
   fetchCodex, fetchClaudeSubscription, fetchCopilot, fetchGrok, fetchCerebras, fetchOllama, fetchOpencodeGo, fetchNexus,
@@ -85,6 +86,8 @@ interface CachedEntry {
   quota?: CopilotQuotaMeta;
   /** The windows behind `value`, as data (usage-snapshot: botsun's phone line and pushes). */
   windows?: UsageWindowSnapshot[];
+  /** Codex: an announced extra reset, for display only (`resetMs` and `windows` stay the true ones). */
+  scheduledReset?: ScheduledReset;
   fetchedAt: number;
 }
 
@@ -275,6 +278,7 @@ export function usageSnapshotFor(
 
 /** Publish a painted window chip's numbers; a driver without windows clears its own. */
 function publishUsageFor(driver: Driver, display: UsageDisplay, fetchedAt: number): void {
+  if (driver.id === "codex-window") publishScheduledReset(display);
   const state = stateFor(driver);
   const snap = usageSnapshotFor(driver.provider, display, {
     fetchedAt,
@@ -287,6 +291,7 @@ function publishUsageFor(driver: Driver, display: UsageDisplay, fetchedAt: numbe
 
 /** Clear the snapshot when it is this driver's (another provider's stays). */
 function clearUsageFor(driver: Driver): void {
+  if (driver.id === "codex-window") publishScheduledReset(undefined);
   const name = USAGE_PROVIDER_NAMES[driver.provider];
   if (name && latestUsage()?.provider === name) publishUsage(null);
 }
@@ -707,6 +712,8 @@ async function refreshDriver(
 
 /** `provider-usage` settings in boehsline.json. Minutes; 0 turns one off. */
 export const PROVIDER_USAGE_DEFAULTS = {
+  /** Pace the Codex week against an extra reset announced on codex-resets.com. False asks nothing. */
+  codexAnnouncedResets: true,
   backgroundPollMinutes: { xai: 30, "openai-api": 60, "anthropic-api": 60, fireworks: 60, baseten: 60, "fireworks-nexus": 15 },
 };
 /** Floor for a configured interval: background polls must never spam an API. */
@@ -880,6 +887,7 @@ function displayFromEntry(entry: CachedEntry): UsageDisplay {
     ...(entry.resetMs !== undefined ? { resetMs: entry.resetMs } : {}),
     ...(entry.resetDate !== undefined ? { resetDate: entry.resetDate } : {}),
     ...(Array.isArray(entry.windows) ? { windows: entry.windows } : {}),
+    ...(entry.scheduledReset ? { scheduledReset: entry.scheduledReset } : {}),
   };
 }
 
@@ -894,6 +902,8 @@ function cachedEntry(raw: unknown): CachedEntry | undefined {
     ...(typeof entry.resetMs === "number" && Number.isFinite(entry.resetMs) ? { resetMs: entry.resetMs } : {}),
     ...(typeof entry.resetDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(entry.resetDate) && parseResetDate(entry.resetDate)
       ? { resetDate: entry.resetDate } : {}),
+    ...(Array.isArray(entry.windows) ? { windows: entry.windows } : {}),
+    ...(entry.scheduledReset ? { scheduledReset: entry.scheduledReset } : {}),
     fetchedAt: entry.fetchedAt,
   };
 }
@@ -922,6 +932,7 @@ export function summarizeUsageCache(
     const entry = cachedEntryFor(cache, driver);
     if (!entry) return { id: driver.id, provider: driver.provider, status: "missing" };
     const ageMs = nowMs - entry.fetchedAt;
+    const detail = usageDetail(entry, nowMs);
     const fresh = ageMs >= 0 && ageMs < fileTtlFor(driver);
     return {
       id: driver.id,
@@ -929,7 +940,7 @@ export function summarizeUsageCache(
       status: fresh ? "fresh" : "stale",
       ...(ageMs >= 0 ? { ageMs } : {}),
       value: entry.value,
-      ...(entry.commandText !== undefined ? { commandText: entry.commandText } : {}),
+      ...(detail !== entry.value ? { commandText: detail } : {}),
       ...(entry.resetMs !== undefined ? { resetMs: entry.resetMs } : {}),
       ...(entry.resetDate !== undefined ? { resetDate: entry.resetDate } : {}),
       fetchedAt: entry.fetchedAt,
@@ -1162,7 +1173,7 @@ export default function providerUsage(pi: ExtensionAPI): void {
         }
 
         const display = await refreshDriver(pi, ctx, driver, { force: true });
-        const text = display ? (display.commandText ?? display.value) : null;
+        const text = display ? usageDetail(display) : null;
         ctx.ui.notify(text ?? "Usage is unavailable", text ? "info" : "error");
       },
     });
@@ -1207,7 +1218,7 @@ export default function providerUsage(pi: ExtensionAPI): void {
             status: "fresh",
             ageMs: 0,
             value: display.value,
-            ...(display.commandText !== undefined ? { commandText: display.commandText } : {}),
+            commandText: usageDetail(display),
             ...(display.resetMs !== undefined ? { resetMs: display.resetMs } : {}),
             ...(display.resetDate !== undefined ? { resetDate: display.resetDate } : {}),
             fetchedAt: Date.now(),

@@ -11,9 +11,12 @@ import { join } from "node:path";
 import { envOrSecret, readSecret, secretSourceLabel } from "../../lib/secrets.ts";
 import type { UsageWindowSnapshot } from "../../lib/usage-snapshot.ts";
 import { usageDirectory } from "../../lib/usage-cache.ts";
+import { activeReset, formatResetClock, scheduledResetNote, type ScheduledReset } from "../../lib/scheduled-reset.ts";
+import { announcedCodexReset } from "./codex-reset.ts";
 import { nexusDisplay, type NexusPlanUsage } from "./nexus.ts";
 import { toNumber, formatDollars, MissingBillingCredential } from "./billing.ts";
 
+export { formatResetClock };
 export const REQUEST_TIMEOUT_MS = 10_000;
 
 /** What a fetcher needs from pi: the extension passes its ctx, the headless
@@ -43,6 +46,15 @@ export interface UsageDisplay {
   quota?: CopilotQuotaMeta;
   /** The windows `value` formats, as data, for usage-snapshot (absent: not published). */
   windows?: UsageWindowSnapshot[];
+  /** Codex only: an announced extra reset. `resetMs` and `windows` stay the true ones. */
+  scheduledReset?: ScheduledReset;
+}
+
+/** The detail block with what depends on the time it is read: the announced reset, while it counts. */
+export function usageDetail(display: UsageDisplay, nowMs = Date.now()): string {
+  return [display.commandText ?? display.value, scheduledResetNote(display, nowMs)]
+    .filter((line) => line !== undefined)
+    .join("\n");
 }
 
 
@@ -148,34 +160,6 @@ async function fetchText(
 export function formatNumber(value: number): string {
   const rounded = Math.round(value * 10) / 10;
   return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
-}
-
-/** Compact local reset time: 3:45p, Sat 3:45p, Apr 1 3:45p. */
-export function formatResetClock(resetMs: number, nowMs = Date.now()): string {
-  const reset = new Date(resetMs);
-  const now = new Date(nowMs);
-  const hours24 = reset.getHours();
-  const minutes = String(reset.getMinutes()).padStart(2, "0");
-  const time = `${hours24 % 12 || 12}:${minutes}${hours24 >= 12 ? "p" : "a"}`;
-
-  if (
-    reset.getFullYear() === now.getFullYear() &&
-    reset.getMonth() === now.getMonth() &&
-    reset.getDate() === now.getDate()
-  ) {
-    return time;
-  }
-
-  const startOfReset = new Date(reset.getFullYear(), reset.getMonth(), reset.getDate()).getTime();
-  const startOfNow = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const daysAway = Math.round((startOfReset - startOfNow) / 86_400_000);
-  if (daysAway > 0 && daysAway < 7) {
-    const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" }).format(reset);
-    return `${weekday} ${time}`;
-  }
-
-  const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(reset);
-  return `${date} ${time}`;
 }
 
 export function agentDirectory(): string {
@@ -318,12 +302,17 @@ export async function fetchCodex(ctx: UsageContext): Promise<UsageDisplay> {
   if (!accessToken) throw new Error("OpenAI Codex authentication is unavailable");
 
   const accountId = accountIdFromJwt(accessToken);
-  const usage = (await fetchJson(USAGE_URL_CODEX, {
+  const headers = {
     authorization: `Bearer ${accessToken}`,
     ...(accountId ? { "chatgpt-account-id": accountId } : {}),
     "user-agent": "pi-codex-window/1.0",
-  })) as CodexUsageResponse;
-  return codexDisplay(usage);
+  };
+  const [usage, scheduledReset] = await Promise.all([
+    fetchJson(USAGE_URL_CODEX, headers) as Promise<CodexUsageResponse>,
+    announcedCodexReset(),
+  ]);
+  const display = codexDisplay(usage);
+  return scheduledReset && activeReset({ ...display, scheduledReset }) ? { ...display, scheduledReset } : display;
 }
 
 /** The soonest window reset: what a chip paces against, and what the shared

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { ScheduledReset } from "./scheduled-reset.ts";
 
 export interface UsageCacheEntry {
 	value?: string;
@@ -9,6 +10,8 @@ export interface UsageCacheEntry {
 	fetchedAt?: number;
 	quota?: { usedPercent?: number; remaining?: number; resetDate?: string; cycleEnd?: number };
 	windows?: Array<{ label?: string; percent?: number; resets_at?: string }>;
+	/** Codex: an announced extra reset, for display only. Never wait for it or act on it. */
+	scheduledReset?: ScheduledReset;
 }
 
 export type UsageCache = Record<string, UsageCacheEntry>;

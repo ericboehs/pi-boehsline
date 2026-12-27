@@ -56,6 +56,7 @@ import { basename, dirname, join, sep } from "node:path";
 import { linkedWorktree } from "../../lib/worktree.ts";
 import { agentDir } from "../../lib/agent-dir.ts";
 import { onFooterTap, publishFooter, publishStatuses } from "../../lib/footer-snapshot.ts";
+import { formatResetClock, publishedScheduledReset, scheduledElapsedPercent, SCHEDULED_MARK, type ActiveReset } from "../../lib/scheduled-reset.ts";
 import { projectTrusted } from "../../lib/project-trust.ts";
 import { piGit } from "../../lib/safe-git.ts";
 
@@ -1998,9 +1999,27 @@ function paceColor(pace: number): number | string {
   return BRIGHT_BLACK;
 }
 
-function paceWarningColorCode(value: string): number | string {
+type GroupPace = (group: string) => number | undefined;
+
+/** A codex chip while an extra reset is announced: the week says when, and paces against that. */
+export function scheduledChip(value: string, reset: ActiveReset, nowMs = Date.now()): { value: string; paceOf: GroupPace } {
+  const isWeek = (group: string) => /^\d+(?:\.\d+)?\/7D:/.test(group);
+  const clock = `${formatResetClock(reset.at, nowMs)}${SCHEDULED_MARK}`;
+  return {
+    value: windowGroups(value)
+      .map((group) => !isWeek(group) ? group
+        : group.includes("\u21bb") ? group.replace(/\u21bb.*$/, `\u21bb${clock}`) : `${group} ${clock}`)
+      .join(" "),
+    paceOf: (group) => {
+      const percent = isWeek(group) ? /:\s+(\d+(?:\.\d+)?)%/.exec(group)?.[1] : undefined;
+      return percent === undefined ? parseWindowPace(group) : Number.parseFloat(percent) - scheduledElapsedPercent(reset, nowMs);
+    },
+  };
+}
+
+function paceWarningColorCode(value: string, paceOf: GroupPace = parseWindowPace): number | string {
   if (value.includes("\u21bb")) return RED;
-  const pace = parseWindowPace(value);
+  const pace = paceOf(value);
   if (pace !== undefined) return paceColor(pace);
   // Legacy fallback: stale cache entries still carry trailing !s.
   const bangs = /!+$/.exec(value)?.[0].length ?? 0;
@@ -2045,10 +2064,10 @@ export type UsagePace = { limit: true } | { unknown: true } | { worst: number; l
 
 /** The worst window of a usage chip: one at its limit wins, then the most
  *  ahead, named by its span when there are several windows. */
-export function usagePace(value: string): UsagePace {
+export function usagePace(value: string, paceOf: GroupPace = parseWindowPace): UsagePace {
   const groups = windowGroups(value);
   if (groups.some((group) => group.includes("\u21bb"))) return { limit: true };
-  const paces = groups.map(parseWindowPace);
+  const paces = groups.map((group) => paceOf(group));
   if (paces.length === 0 || paces.some((pace) => pace === undefined)) return { unknown: true };
   let worst = -Infinity;
   let letter: string | undefined;
@@ -2081,8 +2100,8 @@ export function usageChipHidden(when: string | undefined, pace: UsagePace): bool
  * The mark carries the worst window's span letter (↓6w) whenever the chip has
  * more than one window: with no window labels around, it's the only name.
  */
-export function renderMiniUsage(value: string, withPoints = false): string | undefined {
-  const pace = usagePace(value);
+export function renderMiniUsage(value: string, withPoints = false, paceOf: GroupPace = parseWindowPace): string | undefined {
+  const pace = usagePace(value, paceOf);
   if ("limit" in pace) return color(RED, "↓");
   if ("unknown" in pace) return undefined;
   return paceMark(pace.worst, withPoints, pace.letter ?? "");
@@ -2146,30 +2165,30 @@ function parseWindowValue(group: string): string | undefined {
 }
 
 /** Render provider windows long, or percentages-only compact "4%/33%" form. */
-function renderWindowUsage(value: string, compact: boolean, showPace = false): string {
+function renderWindowUsage(value: string, compact: boolean, showPace = false, paceOf: GroupPace = parseWindowPace): string {
   const groups = windowGroups(value);
   // Only multi-window chips name their windows: one window needs no name.
   const multi = groups.length > 1;
   const mark = (group: string) => {
-    const pace = showPace ? parseWindowPace(group) : undefined;
+    const pace = showPace ? paceOf(group) : undefined;
     return pace === undefined ? "" : paceMark(pace, true, multi ? windowSpanLetter(group) ?? "" : "");
   };
   if (!compact) {
     return groups
-      .map((group) => withPaceMark(paceWarningColorCode(group), stripBangs(group), mark(group)))
+      .map((group) => withPaceMark(paceWarningColorCode(group, paceOf), stripBangs(group), mark(group)))
       .join(" ");
   }
   const values = groups.map(parseWindowValue);
   if (values.some((window) => window === undefined)) {
     // Unknown producer format: preserve it rather than guessing destructively.
     return groups
-      .map((group) => color(paceWarningColorCode(group), stripBangs(group)))
+      .map((group) => color(paceWarningColorCode(group, paceOf), stripBangs(group)))
       .join(" ");
   }
   return (values as string[])
     .map((window, index) => {
       const group = groups[index] as string;
-      return withPaceMark(paceWarningColorCode(group), window, mark(group));
+      return withPaceMark(paceWarningColorCode(group, paceOf), window, mark(group));
     })
     .join(color(BRIGHT_BLACK, "/"));
 }
@@ -2798,12 +2817,14 @@ export default function footerExtension(pi: ExtensionAPI): void {
           ],
           ...INLINE_STATUS_KEYS.map((key) => {
             const raw = statuses.get(key);
-            const value = raw ? stripAllowanceArrow(raw) : raw;
+            const plain = raw ? stripAllowanceArrow(raw) : raw;
+            const reset = plain && key === "codex-window" ? publishedScheduledReset() : undefined;
+            const { value, paceOf } = plain && reset ? scheduledChip(plain, reset) : { value: plain, paceOf: parseWindowPace };
             // Per-window coloring: a red 5h shouldn't paint the week red too.
-            if (!value || usageChipHidden(shown().usageWhen, usagePace(value))) return ["usage", ""] as const;
+            if (!value || usageChipHidden(shown().usageWhen, usagePace(value, paceOf))) return ["usage", ""] as const;
             const showPace = shown().usagePace === "on";
-            const mini = usageMode === "mini" ? renderMiniUsage(value, showPace) : undefined;
-            return ["usage", mini ?? renderWindowUsage(value, usageMode !== "detailed", showPace)] as const;
+            const mini = usageMode === "mini" ? renderMiniUsage(value, showPace, paceOf) : undefined;
+            return ["usage", mini ?? renderWindowUsage(value, usageMode !== "detailed", showPace, paceOf)] as const;
           }),
           ["boot", showBoot ? theme.fg("dim", `⚡${formatMs(bootMs as number)}`) : ""],
           // Waiting for the first token: the TTFT counts up, dim (detailed

@@ -28,6 +28,19 @@ A chip shows only while you're on that provider. Fetches never block startup or 
 
 Chips refresh when a session starts, when you switch models, after each turn, and on a 2-minute poll. The poll only calls provider APIs during a run or within 10 minutes of the last turn. An idle session reads the shared cache file instead, picking up whatever an active session fetched, and its next turn refreshes right away. After each turn a session also adopts any newer value in the shared file, even while its own copy is still fresh.
 
+## Announced Codex resets
+
+OpenAI sometimes announces an extra Codex reset. While [codex-resets.com](https://codex-resets.com) lists one, the Codex week is paced from its start to that time instead of to the weekly reset. The footer chip shows the time with a `*` (`14% Sun 6:00p*`), and the details add "extra reset announced for Sun 6:00p, then weekly Sat 4:23p".
+
+- It counts only while its status is `scheduled`, its type is `regular` (a banked one is used by hand), and its time is ahead and before the true weekly reset. The 5h window never changes. If the time passes and nothing happened, the weekly pace is back at the next repaint.
+- The site is asked only along with a Codex usage fetch, at most once per 15 minutes per computer (stamped in `usage-codex-reset.json` first, failures included), with its ETag, a 2-second timeout and a 64 KB limit. Nothing about your account is sent, and only the date is kept. While the site is down or odd, the last good answer counts for 6 hours.
+- In `usage-cache.json` it is its own optional field on `codex-window`: `scheduledReset: { at, until }` (ms). `resetMs` and `windows` stay the true ones. Anything that waits for a reset or acts on one must use those, not the announcement.
+
+```jsonc
+// ~/.pi/agent/boehsline.json: off, and the site is never asked
+{ "provider-usage": { "codexAnnouncedResets": false } }
+```
+
 ## Background polls
 
 A provider nobody is on would never refresh: its cache entry goes stale, and its OAuth token expires unrefreshed. So SuperGrok (`xai`) is also polled every 30 minutes while any pi is running, whatever model it uses, as long as you are signed in with `/login` (never with an `xai-` API key). Set the interval per provider:

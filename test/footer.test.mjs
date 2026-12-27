@@ -1287,6 +1287,34 @@ test("Usage pace on: each window's mark follows its %, in compact, detailed and 
   });
 });
 
+test("an announced extra Codex reset: the week's color, mark and time follow it until it passes", async () => {
+  const hour = 3_600_000;
+  const startAt = Date.now() - 3.2 * hour;
+  const publish = (at) => {
+    globalThis.__piCodexScheduledReset = {
+      windows: [{ label: "week", percent: 14, resets_at: new Date(startAt + 7 * 24 * hour).toISOString() }],
+      scheduledReset: { at, until: Date.now() + hour },
+    };
+  };
+  const chip = { statuses: new Map([["codex-window", "0.1/7D: 14%"]]) };
+  try {
+    let ui = await mount(chip);
+    assert.match(ui.raw()[0], /\x1B\[38;5;208m14%\x1B/, "12 ahead of the week: orange");
+    publish(startAt + 25.6 * hour);
+    ui = await mount(chip);
+    assert.match(ui.plain()[0], / 14% (\w+ )?\d+:\d\d[ap]\*$/);
+    assert.match(ui.raw()[0], /\x1B\[90m14% /, "on pace for the announced one: gray");
+    ui = await mount({ statuses: new Map([["grok-window", "0.1/7D: 14%"]]) });
+    assert.match(ui.plain()[0], / 14%$/, "only Codex");
+    publish(Date.now() - 1);
+    ui = await mount(chip);
+    assert.match(ui.plain()[0], / 14%$/, "passed: the weekly numbers again");
+    assert.match(ui.raw()[0], /\x1B\[38;5;208m14%\x1B/);
+  } finally {
+    delete globalThis.__piCodexScheduledReset;
+  }
+});
+
 test("legacy trailing !s are stripped and still color by pace", async () => {
   const ui = await mount({ statuses: new Map([["codex-window", "2.1/7D: 55%!!!"]]) });
   // Compact by default: just the percent, no bangs, still red (>20 ahead).

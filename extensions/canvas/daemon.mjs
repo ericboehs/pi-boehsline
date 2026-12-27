@@ -30,6 +30,7 @@ import { systemTheme, themeDefault } from "./theme.mjs";
 import { argvFor, run as runDirectAction, noteFor, MAY_HAVE_SENT, ACTION_TIMEOUT_MS } from "./actions.mjs";
 import { IMG_HEADERS, createImageProxy, readImageSecret, signBodyHtml } from "./image-proxy.mjs";
 import { BODY_HTML_MAX } from "./nav.mjs";
+import { scheduledResetNote } from "../../lib/scheduled-reset.ts";
 import { prepareGit, safeGitEnv } from "../../lib/safe-git.ts";
 
 import { MEETING_STATE_DIR, MeetingFeed, notesDirPath, notesFilePath } from "./meeting-feed.mjs";
@@ -1712,10 +1713,13 @@ export function usageRows(cache, provider, now = Date.now()) {
   const rows = [];
   for (const [key, e] of [...best, ...unknown]) {
     const [prov, label] = USAGE_DRIVERS[key] || ["", key];
+    // An announced extra Codex reset is a line in the details; "resets" stays the window's own.
+    const note = key === "codex-window" ? scheduledResetNote(e, now) : undefined;
+    const detail = [typeof e.commandText === "string" && e.commandText !== e.value ? e.commandText : undefined, note].filter(Boolean).join("\n");
     rows.push({
       label,
       value: plain(e.value, 200),
-      ...(typeof e.commandText === "string" && e.commandText !== e.value ? { detail: plain(e.commandText, 2000) } : {}),
+      ...(detail ? { detail: plain(detail, 2000) } : {}),
       ...(typeof e.resetMs === "number" ? { resetAt: new Date(e.resetMs).toISOString() } : typeof e.resetDate === "string" ? { resetDate: plain(e.resetDate, 20) } : {}),
       fetchedAt: new Date(e.fetchedAt).toISOString(),
       ...(prov && prov === provider ? { current: true } : {}),
