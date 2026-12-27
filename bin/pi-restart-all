@@ -16,7 +16,7 @@
 # A record counts only when it is a regular file of ours named <pid>.json and that pid is a "pi"
 # process on the pane's tty. Sessions without the extension are listed: /reload them once.
 # --reload-old types /reload into those that agent-link shows idle (~/.claude/sessions/<pid>.json);
-# text left unsent in such a pane's editor would be sent along with it.
+# pi must own the foreground outside copy mode; this clears the current editor line.
 # One restart of a pi at a time: the first run to claim it (claim-<pid> in the state folder) does it,
 # any other says it is already restarting and leaves it alone.
 #
@@ -233,11 +233,14 @@ resume_command() {
 editor_cleared() { ! tmux -S "$1" capture-pane -p -t "$2" | grep -v "^[[:space:]]*$" | tail -n 3 | grep -qF -- "$3"; }
 
 reload_binding() {
-  local start server
+  local start server job pg fg state extra
   start=$(started "$pi_pid") && [ -n "$start" ] || return 1
   pi_in_pane "$sock" "$pane" "$pi_pid" || return 1
-  server=$(tmux -S "$sock" display-message -p -t "$pane" '#{pid} #{pane_id} #{pane_tty} #{pane_synchronized}') || return 1
-  case "$server" in *" $pane /dev/"*' 0') ;; *) return 1 ;; esac
+  server=$(tmux -S "$sock" display-message -p -t "$pane" '#{pid} #{pane_id} #{pane_tty} #{pane_synchronized} #{pane_in_mode}') || return 1
+  [[ $server =~ ^[0-9]+\ $pane\ /dev/[^[:space:]]+\ 0\ 0$ ]] || return 1
+  job=$(ps -o pgid=,tpgid=,stat= -p "$pi_pid" 2>/dev/null) || return 1
+  read -r pg fg state extra <<< "$job"
+  [[ $job != *$'\n'* && -z $extra && $pg =~ ^[1-9][0-9]*$ && $pg = "$fg" && $state =~ ^[RISDU] ]] || return 1
   [ ! -e "$live/$pi_pid.json" ] || return 1
   printf '%s\n' "$start" "$server"
 }

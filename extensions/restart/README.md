@@ -29,8 +29,8 @@ goes away with it; one left by a run that was killed doesn't count.
 It runs in the background (under the tmux server, so it can restart the pi that started it) and
 logs to `~/.local/state/pi-restart/last.log`. `--dry-run` lists what it would do, `--only %12`
 restarts one pane. Sessions started before this extension are listed; `/reload` them once, or
-pass `--reload-old` to type `/reload` into the ones agent-link shows idle (text left unsent in
-that pane's editor would be sent with it).
+pass `--reload-old` to type `/reload` only when agent-link shows idle and pi still owns the
+foreground. It skips stopped jobs and panes in copy mode. Save drafts first: it clears the editor line.
 
 With `--only`, `--session FILE` resumes that file instead of the record's, and `--cd DIR` types
 `cd -- DIR && pi --session FILE` (a respawned pane's shell starts in `DIR` too), quoting both with

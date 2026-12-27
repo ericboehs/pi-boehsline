@@ -310,7 +310,7 @@ const FAKE_START = "Thu Dec 24 23:00:00 2026";
 const claimOf = (f) => path.join(f.state, "pi-restart", `claim-${f.pid}`);
 const claimed = (file) => { try { return readlinkSync(file); } catch { return null; } };
 
-for (const conflict of ["claimed", "appeared", "changed start", "changed server", "missing binding"]) {
+for (const conflict of ["claimed", "appeared", "changed start", "changed server", "missing binding", "stopped", "background", "unknown job", "copy mode", "changed foreground"]) {
 	test(`temporary --reload-old leaves a ${conflict} pi alone`, async t => {
 		const f = await fake(t);
 		const peers = path.join(f.root, ".claude", "sessions");
@@ -323,6 +323,7 @@ case "$*" in
   -ax*) echo '${f.pid} 22 pi' ;;
   *args=*) echo pi ;;
   *tty=*) echo ttys999 ;;
+  *tpgid=*) ${conflict === 'changed foreground' ? `if [ -e '${f.root}/job' ]; then echo '22 33 S'; else touch '${f.root}/job'; echo '22 22 S+'; fi` : `echo '${({ stopped: '22 22 T+', background: '22 33 S', 'unknown job': '-1 -1 S' })[conflict] ?? '22 22 S+'}'`} ;;
   *lstart=*) if [ -e '${f.root}/new-start' ]; then echo different; else echo '${FAKE_START}'; fi ;;
 esac`);
 		executable(path.join(f.root, "bin", "tmux"), `#!/bin/bash
@@ -330,7 +331,7 @@ printf '%s\\n' "$*" >> '${f.log}'
 case "$*" in
   list-panes*) echo '%12 22 test'; ${conflict === "appeared" ? `touch '${f.file}'` : ":"} ;;
   *socket_path*) echo '${f.socket}' ;;
-  *'#{pid}'*) ${conflict === 'missing binding' ? 'exit 1' : "echo '77 %12 /dev/ttys999 0'"}
+  *'#{pid}'*) ${conflict === 'missing binding' ? 'exit 1' : `echo '77 %12 /dev/ttys999 0 ${conflict === 'copy mode' ? 1 : 0}'`}
     ${conflict === "changed start" ? `touch '${f.root}/new-start'` : conflict === "changed server" ? `if [ -e '${f.root}/once' ]; then echo changed; fi\n    touch '${f.root}/once'` : ":"} ;;
   *pane_tty*) echo /dev/ttys999 ;;
 esac`);
