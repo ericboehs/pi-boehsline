@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { envOrSecret, readSecret, secretSourceLabel } from "../../lib/secrets.ts";
 import type { UsageWindowSnapshot } from "../../lib/usage-snapshot.ts";
 import { usageDirectory } from "../../lib/usage-cache.ts";
-import { activeReset, formatResetClock, scheduledResetNote, type ScheduledReset } from "../../lib/scheduled-reset.ts";
+import { activeReset, formatResetClock, lateReset, scheduledResetNote, type ScheduledReset } from "../../lib/scheduled-reset.ts";
 import { announcedCodexReset } from "./codex-reset.ts";
 import { savedResetsNote, type SavedResets } from "../../lib/saved-resets.ts";
 import { savedCodexResets } from "./codex-saved.ts";
@@ -317,7 +317,9 @@ export async function fetchCodex(ctx: UsageContext): Promise<UsageDisplay> {
   ]);
   const savedResets = await savedCodexResets(usage, (url, timeoutMs) => fetchJson(url, headers, timeoutMs));
   const display = { ...codexDisplay(usage), ...(savedResets ? { savedResets } : {}) };
-  return scheduledReset && activeReset({ ...display, scheduledReset }) ? { ...display, scheduledReset } : display;
+  if (!scheduledReset) return display;
+  const announced = { ...display, scheduledReset };
+  return activeReset(announced) || lateReset(announced) ? announced : display;
 }
 
 /** The soonest window reset: what a chip paces against, and what the shared

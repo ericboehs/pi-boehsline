@@ -45,6 +45,15 @@ export function activeReset(source: ScheduledResetSource | undefined, nowMs = Da
 	return { at: reset.at, weeklyAt, startAt };
 }
 
+/** How long an announced reset that hasn't come stays in the cache, for Botsun to say it is late. */
+export const LATE_RESET_MS = 6 * 3_600_000;
+
+/** An announced reset whose time passed while the week it should have ended goes on. It paces nothing. */
+export function lateReset(source: ScheduledResetSource | undefined, nowMs = Date.now()): boolean {
+	const at = source?.scheduledReset?.at;
+	return finite(at) && at <= nowMs && nowMs < at + LATE_RESET_MS && activeReset(source, at - 1) !== undefined;
+}
+
 /** How much of the time from the week's start to the announced reset is gone, 0 to 100. */
 export function scheduledElapsedPercent(reset: ActiveReset, nowMs = Date.now()): number {
 	return Math.max(0, Math.min(100, ((nowMs - reset.startAt) / (reset.at - reset.startAt)) * 100));

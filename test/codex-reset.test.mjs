@@ -90,7 +90,7 @@ test("what doesn't count: banked, not scheduled, passed, later than weekly, a ba
   const cases = {
     banked: { reset_type: "banked" },
     cancelled: { status: "cancelled" },
-    passed: { scheduled_for: new Date(Date.now() - MINUTE).toISOString() },
+    "passed long ago": { scheduled_for: new Date(Date.now() - 6 * HOUR - MINUTE).toISOString() },
     "later than weekly": { scheduled_for: new Date(env.weeklyAt + HOUR).toISOString() },
     "a bad date": { scheduled_for: "tomorrow at six" },
     "a date without a zone": { scheduled_for: new Date(Date.now() + HOUR).toISOString().slice(0, -1) },
@@ -108,6 +108,37 @@ test("what doesn't count: banked, not scheduled, passed, later than weekly, a ba
   rmSync(env.stateFile, { force: true });
   env.site = ok(answer());
   assert.ok((await codex()).scheduledReset);
+});
+
+test("a late one stays in the entry for six hours, paces nothing, and goes when the week starts over", async (t) => {
+  const env = setup(t, ok(answer()));
+  env.weeklyAt -= 2 * 24 * HOUR; // the week began two days ago
+  await codex();
+  const passed = (ago, goodAgo = ago) => {
+    const now = Date.now();
+    writeFileSync(env.stateFile, JSON.stringify({ checkedAt: now - 15 * MINUTE, goodAt: now - goodAgo, at: now - ago }));
+  };
+  env.site = ok({ data: { scheduled_reset: null } });
+  passed(HOUR);
+  const display = await codex();
+  assert.ok(Math.abs(display.scheduledReset.at - (Date.now() - HOUR)) < MINUTE, "though the site dropped it");
+  assert.equal(activeReset(display), undefined);
+  assert.equal(scheduledResetNote(display), undefined);
+  assert.ok((await codex()).scheduledReset, "and between requests");
+  passed(6 * HOUR + MINUTE);
+  assert.equal((await codex()).scheduledReset, undefined, "six hours over");
+  env.site = ok(answer({ scheduled_for: new Date(Date.now() - 6 * HOUR - MINUTE).toISOString() }));
+  passed(6 * HOUR + MINUTE);
+  assert.equal((await codex()).scheduledReset, undefined, "even while the site still lists it");
+  env.site = ok({ data: { scheduled_reset: null } });
+  passed(-HOUR, HOUR);
+  assert.equal((await codex()).scheduledReset, undefined, "called off before its time: not late");
+  env.site = () => new Response("", { status: 500 });
+  passed(HOUR, 8 * HOUR);
+  assert.equal((await codex()).scheduledReset, undefined, "already too old to trust when its time came");
+  passed(HOUR);
+  env.weeklyAt = Math.floor((Date.now() - HOUR / 2 + WEEK) / 1000) * 1000;
+  assert.equal((await codex()).scheduledReset, undefined, "it came");
 });
 
 test("one request per 15 minutes, failed ones included, and the ETag goes back", async (t) => {

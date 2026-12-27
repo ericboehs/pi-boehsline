@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { settingsFor } from "../../lib/config.ts";
-import type { ScheduledReset } from "../../lib/scheduled-reset.ts";
+import { LATE_RESET_MS, type ScheduledReset } from "../../lib/scheduled-reset.ts";
 import { usageDirectory } from "../../lib/usage-cache.ts";
 
 export const CODEX_RESETS_URL = "https://codex-resets.com/api/v1/status";
@@ -113,11 +113,13 @@ async function ask(known: State, nowMs: number): Promise<State | undefined> {
   }
   const found = parseAnnouncement(JSON.parse(await boundedText(response)));
   if (!found) return undefined;
+  // One whose time has passed may be late: the site dropping it doesn't end that (fetchCodex judges it).
+  if (found.at === undefined && known.at !== undefined && known.at <= nowMs && nowMs < known.at + LATE_RESET_MS) found.at = known.at;
   const etag = response.headers.get("etag");
   return { checkedAt: nowMs, goodAt: nowMs, ...found, ...(etag && etag.length <= 200 ? { etag } : {}) };
 }
 
-/** The announced reset the last good answer named, asking the site when it is due. Never throws. */
+/** The reset the last good answer named, asking the site when it is due. The caller judges whether it counts. Never throws. */
 export async function announcedCodexReset(nowMs = Date.now()): Promise<ScheduledReset | undefined> {
   try {
     if (settingsFor("provider-usage", { codexAnnouncedResets: true }).codexAnnouncedResets !== true) return undefined;
@@ -133,9 +135,8 @@ export async function announcedCodexReset(nowMs = Date.now()): Promise<Scheduled
         writeState(CODEX_RESETS_FILE, state);
       }
     }
-    if (typeof state.at !== "number" || typeof state.goodAt !== "number" || state.at <= nowMs) return undefined;
-    const until = state.goodAt + CODEX_RESETS_KEEP_MS;
-    return until > nowMs ? { at: state.at, until } : undefined;
+    if (typeof state.at !== "number" || typeof state.goodAt !== "number") return undefined;
+    return { at: state.at, until: state.goodAt + CODEX_RESETS_KEEP_MS };
   } catch {
     return undefined;
   }
