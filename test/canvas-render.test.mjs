@@ -3400,13 +3400,19 @@ test('temporary DOM deferred instruction leaves a neighboring mail reply and row
   assert.match(sent[1], /neighbor draft/);
 });
 
+function temporaryTalk(fetch) {
+  const page = readFileSync(new URL('../extensions/canvas/page.mjs', import.meta.url), 'utf8');
+  return Function('fetch', 'h', `
+    const CFG = {}, pageHooks = {}, currentSession = 'sample', apiUrl = String, toast = () => {}, stateOf = () => 'idle';
+    const matchMedia = () => ({}), copyButton = get => h('button', {}, get());
+    ${page.slice(page.indexOf('const talk = '), page.indexOf('async function sendOrCopy('))}
+    return { postToPi, talkUpdate, talk };`)(fetch, render.h);
+}
+
 for (const how of ['failed', 'followUp']) {
-  test(`temporary page waits for matching ${how} ack before finishing a deck card`, async () => {
-    const page = readFileSync(new URL('../extensions/canvas/page.mjs', import.meta.url), 'utf8');
-    const { postToPi, talkUpdate } = Function('fetch', 'setTimeout', `
-      const CFG = {}, currentSession = 'sample', apiUrl = String, toast = () => {}, stateOf = () => 'idle';
-      ${page.slice(page.indexOf('const talk = '), page.indexOf('async function sendOrCopy('))}
-      return { postToPi, talkUpdate };`)(async () => Response.json({ id: 'mine' }), () => {});
+  test(`temporary page finishes a deck card on POST result: ${how}`, async () => {
+    const post = Promise.withResolvers();
+    const { postToPi, talkUpdate, talk } = temporaryTalk(() => post.promise);
     const update = (id) => talkUpdate({ live: true, acks: [{ id, how }] });
     update('other');
     const el = render.renderWidget({ type: 'triage-deck', layout: 'stack', items: [{ id: '9', source: 'slack', title: 'Plan', actions: [{ label: 'Reply', prompt: 'Reply soon' }] }] }, { onSend: p => postToPi(p, 'followUp', true) });
@@ -3419,11 +3425,78 @@ for (const how of ['failed', 'followUp']) {
     await new Promise(setImmediate);
     assert.equal(ta.disabled, true);
     assert.equal(ta.value, 'edited');
-    update('mine');
+    post.resolve(how === 'failed' ? new Response('refused', { status: 409 }) : Response.json({ id: 'mine' }));
     await new Promise(setImmediate);
     assert.equal(ta.disabled, false);
     assert.equal(ta.value, how === 'failed' ? 'edited' : '');
     assert.equal(Boolean(el.querySelector('.cw-deck-done-count')), how !== 'failed');
+    if (how !== 'failed') {
+      assert.match(talk.waiting.textContent, /Waiting for pi/);
+      update('mine');
+      assert.match(talk.st.textContent, /queued for after/);
+    } else assert.match(talk.st.textContent, /Not sent/);
+  });
+}
+
+test('temporary page keeps stored text recoverable after end and failed ack without resending', async () => {
+  const posts = [];
+  const { talk, talkUpdate } = temporaryTalk(async (_, opts) => {
+    posts.push(JSON.parse(opts.body).text);
+    return Response.json({ id: 'mine' });
+  });
+  talkUpdate({ live: true });
+  const draft = 'sample '.repeat(20) + '\nsecond line';
+  talk.input.value = draft;
+  click(talk.btn);
+  talkUpdate({ live: false, waiting: true });
+  await new Promise(setImmediate);
+  assert.equal(talk.input.value, '');
+  assert.equal(talk.input.readOnly, false);
+  assert.match(talk.waiting.textContent, /open this chat again/);
+  talkUpdate({ live: true, waiting: true });
+  assert.match(talk.waiting.textContent, /Waiting for pi/);
+  talk.input.value = 'another draft';
+  talkUpdate({ live: true, acks: [{ id: 'mine', how: 'failed' }] });
+  assert.equal(talk.waiting.textContent, '');
+  assert.equal(talk.box.querySelector('pre').textContent, draft);
+  assert.equal(talk.box.querySelector('.bad button').textContent, draft);
+  assert.equal(talk.input.value, 'another draft');
+  assert.deepEqual(posts, [draft]);
+});
+
+for (const outcome of ['Undo', 'refused', 'stored']) {
+  test(`temporary page guards Send review until ${outcome}`, async t => {
+    const page = readFileSync(new URL('../extensions/canvas/page.mjs', import.meta.url), 'utf8');
+    const posts = [], timers = [], post = Promise.withResolvers();
+    const { rvSend, rv, bar } = Function('h', 'setTimeout', 'postToPi', `
+      const CFG = {}, talk = { live: true }, canSend = () => true, shortText = String, toast = () => {};
+      const rv = { comments: [{ id: '1', sec: 'sample', text: 'first' }], summary: 'sample', verdict: 'comment' };
+      const rvState = () => rv, rvPending = () => rv.comments.filter(c => !c.sent), rvSections = [], rvOpen = null;
+      const rvSave = () => {}, rvRepaint = () => {}, REVIEW_VERDICTS = {}, reviewMessage = JSON.stringify;
+      ${page.slice(page.indexOf('async function sendOrCopy('), page.indexOf('// ── review mode'))}
+      ${page.slice(page.indexOf('function rvBtn('), page.indexOf('\n}', page.indexOf('function rvBtn(')) + 2)}
+      ${page.slice(page.indexOf('let rvBarEl ='), page.indexOf('// The gutter: press'))}
+      reviewBar();
+      return { rvSend, rv, bar: rvBarEl };`)(render.h, fn => timers.push(fn), msg => (posts.push(msg), post.promise));
+    t.after(() => { bar.remove(); document.querySelector('.undo-toast')?.remove(); document.body.classList.remove('rv-on'); });
+    const send = bar.querySelector('.rv-send');
+    const first = rvSend({});
+    assert.ok(send.disabled);
+    if (outcome === 'Undo') click(document.querySelector('.undo-toast button'));
+    else {
+      timers.shift()();
+      rv.comments.push({ id: '2', sec: 'sample', text: 'second' });
+      void rvSend({});
+      assert.equal(timers.length, 0);
+      assert.ok(send.disabled);
+      post.resolve(outcome === 'stored');
+    }
+    await first;
+    assert.equal(send.disabled, false);
+    assert.equal(posts.length, outcome === 'Undo' ? 0 : 1);
+    assert.equal(Boolean(rv.comments[0].sent), outcome === 'stored');
+    assert.equal(rv.summary, outcome === 'stored' ? '' : 'sample');
+    assert.equal(rv.comments[1]?.sent, undefined);
   });
 }
 

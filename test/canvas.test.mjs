@@ -113,6 +113,22 @@ for (const phase of ["compacting", "between runs", "aborting"]) {
   });
 }
 
+test('temporary inbox reports waiting through session end and clears on resume', t => {
+  const { root, mk } = tempRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mk('sample', { pid: process.pid });
+  const { id } = queueMessage(root, 'sample', { text: 'sample instruction' });
+  assert.equal(sessionState(root, 'sample').waiting, true);
+  mk('sample', { ended: '2026-01-01T00:00:00Z' });
+  assert.equal(sessionState(root, 'sample').waiting, true);
+  mk('sample', { pid: process.pid });
+  assert.deepEqual(claimInbox(join(root, 'sample')).map(m => m.id), [id]);
+  assert.equal(sessionState(root, 'sample').waiting, false);
+  ackInbox(join(root, 'sample'), [{ id, how: 'failed' }]);
+  mk('sample', { ended: '2026-01-02T00:00:00Z' });
+  assert.equal(sessionState(root, 'sample').acks[0].how, 'failed');
+});
+
 test("talk-back: queueMessage writes the inbox, claimInbox takes it once, ackInbox reports back", () => {
   const { root, mk } = tempRoot();
   try {

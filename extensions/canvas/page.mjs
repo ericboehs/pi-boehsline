@@ -1260,7 +1260,7 @@ function replyPart(reply) {
 // session's inbox, canvas.ts sends it with pi.sendUserMessage and acks it in
 // inbox-ack.json, which comes back in the state as `acks`.
 
-const talk = { live: false, busy: false, pending: new Map(), box: null, input: null, st: null, btn: null };
+const talk = { live: false, busy: false, sent: new Map(), box: null, input: null, st: null, btn: null };
 const HOW = { prompt: "started a turn", steer: "steered the running turn", followUp: "queued for after this turn" };
 const shortText = (t, n = 60) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
 
@@ -1292,7 +1292,8 @@ function talkBox() {
     go(e.altKey ? "followUp" : "steer");
   });
   btn.addEventListener("click", (e) => go(e.altKey ? "followUp" : "steer"));
-  Object.assign(talk, { box: h("div", { class: "talk" }, h("div", { class: "talk-row" }, input, btn), st), input, st, btn });
+  const waiting = h("div", { class: "talk-st", role: "status" });
+  Object.assign(talk, { box: h("div", { class: "talk" }, h("div", { class: "talk-row" }, input, btn), waiting, st), input, waiting, st, btn });
   talkState();
   return talk.box;
 }
@@ -1312,7 +1313,7 @@ function talkSay(text, tone = "") {
   talk.st.className = `talk-st${tone ? ` ${tone}` : ""}`;
 }
 
-/** Queue a message for this session's pi; true on matching delivery (or a successful host handoff). `loud`: also toast how it went (sent from a button, maybe far from the box). */
+/** Queue a message for this session's pi; true once the daemon stores it (or a successful host handoff). `loud`: also toast how it went (sent from a button, maybe far from the box). */
 async function postToPi(text, mode = "steer", loud = false) {
   const short = shortText(text);
   if (CFG.readonly) {
@@ -1332,13 +1333,12 @@ async function postToPi(text, mode = "steer", loud = false) {
     const res = await fetch(apiUrl(`/s/${encodeURIComponent(currentSession)}/send`), { method: "POST", headers: { "x-canvas": "1", "content-type": "application/json" }, body: JSON.stringify({ text, mode }) });
     if (!res.ok) throw new Error((await res.text()) || res.statusText);
     const { id } = await res.json();
-    if (!id || !talk.live) return false;
-    return new Promise((resolve) => {
-      talk.pending.set(id, { short, loud, resolve });
-      talkSay(`Sending “${short}”…`);
-      setTimeout(() => talk.pending.has(id) && talkSay(`pi hasn't picked up “${short}” yet. Is it waiting in a dialog?`, "warn"), 5000);
-      talkAcks(talk.acks || []);
-    });
+    if (!id) return false;
+    talk.sent.set(id, { text, loud });
+    if (talk.sent.size > 20) talk.sent.delete(talk.sent.keys().next().value);
+    talkWaiting(true);
+    pageHooks.refresh?.();
+    return true;
   } catch (e) {
     talkSay(`Not sent: ${e.message}`, "bad");
     if (loud) toast(`Not sent: ${e.message}`);
@@ -1346,28 +1346,25 @@ async function postToPi(text, mode = "steer", loud = false) {
   }
 }
 
-/** A fresh state: liveness for the box, and acks that turn "Sending…" into "Sent". */
+function talkWaiting(waiting) {
+  if (talk.waiting) talk.waiting.textContent = !waiting ? "" : talk.live ? "Waiting for pi…" : "Saved. Goes to pi when you open this chat again.";
+}
+
 function talkUpdate(state) {
   talk.live = Boolean(state.live);
   talk.busy = ["working", "blocked"].includes(stateOf(state));
   talkState();
-  talk.acks = state.acks || [];
-  talkAcks(talk.acks);
-  if (!talk.live) {
-    for (const p of talk.pending.values()) p.resolve(false);
-    talk.pending.clear();
-  }
-}
-
-function talkAcks(acks) {
-  for (const a of acks) {
-    const p = talk.pending.get(a.id);
+  if (CFG.readonly) return;
+  talkBox();
+  talkWaiting(state.waiting);
+  for (const a of state.acks || []) {
+    const p = talk.sent.get(a.id);
     if (!p) continue;
-    talk.pending.delete(a.id);
+    talk.sent.delete(a.id);
     const ok = Object.hasOwn(HOW, a.how);
-    p.resolve(ok);
-    const msg = ok ? `Sent ✓ “${p.short}”: ${HOW[a.how]}` : `pi refused “${p.short}”`;
-    talkSay(msg, ok ? "ok" : "bad");
+    const msg = ok ? `Sent ✓ “${shortText(p.text)}”: ${HOW[a.how]}` : "pi refused this message";
+    if (ok) talkSay(msg, "ok");
+    else talk.box.append(h("div", { class: "talk-st bad" }, msg, copyButton(() => p.text), h("pre", {}, p.text)));
     if (p.loud) toast(msg);
   }
 }
@@ -1377,7 +1374,7 @@ function talkAcks(acks) {
  * with 3 s to undo before it goes; while a turn runs it waits for the turn to
  * end. Copied instead on ⌥-click or when the session isn't running.
  */
-async function sendOrCopy(text, e, onSent) {
+async function sendOrCopy(text, e) {
   if (!canSend()) return false;
   if (!CFG.readonly && (!talk.live || e?.altKey)) {
     copyText(text).then(
@@ -1390,7 +1387,6 @@ async function sendOrCopy(text, e, onSent) {
     undoToast(`Sending to pi: “${shortText(text, 50)}”`, async () => {
       const ok = await postToPi(text, !CFG.readonly && talk.busy ? "followUp" : "steer", true);
       resolve(ok);
-      if (ok) onSent?.();
     }, () => resolve(false));
   });
 }
@@ -1606,6 +1602,7 @@ function reviewSync(sections) {
 }
 
 let rvBarEl = null;
+let rvSending = false;
 let rvJump = -1;
 function reviewBar() {
   if (CFG.readonly) return; // review notes are sent to pi: none in a read-only page
@@ -1660,6 +1657,7 @@ function reviewBar() {
   if (document.activeElement !== sum) sum.value = st.summary || "";
   for (const b of rvBarEl.querySelectorAll(".rv-verdict .seg")) b.classList.toggle("on", b.dataset.v === (st.verdict || "comment"));
   const send = rvBarEl.querySelector(".rv-send");
+  send.disabled = rvSending;
   send.textContent = talk.live ? "Send review" : "Copy review";
   send.title = talk.live ? "Send every comment to pi as one message (⌥-click: copy it)" : "The session isn't running: copy the review to paste into pi";
 }
@@ -1683,7 +1681,8 @@ function rvNext() {
   }, 150);
 }
 
-function rvSend(e) {
+async function rvSend(e) {
+  if (rvSending) return;
   if (rvOpen?.text?.trim()) rvCommit();
   const pend = rvPending();
   if (!pend.length) return;
@@ -1692,13 +1691,19 @@ function rvSend(e) {
   const { verdict, summary } = st;
   const sent = new Map(pend.map((c) => [c.id, c.text]));
   const msg = reviewMessage({ verdict, summary, comments: pend.map((c) => ({ ...c, title: title.get(c.sec) })) });
-  sendOrCopy(msg, e, () => {
+  rvSending = true;
+  reviewBar();
+  try {
+    if (!await sendOrCopy(msg, e)) return;
     const at = new Map(rvSections.map((s) => [s.id, s.at || ""]));
     for (const c of rvState().comments) if (sent.get(c.id) === c.text) Object.assign(c, { sent: true, secAt: at.get(c.sec) ?? c.secAt });
     if (rv.summary === summary && rv.verdict === verdict) Object.assign(rv, { summary: "", verdict: "comment" });
     rvSave();
     rvRepaint(...pend.map((c) => c.sec));
-  });
+  } finally {
+    rvSending = false;
+    reviewBar();
+  }
 }
 
 // The gutter: press on a + (and drag for a range), ⇧-click to extend the open box.

@@ -46,12 +46,12 @@ the review prompt — so a renderer never reaches for a page global.
     `/clip`). The daemon refuses sessions that aren't running and writes
     `inbox/<ms><seq>-<hex>.json` (mode 600, folder 700), at most 20 waiting.
     The counter keeps two writes in the same millisecond oldest first.
-  - canvas.ts watches `inbox/` (with a 1 s poll as backup), removes each
-    file before acting on it, and calls `pi.sendUserMessage`: a new turn
-    when pi is idle, else `deliverAs` steer or followUp.
-  - It records each message in `inbox-ack.json` (the last 10); the page
-    turns "Sending…" into "Sent ✓: started a turn / steered / queued", and
-    says so if pi hasn't picked a message up within 5 s.
+  - Once stored, the draft clears. The page shows when messages are waiting
+    for pi, even if you need to reopen the chat for them to go through.
+    The watcher leaves files in `inbox/` during compaction and takes them
+    when pi can start a turn or accept a steer or follow-up.
+  - `inbox-ack.json` records the last 10 results. The sending page shows
+    how a message went and offers the text to copy if pi refused it.
   - A file queue, not a socket, so a message survives the daemon
     restarting (as it does after every code change).
   - Dialogs open in pi's terminal (an `ask`, a confirm) can't be answered
@@ -65,7 +65,8 @@ the review prompt — so a renderer never reaches for a page global.
   and the Unified / Split switch (localStorage per session). Once there is
   one, a bar at the bottom gathers them: the count (a click jumps to the
   next), an optional summary, a verdict (Comment, Approve, Request
-  changes), Discard (click twice) and **Send review**, which sends one
+  changes), Discard (click twice) and **Send review**, disabled during
+  Undo and while the page posts the review. It sends one
   message through talk-back: the verdict, the summary, then each comment
   under `path:lines` and its section, with up to 30 of its lines quoted.
   Sent comments stay on their lines, dashed and marked Sent, until their

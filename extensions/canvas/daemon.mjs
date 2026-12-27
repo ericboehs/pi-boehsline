@@ -425,7 +425,11 @@ export function sessionState(root, id) {
   // The current or last turn, so the page can mark what it touched.
   const t = readJson(join(dir, "turn.json"), null);
   const turn = typeof t?.started === "string" ? { started: t.started, ...(typeof t.ended === "string" ? { ended: t.ended } : {}) } : undefined;
-  return { meta: { ...pageMeta(meta), id }, live, tmux: live && Boolean(tmuxOf(meta)), activity, activityMessage, activityAt, turn, status, reply: readReply(dir), acks: live ? readAcks(dir) : [], sections: sectionSizes(dir, pageSections(sections)), ...(hiddenSections().has("auto-jobs") ? {} : { showJobs: true }), watch: readWatch(root), updated: newestMtime(dir) };
+  let waiting = false;
+  try {
+    waiting = readdirSync(join(dir, "inbox")).some((name) => name.endsWith(".json"));
+  } catch {}
+  return { meta: { ...pageMeta(meta), id }, live, tmux: live && Boolean(tmuxOf(meta)), activity, activityMessage, activityAt, turn, status, reply: readReply(dir), waiting, acks: readAcks(dir), sections: sectionSizes(dir, pageSections(sections)), ...(hiddenSections().has("auto-jobs") ? {} : { showJobs: true }), watch: readWatch(root), updated: newestMtime(dir) };
 }
 
 /**
@@ -1871,7 +1875,7 @@ function onChange(relPath) {
   }
   const id = sessionOf(relPath);
   if (!id) return;
-  if (/^[^\\/]+[\\/]inbox([\\/]|$)/.test(relPath)) return; // talk-back queue: its ack file is what the page waits for
+  if (/^[^\\/]+[\\/]inbox([\\/]|$)/.test(relPath)) return; // talk-back queue: the POST and ack file refresh the page
   const name = relPath.split(/[\\/]/).pop() || "";
   if (name.endsWith(".tmp")) return; // a write being staged: its rename fires for the real name
   if (hiddenChange(relPath)) return; // a body the page doesn't draw (auto-jobs)
