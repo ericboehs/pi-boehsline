@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { codex, fakeRegistry } from './fixtures/codex-account.mjs';
 import { refresh, drivers } from '../extensions/provider-usage/headless.ts';
 import { acquire } from '../lib/usage-lease.ts';
+import { latestUsage, onUsageChange } from '../lib/usage-snapshot.ts';
 import { usageRows } from "../extensions/canvas/daemon.mjs";
 import { usageExhausted, usageResetAt } from "../extensions/failover/index.ts";
 import providerUsage, { codexScope, codexStamp, fetchCodex, formatUsageCacheReport, summarizeUsageCache } from "../extensions/provider-usage/index.ts";
@@ -452,6 +453,50 @@ for (const change of ['other account', 'unknown account', 'replaced row']) {
   });
 }
 
+test('temporary Codex chip and reset return on model switch with identical cache', async t => {
+  t.mock.method(Date, 'now', () => NOW);
+  const env = setup(t, ok(answer()));
+  const { handlers, ctx, statuses } = session(env);
+  seedCodex(env.dir, await codexScope(ctx), entry());
+  env.codexDown = true;
+  try {
+    handlers.get('session_start')({}, ctx);
+    await until(() => publishedScheduledReset());
+    handlers.get('model_select')({}, { ...ctx, model: { provider: 'sample' } });
+    assert.equal(statuses.get('codex-window'), undefined);
+    assert.equal(latestUsage(), null);
+    assert.equal(publishedScheduledReset(), undefined);
+    handlers.get('model_select')({}, ctx);
+    await until(() => statuses.get('codex-window') === entry().value);
+    assert.ok(publishedScheduledReset());
+    assert.equal(latestUsage().provider, 'Codex');
+  } finally { await handlers.get('session_shutdown')({}, ctx); }
+});
+
+test('temporary Codex hint-only change publishes the codex-week contract', async t => {
+  t.mock.method(Date, 'now', () => NOW);
+  const env = setup(t, ok(answer()));
+  const { handlers, ctx } = session(env);
+  const scope = await codexScope(ctx);
+  const expected = {
+    provider: 'Codex', windows: [{ label: '5h', percent: 7 }, { label: 'week', percent: 15, resets_at: '2027-01-02T16:23:25Z' }],
+    scheduledReset: { at: 1798394400000, until: 1798333200000 }, savedResets: { count: 1, expiresAt: 1799884800000 },
+  };
+  const row = entry({ windows: expected.windows, scheduledReset: undefined });
+  seedCodex(env.dir, scope, row);
+  const changes = [];
+  const off = onUsageChange(() => changes.push(latestUsage()));
+  try {
+    handlers.get('session_start')({}, ctx);
+    await until(() => changes.length);
+    assert.deepEqual(changes[0], { provider: 'Codex', windows: expected.windows });
+    seedCodex(env.dir, scope, { ...row, scheduledReset: expected.scheduledReset, savedResets: expected.savedResets });
+    handlers.get('agent_settled')({}, ctx);
+    await until(() => changes.length === 2);
+    assert.deepEqual(changes[1], expected);
+  } finally { off(); await handlers.get('session_shutdown')({}, ctx); }
+});
+
 test("off hides enabled writer's cached announcement on adoption, in report and canvas", async t => {
   t.mock.method(Date, "now", () => NOW);
   const env = setup(t, ok(answer()), { codexAnnouncedResets: false });
@@ -462,6 +507,7 @@ test("off hides enabled writer's cached announcement on adoption, in report and 
     handlers.get("session_start")({}, ctx);
     await until(() => statuses.get("codex-window") === entry().value);
     assert.equal(publishedScheduledReset(), undefined);
+    assert.equal(latestUsage().scheduledReset, undefined);
     assert.doesNotMatch(formatUsageCacheReport(summarizeUsageCache(cache, NOW)), /extra reset/);
     assert.doesNotMatch(usageRows(cache, "openai-codex", NOW)[0].detail, /extra reset/);
     assert.equal(env.calls.length, 0);

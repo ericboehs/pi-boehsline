@@ -5,6 +5,9 @@
  * a pi session runs one model, so one provider at a time.
  */
 
+import type { ScheduledReset } from './scheduled-reset.ts';
+import type { SavedResets } from './saved-resets.ts';
+
 export interface UsageWindowSnapshot {
 	/** Short name: "5h", "week", "opus week", "premium". */
 	label: string;
@@ -18,6 +21,8 @@ export interface ProviderUsageSnapshot {
 	/** Display name: "Claude", "Copilot", "Codex", "Grok". */
 	provider: string;
 	windows: UsageWindowSnapshot[];
+	scheduledReset?: ScheduledReset;
+	savedResets?: SavedResets;
 	/** Requests are being billed to extra usage (Claude's overage alarm). */
 	extra_usage?: boolean;
 	/** The numbers are old: the last fetch failed, or nothing refreshed for a while. */

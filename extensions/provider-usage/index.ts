@@ -276,6 +276,8 @@ export function usageSnapshotFor(
   return {
     provider: name,
     windows: display.windows,
+    ...(provider === 'openai-codex' && display.scheduledReset && announcementsEnabled() ? { scheduledReset: display.scheduledReset } : {}),
+    ...(provider === 'openai-codex' && display.savedResets ? { savedResets: display.savedResets } : {}),
     ...(opts.extraUsage ? { extra_usage: true } : {}),
     ...(stale ? { stale: true } : {}),
   };
@@ -605,7 +607,7 @@ async function refreshDriver(
       const fileTtl = fileTtlFor(driver);
       if (now - entry.fetchedAt < fileTtl) {
         if (state.lastCacheKey === cacheKey && entry.fetchedAt < state.lastFetchMs) return state.last;
-        const alreadyHave = state.last?.value === entry.value && state.lastFetchMs === entry.fetchedAt;
+        const alreadyHave = !codex && state.last?.value === entry.value && state.lastFetchMs === entry.fetchedAt;
         if (!alreadyHave) {
           if (generation !== state.generation) return undefined;
           const stillActive = safeIsActive(driver, ctx);
