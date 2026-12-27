@@ -14,6 +14,8 @@
 
 ### Added
 
+- provider-usage: `/codex-window` and the `provider_usage` tool say when the Codex account has saved resets ("1 saved reset, expires Jan 14"), and nothing at 0. Read only: pi never uses one. Tests: `test/codex-saved.test.mjs`.
+
 - provider-usage, footer: while an extra Codex reset is announced on codex-resets.com, the Codex week paces against it, and the footer chip shows its time with a `*` (`14% Sun 6:00p*`). `/codex-window`, the `provider_usage` tool and canvas's details name both times. Only a regular reset that is still ahead and earlier than the weekly one counts. The site is asked at most every 15 minutes per computer. Failover and Codex Fast keep to the true weekly numbers. Off: `"provider-usage": { "codexAnnouncedResets": false }`. Tests: `test/codex-reset.test.mjs`.
 
 - canvas: edit a triage card’s suggested instruction before sending it to pi. Cancel keeps the card in place in both stack and list views. Direct actions are unchanged. Tests: `test/canvas-render.test.mjs`.

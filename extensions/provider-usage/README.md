@@ -41,6 +41,10 @@ OpenAI sometimes announces an extra Codex reset. While [codex-resets.com](https:
 { "provider-usage": { "codexAnnouncedResets": false } }
 ```
 
+## Saved Codex resets
+
+The Codex usage answer also counts the resets saved on the account. When there are any, the details add "1 saved reset, expires Jan 14". The dates come from a second GET to the same service, made only when the count is above 0 and at most once an hour (stamped in `usage-codex-saved.json`). Without them the count shows alone. The cache entry carries `savedResets: { count, expiresAt? }`, no ids. It is read only: nothing in pi uses a reset.
+
 ## Background polls
 
 A provider nobody is on would never refresh: its cache entry goes stale, and its OAuth token expires unrefreshed. So SuperGrok (`xai`) is also polled every 30 minutes while any pi is running, whatever model it uses, as long as you are signed in with `/login` (never with an `xai-` API key). Set the interval per provider:

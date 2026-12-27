@@ -13,6 +13,8 @@ import type { UsageWindowSnapshot } from "../../lib/usage-snapshot.ts";
 import { usageDirectory } from "../../lib/usage-cache.ts";
 import { activeReset, formatResetClock, scheduledResetNote, type ScheduledReset } from "../../lib/scheduled-reset.ts";
 import { announcedCodexReset } from "./codex-reset.ts";
+import { savedResetsNote, type SavedResets } from "../../lib/saved-resets.ts";
+import { savedCodexResets } from "./codex-saved.ts";
 import { nexusDisplay, type NexusPlanUsage } from "./nexus.ts";
 import { toNumber, formatDollars, MissingBillingCredential } from "./billing.ts";
 
@@ -48,11 +50,13 @@ export interface UsageDisplay {
   windows?: UsageWindowSnapshot[];
   /** Codex only: an announced extra reset. `resetMs` and `windows` stay the true ones. */
   scheduledReset?: ScheduledReset;
+  /** Codex only: resets saved on the account, used by hand in Codex. */
+  savedResets?: SavedResets;
 }
 
-/** The detail block with what depends on the time it is read: the announced reset, while it counts. */
+/** The detail block with what depends on the time it is read: the announced reset and the saved ones, while they count. */
 export function usageDetail(display: UsageDisplay, nowMs = Date.now()): string {
-  return [display.commandText ?? display.value, scheduledResetNote(display, nowMs)]
+  return [display.commandText ?? display.value, scheduledResetNote(display, nowMs), savedResetsNote(display.savedResets, nowMs)]
     .filter((line) => line !== undefined)
     .join("\n");
 }
@@ -311,7 +315,8 @@ export async function fetchCodex(ctx: UsageContext): Promise<UsageDisplay> {
     fetchJson(USAGE_URL_CODEX, headers) as Promise<CodexUsageResponse>,
     announcedCodexReset(),
   ]);
-  const display = codexDisplay(usage);
+  const savedResets = await savedCodexResets(usage, (url, timeoutMs) => fetchJson(url, headers, timeoutMs));
+  const display = { ...codexDisplay(usage), ...(savedResets ? { savedResets } : {}) };
   return scheduledReset && activeReset({ ...display, scheduledReset }) ? { ...display, scheduledReset } : display;
 }
 

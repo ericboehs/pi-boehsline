@@ -34,6 +34,7 @@ import { join } from "node:path";
 import { settingsFor } from "../../lib/config.ts";
 import { activateToolSearch } from "../../lib/tool-search.ts";
 import { latestUsage, publishUsage, type ProviderUsageSnapshot, type UsageWindowSnapshot } from "../../lib/usage-snapshot.ts";
+import type { SavedResets } from "../../lib/saved-resets.ts";
 import { publishScheduledReset, type ScheduledReset } from "../../lib/scheduled-reset.ts";
 import { acquire, waitForLease } from "../../lib/usage-lease.ts";
 import {
@@ -88,6 +89,8 @@ interface CachedEntry {
   windows?: UsageWindowSnapshot[];
   /** Codex: an announced extra reset, for display only (`resetMs` and `windows` stay the true ones). */
   scheduledReset?: ScheduledReset;
+  /** Codex: resets saved on the account (count, soonest expiry). */
+  savedResets?: SavedResets;
   fetchedAt: number;
 }
 
@@ -888,6 +891,7 @@ function displayFromEntry(entry: CachedEntry): UsageDisplay {
     ...(entry.resetDate !== undefined ? { resetDate: entry.resetDate } : {}),
     ...(Array.isArray(entry.windows) ? { windows: entry.windows } : {}),
     ...(entry.scheduledReset ? { scheduledReset: entry.scheduledReset } : {}),
+    ...(entry.savedResets ? { savedResets: entry.savedResets } : {}),
   };
 }
 
@@ -904,6 +908,7 @@ function cachedEntry(raw: unknown): CachedEntry | undefined {
       ? { resetDate: entry.resetDate } : {}),
     ...(Array.isArray(entry.windows) ? { windows: entry.windows } : {}),
     ...(entry.scheduledReset ? { scheduledReset: entry.scheduledReset } : {}),
+    ...(entry.savedResets ? { savedResets: entry.savedResets } : {}),
     fetchedAt: entry.fetchedAt,
   };
 }
