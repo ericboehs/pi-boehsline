@@ -1258,7 +1258,13 @@ export default function providerUsage(pi: ExtensionAPI): void {
           return usageToolResult(`Error: ${driver.provider} refresh failed: ${message}`, []);
         }
       }
-      const rows = summarizeUsageCache(await readSharedCache(), Date.now());
+      const cache = await readSharedCache();
+      const codex = cache["codex-window"];
+      if (codex && (!driver || driver.id === "codex-window")) {
+        const scope = await codexScope(ctx).catch(() => undefined);
+        if (!matchesCodex(scope, codex)) delete cache["codex-window"];
+      }
+      const rows = summarizeUsageCache(cache, Date.now());
       const shown = driver ? rows.filter((row) => row.id === driver.id) : rows;
       return usageToolResult(formatUsageCacheReport(shown), shown);
     },

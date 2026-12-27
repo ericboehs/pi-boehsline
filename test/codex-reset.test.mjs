@@ -434,6 +434,23 @@ function seedCodex(dir, scope, row) {
 }
 
 for (const change of ['other account', 'unknown account', 'replaced row']) {
+  test(`temporary provider_usage verifies the stamped row before reporting: ${change}`, async t => {
+    const env = setup(t, ok(answer()));
+    const { tools, ctx } = session(env);
+    const row = entry({ value: 'sample week', fetchedAt: Date.now(), savedResets: { count: 1, expiresAt: AT } });
+    seedCodex(env.dir, await codexScope(ctx), row);
+    const report = params => tools.get('provider_usage').execute('sample', params, undefined, undefined, ctx);
+    const named = { provider: 'codex' };
+    assert.equal((await report(named)).details.rows[0].value, 'sample week');
+    if (change === 'replaced row') writeFileSync(path.join(env.dir, 'usage-cache.json'), JSON.stringify({ 'codex-window': { ...row, value: 'altered week' } }));
+    else ctx.modelRegistry = fakeRegistry(change === 'other account' ? 'sample-B' : null);
+    for (const params of [named, {}]) {
+      const result = await report(params);
+      assert.equal(result.details.rows.find(r => r.id === 'codex-window').status, 'missing');
+      assert.doesNotMatch(JSON.stringify(result), /sample week|altered week|saved reset/i);
+    }
+  });
+
   test(`temporary fresh Codex cache refuses ${change} before painting`, async t => {
     const env = setup(t, ok(answer()), { codexAnnouncedResets: false });
     const { handlers, ctx, statuses } = session(env);
@@ -628,13 +645,14 @@ test("failover and codex-fast never see the announcement", (t) => {
 });
 
 function session(env) {
+  const tools = new Map();
   const handlers = new Map();
   const commands = new Map();
   providerUsage({
     on: (name, handler) => { if (!handlers.has(name)) handlers.set(name, handler); },
     events: { on() {}, emit() {} },
     registerCommand: (name, command) => commands.set(name, command),
-    registerTool() {}, getActiveTools: () => [], getAllTools: () => [], setActiveTools() {},
+    registerTool: tool => tools.set(tool.name, tool), getActiveTools: () => [], getAllTools: () => [], setActiveTools() {},
   });
   const statuses = new Map();
   const notes = [];
@@ -643,7 +661,7 @@ function session(env) {
     modelRegistry: fakeRegistry(),
     ui: { setStatus: (key, value) => statuses.set(key, value), notify: (text) => notes.push(text) },
   };
-  return { handlers, commands, ctx, statuses, notes };
+  return { handlers, commands, ctx, statuses, notes, tools };
 }
 
 test("a running session paints it, and the next fetch after the reset brings the usual numbers back", async (t) => {

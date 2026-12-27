@@ -2061,6 +2061,18 @@ test("usageRows: the session's provider first, stale entries dropped, text clean
   ]);
 });
 
+test('temporary Canvas info omits unverifiable Codex usage even for the current provider', async t => {
+  const { root, mk } = tempRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const row = { value: 'other week', fetchedAt: Date.now() };
+  mk('demo', {}, {
+    'info.json': JSON.stringify({ model: { provider: 'openai-codex' } }),
+    'usage.json': JSON.stringify({ 'codex-window': row, 'codex-window:sample': row, 'claude-window': { ...row, value: 'demo' } }),
+  });
+  const { usage } = await sessionInfoOf(root, 'demo', join(root, 'demo', 'usage.json'));
+  assert.deepEqual(usage.map(r => r.value), ['demo']);
+});
+
 test("gitInfo and sessionInfoOf: a real repo, a plain folder, a missing one", async () => {
   const realpathOf = (p) => realpathSync(p);
   const root = mkdtempSync(join(tmpdir(), "canvas-info-"));
