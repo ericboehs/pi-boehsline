@@ -5862,15 +5862,19 @@ function cwTriageDeck(spec, opts) {
     observer?.disconnect();
     if (CW_DECK_LIVE.get(liveKey) === live) CW_DECK_LIVE.delete(liveKey);
   };
-  const live = { flush: flushAll, off: detach, setDone: (list) => {
+  const live = { flush: flushAll, off: detach, setDone: (marks) => {
     const before = held;
-    held = cwDoneOf(list);
+    held = cwDoneOf(marks);
     for (const it of items) {
       if (before.has(it.id) && !held.has(it.id)) {
         CW_DECK_DONE.delete(itemKey(it.id));
         st.hidden.delete(it.id);
       }
     }
+    updateRows();
+  } };
+
+  function updateRows() {
     const open = st.rows.get(st.open);
     const shown = shownNow();
     const index = shown.findIndex((it) => it.id === st.open);
@@ -5889,7 +5893,7 @@ function cwTriageDeck(spec, opts) {
       st.rows.set(it.id, row);
       list.insertBefore(row, i < index ? open : null);
     }
-  } };
+  }
   let attached = false;
   const observer =
     typeof MutationObserver === "function" && typeof document !== "undefined" && document.body
@@ -6008,7 +6012,7 @@ function cwTriageDeck(spec, opts) {
           st.hidden.add(it.id);
           if (st.open === it.id) st.open = null;
           st.handled.push({ id: it.id, word: "handled" });
-          draw();
+          updateRows();
         },
       });
       composer.ta.setAttribute("aria-label", `${label}: instruction for pi`);

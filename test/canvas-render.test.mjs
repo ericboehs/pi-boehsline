@@ -3350,7 +3350,7 @@ test("a deck row's inline slots match a role or a whole label, never a word insi
 for (const layout of ['list', 'stack']) {
   test(`temporary DOM ${layout} done mark leaves another mail reply open`, () => {
     const sectionId = `sample-mail-${layout}`;
-    const items = ['11', '12'].map(id => ({ id, source: 'email', title: `Sample ${id}`, account: 'demo', folder: 'Inbox', messageId: `<${id}@example.test>`, body: 'Hello' }));
+    const items = ['11', '12', '13'].map(id => ({ id, source: 'email', title: `Sample ${id}`, account: 'demo', folder: 'Inbox', messageId: `<${id}@example.test>`, body: 'Hello' }));
     const sent = [];
     const el = render.renderWidget({ type: 'triage-deck', layout, items }, { sectionId, onSend: p => sent.push(p) });
     click(el.querySelector('.cw-deck-stack-top, .cw-deck-row'));
@@ -3363,12 +3363,42 @@ for (const layout of ['list', 'stack']) {
     assert.equal(ta.value, 'sample reply');
     assert.equal(el.querySelector('.cw-mail-cmp').hidden, false);
     assert.equal(el.querySelector('.cw-seg-btn.active').dataset.mode, 'forward');
+    assert.equal(text(el.querySelector('.cw-deck-count')), '2 left');
+    if (layout === 'list') {
+      const rows = el.querySelectorAll('.cw-deck-item');
+      assert.ok(rows[0].contains(ta));
+      assert.equal(text(rows[1].querySelector('.cw-deck-subj')), 'Sample 13');
+    }
+    render.updateWidgetDone(sectionId, [{ id: '12' }, { id: '13' }]);
     assert.equal(text(el.querySelector('.cw-deck-count')), '1 left');
     click(buttonWith(el, 'Send'));
     assert.match(sent[0], /sample reply/);
     assert.equal(ta.value, '');
   });
 }
+
+test('temporary DOM deferred instruction leaves a neighboring mail reply and row order intact', async () => {
+  const pending = Promise.withResolvers();
+  const items = ['21', '22', '23'].map(id => ({ id, source: 'email', title: `Sample ${id}`, account: 'demo', folder: 'Inbox', messageId: `<${id}@example.test>`, body: 'Hello' }));
+  items[0].actions = [{ role: 'archive', label: 'Archive', prompt: 'Archive sample' }];
+  const sent = [];
+  const el = render.renderWidget({ type: 'triage-deck', layout: 'list', items }, { onSend: p => sent.push(p) === 1 ? pending.promise : true });
+  click(el.querySelector('[aria-label="Archive"]'));
+  click(buttonWith(el, 'Send'));
+  click(el.querySelectorAll('.cw-deck-row')[1]);
+  click(el.querySelector('.cw-mail-reply'));
+  const ta = el.querySelector('.cw-draft-body');
+  typeInto(ta, 'neighbor draft');
+  pending.resolve(true);
+  await new Promise(setImmediate);
+  const rows = el.querySelectorAll('.cw-deck-item');
+  assert.equal(rows.length, 2);
+  assert.ok(rows[0].contains(ta));
+  assert.equal(text(rows[1].querySelector('.cw-deck-subj')), 'Sample 23');
+  assert.equal(ta.value, 'neighbor draft');
+  click(buttonWith(el, 'Send'));
+  assert.match(sent[1], /neighbor draft/);
+});
 
 for (const how of ['failed', 'followUp']) {
   test(`temporary page waits for matching ${how} ack before finishing a deck card`, async () => {
