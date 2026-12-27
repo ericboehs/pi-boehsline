@@ -6,7 +6,9 @@
  *   qmd index.
  * - `query()` optionally uses a warm qmd HTTP MCP server (`QMD_MCP_URL`,
  *   `searches: [lex, vec]` with `rerank: false`, ~1s warm) and falls back to
- *   `qmd query -c memory --format json` when the server isn't reachable. Keeps
+ *   `qmd query --no-rerank` with the same typed lex and vec lines when the server
+ *   isn't reachable or takes over 8 s. A plain `qmd query` expands and reranks,
+ *   which takes about 27 s cold, so it could never finish inside the limit. Keeps
  *   hits for active memories (not proposed/ or archive/, nothing outside the
  *   collection), and returns hits from `search.collections` as a separate list.
  *   Any error or a 15 s timeout returns null, and the caller falls back to
@@ -35,6 +37,8 @@ import { ID } from "./store.ts";
 export const COLLECTION_NAME = "memory";
 const MAX_OUT = 4 * 1024 * 1024;
 const MAX_QUERY = 500;
+/** A warm server answers in about 1 s, but several when busy (other sessions, an index update). */
+const MCP_TIMEOUT_MS = 8_000;
 /** Only the memory collection: the rest of the index is qmd-update-job's (every 30 min). */
 const UPDATE_ARGS = ["update", "-c", COLLECTION_NAME];
 
@@ -187,7 +191,7 @@ export function qmdClient(opts: QmdOptions): Qmd {
 	async function queryMcp(q: string, limit: number, colls: string[], extra: readonly string[]): Promise<{ ok: true; result: QueryResult } | { ok: false }> {
 		if (!mcpUrl) return { ok: false };
 		const ac = new AbortController();
-		const kill = setTimeout(() => ac.abort(), Math.min(timeoutMs, 3000));
+		const kill = setTimeout(() => ac.abort(), Math.min(timeoutMs, MCP_TIMEOUT_MS));
 		kill.unref?.();
 		try {
 			const res = await fetch(mcpUrl, {
@@ -287,7 +291,8 @@ export function qmdClient(opts: QmdOptions): Qmd {
 			const limit = Math.max(1, Math.min(100, Math.trunc(n)));
 			const mcp = await queryMcp(q, limit, colls, extra);
 			if (mcp.ok) return mcp.result;
-			const r = await run(["query", ...colls.flatMap((c) => ["-c", c]), "--format", "json", "-n", String(limit), "--", q]);
+			const doc = sanitizeMcpSearches(q).map((s) => `${s.type}: ${s.query}`).join("\n");
+			const r = await run(["query", ...colls.flatMap((c) => ["-c", c]), "--format", "json", "-n", String(limit), "--no-rerank", "--", doc]);
 			if (r.code !== 0) {
 				fail(r.timedOut ? `query timed out after ${timeoutMs / 1000}s` : `query exited ${r.code}`);
 				return null;

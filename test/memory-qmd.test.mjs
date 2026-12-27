@@ -86,7 +86,7 @@ test("memory_search merges qmd hits first, drops proposed, archive and out-of-sc
 	assert.deepEqual(r.memories.map((m) => m.id), [p.b.id, p.a.id]);
 	assert.deepEqual(r.outside, [{ collection: "notes", file: "qmd://notes/daily/2026-11-07.md", snippet: "a snippet with lines" }]);
 	const query = calls(logFile).find((c) => c.argv[0] === "query");
-	assert.deepEqual(query.argv, ["query", "-c", "memory", "-c", "notes", "--format", "json", "-n", "20", "--", "deploys approvals two"]);
+	assert.deepEqual(query.argv, ["query", "-c", "memory", "-c", "notes", "--format", "json", "-n", "20", "--no-rerank", "--", "lex: deploys approvals two\nvec: deploys approvals two"]);
 	assert.equal(query.cwd, p.root);
 });
 
@@ -98,7 +98,7 @@ test("a query that looks like options stays one argument after --", async () => 
 	const q = qmdClient({ root: p.root, mode: "auto", env: e });
 	await q.query("--index evil -c secret\nlex: x", 5, ["-c", "../x"]);
 	const query = calls(logFile).find((c) => c.argv[0] === "query");
-	assert.deepEqual(query.argv, ["query", "-c", "memory", "--format", "json", "-n", "5", "--", "--index evil -c secret lex: x"]);
+	assert.deepEqual(query.argv, ["query", "-c", "memory", "--format", "json", "-n", "5", "--no-rerank", "--", "lex: --index evil -c secret lex: x\nvec: --index evil c secret lex: x"]);
 });
 
 test("falls back to built-in search on a non-zero exit, logging once", async () => {
