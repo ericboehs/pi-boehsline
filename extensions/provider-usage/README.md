@@ -43,7 +43,7 @@ OpenAI sometimes announces an extra Codex reset. While [codex-resets.com](https:
 
 ## Saved Codex resets
 
-The Codex usage answer also counts the resets saved on the account. When there are any, the details add "1 saved reset, expires Jan 14". The dates come from a second GET to the same service, made only when the count is above 0 and at most once an hour (stamped in `usage-codex-saved.json`). Usage never waits for either lookup. New dates appear on the next usage fetch, even after a manual refresh. Saved dates and week history are private to the account. Switching accounts or changing the count clears the old dates without resetting the hourly limit. Without a known account or dates the count shows alone. The cache entry carries `savedResets: { count, expiresAt? }`, no ids. It is read only: nothing in pi uses a reset.
+The Codex usage answer also counts the resets saved on the account. When there are any, the details add "1 saved reset, expires Jan 14". The dates come from a second GET to the same service, made only when the count is above 0 and at most once an hour (stamped in `usage-codex-saved.json`). Usage never waits for either lookup. New dates appear on the next usage fetch, even after a manual refresh. Saved dates and week history are private to the account. The Codex chip adopts a shared sample only if its private stamp in `usage-codex-owner.json` matches both the sample and the current account. Switching accounts or changing the count clears the old dates without resetting the hourly limit. Without a known account or dates the count shows alone. The cache entry carries `savedResets: { count, expiresAt? }`, no ids. It is read only: nothing in pi uses a reset.
 
 ## Background polls
 

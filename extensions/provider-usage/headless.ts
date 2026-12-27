@@ -8,7 +8,7 @@ import {
   HOURLY_CACHE_TTL_MS, MissingBillingCredential,
 } from './billing.ts';
 import {
-  fetchCodex, requestClaudeUsage, claudeUsageDisplay, fetchCopilotQuota, copilotUsageEndpoint, fetchGrok,
+  cacheDisplays, fetchCodex, requestClaudeUsage, claudeUsageDisplay, fetchCopilotQuota, copilotUsageEndpoint, fetchGrok,
   fetchOllama, fetchOpencodeGo, fetchNexus, isRateLimitError, NoUsageCredential,
   CLAUDE_WINDOW_CACHE_TTL_MS, SCRAPE_BACKGROUND_MIN_INTERVAL_MS, type UsageContext, type UsageDisplay,
 } from './drivers.ts';
@@ -252,7 +252,7 @@ export async function refresh(
         const result = await drivers[id]!(env);
         const fetchedAt = Date.now();
         const entries = 'entries' in result ? result.entries : { [id]: result };
-        lease.merge(Object.fromEntries(Object.entries(entries).map(([key, display]) => [key, { ...display, fetchedAt }])));
+        cacheDisplays(lease, entries, fetchedAt);
         states[id] = 'updated';
       } catch (error) {
         const reason = skipReason(error);

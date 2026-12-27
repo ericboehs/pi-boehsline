@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { envOrSecret, readSecret, secretSourceLabel } from "../../lib/secrets.ts";
 import type { UsageWindowSnapshot } from "../../lib/usage-snapshot.ts";
 import { usageDirectory } from "../../lib/usage-cache.ts";
+import { readMap, type Lease } from "../../lib/usage-lease.ts";
 import { createHash } from "node:crypto";
 import { formatResetClock, scheduledResetNote, type ScheduledReset } from "../../lib/scheduled-reset.ts";
 import { announcedCodexReset, announcementsEnabled, refreshAnnouncement } from "./codex-reset.ts";
@@ -302,6 +303,34 @@ export function formatCodexWindow(window: UsageWindow, nowMs = Date.now()): stri
   return `${formatNumber(elapsedHours)}/${formatNumber(totalHours)}H: ${usage}`;
 }
 
+const codexAccounts = new WeakMap<UsageDisplay, string>();
+const codexOwnerFile = () => join(usageDirectory(), 'usage-codex-owner.json');
+const accountScope = (id?: string) => id ? createHash('sha256').update(id).digest('hex').slice(0, 16) : undefined;
+
+export async function codexScope(ctx: UsageContext) {
+  const access = (await ctx.modelRegistry.getProviderAuth('openai-codex'))?.auth.apiKey;
+  return access ? accountScope(accountIdFromJwt(access)) : undefined;
+}
+
+export function codexStamp(scope: string, entry: UsageDisplay & { fetchedAt: number }) {
+  return createHash('sha256').update(JSON.stringify([scope, entry])).digest('hex');
+}
+
+export function matchesCodex(scope: string | undefined, entry: UsageDisplay & { fetchedAt: number }) {
+  try { return !!scope && readMap<string>(codexOwnerFile()).stamp === codexStamp(scope, entry); }
+  catch { return false; }
+}
+
+export function cacheDisplays(lease: Lease, displays: Record<string, UsageDisplay>, fetchedAt: number) {
+  const entries = Object.fromEntries(Object.entries(displays).map(([key, display]) => [key, { ...display, fetchedAt }]));
+  const codex = displays['codex-window'];
+  if (codex) {
+    const scope = codexAccounts.get(codex);
+    lease.merge({ stamp: scope ? codexStamp(scope, entries['codex-window']!) : null }, codexOwnerFile());
+  }
+  lease.merge(entries);
+}
+
 export async function fetchCodex(ctx: UsageContext, defer?: (task: () => Promise<unknown>) => void): Promise<UsageDisplay> {
   const resolved = await ctx.modelRegistry.getProviderAuth("openai-codex");
   const accessToken = resolved?.auth.apiKey;
@@ -316,8 +345,9 @@ export async function fetchCodex(ctx: UsageContext, defer?: (task: () => Promise
   const usage = await fetchJson(USAGE_URL_CODEX, headers) as CodexUsageResponse;
   const fetchedAt = Date.now();
   const count = savedResetCount(usage);
-  const scope = accountId ? createHash("sha256").update(accountId).digest("hex").slice(0, 16) : undefined;
+  const scope = accountScope(accountId);
   const display = codexDisplay(usage, fetchedAt);
+  if (scope) codexAccounts.set(display, scope);
   try { display.scheduledReset = announcedCodexReset(display, scope, fetchedAt); } catch {}
   defer?.(refreshAnnouncement);
   try {

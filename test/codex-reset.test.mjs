@@ -17,7 +17,7 @@ import { refresh, drivers } from '../extensions/provider-usage/headless.ts';
 import { acquire } from '../lib/usage-lease.ts';
 import { usageRows } from "../extensions/canvas/daemon.mjs";
 import { usageExhausted, usageResetAt } from "../extensions/failover/index.ts";
-import providerUsage, { fetchCodex, formatUsageCacheReport, summarizeUsageCache } from "../extensions/provider-usage/index.ts";
+import providerUsage, { codexScope, codexStamp, fetchCodex, formatUsageCacheReport, summarizeUsageCache } from "../extensions/provider-usage/index.ts";
 import { scheduledChip, usagePace } from "../extensions/footer/index.ts";
 import { checkCodexFast } from "../lib/codex-fast.ts";
 import { activeReset, lateReset, publishedScheduledReset, publishScheduledReset, scheduledElapsedPercent, scheduledResetNote } from "../lib/scheduled-reset.ts";
@@ -427,12 +427,37 @@ async function until(check) {
   assert.fail("expected publication did not arrive");
 }
 
+function seedCodex(dir, scope, row) {
+  writeFileSync(path.join(dir, 'usage-codex-owner.json'), JSON.stringify({ stamp: codexStamp(scope, row) }));
+  writeFileSync(path.join(dir, 'usage-cache.json'), JSON.stringify({ 'codex-window': row }));
+}
+
+for (const change of ['other account', 'unknown account', 'replaced row']) {
+  test(`temporary fresh Codex cache refuses ${change} before painting`, async t => {
+    const env = setup(t, ok(answer()), { codexAnnouncedResets: false });
+    const { handlers, ctx, statuses } = session(env);
+    const row = entry({ value: 'old account', fetchedAt: Date.now(), savedResets: { count: 1, expiresAt: AT } });
+    seedCodex(env.dir, await codexScope(ctx), row);
+    if (change === 'replaced row') writeFileSync(path.join(env.dir, 'usage-cache.json'), JSON.stringify({ 'codex-window': { ...row, value: 'replaced' } }));
+    else ctx.modelRegistry = fakeRegistry(change === 'other account' ? 'sample-B' : null);
+    env.used = 32;
+    try {
+      handlers.get('session_start')({}, ctx);
+      await until(() => statuses.get('codex-window'));
+      assert.match(statuses.get('codex-window'), /32%/);
+      const fresh = JSON.parse(readFileSync(path.join(env.dir, 'usage-cache.json'), 'utf8'))['codex-window'];
+      assert.equal(fresh.savedResets, undefined);
+      assert.doesNotMatch(JSON.stringify(fresh), /sample-B|stamp|scope/);
+    } finally { await handlers.get('session_shutdown')({}, ctx); }
+  });
+}
+
 test("off hides enabled writer's cached announcement on adoption, in report and canvas", async t => {
   t.mock.method(Date, "now", () => NOW);
   const env = setup(t, ok(answer()), { codexAnnouncedResets: false });
   const cache = { "codex-window": entry() };
-  writeFileSync(path.join(env.dir, "usage-cache.json"), JSON.stringify(cache));
   const { handlers, ctx, statuses } = session(env);
+  seedCodex(env.dir, await codexScope(ctx), cache['codex-window']);
   try {
     handlers.get("session_start")({}, ctx);
     await until(() => statuses.get("codex-window") === entry().value);
@@ -450,8 +475,9 @@ test('a settle ignores an older cache row but adopts a newer one', async t => {
   const values = [];
   const set = ctx.ui.setStatus;
   ctx.ui.setStatus = (key, value) => { if (key === 'codex-window') values.push(value); set(key, value); };
+  const scope = await codexScope(ctx);
   const settle = (value, fetchedAt) => {
-    writeFileSync(path.join(env.dir, 'usage-cache.json'), JSON.stringify({ 'codex-window': entry({ value, fetchedAt }) }));
+    seedCodex(env.dir, scope, entry({ value, fetchedAt }));
     handlers.get('agent_settled')({}, ctx);
   };
   try {
