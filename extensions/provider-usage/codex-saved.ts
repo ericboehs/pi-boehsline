@@ -14,6 +14,7 @@ export const SAVED_RESETS_INTERVAL_MS = 3_600_000;
 export const SAVED_RESETS_TIMEOUT_MS = 2_000;
 
 interface State {
+  scope?: string;
   checkedAt?: number;
   /** The usage answer's count when the dates were read; another count means they are out of date. */
   seen?: number;
@@ -46,38 +47,32 @@ export function parseSavedResets(body: unknown): (number | null)[] | undefined {
   return expiries;
 }
 
-/** The saved resets behind one usage answer; `get` is the usage read's own GET. Never throws. */
-export async function savedCodexResets(
-  usage: unknown,
-  get: (url: string, timeoutMs: number) => Promise<unknown>,
-  nowMs = Date.now(),
-): Promise<SavedResets | undefined> {
-  const count = savedResetCount(usage);
-  try {
-    const file = join(usageDirectory(), SAVED_RESETS_FILE);
-    let state = readState<State>(file);
-    if (state.seen !== undefined && state.seen !== count) {
-      state = { checkedAt: state.checkedAt };
-      writeState(file, state);
-    }
-    const recent = within(state, SAVED_RESETS_INTERVAL_MS, nowMs, file);
-    if (!count) return;
-    if (!recent) {
-      // Stamped first, so a failure isn't retried within the hour either.
-      state = { ...state, checkedAt: nowMs };
-      writeState(file, state);
-      const expiries = parseSavedResets(await get(SAVED_RESETS_URL, SAVED_RESETS_TIMEOUT_MS).catch(() => undefined));
-      if (expiries) {
-        state = { checkedAt: nowMs, seen: count, expiries };
-        writeState(file, state);
-      }
-    }
-    if (state.seen !== count || !Array.isArray(state.expiries)) return { count };
-    const left = state.expiries.filter((at) => at === null || at > nowMs);
-    if (left.length === 0) return { count };
-    const dates = left.filter((at) => at !== null);
-    return { count: left.length, ...(dates.length > 0 ? { expiresAt: Math.min(...dates) } : {}) };
-  } catch {
-    return count ? { count } : undefined;
+export function savedCodexResets(
+  count: number, scope: string | undefined, now: number,
+  defer: ((task: () => Promise<unknown>) => void) | undefined,
+  get: (url: string, timeout: number) => Promise<unknown>,
+): SavedResets | undefined {
+  const saved = count ? { count } : undefined;
+  if (!scope) return saved;
+  const file = join(usageDirectory(), SAVED_RESETS_FILE);
+  let state = readState<State>(file);
+  if (state.scope !== scope || (state.seen !== undefined && state.seen !== count)) {
+    state = { scope, checkedAt: state.checkedAt };
+    writeState(file, state);
   }
+  if (count && defer && !within(state, SAVED_RESETS_INTERVAL_MS, now, file)) {
+    writeState(file, { ...state, checkedAt: now, seen: count });
+    defer(async () => {
+      const expiries = parseSavedResets(await get(SAVED_RESETS_URL, SAVED_RESETS_TIMEOUT_MS));
+      const current = readState<State>(file);
+      if (expiries && current.scope === scope && current.seen === count && current.checkedAt === now) {
+        writeState(file, { ...current, expiries });
+      }
+    });
+  }
+  if (state.seen !== count || !Array.isArray(state.expiries)) return saved;
+  const left = state.expiries.filter(at => at === null || at > now);
+  if (!left.length) return saved;
+  const dates = left.filter(at => at !== null);
+  return { count: left.length, ...(dates.length ? { expiresAt: Math.min(...dates) } : {}) };
 }

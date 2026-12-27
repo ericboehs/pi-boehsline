@@ -47,7 +47,7 @@ import {
   isRateLimitError, usageDetail, providerApiKey, agentDirectory, parseResetDate, asRecord, asNumber,
   CLAUDE_WINDOW_CACHE_TTL_MS, SCRAPE_BACKGROUND_MIN_INTERVAL_MS, claudeModelFamily, CLAUDE_BILLING_STATUS,
   claudeBillingAlarm, FOOTER_COPILOT_OOO_EVENT, setCopilotOooOverride,
-  codexPublisher, fetchCodex, fetchClaudeSubscription, fetchCopilot, fetchGrok, fetchCerebras, fetchOllama, fetchOpencodeGo, fetchNexus,
+  fetchCodex, fetchClaudeSubscription, fetchCopilot, fetchGrok, fetchCerebras, fetchOllama, fetchOpencodeGo, fetchNexus,
 } from "./drivers.ts";
 
 // The parsers and formatters moved to drivers.ts; tests and footer still import them from here.
@@ -559,7 +559,7 @@ async function refreshDriver(
   if ((options.cacheOnly || cached) && !options.force) {
     const entry = (await readSharedCache())[cacheKey];
     if (!entry || typeof entry.value !== "string" || !Number.isFinite(entry.fetchedAt) ||
-        (state.last && (entry.fetchedAt < state.lastFetchMs || (entry.fetchedAt === state.lastFetchMs && driver.fetch !== fetchCodex)))) {
+        (state.last && entry.fetchedAt <= state.lastFetchMs)) {
       // Nothing newer: the same numbers, but an idle session's grow stale.
       if (state.last && state.lastCacheKey === cacheKey) publishUsageFor(driver, state.last, state.lastFetchMs);
       return state.last;
@@ -586,8 +586,8 @@ async function refreshDriver(
     if (entry && typeof entry.value === "string" && Number.isFinite(entry.fetchedAt)) {
       const fileTtl = fileTtlFor(driver);
       if (now - entry.fetchedAt < fileTtl) {
-        const alreadyHave =
-          driver.fetch !== fetchCodex && state.last?.value === entry.value && state.lastFetchMs === entry.fetchedAt;
+        if (state.lastCacheKey === cacheKey && entry.fetchedAt < state.lastFetchMs) return state.last;
+        const alreadyHave = state.last?.value === entry.value && state.lastFetchMs === entry.fetchedAt;
         if (!alreadyHave) {
           if (generation !== state.generation) return undefined;
           const stillActive = safeIsActive(driver, ctx);
@@ -627,6 +627,7 @@ async function refreshDriver(
     const entry = raced[cacheKey];
     if (entry && typeof entry.value === "string" && Number.isFinite(entry.fetchedAt)) {
       if (options.force ? entry.fetchedAt >= now : Date.now() - entry.fetchedAt < fileTtlFor(driver)) {
+        if (state.lastCacheKey === cacheKey && entry.fetchedAt < state.lastFetchMs) return state.last;
         if (options.allowInactive) return displayFromEntry(entry);
         if (generation !== state.generation) return undefined;
         const stillActive = safeIsActive(driver, ctx);
@@ -648,22 +649,8 @@ async function refreshDriver(
     if (heldBack(file, driver.id, now, !!options.force)) return state.last;
     if (active && driver.statusKey && state.last && !safeSetStatus(ctx, driver.statusKey, state.last.value)) return undefined;
     mark = begin(lease, file, driver.id);
-    if (driver.fetch === fetchCodex) {
-      generation = ++state.generation;
-      const publish = codexPublisher(lease, file, (display, fetchedAt) => {
-        mark?.('updated');
-        mark = undefined;
-        if (generation !== state.generation) return;
-        Object.assign(state, { last: display, lastCacheKey: cacheKey, lastFetchMs: fetchedAt, lastFailureMs: 0, rateLimited: false, warned: false });
-        if (safeIsActive(driver, ctx) && driver.statusKey) {
-          publishUsageFor(driver, display, fetchedAt);
-          safeSetStatus(ctx, driver.statusKey, display.value);
-        }
-      });
-      await fetchCodex(ctx, publish);
-      return generation === state.generation ? state.last : undefined;
-    }
-    const display = await driver.fetch(ctx);
+    if (driver.fetch === fetchCodex) generation = ++state.generation;
+    const display = driver.fetch === fetchCodex ? await fetchCodex(ctx, lease.afterRelease) : await driver.fetch(ctx);
     if (generation !== state.generation) return undefined;
     const stillActive = safeIsActive(driver, ctx);
     if (stillActive === undefined || (!stillActive && !options.allowInactive)) return undefined;
@@ -854,7 +841,7 @@ export async function backgroundPollOnce(
     lease.merge({ [driver.id]: Date.now() }, backgroundStampPath());
     mark = begin(lease, file, driver.id);
     // The usage lease serializes usage requests, not pi's sign-in refreshes.
-    const work = driver.fetch === fetchCodex ? fetchCodex(ctx, codexPublisher(lease, file)) : driver.fetch(ctx);
+    const work = driver.fetch === fetchCodex ? fetchCodex(ctx, lease.afterRelease) : driver.fetch(ctx);
     fetching = work.then(() => {}, () => {});
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, reject) => {
@@ -869,7 +856,7 @@ export async function backgroundPollOnce(
     } finally {
       clearTimeout(timer);
     }
-    if (driver.fetch !== fetchCodex) lease.merge({ [driver.id]: { ...display, fetchedAt: Date.now() } });
+    lease.merge({ [driver.id]: { ...display, fetchedAt: Date.now() } });
     mark('updated');
     if (backgroundWarned.delete(driver.id)) await logLine(`[${driver.id}] background poll recovered`);
     return "fetched";

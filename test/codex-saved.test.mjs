@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { codex, fakeRegistry } from './fixtures/codex-account.mjs';
 import { fetchCodex, formatUsageCacheReport, summarizeUsageCache, usageDetail } from "../extensions/provider-usage/index.ts";
 import { savedResetsNote } from "../lib/saved-resets.ts";
 
@@ -43,7 +44,7 @@ function setup(t, count, credits) {
   });
   return env;
 }
-const codex = () => fetchCodex({ modelRegistry: { getProviderAuth: async () => ({ auth: { apiKey: "made-up-token" } }), getProvider: () => undefined } });
+const dateLabel = ms => new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(ms);
 
 test("count and soonest expiry travel without ids; used and expired ones don't count", async (t) => {
   const soon = Date.now() + 5 * DAY;
@@ -58,7 +59,7 @@ test("count and soonest expiry travel without ids; used and expired ones don't c
   assert.deepEqual(display.savedResets, { count: 3, expiresAt: soon });
   assert.doesNotMatch(JSON.stringify(display) + readFileSync(env.file, "utf8"), /credit-id|made-up/);
   assert.deepEqual(env.calls[0].headers, env.usageHeaders, "the usage read's headers");
-  assert.match(usageDetail(display), /\n3 saved resets, first expires \w+ \d+$/);
+  assert.ok(usageDetail(display).endsWith(`\n3 saved resets, first expires ${dateLabel(soon)}`));
   const rows = (entry) => formatUsageCacheReport(summarizeUsageCache({ "codex-window": { ...entry, fetchedAt: Date.now() } }, Date.now()));
   assert.match(rows(display), /\n3 saved resets, first expires/);
   assert.doesNotMatch(rows({ ...display, savedResets: undefined }), /saved/, "an older cache");
@@ -124,18 +125,37 @@ test("a dates answer that is down, broken, slow or odd leaves the count alone, f
 for (const changed of [0, 2]) test(`1 to ${changed} to 1 forgets dates, not the hourly stamp`, async t => {
   const env = setup(t, 1, { credits: [{ status: "available", expires_at: iso(Date.now() + DAY) }] });
   assert.ok((await codex()).savedResets.expiresAt);
-  const { checkedAt } = JSON.parse(readFileSync(env.file));
+  const { checkedAt, scope } = JSON.parse(readFileSync(env.file));
   env.usage.rate_limit_reset_credits.available_count = changed;
   assert.deepEqual((await codex()).savedResets, changed ? { count: changed } : undefined);
-  assert.deepEqual(JSON.parse(readFileSync(env.file)), { checkedAt });
+  assert.deepEqual(JSON.parse(readFileSync(env.file)), { checkedAt, scope });
   env.usage.rate_limit_reset_credits.available_count = 1;
+  assert.deepEqual((await codex()).savedResets, { count: 1 });
+  assert.equal(env.calls.length, 1);
+});
+
+test('a pending dates answer cannot undo a count change in a temporary folder', async t => {
+  const pending = Promise.withResolvers();
+  const env = setup(t, 1, () => pending.promise);
+  const ctx = { modelRegistry: fakeRegistry() };
+  const tasks = [];
+  assert.deepEqual((await fetchCodex(ctx, task => tasks.push(task))).savedResets, { count: 1 });
+  const work = Promise.all(tasks.map(task => task()));
+  env.usage.rate_limit_reset_credits.available_count = 0;
+  assert.equal((await fetchCodex(ctx)).savedResets, undefined);
+  env.usage.rate_limit_reset_credits.available_count = 1;
+  pending.resolve(Response.json({ credits: [{ status: 'available', expires_at: iso(Date.now() + DAY) }] }));
+  await work;
+  assert.equal(JSON.parse(readFileSync(env.file)).expiries, undefined);
   assert.deepEqual((await codex()).savedResets, { count: 1 });
   assert.equal(env.calls.length, 1);
 });
 
 test("failed lookup with only expired dates keeps the fresh count", async t => {
   const env = setup(t, 1, () => new Response(null, { status: 500 }));
-  writeFileSync(env.file, JSON.stringify({ seen: 1, expiries: [Date.now() - DAY] }));
+  await codex();
+  const { scope } = JSON.parse(readFileSync(env.file));
+  writeFileSync(env.file, JSON.stringify({ scope, seen: 1, expiries: [Date.now() - DAY] }));
   assert.deepEqual((await codex()).savedResets, { count: 1 });
 });
 
@@ -168,8 +188,8 @@ test("report omits an unrepresentable saved expiry", () => {
 test("the line: singular, plural, no date, and one that has run out", () => {
   const now = Date.parse("2026-12-27T01:35:00.000Z");
   const at = new Date(2027, 0, 14, 12).getTime();
-  assert.equal(savedResetsNote({ count: 1, expiresAt: at }, now), "1 saved reset, expires Jan 14");
-  assert.equal(savedResetsNote({ count: 2, expiresAt: at }, now), "2 saved resets, first expires Jan 14");
+  assert.equal(savedResetsNote({ count: 1, expiresAt: at }, now), `1 saved reset, expires ${dateLabel(at)}`);
+  assert.equal(savedResetsNote({ count: 2, expiresAt: at }, now), `2 saved resets, first expires ${dateLabel(at)}`);
   assert.equal(savedResetsNote({ count: 1 }, now), "1 saved reset");
   assert.equal(savedResetsNote({ count: 1, expiresAt: now }, now), undefined);
   assert.equal(savedResetsNote({ count: 2, expiresAt: now }, now), "1 saved reset");

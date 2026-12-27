@@ -34,7 +34,7 @@ OpenAI sometimes announces an extra Codex reset. While [codex-resets.com](https:
 
 - It counts only while its status is `scheduled`, its type is `regular` (a banked one is used by hand), and its time is ahead and before the true weekly reset. The 5h window never changes. If the time passes and nothing happened, the weekly pace is back at the next repaint.
 - The site is asked only along with a Codex usage fetch, at most once per 15 minutes per user across agent directories (stamped in `$XDG_STATE_HOME/pi-provider-usage/usage-codex-reset.json` first, default `~/.local/state`, failures included), with its ETag, a 2-second timeout and a 64 KB limit. Nothing about your account is sent, and only the date is kept. While the site is down or odd, the last good answer counts for 6 hours.
-- In `usage-cache.json` it is its own optional field on `codex-window`: `scheduledReset: { at, until }` (ms). It stays for up to 6 hours after `at` while still trusted and the same week is running (a start moving later by more than an hour retires that announcement), so a reader can say the reset is late; nothing paces against it by then. `resetMs` and `windows` stay the true ones. Anything that waits for a reset or acts on one must use those, not the announcement.
+- In `usage-cache.json` it is its own optional field on `codex-window`: `scheduledReset: { at, until }` (ms). It stays for up to 6 hours after `at` while still trusted and the same week is running (a start at or past `at`, or more than an hour later than first seen, retires that announcement), so a reader can say the reset is late; nothing paces against it by then. `resetMs` and `windows` stay the true ones. Anything that waits for a reset or acts on one must use those, not the announcement.
 
 ```jsonc
 // ~/.pi/agent/boehsline.json: off hides cached announcements too and never asks the site
@@ -43,7 +43,7 @@ OpenAI sometimes announces an extra Codex reset. While [codex-resets.com](https:
 
 ## Saved Codex resets
 
-The Codex usage answer also counts the resets saved on the account. When there are any, the details add "1 saved reset, expires Jan 14". The dates come from a second GET to the same service, made only when the count is above 0 and at most once an hour (stamped in `usage-codex-saved.json`). Usage appears before either optional lookup finishes. A count change clears the old dates; without dates the count shows alone. The cache entry carries `savedResets: { count, expiresAt? }`, no ids. It is read only: nothing in pi uses a reset.
+The Codex usage answer also counts the resets saved on the account. When there are any, the details add "1 saved reset, expires Jan 14". The dates come from a second GET to the same service, made only when the count is above 0 and at most once an hour (stamped in `usage-codex-saved.json`). Usage never waits for either lookup. New dates appear on the next usage fetch, even after a manual refresh. Saved dates and week history are private to the account. Switching accounts or changing the count clears the old dates without resetting the hourly limit. Without a known account or dates the count shows alone. The cache entry carries `savedResets: { count, expiresAt? }`, no ids. It is read only: nothing in pi uses a reset.
 
 ## Background polls
 

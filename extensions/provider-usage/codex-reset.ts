@@ -125,7 +125,7 @@ async function ask(known: State, nowMs: number): Promise<State | undefined> {
   return { checkedAt: nowMs, goodAt: nowMs, ...found, ...(etag && etag.length <= 200 ? { etag } : {}) };
 }
 
-export async function announcedCodexReset(source: ScheduledResetSource): Promise<ScheduledReset | undefined> {
+export async function refreshAnnouncement() {
   let lease;
   try {
     if (!announcementsEnabled()) return;
@@ -142,12 +142,8 @@ export async function announcedCodexReset(source: ScheduledResetSource): Promise
       state = { ...state, checkedAt: nowMs };
       writeState(file, state);
       const next = await ask(state, nowMs).catch(() => undefined);
-      if (next) {
-        state = next;
-        writeState(file, state);
-      }
+      if (next) writeState(file, next);
     }
-    return forWeek(source, state, Date.now());
   } catch {
     return undefined;
   } finally {
@@ -155,18 +151,20 @@ export async function announcedCodexReset(source: ScheduledResetSource): Promise
   }
 }
 
-function forWeek(source: ScheduledResetSource, state: State, now: number): ScheduledReset | undefined {
+export function announcedCodexReset(source: ScheduledResetSource, scope: string | undefined, now: number): ScheduledReset | undefined {
+  if (!announcementsEnabled()) return;
+  const { at, goodAt } = readState<State>(siteFile());
   const start = weekStart(source);
   if (!Number.isFinite(start) || start > now) return;
   const file = join(usageDirectory(), "usage-codex-weeks.json");
-  const weeks = readState<Record<string, number | null>>(file);
+  const stored = readState<{ scope: string; weeks: Record<string, number | null> }>(file);
+  const weeks = scope && scope === stored.scope && isFields(stored.weeks) ? stored.weeks : {};
+  if (typeof at === "number" && !(at in weeks)) weeks[at] = start;
   for (const [date, first] of Object.entries(weeks)) {
     if (Number(date) + LATE_RESET_MS <= now) delete weeks[date];
-    else if (typeof first === "number" && start > first + 3_600_000) weeks[date] = null;
+    else if (start >= Number(date) || (typeof first === "number" && start > first + 3_600_000)) weeks[date] = null;
   }
-  const { at, goodAt } = state;
-  if (typeof at === "number" && at + LATE_RESET_MS > now && !(at in weeks)) weeks[at] = start;
-  writeState(file, weeks);
+  if (scope) writeState(file, { scope, weeks });
   if (typeof at !== "number" || typeof goodAt !== "number" || weeks[at] === null) return;
   const scheduledReset = { at, until: goodAt + CODEX_RESETS_KEEP_MS };
   const row = { ...source, scheduledReset };

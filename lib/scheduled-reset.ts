@@ -34,7 +34,8 @@ const finite = (value: unknown): value is number => typeof value === "number" &&
 
 export function weekStart(source: ScheduledResetSource | undefined): number {
 	if (!Array.isArray(source?.windows)) return NaN;
-	return Date.parse(source.windows.find((window) => window?.label === "week")?.resets_at ?? "") - WEEK_MS;
+	const end = source.windows.find((window) => window?.label === "week")?.resets_at;
+	return typeof end === "string" ? Date.parse(end) - WEEK_MS : NaN;
 }
 
 function trusted(source: ScheduledResetSource | undefined, now: number) {

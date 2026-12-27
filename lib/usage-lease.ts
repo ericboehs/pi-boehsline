@@ -33,9 +33,9 @@ function reclaim(lock: string, cap: number) {
     if (current.ino !== old.ino || current.mtimeMs !== old.mtimeMs) return false;
     try {
       const owner = readFileSync(join(lock, 'owner'), 'utf8');
-      const pid = Number(owner.split(':')[0]);
+      const pid = Number(/^([1-9]\d*):[^:]+$/.exec(owner)?.[1]);
       // Past the cap plus a minute with no heartbeat, a live pid is a reused one.
-      if (!Number.isSafeInteger(pid) || pid <= 0 || (live(pid) && age <= cap + 60_000)) return false;
+      if (pid <= 0x7fffffff && live(pid) && age <= cap + 60_000) return false;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     }
@@ -82,7 +82,9 @@ export function acquire(file: string, pulse = 15_000, cap = 600_000) {
       }
     } catch { clearInterval(timer); }
   }, pulse).unref();
+  const after: (() => Promise<unknown>)[] = [];
   return {
+    afterRelease(task: () => Promise<unknown>) { after.push(task); },
     // Keep the small read/merge/rename synchronous: parallel promises never interleave writes.
     merge(entries: Record<string, unknown>, target = file) {
       if (!owned()) throw new Error('lost usage lease');
@@ -100,6 +102,7 @@ export function acquire(file: string, pulse = 15_000, cap = 600_000) {
       const retired = `${lock}.${randomUUID()}`;
       renameSync(lock, retired);
       rmSync(retired, { recursive: true });
+      for (const task of after) void task().catch(() => {});
     },
   };
 }
