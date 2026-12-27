@@ -12,7 +12,7 @@ export interface SavedResets {
 export function savedResetsNote(saved: SavedResets | undefined, nowMs = Date.now()): string | undefined {
 	if (!saved || !Number.isSafeInteger(saved.count)) return undefined;
 	const { expiresAt } = saved;
-	const dated = typeof expiresAt === "number" && Number.isFinite(expiresAt);
+	const dated = typeof expiresAt === "number" && Number.isFinite(new Date(expiresAt).getTime());
 	// One that ran out since the last fetch is gone; the next fetch brings the others' dates.
 	const expired = dated && expiresAt <= nowMs;
 	const count = saved.count - (expired ? 1 : 0);

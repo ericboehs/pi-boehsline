@@ -1,21 +1,16 @@
-/**
- * Extra Codex resets announced on codex-resets.com. It is somebody's website, so: one request per
- * 15 minutes for the whole computer (stamped on disk before asking), a short timeout, a small
- * size limit, nothing about the account sent, and only the date is kept, never the site's text.
- * Every failure is silent.
- */
 import { randomUUID } from "node:crypto";
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { settingsFor } from "../../lib/config.ts";
-import { LATE_RESET_MS, type ScheduledReset } from "../../lib/scheduled-reset.ts";
+import { activeReset, lateReset, weekStart, LATE_RESET_MS, type ScheduledReset, type ScheduledResetSource } from "../../lib/scheduled-reset.ts";
 import { usageDirectory } from "../../lib/usage-cache.ts";
+import { waitForLease } from "../../lib/usage-lease.ts";
 
 export const CODEX_RESETS_URL = "https://codex-resets.com/api/v1/status";
 export const CODEX_RESETS_FILE = "usage-codex-reset.json";
 export const CODEX_RESETS_INTERVAL_MS = 15 * 60_000;
-/** How long the last good answer counts while the site is down or odd. */
-export const CODEX_RESETS_KEEP_MS = 6 * 3_600_000;
+export const CODEX_RESETS_KEEP_MS = LATE_RESET_MS;
 export const CODEX_RESETS_TIMEOUT_MS = 2_000;
 export const CODEX_RESETS_MAX_BYTES = 64 * 1024;
 
@@ -23,7 +18,6 @@ interface State {
   checkedAt?: number;
   goodAt?: number;
   etag?: string;
-  /** The announced date in the last good answer; absent when it had none that counts. */
   at?: number;
 }
 
@@ -31,38 +25,45 @@ type Fields = Record<string, unknown>;
 const isFields = (value: unknown): value is Fields => typeof value === "object" && value !== null && !Array.isArray(value);
 
 const ISO_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)$/;
-/** An ISO time with a zone as ms epoch, else undefined. */
 export function isoMs(value: unknown): number | undefined {
-  const ms = typeof value === "string" && ISO_TIME.test(value) ? Date.parse(value) : Number.NaN;
-  return Number.isFinite(ms) ? ms : undefined;
+  if (typeof value !== "string" || !ISO_TIME.test(value) || Number(value.slice(11, 13)) > 23) return;
+  const day = value.slice(0, 10);
+  const ms = Date.parse(value);
+  if (Number.isFinite(ms) && new Date(day).toISOString().startsWith(day)) return ms;
 }
 
-/**
- * The announced date in an answer. Undefined: not an answer we understand. `{}`: understood, and
- * nothing in it counts (a banked reset is used by hand, so it moves no window).
- */
 export function parseAnnouncement(body: unknown): { at?: number } | undefined {
   const data = isFields(body) ? body.data : undefined;
-  if (!isFields(data) || !("scheduled_reset" in data)) return undefined;
+  if (!isFields(data)) return;
   const reset = data.scheduled_reset;
   if (reset === null) return {};
-  if (!isFields(reset)) return undefined;
-  if (reset.status !== "scheduled" || reset.reset_type !== "regular") return {};
+  if (!isFields(reset)) return;
+  if (reset.status === "cancelled") return {};
+  if (reset.status !== "scheduled") return;
+  if (reset.reset_type === "banked") return {};
+  if (reset.reset_type !== "regular") return;
   const at = isoMs(reset.scheduled_for);
-  return at === undefined ? {} : { at };
+  return at === undefined ? undefined : { at };
+}
+
+export function announcementsEnabled() {
+  return settingsFor("provider-usage", { codexAnnouncedResets: true }).codexAnnouncedResets === true;
+}
+
+export function siteFile() {
+  return join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "pi-provider-usage", CODEX_RESETS_FILE);
 }
 
 export function readState<T extends object>(file: string): Partial<T> {
   try {
-    const parsed: unknown = JSON.parse(readFileSync(join(usageDirectory(), file), "utf8"));
+    const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
     return isFields(parsed) ? (parsed as Partial<T>) : {};
   } catch {
     return {};
   }
 }
 
-export function writeState(file: string, state: object): void {
-  const target = join(usageDirectory(), file);
+export function writeState(target: string, state: object): void {
   const tmp = `${target}.tmp.${randomUUID()}`;
   try {
     writeFileSync(tmp, JSON.stringify(state), { flag: "wx", mode: 0o600 });
@@ -72,9 +73,13 @@ export function writeState(file: string, state: object): void {
   }
 }
 
-/** Whether `last` is less than `intervalMs` ago. A stamp from the future (a clock set back) doesn't hold anything off. */
-export function within(last: unknown, intervalMs: number, nowMs: number): boolean {
-  return typeof last === "number" && last <= nowMs && nowMs - last < intervalMs;
+export function within(state: State, intervalMs: number, nowMs: number, file: string): boolean {
+  if (typeof state.checkedAt !== "number") return false;
+  if (state.checkedAt > nowMs) {
+    state.checkedAt = nowMs;
+    writeState(file, state);
+  }
+  return nowMs - state.checkedAt < intervalMs;
 }
 
 async function boundedText(response: Response): Promise<string> {
@@ -94,7 +99,6 @@ async function boundedText(response: Response): Promise<string> {
   }
 }
 
-/** One request; the state it leaves, or undefined for anything but a good answer. */
 async function ask(known: State, nowMs: number): Promise<State | undefined> {
   const response = await fetch(CODEX_RESETS_URL, {
     headers: {
@@ -113,31 +117,58 @@ async function ask(known: State, nowMs: number): Promise<State | undefined> {
   }
   const found = parseAnnouncement(JSON.parse(await boundedText(response)));
   if (!found) return undefined;
-  // One whose time has passed may be late: the site dropping it doesn't end that (fetchCodex judges it).
-  if (found.at === undefined && known.at !== undefined && known.at <= nowMs && nowMs < known.at + LATE_RESET_MS) found.at = known.at;
+  if (found.at === undefined && known.at !== undefined && known.goodAt !== undefined &&
+      known.at <= nowMs && known.at < known.goodAt + CODEX_RESETS_KEEP_MS && nowMs < known.at + LATE_RESET_MS) {
+    return { checkedAt: nowMs, at: known.at, goodAt: known.goodAt };
+  }
   const etag = response.headers.get("etag");
   return { checkedAt: nowMs, goodAt: nowMs, ...found, ...(etag && etag.length <= 200 ? { etag } : {}) };
 }
 
-/** The reset the last good answer named, asking the site when it is due. The caller judges whether it counts. Never throws. */
-export async function announcedCodexReset(nowMs = Date.now()): Promise<ScheduledReset | undefined> {
+export async function announcedCodexReset(source: ScheduledResetSource): Promise<ScheduledReset | undefined> {
+  let lease;
   try {
-    if (settingsFor("provider-usage", { codexAnnouncedResets: true }).codexAnnouncedResets !== true) return undefined;
-    let state = readState<State>(CODEX_RESETS_FILE);
-    if (!within(state.checkedAt, CODEX_RESETS_INTERVAL_MS, nowMs)) {
-      // Stamped first: whatever happens to the request, nobody asks again for 15 minutes.
-      // A stamp that can't be written throws, so there is no request either.
+    if (!announcementsEnabled()) return;
+    const file = siteFile();
+    lease = await waitForLease(file, CODEX_RESETS_TIMEOUT_MS + 500);
+    if (!lease) return;
+    const nowMs = Date.now();
+    let state = readState<State>(file);
+    if (typeof state.goodAt === "number" && state.goodAt > nowMs) {
+      state = { checkedAt: state.checkedAt };
+      writeState(file, state);
+    }
+    if (!within(state, CODEX_RESETS_INTERVAL_MS, nowMs, file)) {
       state = { ...state, checkedAt: nowMs };
-      writeState(CODEX_RESETS_FILE, state);
+      writeState(file, state);
       const next = await ask(state, nowMs).catch(() => undefined);
       if (next) {
         state = next;
-        writeState(CODEX_RESETS_FILE, state);
+        writeState(file, state);
       }
     }
-    if (typeof state.at !== "number" || typeof state.goodAt !== "number") return undefined;
-    return { at: state.at, until: state.goodAt + CODEX_RESETS_KEEP_MS };
+    return forWeek(source, state, Date.now());
   } catch {
     return undefined;
+  } finally {
+    lease?.release();
   }
+}
+
+function forWeek(source: ScheduledResetSource, state: State, now: number): ScheduledReset | undefined {
+  const start = weekStart(source);
+  if (!Number.isFinite(start) || start > now) return;
+  const file = join(usageDirectory(), "usage-codex-weeks.json");
+  const weeks = readState<Record<string, number | null>>(file);
+  for (const [date, first] of Object.entries(weeks)) {
+    if (Number(date) + LATE_RESET_MS <= now) delete weeks[date];
+    else if (typeof first === "number" && start > first + 3_600_000) weeks[date] = null;
+  }
+  const { at, goodAt } = state;
+  if (typeof at === "number" && at + LATE_RESET_MS > now && !(at in weeks)) weeks[at] = start;
+  writeState(file, weeks);
+  if (typeof at !== "number" || typeof goodAt !== "number" || weeks[at] === null) return;
+  const scheduledReset = { at, until: goodAt + CODEX_RESETS_KEEP_MS };
+  const row = { ...source, scheduledReset };
+  return activeReset(row, now) || lateReset(row, now) ? scheduledReset : undefined;
 }

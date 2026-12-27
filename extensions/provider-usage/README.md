@@ -30,20 +30,20 @@ Chips refresh when a session starts, when you switch models, after each turn, an
 
 ## Announced Codex resets
 
-OpenAI sometimes announces an extra Codex reset. While [codex-resets.com](https://codex-resets.com) lists one, the Codex week is paced from its start to that time instead of to the weekly reset. The footer chip shows the time with a `*` (`14% Sun 6:00p*`), and the details add "extra reset announced for Sun 6:00p, then weekly Sat 4:23p".
+OpenAI sometimes announces an extra Codex reset. While [codex-resets.com](https://codex-resets.com) lists one, the Codex week is paced from its start to that time instead of to the weekly reset. The footer chip shows the time with a `*` (`14% Sun 6:00p*`), and the details add "extra reset announced for Sun 6:00p, then weekly Jan 2 4:23p".
 
 - It counts only while its status is `scheduled`, its type is `regular` (a banked one is used by hand), and its time is ahead and before the true weekly reset. The 5h window never changes. If the time passes and nothing happened, the weekly pace is back at the next repaint.
-- The site is asked only along with a Codex usage fetch, at most once per 15 minutes per computer (stamped in `usage-codex-reset.json` first, failures included), with its ETag, a 2-second timeout and a 64 KB limit. Nothing about your account is sent, and only the date is kept. While the site is down or odd, the last good answer counts for 6 hours.
-- In `usage-cache.json` it is its own optional field on `codex-window`: `scheduledReset: { at, until }` (ms). It stays for 6 hours after `at` while the week that was running then still is, so a reader can say the reset is late; nothing paces against it by then. `resetMs` and `windows` stay the true ones. Anything that waits for a reset or acts on one must use those, not the announcement.
+- The site is asked only along with a Codex usage fetch, at most once per 15 minutes per user across agent directories (stamped in `$XDG_STATE_HOME/pi-provider-usage/usage-codex-reset.json` first, default `~/.local/state`, failures included), with its ETag, a 2-second timeout and a 64 KB limit. Nothing about your account is sent, and only the date is kept. While the site is down or odd, the last good answer counts for 6 hours.
+- In `usage-cache.json` it is its own optional field on `codex-window`: `scheduledReset: { at, until }` (ms). It stays for up to 6 hours after `at` while still trusted and the same week is running (a start moving later by more than an hour retires that announcement), so a reader can say the reset is late; nothing paces against it by then. `resetMs` and `windows` stay the true ones. Anything that waits for a reset or acts on one must use those, not the announcement.
 
 ```jsonc
-// ~/.pi/agent/boehsline.json: off, and the site is never asked
+// ~/.pi/agent/boehsline.json: off hides cached announcements too and never asks the site
 { "provider-usage": { "codexAnnouncedResets": false } }
 ```
 
 ## Saved Codex resets
 
-The Codex usage answer also counts the resets saved on the account. When there are any, the details add "1 saved reset, expires Jan 14". The dates come from a second GET to the same service, made only when the count is above 0 and at most once an hour (stamped in `usage-codex-saved.json`). Without them the count shows alone. The cache entry carries `savedResets: { count, expiresAt? }`, no ids. It is read only: nothing in pi uses a reset.
+The Codex usage answer also counts the resets saved on the account. When there are any, the details add "1 saved reset, expires Jan 14". The dates come from a second GET to the same service, made only when the count is above 0 and at most once an hour (stamped in `usage-codex-saved.json`). Usage appears before either optional lookup finishes. A count change clears the old dates; without dates the count shows alone. The cache entry carries `savedResets: { count, expiresAt? }`, no ids. It is read only: nothing in pi uses a reset.
 
 ## Background polls
 

@@ -28,32 +28,31 @@ export interface ActiveReset {
 /** Marks a time as an announced extra reset, not the window's own. */
 export const SCHEDULED_MARK = "*";
 const WEEK_MS = 7 * 86_400_000;
-/** A week that started this shortly before the announced time is that reset, come early. */
-const EARLY_RESET_MS = 12 * 3_600_000;
+export const LATE_RESET_MS = 6 * 3_600_000;
 
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 
-/**
- * The announced reset, while it still counts: in the future, heard recently, and before the real
- * weekly one. Asked at every paint, so a reset that didn't come ends by itself.
- */
-export function activeReset(source: ScheduledResetSource | undefined, nowMs = Date.now()): ActiveReset | undefined {
-	const reset = source?.scheduledReset;
-	if (!reset || !finite(reset.at) || !finite(reset.until) || reset.at <= nowMs || reset.until <= nowMs) return undefined;
-	if (!Array.isArray(source?.windows)) return undefined;
-	const weeklyAt = Date.parse(source.windows.find((window) => window?.label === "week")?.resets_at ?? "");
-	const startAt = weeklyAt - WEEK_MS;
-	if (!(reset.at < weeklyAt) || !(reset.at - startAt > EARLY_RESET_MS)) return undefined;
-	return { at: reset.at, weeklyAt, startAt };
+export function weekStart(source: ScheduledResetSource | undefined): number {
+	if (!Array.isArray(source?.windows)) return NaN;
+	return Date.parse(source.windows.find((window) => window?.label === "week")?.resets_at ?? "") - WEEK_MS;
 }
 
-/** How long an announced reset that hasn't come stays in the cache, for Botsun to say it is late. */
-export const LATE_RESET_MS = 6 * 3_600_000;
+function trusted(source: ScheduledResetSource | undefined, now: number) {
+	const reset = source?.scheduledReset;
+	if (!reset || !finite(reset.at) || !finite(reset.until) || reset.until <= now || reset.until > now + LATE_RESET_MS) return;
+	const startAt = weekStart(source);
+	if (startAt <= now && startAt < reset.at) return { at: reset.at, startAt, weeklyAt: startAt + WEEK_MS };
+}
+
+export function activeReset(source: ScheduledResetSource | undefined, nowMs = Date.now()): ActiveReset | undefined {
+	const reset = trusted(source, nowMs);
+	return reset && nowMs < reset.at && reset.at < reset.weeklyAt ? reset : undefined;
+}
 
 /** An announced reset whose time passed while the week it should have ended goes on. It paces nothing. */
 export function lateReset(source: ScheduledResetSource | undefined, nowMs = Date.now()): boolean {
-	const at = source?.scheduledReset?.at;
-	return finite(at) && at <= nowMs && nowMs < at + LATE_RESET_MS && activeReset(source, at - 1) !== undefined;
+	const reset = trusted(source, nowMs);
+	return !!reset && reset.at <= nowMs && nowMs < reset.at + LATE_RESET_MS;
 }
 
 /** How much of the time from the week's start to the announced reset is gone, 0 to 100. */

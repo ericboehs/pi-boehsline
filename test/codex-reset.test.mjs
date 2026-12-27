@@ -3,7 +3,10 @@
  * they count, and never mistaken for the true weekly reset. fetch is stubbed; nothing leaves the box.
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { fork } from "node:child_process";
+import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -16,6 +19,7 @@ import { scheduledChip, usagePace } from "../extensions/footer/index.ts";
 import { checkCodexFast } from "../lib/codex-fast.ts";
 import { activeReset, lateReset, publishedScheduledReset, publishScheduledReset, scheduledElapsedPercent, scheduledResetNote } from "../lib/scheduled-reset.ts";
 
+process.env.TZ = "America/Chicago";
 const SITE = "https://codex-resets.com/api/v1/status";
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -38,7 +42,7 @@ const answer = (over = {}) => ({
 function setup(t, site, settings) {
   const dir = mkdtempSync(path.join(tmpdir(), "codex-reset-"));
   const saved = { ...process.env };
-  Object.assign(process.env, { PI_CODING_AGENT_DIR: dir, BOEHSLINE_CONFIG: path.join(dir, "boehsline.json") });
+  Object.assign(process.env, { HOME: dir, XDG_STATE_HOME: dir, PI_CODING_AGENT_DIR: dir, BOEHSLINE_CONFIG: path.join(dir, "boehsline.json") });
   delete process.env.PI_AGENT_DIR;
   if (settings) writeFileSync(process.env.BOEHSLINE_CONFIG, JSON.stringify({ "provider-usage": settings }));
   const calls = [];
@@ -48,7 +52,9 @@ function setup(t, site, settings) {
       calls.push(init);
       return env.site(init);
     }
+    if (String(url).endsWith("reset-credits")) return env.credits();
     assert.equal(String(url), "https://chatgpt.com/backend-api/wham/usage");
+    if (env.usage) return env.usage();
     if (env.codexDown) return new Response("", { status: 500 });
     return Response.json({ rate_limit: { primary_window: { used_percent: env.used, limit_window_seconds: 7 * 86_400, reset_at: env.weeklyAt / 1000 } } });
   });
@@ -58,7 +64,7 @@ function setup(t, site, settings) {
     publishScheduledReset(undefined);
     rmSync(dir, { recursive: true, force: true });
   });
-  env.stateFile = path.join(dir, "usage-codex-reset.json");
+  env.stateFile = path.join(dir, "pi-provider-usage", "usage-codex-reset.json");
   env.state = () => JSON.parse(readFileSync(env.stateFile, "utf8"));
   /** As if the last check, and the last good answer, were this much longer ago. */
   env.age = (ms) => {
@@ -206,6 +212,7 @@ test("the off switch asks nothing and shows nothing; a broken state file is repl
   assert.equal((await codex()).scheduledReset, undefined);
   assert.equal(env.calls.length, 0);
   writeFileSync(process.env.BOEHSLINE_CONFIG, "{}");
+  mkdirSync(path.dirname(env.stateFile), { recursive: true });
   writeFileSync(env.stateFile, "{half");
   assert.ok((await codex()).scheduledReset);
   assert.equal(env.calls.length, 1);
@@ -217,6 +224,73 @@ test("the off switch asks nothing and shows nothing; a broken state file is repl
 const START = Date.parse("2026-12-26T22:23:00.000Z");
 const NOW = Date.parse("2026-12-27T01:35:00.000Z");
 const AT = Date.parse("2026-12-28T00:00:00.000Z");
+test("two cold processes in separate temporary agent folders share one public answer", async t => {
+  const env = setup(t);
+  const children = ["a", "b"].map(name => fork(new URL("./fixtures/codex-cold.mjs", import.meta.url), [], {
+    env: { HOME: env.dir, XDG_STATE_HOME: env.dir, PI_CODING_AGENT_DIR: path.join(env.dir, name) },
+  }));
+  await Promise.all(children.map(child => once(child, "message")));
+  const answers = children.map(child => once(child, "message"));
+  const exits = children.map(child => once(child, "exit"));
+  children.forEach(child => child.send("go"));
+  const [[a], [b]] = await Promise.all(answers);
+  await Promise.all(exits);
+  assert.equal(a.calls + b.calls, 1);
+  assert.equal(a.reset.at, AT);
+  assert.deepEqual(a.reset, b.reset);
+  assert.deepEqual(Object.keys(env.state()).sort(), ["at", "checkedAt", "goodAt"]);
+});
+
+for (const bad of [{}, { status: "unknown" }, { status: "scheduled", reset_type: "unknown" },
+  ...["not-a-date", "2027-02-29T09:00:00+01:00"].map(scheduled_for => answer({ scheduled_for }).data.scheduled_reset)]) {
+  test(`malformed after good keeps original date and trust: ${JSON.stringify(bad).slice(0, 65)} ${bad.scheduled_for ?? ""}`, async t => {
+    const env = setup(t, ok(answer()));
+    const { at } = (await codex()).scheduledReset;
+    env.age(15 * MINUTE);
+    const { goodAt } = env.state();
+    env.site = ok({ data: { scheduled_reset: bad } });
+    assert.deepEqual((await codex()).scheduledReset, { at, until: goodAt + 6 * HOUR });
+  });
+}
+
+for (const age of [2, 9]) test(`removed announcement never renews ${age}h-old trust`, async t => {
+  t.mock.method(Date, "now", () => NOW);
+  const env = setup(t, ok({ data: { scheduled_reset: null } }, { etag: '"removed"' }));
+  mkdirSync(path.dirname(env.stateFile));
+  writeFileSync(env.stateFile, JSON.stringify({ at: NOW - HOUR, goodAt: NOW - age * HOUR }));
+  assert.deepEqual((await codex()).scheduledReset, age === 2 ? { at: NOW - HOUR, until: NOW + 4 * HOUR } : undefined);
+  if (age === 9) assert.equal(env.state().at, undefined);
+});
+
+test("same announcement survives one hour of drift but not a rollover, even after the old week returns", async t => {
+  t.mock.method(Date, "now", () => NOW);
+  const env = setup(t, ok(answer({ scheduled_for: new Date(START + 4 * HOUR).toISOString() })));
+  assert.ok((await codex()).scheduledReset);
+  env.weeklyAt += HOUR;
+  assert.ok((await codex()).scheduledReset);
+  env.weeklyAt += 1000;
+  assert.equal((await codex()).scheduledReset, undefined);
+  env.weeklyAt = START + WEEK;
+  env.age(15 * MINUTE);
+  assert.equal((await codex()).scheduledReset, undefined);
+});
+
+test("a future check is rebased once and its future good answer discarded", async t => {
+  let now = NOW;
+  t.mock.method(Date, "now", () => now);
+  const env = setup(t, ok(answer()));
+  mkdirSync(path.dirname(env.stateFile));
+  writeFileSync(env.stateFile, JSON.stringify({ checkedAt: NOW + 18 * HOUR, goodAt: NOW + 18 * HOUR, at: AT }));
+  assert.equal((await codex()).scheduledReset, undefined);
+  assert.deepEqual(env.state(), { checkedAt: NOW });
+  now += 14 * MINUTE;
+  await codex();
+  assert.equal(env.calls.length, 0);
+  now += MINUTE;
+  await codex();
+  assert.equal(env.calls.length, 1);
+});
+
 const entry = (over = {}) => ({
   value: "0.1/7D: 14%", commandText: "0.1/7D: 14%\nResets: 7D Sat", resetMs: START + WEEK, fetchedAt: NOW - 1_000,
   windows: [{ label: "week", percent: 14, resets_at: new Date(START + WEEK).toISOString() }],
@@ -228,11 +302,11 @@ test("the example: 12% of 25.6 h gone, so 14% used is on pace", () => {
   assert.ok(Math.abs((reset.at - reset.startAt) / HOUR - 25.6) < 0.05);
   assert.ok(Math.abs(scheduledElapsedPercent(reset, NOW) - 12.5) < 0.1);
   const { value, paceOf } = scheduledChip("1.0/5H: 4% 0.1/7D: 14%", reset, NOW);
-  assert.match(value, /^1\.0\/5H: 4% 0\.1\/7D: 14% (\w+ )?\d+:00[ap]\*$/);
+  assert.equal(value, "1.0/5H: 4% 0.1/7D: 14% Sun 6:00p*");
   assert.ok(Math.abs(paceOf("0.1/7D: 14%") - 1.5) < 0.1, "was 12 ahead of the week");
   assert.equal(paceOf("1.0/5H: 4%"), -16, "the 5h window keeps its own pace");
   assert.equal(usagePace(value, paceOf).letter, "w", "still the week");
-  assert.match(scheduledChip("0.1/7D: ↻Sat 4:23p", reset, NOW).value, /^0\.1\/7D: ↻(\w+ )?\d+:00[ap]\*$/);
+  assert.equal(scheduledChip("0.1/7D: ↻Sat 4:23p", reset, NOW).value, "0.1/7D: ↻Sun 6:00p*");
 });
 
 test("it ends by itself when the time passes, the answer ages, or the week is over first", () => {
@@ -242,15 +316,16 @@ test("it ends by itself when the time passes, the answer ages, or the week is ov
   assert.equal(activeReset(entry({ scheduledReset: { at: START + WEEK, until: NOW + HOUR } }), NOW), undefined);
   assert.equal(activeReset(entry({ scheduledReset: undefined }), NOW), undefined, "an older cache");
   const early = { scheduledReset: { at: START + 2 * HOUR, until: START + 6 * HOUR } };
-  assert.equal(activeReset(entry(early), START + HOUR), undefined, "it came early: this week is the one it started");
-  assert.equal(lateReset(entry(early), START + 3 * HOUR), false, "so it isn't late either");
+  assert.ok(activeReset(entry(early), START + HOUR));
+  assert.equal(lateReset(entry(early), START + 3 * HOUR), true);
   assert.equal(activeReset(entry({ windows: undefined }), NOW), undefined);
   assert.equal(activeReset(entry({ windows: [{ label: "5h", resets_at: new Date(START + WEEK).toISOString() }] }), NOW), undefined);
   assert.equal(activeReset(entry({ scheduledReset: "soon" }), NOW), undefined);
 });
 
-test("the details name both times, in the tool's report and in canvas", () => {
-  const line = /^extra reset announced for (\w+ )?\d+:00[ap], then weekly \w+( \d+)? \d+:23[ap]$/m;
+test("the details name both times, in the tool's report and in canvas", (t) => {
+  setup(t);
+  const line = /^extra reset announced for Sun 6:00p, then weekly Jan 2 4:23p$/m;
   assert.match(scheduledResetNote(entry(), NOW), line);
   const report = (e) => formatUsageCacheReport(summarizeUsageCache({ "codex-window": e }, NOW));
   assert.match(report(entry()), line);
@@ -259,6 +334,97 @@ test("the details name both times, in the tool's report and in canvas", () => {
   assert.match(row.detail, line);
   assert.equal(row.resetAt, new Date(START + WEEK).toISOString(), "canvas's own reset is the true one");
   assert.doesNotMatch(usageRows({ "grok-window": entry() }, "xai", NOW)[0].detail, /extra/);
+});
+
+test("readers reject future weeks, expired late answers and more than six hours of trust", () => {
+  assert.equal(activeReset(entry(), START - 1), undefined);
+  assert.equal(activeReset(entry({ scheduledReset: { at: AT, until: NOW + 6 * HOUR + 1 } }), NOW), undefined);
+  assert.equal(lateReset(entry({ scheduledReset: { at: NOW - HOUR, until: NOW } }), NOW), false);
+  for (const hours of [4, 12]) {
+    const at = START + hours * HOUR;
+    assert.ok(activeReset(entry({ scheduledReset: { at, until: NOW + HOUR } }), NOW));
+    assert.ok(lateReset(entry({ scheduledReset: { at, until: at + HOUR } }), at));
+  }
+});
+
+test("only Codex reports include reset notes", t => {
+  setup(t);
+  const cache = { "grok-window": entry({ savedResets: { count: 2 } }) };
+  assert.doesNotMatch(formatUsageCacheReport(summarizeUsageCache(cache, NOW)), /extra reset|saved reset/);
+});
+
+async function until(check) {
+  for (let i = 0; i < 200; i++) {
+    if (check()) return;
+    await delay(5);
+  }
+  assert.fail("expected publication did not arrive");
+}
+
+test("off hides enabled writer's cached announcement on adoption, in report and canvas", async t => {
+  t.mock.method(Date, "now", () => NOW);
+  const env = setup(t, ok(answer()), { codexAnnouncedResets: false });
+  const cache = { "codex-window": entry() };
+  writeFileSync(path.join(env.dir, "usage-cache.json"), JSON.stringify(cache));
+  const { handlers, ctx, statuses } = session(env);
+  try {
+    handlers.get("session_start")({}, ctx);
+    await until(() => statuses.get("codex-window") === entry().value);
+    assert.equal(publishedScheduledReset(), undefined);
+    assert.doesNotMatch(formatUsageCacheReport(summarizeUsageCache(cache, NOW)), /extra reset/);
+    assert.doesNotMatch(usageRows(cache, "openai-codex", NOW)[0].detail, /extra reset/);
+    assert.equal(env.calls.length, 0);
+  } finally { await handlers.get("session_shutdown")({}, ctx); }
+});
+
+for (const replaced of [false, true]) test(`usage publishes before deferred extras, losing agent_start, replaced=${replaced}`, async t => {
+  let now = NOW;
+  t.mock.method(Date, "now", () => now);
+  const site = Promise.withResolvers();
+  const credits = Promise.withResolvers();
+  const usage = Promise.withResolvers();
+  const env = setup(t, () => site.promise);
+  let asked = false;
+  env.usage = () => { asked = true; return usage.promise; };
+  env.credits = () => { env.dates = true; return credits.promise; };
+  const { handlers, ctx, statuses } = session(env);
+  const file = path.join(env.dir, "usage-cache.json");
+  const row = () => JSON.parse(readFileSync(file, "utf8"))["codex-window"];
+  try {
+    assert.equal(handlers.get("session_start")({}, ctx), undefined);
+    await until(() => asked);
+    handlers.get("agent_start")({}, ctx);
+    await delay(25);
+    usage.resolve(Response.json({ rate_limit_reset_credits: { available_count: 1 }, rate_limit: {
+      primary_window: { used_percent: 16, limit_window_seconds: WEEK / 1000, reset_after_seconds: (START + WEEK - NOW) / 1000 },
+    } }));
+    await until(() => env.calls.length && env.dates);
+    assert.match(statuses.get("codex-window"), /16%/);
+    assert.deepEqual(row().savedResets, { count: 1 });
+    assert.equal(JSON.parse(readFileSync(path.join(env.dir, "usage-attempts.json")))["codex-window"].state, "updated");
+    handlers.get("agent_settled")({}, ctx);
+    await delay(25);
+    now += 4000;
+    const other = entry({ value: "another account", fetchedAt: NOW, scheduledReset: undefined });
+    if (replaced) writeFileSync(file, JSON.stringify({ "codex-window": other }));
+    credits.resolve(Response.json({ credits: [{ status: "available", expires_at: new Date(AT).toISOString() }] }));
+    if (!replaced) await until(() => row().savedResets.expiresAt === AT);
+    site.resolve(Response.json(answer({ scheduled_for: new Date(AT).toISOString() })));
+    await until(() => !existsSync(path.join(env.dir, "usage-cache.lock")));
+    if (replaced) assert.deepEqual(row(), JSON.parse(JSON.stringify(other)));
+    else {
+      assert.equal(row().scheduledReset.at, AT);
+      assert.equal(row().savedResets.expiresAt, AT);
+      assert.equal(row().fetchedAt, NOW);
+      assert.equal(row().resetMs, START + WEEK);
+      assert.equal(row().windows[0].resets_at, new Date(START + WEEK).toISOString());
+      assert.equal(publishedScheduledReset().at, AT);
+    }
+  } finally {
+    site.resolve(Response.json({}));
+    credits.resolve(Response.json({}));
+    await handlers.get("session_shutdown")({}, ctx);
+  }
 });
 
 test("failover and codex-fast never see the announcement", (t) => {
@@ -276,12 +442,11 @@ test("failover and codex-fast never see the announcement", (t) => {
   assert.equal(fast(undefined).fast, false);
 });
 
-test("a running session paints it, and the next fetch after the reset brings the usual numbers back", async (t) => {
-  const env = setup(t, ok(answer()));
+function session(env) {
   const handlers = new Map();
   const commands = new Map();
   providerUsage({
-    on: (name, handler) => handlers.set(name, handler),
+    on: (name, handler) => { if (!handlers.has(name)) handlers.set(name, handler); },
     events: { on() {}, emit() {} },
     registerCommand: (name, command) => commands.set(name, command),
     registerTool() {}, getActiveTools: () => [], getAllTools: () => [], setActiveTools() {},
@@ -293,6 +458,12 @@ test("a running session paints it, and the next fetch after the reset brings the
     modelRegistry: { isUsingOAuth: () => true, getProviderAuth: async () => ({ auth: { apiKey: "made-up-token" } }), getProvider: () => undefined },
     ui: { setStatus: (key, value) => statuses.set(key, value), notify: (text) => notes.push(text) },
   };
+  return { handlers, commands, ctx, statuses, notes };
+}
+
+test("a running session paints it, and the next fetch after the reset brings the usual numbers back", async (t) => {
+  const env = setup(t, ok(answer()));
+  const { handlers, commands, ctx, statuses, notes } = session(env);
   const run = () => commands.get("codex-window").handler("", ctx);
   await run();
   assert.equal(statuses.get("codex-window"), "0.1/7D: 14%", "the status text is as it was");

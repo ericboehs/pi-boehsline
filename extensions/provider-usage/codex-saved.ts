@@ -3,6 +3,8 @@
  * GET, made only when there is one and at most once an hour. Both are undocumented, so any other
  * shape shows less, never an error. Read only: no code here or elsewhere uses a reset.
  */
+import { join } from "node:path";
+import { usageDirectory } from "../../lib/usage-cache.ts";
 import type { SavedResets } from "../../lib/saved-resets.ts";
 import { isoMs, readState, within, writeState } from "./codex-reset.ts";
 
@@ -51,25 +53,31 @@ export async function savedCodexResets(
   nowMs = Date.now(),
 ): Promise<SavedResets | undefined> {
   const count = savedResetCount(usage);
-  if (count === 0) return undefined;
   try {
-    let state = readState<State>(SAVED_RESETS_FILE);
-    if (!within(state.checkedAt, SAVED_RESETS_INTERVAL_MS, nowMs)) {
+    const file = join(usageDirectory(), SAVED_RESETS_FILE);
+    let state = readState<State>(file);
+    if (state.seen !== undefined && state.seen !== count) {
+      state = { checkedAt: state.checkedAt };
+      writeState(file, state);
+    }
+    const recent = within(state, SAVED_RESETS_INTERVAL_MS, nowMs, file);
+    if (!count) return;
+    if (!recent) {
       // Stamped first, so a failure isn't retried within the hour either.
       state = { ...state, checkedAt: nowMs };
-      writeState(SAVED_RESETS_FILE, state);
+      writeState(file, state);
       const expiries = parseSavedResets(await get(SAVED_RESETS_URL, SAVED_RESETS_TIMEOUT_MS).catch(() => undefined));
       if (expiries) {
         state = { checkedAt: nowMs, seen: count, expiries };
-        writeState(SAVED_RESETS_FILE, state);
+        writeState(file, state);
       }
     }
     if (state.seen !== count || !Array.isArray(state.expiries)) return { count };
     const left = state.expiries.filter((at) => at === null || at > nowMs);
-    if (left.length === 0) return undefined;
+    if (left.length === 0) return { count };
     const dates = left.filter((at) => at !== null);
     return { count: left.length, ...(dates.length > 0 ? { expiresAt: Math.min(...dates) } : {}) };
   } catch {
-    return { count };
+    return count ? { count } : undefined;
   }
 }

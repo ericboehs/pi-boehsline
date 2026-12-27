@@ -8,7 +8,7 @@ import {
   HOURLY_CACHE_TTL_MS, MissingBillingCredential,
 } from './billing.ts';
 import {
-  fetchCodex, requestClaudeUsage, claudeUsageDisplay, fetchCopilotQuota, copilotUsageEndpoint, fetchGrok,
+  codexPublisher, fetchCodex, requestClaudeUsage, claudeUsageDisplay, fetchCopilotQuota, copilotUsageEndpoint, fetchGrok,
   fetchOllama, fetchOpencodeGo, fetchNexus, isRateLimitError, NoUsageCredential,
   CLAUDE_WINDOW_CACHE_TTL_MS, SCRAPE_BACKGROUND_MIN_INTERVAL_MS, type UsageContext, type UsageDisplay,
 } from './drivers.ts';
@@ -86,6 +86,7 @@ export interface HeadlessEnv {
   auth(): StoredAuth;
   /** The cache as read under the lease (Claude derives its existing family entries). */
   cache: Record<string, UsageCacheEntry>;
+  publishCodex?: ReturnType<typeof codexPublisher>;
 }
 /** A display for the driver's own key, or entries for several keys (Claude's families). */
 export type HeadlessResult = UsageDisplay | { entries: Record<string, UsageDisplay> };
@@ -95,7 +96,7 @@ const CLAUDE_FAMILY_KEY = /^claude-window:(opus|sonnet|haiku)$/;
 
 /** Every driver pi-usage refreshes without pi. Cerebras is absent on purpose: its probe spends quota on a completion. */
 export const drivers: Record<string, HeadlessDriver> = {
-  'codex-window': async env => fetchCodex(contextWith(oauthAccess(env.auth(), 'openai-codex'))),
+  'codex-window': async env => fetchCodex(contextWith(oauthAccess(env.auth(), 'openai-codex')), env.publishCodex),
   'claude-window': async env => {
     const usage = await requestClaudeUsage(oauthAccess(env.auth(), 'anthropic'), 'Anthropic OAuth token rejected');
     // One request; each family entry the extension already keeps gets its own filtered display.
@@ -247,10 +248,14 @@ export async function refresh(
       const mark = begin(lease, file, id);
       let limited = false;
       try {
-        const result = await drivers[id]!(env);
-        const fetchedAt = Date.now();
-        const entries = 'entries' in result ? result.entries : { [id]: result };
-        lease.merge(Object.fromEntries(Object.entries(entries).map(([key, display]) => [key, { ...display, fetchedAt }])));
+        let published = false;
+        const publishCodex = codexPublisher(lease, file, () => { published = true; });
+        const result = await drivers[id]!({ ...env, publishCodex });
+        if (!published) {
+          const fetchedAt = Date.now();
+          const entries = 'entries' in result ? result.entries : { [id]: result };
+          lease.merge(Object.fromEntries(Object.entries(entries).map(([key, display]) => [key, { ...display, fetchedAt }])));
+        }
         states[id] = 'updated';
       } catch (error) {
         const reason = skipReason(error);

@@ -11,10 +11,11 @@ import { join } from "node:path";
 import { envOrSecret, readSecret, secretSourceLabel } from "../../lib/secrets.ts";
 import type { UsageWindowSnapshot } from "../../lib/usage-snapshot.ts";
 import { usageDirectory } from "../../lib/usage-cache.ts";
-import { activeReset, formatResetClock, lateReset, scheduledResetNote, type ScheduledReset } from "../../lib/scheduled-reset.ts";
-import { announcedCodexReset } from "./codex-reset.ts";
+import { readMap, type Lease } from "../../lib/usage-lease.ts";
+import { formatResetClock, scheduledResetNote, type ScheduledReset } from "../../lib/scheduled-reset.ts";
+import { announcedCodexReset, announcementsEnabled } from "./codex-reset.ts";
 import { savedResetsNote, type SavedResets } from "../../lib/saved-resets.ts";
-import { savedCodexResets } from "./codex-saved.ts";
+import { savedCodexResets, savedResetCount } from "./codex-saved.ts";
 import { nexusDisplay, type NexusPlanUsage } from "./nexus.ts";
 import { toNumber, formatDollars, MissingBillingCredential } from "./billing.ts";
 
@@ -56,7 +57,8 @@ export interface UsageDisplay {
 
 /** The detail block with what depends on the time it is read: the announced reset and the saved ones, while they count. */
 export function usageDetail(display: UsageDisplay, nowMs = Date.now()): string {
-  return [display.commandText ?? display.value, scheduledResetNote(display, nowMs), savedResetsNote(display.savedResets, nowMs)]
+  const note = display.scheduledReset && announcementsEnabled() ? scheduledResetNote(display, nowMs) : undefined;
+  return [display.commandText ?? display.value, note, savedResetsNote(display.savedResets, nowMs)]
     .filter((line) => line !== undefined)
     .join("\n");
 }
@@ -300,7 +302,19 @@ export function formatCodexWindow(window: UsageWindow, nowMs = Date.now()): stri
   return `${formatNumber(elapsedHours)}/${formatNumber(totalHours)}H: ${usage}`;
 }
 
-export async function fetchCodex(ctx: UsageContext): Promise<UsageDisplay> {
+export function codexPublisher(lease: Lease, file: string, paint?: (display: UsageDisplay, fetchedAt: number) => void) {
+  let previous: string | undefined;
+  return (display: UsageDisplay, fetchedAt: number) => {
+    const key = "codex-window";
+    if (previous && JSON.stringify(readMap(file)[key]) !== previous) return;
+    const row = { ...display, fetchedAt };
+    lease.merge({ [key]: row });
+    previous = JSON.stringify(row);
+    paint?.(display, fetchedAt);
+  };
+}
+
+export async function fetchCodex(ctx: UsageContext, publish?: ReturnType<typeof codexPublisher>): Promise<UsageDisplay> {
   const resolved = await ctx.modelRegistry.getProviderAuth("openai-codex");
   const accessToken = resolved?.auth.apiKey;
   if (!accessToken) throw new Error("OpenAI Codex authentication is unavailable");
@@ -311,15 +325,25 @@ export async function fetchCodex(ctx: UsageContext): Promise<UsageDisplay> {
     ...(accountId ? { "chatgpt-account-id": accountId } : {}),
     "user-agent": "pi-codex-window/1.0",
   };
-  const [usage, scheduledReset] = await Promise.all([
-    fetchJson(USAGE_URL_CODEX, headers) as Promise<CodexUsageResponse>,
-    announcedCodexReset(),
+  const usage = await fetchJson(USAGE_URL_CODEX, headers) as CodexUsageResponse;
+  const fetchedAt = Date.now();
+  const count = savedResetCount(usage);
+  let display: UsageDisplay = codexDisplay(usage, fetchedAt);
+  if (count) display.savedResets = { count };
+  publish?.(display, fetchedAt);
+  function add(fields: Partial<UsageDisplay>) {
+    display = { ...display, ...fields };
+    publish?.(display, fetchedAt);
+  }
+  await Promise.allSettled([
+    announcedCodexReset(display).then(scheduledReset => {
+      if (scheduledReset) add({ scheduledReset });
+    }),
+    savedCodexResets(usage, (url, timeoutMs) => fetchJson(url, headers, timeoutMs)).then(savedResets => {
+      if (savedResets && (savedResets.expiresAt !== undefined || savedResets.count !== count)) add({ savedResets });
+    }),
   ]);
-  const savedResets = await savedCodexResets(usage, (url, timeoutMs) => fetchJson(url, headers, timeoutMs));
-  const display = { ...codexDisplay(usage), ...(savedResets ? { savedResets } : {}) };
-  if (!scheduledReset) return display;
-  const announced = { ...display, scheduledReset };
-  return activeReset(announced) || lateReset(announced) ? announced : display;
+  return display;
 }
 
 /** The soonest window reset: what a chip paces against, and what the shared

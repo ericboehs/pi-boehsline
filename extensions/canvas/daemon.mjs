@@ -30,6 +30,7 @@ import { systemTheme, themeDefault } from "./theme.mjs";
 import { argvFor, run as runDirectAction, noteFor, MAY_HAVE_SENT, ACTION_TIMEOUT_MS } from "./actions.mjs";
 import { IMG_HEADERS, createImageProxy, readImageSecret, signBodyHtml } from "./image-proxy.mjs";
 import { BODY_HTML_MAX } from "./nav.mjs";
+import { announcementsEnabled } from "../provider-usage/codex-reset.ts";
 import { scheduledResetNote } from "../../lib/scheduled-reset.ts";
 import { prepareGit, safeGitEnv } from "../../lib/safe-git.ts";
 
@@ -1714,7 +1715,7 @@ export function usageRows(cache, provider, now = Date.now()) {
   for (const [key, e] of [...best, ...unknown]) {
     const [prov, label] = USAGE_DRIVERS[key] || ["", key];
     // An announced extra Codex reset is a line in the details; "resets" stays the window's own.
-    const note = key === "codex-window" ? scheduledResetNote(e, now) : undefined;
+    const note = key === "codex-window" && e.scheduledReset && announcementsEnabled() ? scheduledResetNote(e, now) : undefined;
     const detail = [typeof e.commandText === "string" && e.commandText !== e.value ? e.commandText : undefined, note].filter(Boolean).join("\n");
     rows.push({
       label,

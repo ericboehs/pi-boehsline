@@ -8,6 +8,7 @@ import test from "node:test";
 import { fetchCodex, formatUsageCacheReport, summarizeUsageCache, usageDetail } from "../extensions/provider-usage/index.ts";
 import { savedResetsNote } from "../lib/saved-resets.ts";
 
+process.env.TZ = "America/Chicago";
 const USAGE = "https://chatgpt.com/backend-api/wham/usage";
 const CREDITS = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
 const DAY = 86_400_000;
@@ -118,6 +119,50 @@ test("a dates answer that is down, broken, slow or odd leaves the count alone, f
     await codex();
   }
   assert.equal(env.calls.length, Object.keys(answers).length, "a failure holds off the next one");
+});
+
+for (const changed of [0, 2]) test(`1 to ${changed} to 1 forgets dates, not the hourly stamp`, async t => {
+  const env = setup(t, 1, { credits: [{ status: "available", expires_at: iso(Date.now() + DAY) }] });
+  assert.ok((await codex()).savedResets.expiresAt);
+  const { checkedAt } = JSON.parse(readFileSync(env.file));
+  env.usage.rate_limit_reset_credits.available_count = changed;
+  assert.deepEqual((await codex()).savedResets, changed ? { count: changed } : undefined);
+  assert.deepEqual(JSON.parse(readFileSync(env.file)), { checkedAt });
+  env.usage.rate_limit_reset_credits.available_count = 1;
+  assert.deepEqual((await codex()).savedResets, { count: 1 });
+  assert.equal(env.calls.length, 1);
+});
+
+test("failed lookup with only expired dates keeps the fresh count", async t => {
+  const env = setup(t, 1, () => new Response(null, { status: 500 }));
+  writeFileSync(env.file, JSON.stringify({ seen: 1, expiries: [Date.now() - DAY] }));
+  assert.deepEqual((await codex()).savedResets, { count: 1 });
+});
+
+test("credit calendar rejects a non-leap February 29", async t => {
+  t.mock.method(Date, "now", () => Date.parse("2026-12-27T01:35:00Z"));
+  setup(t, 1, { credits: [{ status: "available", expires_at: "2027-02-29T09:00:00+01:00" }] });
+  assert.deepEqual((await codex()).savedResets, { count: 1 });
+});
+
+test("future credit check waits exactly one new hour", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const env = setup(t, 1, { credits: [] });
+  writeFileSync(env.file, JSON.stringify({ checkedAt: now + DAY }));
+  await codex();
+  now += 3_599_999;
+  await codex();
+  assert.equal(env.calls.length, 0);
+  now++;
+  await codex();
+  assert.equal(env.calls.length, 1);
+});
+
+test("report omits an unrepresentable saved expiry", () => {
+  const now = Date.now();
+  const cache = { "codex-window": { value: "14%", fetchedAt: now, savedResets: { count: 1, expiresAt: 1e25 } } };
+  assert.match(formatUsageCacheReport(summarizeUsageCache(cache, now)), /1 saved reset(?!,)/);
 });
 
 test("the line: singular, plural, no date, and one that has run out", () => {

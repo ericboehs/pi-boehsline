@@ -29,6 +29,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { appendFile, readFile } from "node:fs/promises";
+import { announcementsEnabled } from "./codex-reset.ts";
 import { begin, heldBack } from "./headless.ts";
 import { join } from "node:path";
 import { settingsFor } from "../../lib/config.ts";
@@ -46,7 +47,7 @@ import {
   isRateLimitError, usageDetail, providerApiKey, agentDirectory, parseResetDate, asRecord, asNumber,
   CLAUDE_WINDOW_CACHE_TTL_MS, SCRAPE_BACKGROUND_MIN_INTERVAL_MS, claudeModelFamily, CLAUDE_BILLING_STATUS,
   claudeBillingAlarm, FOOTER_COPILOT_OOO_EVENT, setCopilotOooOverride,
-  fetchCodex, fetchClaudeSubscription, fetchCopilot, fetchGrok, fetchCerebras, fetchOllama, fetchOpencodeGo, fetchNexus,
+  codexPublisher, fetchCodex, fetchClaudeSubscription, fetchCopilot, fetchGrok, fetchCerebras, fetchOllama, fetchOpencodeGo, fetchNexus,
 } from "./drivers.ts";
 
 // The parsers and formatters moved to drivers.ts; tests and footer still import them from here.
@@ -281,7 +282,7 @@ export function usageSnapshotFor(
 
 /** Publish a painted window chip's numbers; a driver without windows clears its own. */
 function publishUsageFor(driver: Driver, display: UsageDisplay, fetchedAt: number): void {
-  if (driver.id === "codex-window") publishScheduledReset(display);
+  if (driver.id === "codex-window") publishScheduledReset(display.scheduledReset && announcementsEnabled() ? display : undefined);
   const state = stateFor(driver);
   const snap = usageSnapshotFor(driver.provider, display, {
     fetchedAt,
@@ -529,7 +530,7 @@ async function refreshDriver(
   options: { force?: boolean; allowInactive?: boolean; surfaceError?: boolean; cacheOnly?: boolean } = {},
 ): Promise<UsageDisplay | undefined> {
   const state = stateFor(driver);
-  const generation = ++state.generation;
+  let generation = driver.fetch === fetchCodex ? state.generation : ++state.generation;
 
   const active = safeIsActive(driver, ctx);
   if (active === undefined) {
@@ -539,6 +540,7 @@ async function refreshDriver(
   // Polls clear an inactive chip. An explicit refresh must not: the footer
   // paints every status key, so lighting grok while on another model is wrong.
   if (!active && !options.allowInactive) {
+    if (driver.fetch === fetchCodex) state.generation++;
     if (driver.statusKey && !safeSetStatus(ctx, driver.statusKey, undefined)) return undefined;
     clearUsageFor(driver);
     return undefined;
@@ -557,7 +559,7 @@ async function refreshDriver(
   if ((options.cacheOnly || cached) && !options.force) {
     const entry = (await readSharedCache())[cacheKey];
     if (!entry || typeof entry.value !== "string" || !Number.isFinite(entry.fetchedAt) ||
-        (state.last && entry.fetchedAt <= state.lastFetchMs)) {
+        (state.last && (entry.fetchedAt < state.lastFetchMs || (entry.fetchedAt === state.lastFetchMs && driver.fetch !== fetchCodex)))) {
       // Nothing newer: the same numbers, but an idle session's grow stale.
       if (state.last && state.lastCacheKey === cacheKey) publishUsageFor(driver, state.last, state.lastFetchMs);
       return state.last;
@@ -585,7 +587,7 @@ async function refreshDriver(
       const fileTtl = fileTtlFor(driver);
       if (now - entry.fetchedAt < fileTtl) {
         const alreadyHave =
-          state.last?.value === entry.value && state.lastFetchMs === entry.fetchedAt;
+          driver.fetch !== fetchCodex && state.last?.value === entry.value && state.lastFetchMs === entry.fetchedAt;
         if (!alreadyHave) {
           if (generation !== state.generation) return undefined;
           const stillActive = safeIsActive(driver, ctx);
@@ -646,6 +648,21 @@ async function refreshDriver(
     if (heldBack(file, driver.id, now, !!options.force)) return state.last;
     if (active && driver.statusKey && state.last && !safeSetStatus(ctx, driver.statusKey, state.last.value)) return undefined;
     mark = begin(lease, file, driver.id);
+    if (driver.fetch === fetchCodex) {
+      generation = ++state.generation;
+      const publish = codexPublisher(lease, file, (display, fetchedAt) => {
+        mark?.('updated');
+        mark = undefined;
+        if (generation !== state.generation) return;
+        Object.assign(state, { last: display, lastCacheKey: cacheKey, lastFetchMs: fetchedAt, lastFailureMs: 0, rateLimited: false, warned: false });
+        if (safeIsActive(driver, ctx) && driver.statusKey) {
+          publishUsageFor(driver, display, fetchedAt);
+          safeSetStatus(ctx, driver.statusKey, display.value);
+        }
+      });
+      await fetchCodex(ctx, publish);
+      return generation === state.generation ? state.last : undefined;
+    }
     const display = await driver.fetch(ctx);
     if (generation !== state.generation) return undefined;
     const stillActive = safeIsActive(driver, ctx);
@@ -837,7 +854,7 @@ export async function backgroundPollOnce(
     lease.merge({ [driver.id]: Date.now() }, backgroundStampPath());
     mark = begin(lease, file, driver.id);
     // The usage lease serializes usage requests, not pi's sign-in refreshes.
-    const work = driver.fetch(ctx);
+    const work = driver.fetch === fetchCodex ? fetchCodex(ctx, codexPublisher(lease, file)) : driver.fetch(ctx);
     fetching = work.then(() => {}, () => {});
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, reject) => {
@@ -852,7 +869,7 @@ export async function backgroundPollOnce(
     } finally {
       clearTimeout(timer);
     }
-    lease.merge({ [driver.id]: { ...display, fetchedAt: Date.now() } });
+    if (driver.fetch !== fetchCodex) lease.merge({ [driver.id]: { ...display, fetchedAt: Date.now() } });
     mark('updated');
     if (backgroundWarned.delete(driver.id)) await logLine(`[${driver.id}] background poll recovered`);
     return "fetched";
@@ -890,7 +907,7 @@ function displayFromEntry(entry: CachedEntry): UsageDisplay {
     ...(entry.resetMs !== undefined ? { resetMs: entry.resetMs } : {}),
     ...(entry.resetDate !== undefined ? { resetDate: entry.resetDate } : {}),
     ...(Array.isArray(entry.windows) ? { windows: entry.windows } : {}),
-    ...(entry.scheduledReset ? { scheduledReset: entry.scheduledReset } : {}),
+    ...(entry.scheduledReset && announcementsEnabled() ? { scheduledReset: entry.scheduledReset } : {}),
     ...(entry.savedResets ? { savedResets: entry.savedResets } : {}),
   };
 }
@@ -937,7 +954,7 @@ export function summarizeUsageCache(
     const entry = cachedEntryFor(cache, driver);
     if (!entry) return { id: driver.id, provider: driver.provider, status: "missing" };
     const ageMs = nowMs - entry.fetchedAt;
-    const detail = usageDetail(entry, nowMs);
+    const detail = driver.id === "codex-window" ? usageDetail(entry, nowMs) : entry.commandText ?? entry.value;
     const fresh = ageMs >= 0 && ageMs < fileTtlFor(driver);
     return {
       id: driver.id,
@@ -1178,7 +1195,7 @@ export default function providerUsage(pi: ExtensionAPI): void {
         }
 
         const display = await refreshDriver(pi, ctx, driver, { force: true });
-        const text = display ? usageDetail(display) : null;
+        const text = display ? driver.id === "codex-window" ? usageDetail(display) : display.commandText ?? display.value : null;
         ctx.ui.notify(text ?? "Usage is unavailable", text ? "info" : "error");
       },
     });
@@ -1223,7 +1240,7 @@ export default function providerUsage(pi: ExtensionAPI): void {
             status: "fresh",
             ageMs: 0,
             value: display.value,
-            commandText: usageDetail(display),
+            commandText: driver.id === "codex-window" ? usageDetail(display) : display.commandText ?? display.value,
             ...(display.resetMs !== undefined ? { resetMs: display.resetMs } : {}),
             ...(display.resetDate !== undefined ? { resetDate: display.resetDate } : {}),
             fetchedAt: Date.now(),
