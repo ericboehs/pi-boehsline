@@ -16,7 +16,7 @@ import { basename, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import canvasExtension, { ActivityTracker, daemonModules, daemonVersion, STATUS_PROMPT, checkChart, compareOptions, deliverInbox, normalizeSpec, parseDelimited, diffSkipReason, fileId, filesMarkdown, refreshFiles, snapshotBase, syncCopies, gitDiff, isSensitivePath, jobsSpec, jobsCard, durableViews, readDurableViews, scheduledSpec, sessionViews, MAX_SCHEDULED, logTail, looksLikeDiff, makePatch, isSectionId, parseExtras, shotsMarkdown, agentTraffic, agentsMarkdown, bashExit, runSpec, streamable, tailLines, readPeers, resolvePeerName, tallyFiles, lastReply, sessionInfo, uniichatInfo, lastTurn, mergeOps, normalizeCode, normalizeOptions, normalizeTracker, normalizeTree, normalizeWidget, hasExternalSenderBanner, withoutExternalBanner, slackCachedAvatar, slackCachedChannelName, slackCachedUserId, teemsCachedAvatar, githubCachedAvatar, imessageCachedAvatar, WIDGET_TYPES, WIDGET_MAX_TEXT, WIDGET_MAX_EMAIL_BODY, WIDGET_MAX_BYTES, WIDGET_MAX_DECK_ITEMS, WIDGET_MAX_REMINDERS, WIDGET_MAX_EVENTS, parseLineRange, nextSteps, claimInbox, ackInbox, withoutNextSteps, leftHalfBounds, openTodos, parseStatus, tmuxMeta, todoBoard, turnDigest, upsertSection, worthStatus } from "../extensions/canvas/index.ts";
+import canvasExtension, { ActivityTracker, daemonModules, daemonVersion, STATUS_PROMPT, checkChart, compareOptions, deliverInbox, drainReadyInbox, normalizeSpec, parseDelimited, diffSkipReason, fileId, filesMarkdown, refreshFiles, snapshotBase, syncCopies, gitDiff, isSensitivePath, jobsSpec, jobsCard, durableViews, readDurableViews, scheduledSpec, sessionViews, MAX_SCHEDULED, logTail, looksLikeDiff, makePatch, isSectionId, parseExtras, shotsMarkdown, agentTraffic, agentsMarkdown, bashExit, runSpec, streamable, tailLines, readPeers, resolvePeerName, tallyFiles, lastReply, sessionInfo, uniichatInfo, lastTurn, mergeOps, normalizeCode, normalizeOptions, normalizeTracker, normalizeTree, normalizeWidget, hasExternalSenderBanner, withoutExternalBanner, slackCachedAvatar, slackCachedChannelName, slackCachedUserId, teemsCachedAvatar, githubCachedAvatar, imessageCachedAvatar, WIDGET_TYPES, WIDGET_MAX_TEXT, WIDGET_MAX_EMAIL_BODY, WIDGET_MAX_BYTES, WIDGET_MAX_DECK_ITEMS, WIDGET_MAX_REMINDERS, WIDGET_MAX_EVENTS, parseLineRange, nextSteps, claimInbox, ackInbox, withoutNextSteps, leftHalfBounds, openTodos, parseStatus, tmuxMeta, todoBoard, turnDigest, upsertSection, worthStatus } from "../extensions/canvas/index.ts";
 import { checkImagePath, signBodyHtml } from "../extensions/canvas/image-proxy.mjs";
 import { allowedHost, byteRange, clipTarget, hiddenChange, newestMtime, sectionsChanged, sessionOf, visibleSections, latestClient, listSessions, pageSections, prune, queueMessage, queueNote, readAcks, readReply, readWatch, replyPreview, sessionForPane, sessionState, tmuxOf, withKit, PLAN_JS, SANDBOXED_SECTION_CSP, scriptableType, parseGitStatus, usageRows, gitInfo, sessionInfoOf } from "../extensions/canvas/daemon.mjs";
 
@@ -87,6 +87,31 @@ test("nextSteps: the closing block's numbered options, as plain text", () => {
   assert.deepEqual(nextSteps("No list.\n1. a"), []);
   assert.equal(nextSteps(`Next steps:\n${Array.from({ length: 9 }, (_, i) => `${i + 1}. x`).join("\n")}`).length, 6, "at most six");
 });
+
+for (const phase of ["compacting", "between runs", "aborting"]) {
+  test(`temporary inbox waits while ${phase}, then delivers once`, (t) => {
+    const { root, mk } = tempRoot();
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    mk("live", { pid: process.pid });
+    const dir = join(root, "live");
+    const { id } = queueMessage(root, "live", { text: "sample" });
+    const tracker = new ActivityTracker();
+    const sent = [], pi = { sendUserMessage: (...args) => sent.push(args) };
+    const ctx = { isIdle: () => false, signal: phase === "between runs" ? undefined : new AbortController().signal };
+    if (phase === "compacting") tracker.handle({ type: "session_before_compact" });
+    if (phase === "aborting") ctx.signal = AbortSignal.abort();
+    const drain = () => drainReadyInbox(dir, pi, ctx, tracker);
+    drain();
+    assert.deepEqual(readdirSync(join(dir, "inbox")), [`${id}.json`]);
+    assert.deepEqual(readAcks(dir), []);
+    assert.deepEqual(sent, []);
+    tracker.handle({ type: "session_compact" });
+    ctx.isIdle = () => phase !== "compacting";
+    drain(); drain();
+    assert.deepEqual(sent, phase === "compacting" ? [["sample", { deliverAs: "steer" }]] : [["sample"]]);
+    assert.equal(readAcks(dir)[0].id, id);
+  });
+}
 
 test("talk-back: queueMessage writes the inbox, claimInbox takes it once, ackInbox reports back", () => {
   const { root, mk } = tempRoot();

@@ -3311,6 +3311,33 @@ test("a deck row's inline slots match a role or a whole label, never a word insi
   assert.equal(sent.pop(), "Delete it");
 });
 
+for (const how of ['failed', 'followUp']) {
+  test(`temporary page waits for matching ${how} ack before finishing a deck card`, async () => {
+    const page = readFileSync(new URL('../extensions/canvas/page.mjs', import.meta.url), 'utf8');
+    const { postToPi, talkUpdate } = Function('fetch', 'setTimeout', `
+      const CFG = {}, currentSession = 'sample', apiUrl = String, toast = () => {}, stateOf = () => 'idle';
+      ${page.slice(page.indexOf('const talk = '), page.indexOf('async function sendOrCopy('))}
+      return { postToPi, talkUpdate };`)(async () => Response.json({ id: 'mine' }), () => {});
+    const update = (id) => talkUpdate({ live: true, acks: [{ id, how }] });
+    update('other');
+    const el = render.renderWidget({ type: 'triage-deck', layout: 'stack', items: [{ id: '9', source: 'slack', title: 'Plan', actions: [{ label: 'Reply', prompt: 'Reply soon' }] }] }, { onSend: p => postToPi(p, 'followUp', true) });
+    click(buttonWith(el, 'Reply'));
+    const ta = el.querySelector('textarea');
+    typeInto(ta, 'edited');
+    click(buttonWith(el, 'Send'));
+    await new Promise(setImmediate);
+    update('other');
+    await new Promise(setImmediate);
+    assert.equal(ta.disabled, true);
+    assert.equal(ta.value, 'edited');
+    update('mine');
+    await new Promise(setImmediate);
+    assert.equal(ta.disabled, false);
+    assert.equal(ta.value, how === 'failed' ? 'edited' : '');
+    assert.equal(Boolean(el.querySelector('.cw-deck-done-count')), how !== 'failed');
+  });
+}
+
 for (const mode of ["undo", "copy", "offline", "failed", "sent"]) {
   test(`temporary DOM page deck send: ${mode}`, async (t) => {
     const page = readFileSync(new URL("../extensions/canvas/page.mjs", import.meta.url), "utf8");

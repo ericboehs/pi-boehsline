@@ -356,6 +356,15 @@ export type InboxSender = {
   sendUserMessage: (text: string, options?: { deliverAs: "steer" | "followUp" }) => unknown;
 };
 
+export function drainReadyInbox(dir: string, pi: InboxSender, ctx: Pick<ExtensionContext, "isIdle" | "signal">, tracker: ActivityTracker) {
+  const idle = ctx.isIdle();
+  if (tracker.isCompacting || (!idle && ctx.signal?.aborted !== false)) return;
+  const msgs = claimInbox(dir);
+  if (!msgs.length) return;
+  const acks = deliverInbox(msgs, pi, idle);
+  try { ackInbox(dir, acks); } catch {}
+}
+
 export function deliverInbox(msgs: InboxMessage[], pi: InboxSender, idle: boolean): { id: string; how: string }[] {
   const acks: { id: string; how: string }[] = [];
   let started = false;
@@ -3486,19 +3495,11 @@ export default function canvas(pi: ExtensionAPI) {
   function drainInbox() {
     const ctx = inboxCtx;
     if (!ctx || !sessionId) return;
-    let idle: boolean;
     try {
-      idle = ctx.isIdle();
+      drainReadyInbox(dir(), pi, ctx, tracker);
     } catch {
       stopInbox(); // stale ctx after reload: leave the inbox for the live instance
-      return;
     }
-    const msgs = claimInbox(dir());
-    if (!msgs.length) return;
-    const acks = deliverInbox(msgs, pi, idle);
-    try {
-      ackInbox(dir(), acks);
-    } catch {}
   }
   function watchInbox(ctx: ExtensionContext) {
     stopInbox();

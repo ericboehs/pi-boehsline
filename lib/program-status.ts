@@ -84,6 +84,8 @@ export class ActivityTracker {
     }
   }
 
+  get isCompacting(): boolean { return this.compacting; }
+
   current(): Activity {
     const dialog = this.dialogs.at(-1);
     if (dialog) return { state: "blocked", ...(dialog.title ? { message: dialog.title } : {}) };

@@ -1277,7 +1277,12 @@ function talkBox() {
   const go = (mode) => {
     const text = input.value.trim();
     if (!text || !talk.live) return;
-    postToPi(text, mode).then((ok) => ok && ((input.value = ""), grow()));
+    if (input.readOnly) return;
+    input.readOnly = true;
+    postToPi(text, mode).then((ok) => {
+      input.readOnly = false;
+      if (ok && input.value.trim() === text) (input.value = ""), grow();
+    });
   };
   input.addEventListener("input", grow);
   input.addEventListener("keydown", (e) => {
@@ -1307,7 +1312,7 @@ function talkSay(text, tone = "") {
   talk.st.className = `talk-st${tone ? ` ${tone}` : ""}`;
 }
 
-/** Queue a message for this session's pi; true once the daemon has it. `loud`: also toast how it went (sent from a button, maybe far from the box). */
+/** Queue a message for this session's pi; true on matching delivery (or a successful host handoff). `loud`: also toast how it went (sent from a button, maybe far from the box). */
 async function postToPi(text, mode = "steer", loud = false) {
   const short = shortText(text);
   if (CFG.readonly) {
@@ -1327,10 +1332,13 @@ async function postToPi(text, mode = "steer", loud = false) {
     const res = await fetch(apiUrl(`/s/${encodeURIComponent(currentSession)}/send`), { method: "POST", headers: { "x-canvas": "1", "content-type": "application/json" }, body: JSON.stringify({ text, mode }) });
     if (!res.ok) throw new Error((await res.text()) || res.statusText);
     const { id } = await res.json();
-    talk.pending.set(id, { short, loud });
-    talkSay(`Sending “${short}”…`);
-    setTimeout(() => talk.pending.has(id) && talkSay(`pi hasn't picked up “${short}” yet. Is it waiting in a dialog?`, "warn"), 5000);
-    return true;
+    if (!id || !talk.live) return false;
+    return new Promise((resolve) => {
+      talk.pending.set(id, { short, loud, resolve });
+      talkSay(`Sending “${short}”…`);
+      setTimeout(() => talk.pending.has(id) && talkSay(`pi hasn't picked up “${short}” yet. Is it waiting in a dialog?`, "warn"), 5000);
+      talkAcks(talk.acks || []);
+    });
   } catch (e) {
     talkSay(`Not sent: ${e.message}`, "bad");
     if (loud) toast(`Not sent: ${e.message}`);
@@ -1343,12 +1351,23 @@ function talkUpdate(state) {
   talk.live = Boolean(state.live);
   talk.busy = ["working", "blocked"].includes(stateOf(state));
   talkState();
-  for (const a of state.acks || []) {
+  talk.acks = state.acks || [];
+  talkAcks(talk.acks);
+  if (!talk.live) {
+    for (const p of talk.pending.values()) p.resolve(false);
+    talk.pending.clear();
+  }
+}
+
+function talkAcks(acks) {
+  for (const a of acks) {
     const p = talk.pending.get(a.id);
     if (!p) continue;
     talk.pending.delete(a.id);
-    const msg = a.how === "failed" ? `pi refused “${p.short}”` : `Sent ✓ “${p.short}”: ${HOW[a.how] || a.how}`;
-    talkSay(msg, a.how === "failed" ? "bad" : "ok");
+    const ok = Object.hasOwn(HOW, a.how);
+    p.resolve(ok);
+    const msg = ok ? `Sent ✓ “${p.short}”: ${HOW[a.how]}` : `pi refused “${p.short}”`;
+    talkSay(msg, ok ? "ok" : "bad");
     if (p.loud) toast(msg);
   }
 }
@@ -1670,12 +1689,13 @@ function rvSend(e) {
   if (!pend.length) return;
   const st = rvState();
   const title = new Map(rvSections.map((s) => [s.id, s.title || s.id]));
-  const msg = reviewMessage({ verdict: st.verdict, summary: st.summary, comments: pend.map((c) => ({ ...c, title: title.get(c.sec) })) });
+  const { verdict, summary } = st;
+  const sent = new Map(pend.map((c) => [c.id, c.text]));
+  const msg = reviewMessage({ verdict, summary, comments: pend.map((c) => ({ ...c, title: title.get(c.sec) })) });
   sendOrCopy(msg, e, () => {
     const at = new Map(rvSections.map((s) => [s.id, s.at || ""]));
-    const ids = new Set(pend.map((c) => c.id));
-    for (const c of rvState().comments) if (ids.has(c.id)) Object.assign(c, { sent: true, secAt: at.get(c.sec) ?? c.secAt });
-    Object.assign(rv, { summary: "", verdict: "comment" });
+    for (const c of rvState().comments) if (sent.get(c.id) === c.text) Object.assign(c, { sent: true, secAt: at.get(c.sec) ?? c.secAt });
+    if (rv.summary === summary && rv.verdict === verdict) Object.assign(rv, { summary: "", verdict: "comment" });
     rvSave();
     rvRepaint(...pend.map((c) => c.sec));
   });
