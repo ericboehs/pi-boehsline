@@ -2804,16 +2804,30 @@ function cwAvatar(name, color, cls = "", avatarData = "") {
 }
 
 /** A primary action: one tap sends the prompt it builds right now. */
-function cwAction(label, cls, prompt, opts, onSent) {
+async function cwSend(opts, prompt, e, pending, sent) {
+  const result = opts.onSend(prompt, e);
+  if (result?.then) {
+    pending(true);
+    const ok = await Promise.resolve(result).catch(() => false);
+    pending(false);
+    if (!ok) return;
+  } else if (result === false) return;
+  sent();
+}
+
+function cwAction(label, cls, prompt, opts, onSent, onPending) {
   if (!cwSendable(opts)) return h("button", { class: `cw-btn${cls ? ` ${cls}` : ""}`, type: "button", disabled: true, title: "This canvas can't send to pi" }, label);
   const b = h("button", { class: `cw-btn${cls ? ` ${cls}` : ""}`, type: "button" }, label);
   b.addEventListener("click", (e) => {
     e.preventDefault();
     e.stopPropagation();
+    if (b.disabled) return;
     const p = prompt();
     if (!p) return;
-    opts.onSend(p, e);
-    onSent?.(e);
+    void cwSend(opts, p, e, (busy) => {
+      b.disabled = busy;
+      onPending?.(busy);
+    }, () => onSent?.(e));
   });
   return b;
 }
@@ -2951,18 +2965,14 @@ function cwComposer(opts, { placeholder, label, send, draft = null, cls = "", fi
     if (!canDirect()) {
       const p = send(text);
       if (!p) return;
-      const delivery = opts.onSend(p, e);
-      if (delivery?.then) {
-        ta.disabled = btn.disabled = true;
-        const ok = await Promise.resolve(delivery).catch(() => false);
-        ta.disabled = false;
+      return cwSend(opts, p, e, (busy) => {
+        ta.disabled = busy;
         refresh();
-        if (!ok) return;
-      }
-      onSent?.(text, e);
-      ta.value = "";
-      refresh();
-      return;
+      }, () => {
+        onSent?.(text, e);
+        if (ta.value.trim() === text) ta.value = "";
+        refresh();
+      });
     }
     cwClearErr(btn);
     const reply = attempt(text);
@@ -3097,6 +3107,7 @@ function cwQuickReplies(list, composer) {
     chip.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
+      if (composer.ta.disabled) return;
       composer.ta.value = String(q);
       composer.refresh();
       composer.ta.focus();
@@ -3295,6 +3306,20 @@ function cwGithubPr(spec, opts) {
     status.textContent = note;
     status.classList.add("show");
   };
+  const review = (label, cls, kind, note) => cwAction(label, cls, () => summary.disabled ? null : promptFor(kind), opts, () => {
+    st.summary = summary.value = "";
+    st.inline = [];
+    draw();
+    markSent(note);
+  }, (busy) => {
+    summary.disabled = pane.inert = busy;
+    for (const button of reviews) button.disabled = busy;
+  });
+  const reviews = [
+    review("✓ Approve", "cw-approve", "approve", "Sent APPROVE review to pi"),
+    review("✕ Request changes", "cw-changes", "changes", "Sent Request Changes review to pi"),
+    review("Comment", "", "comment", "Sent review comment to pi"),
+  ];
   root.append(
     tabs,
     pane,
@@ -3306,27 +3331,7 @@ function cwGithubPr(spec, opts) {
       h(
         "div",
         { class: "cw-btns" },
-        cwAction("✓ Approve", "cw-approve", () => promptFor("approve"), opts, () => {
-          st.summary = "";
-          summary.value = "";
-          st.inline = [];
-          draw();
-          markSent("Sent APPROVE review to pi");
-        }),
-        cwAction("✕ Request changes", "cw-changes", () => promptFor("changes"), opts, () => {
-          st.summary = "";
-          summary.value = "";
-          st.inline = [];
-          draw();
-          markSent("Sent Request Changes review to pi");
-        }),
-        cwAction("Comment", "", () => promptFor("comment"), opts, () => {
-          st.summary = "";
-          summary.value = "";
-          st.inline = [];
-          draw();
-          markSent("Sent review comment to pi");
-        }),
+        ...reviews,
         cwAction("Squash & merge", "cw-merge", () => promptFor("merge"), opts, () => markSent("Sent squash-merge request to pi")),
         ...cwSpecActions(spec, opts),
       ),
@@ -3417,6 +3422,9 @@ function cwGithubIssue(spec, opts) {
     stateEl.textContent = st.open ? "● Open" : "✓ Closed";
     stateEl.className = `cw-pill cw-state ${st.open ? "open" : "closed"}`;
     stateBtn.textContent = st.open ? "Comment & Close" : "Comment & Reopen";
+  }, (busy) => {
+    composer.ta.disabled = busy;
+    composer.refresh();
   });
   stateBtn.textContent = st.open ? "Comment & Close" : "Comment & Reopen";
   composer.btns.append(stateBtn);
@@ -5118,11 +5126,14 @@ function cwMailParts(spec, opts, cfg = {}) {
       if (!cwSendable(opts)) return;
       const p = payload("send")();
       if (!p) return;
-      opts.onSend(p, e);
-      st.body = "";
-      ta.value = "";
-      refresh();
-      markSent("Sent reply to pi");
+      if (ta.disabled) return;
+      void cwSend(opts, p, e, (busy) => {
+        ta.disabled = sendBtn.disabled = seg.inert = busy;
+      }, () => {
+        st.body = ta.value = "";
+        refresh();
+        markSent("Sent reply to pi");
+      });
     });
     refresh();
     return h("div", { class: "cw-mail-cmp", hidden: true }, h("div", { class: "cw-mail-cmp-top" }, seg, close), ta, directHint, h("div", { class: "cw-mail-cmp-act" }, draftBtn, sendBtn), status);
@@ -5513,7 +5524,7 @@ function cwIMessage(spec, opts) {
     sendBtn.setAttribute("aria-label", empty ? "Draft for me" : "Send");
   };
   const fire = (e) => {
-    if (!cwSendable(opts)) return;
+    if (input.disabled || !cwSendable(opts)) return;
     const text = input.value.trim();
     if (!text) {
       const p = widgetPrompt("imessage", spec, { kind: "draft" });
@@ -5522,11 +5533,14 @@ function cwIMessage(spec, opts) {
     }
     const p = widgetPrompt("imessage", spec, { kind: "send", text });
     if (!p) return;
-    opts.onSend(p, e);
-    msgs.push({ id: `sent-${Date.now()}`, from: "me", text, delivered: "Sent to pi" });
-    input.value = "";
-    refresh();
-    draw();
+    void cwSend(opts, p, e, (busy) => {
+      input.disabled = sendBtn.disabled = busy;
+    }, () => {
+      msgs.push({ id: `sent-${Date.now()}`, from: "me", text, delivered: "Sent to pi" });
+      if (input.value.trim() === text) input.value = "";
+      refresh();
+      draw();
+    });
   };
   input.addEventListener("input", refresh);
   sendBtn.addEventListener("click", (e) => {

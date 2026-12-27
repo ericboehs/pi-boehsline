@@ -1393,6 +1393,42 @@ test("renderWidget's github-pr queues inline review comments and sends the whole
   assert.ok(el.querySelector(".cw-dot.warn") && el.querySelector(".cw-dot.ok"), "each check carries its status");
 });
 
+for (const action of ['Comment & Close', '✓ Approve', '✕ Request changes', 'Comment', 'email', 'imessage']) {
+  test(`temporary DOM Undo first: ${action} retains the draft until success`, async () => {
+    const issue = action === 'Comment & Close';
+    const spec = issue ? ISSUE_SPEC : action === 'email' ? EMAIL_SPEC : action === 'imessage' ? IM_SPEC :
+      { ...PR_SPEC, inlineComments: [{ file: PR_SPEC.diff[0].file, line: 97, body: 'Sample inline' }] };
+    let pending = Promise.withResolvers();
+    const sent = [];
+    const el = render.renderWidget(spec, { onSend: p => { sent.push(p); return pending.promise; } });
+    if (action === 'email') click(el.querySelector('.cw-mail-reply'));
+    const ta = el.querySelector('.cw-summary, .cw-compose textarea, .cw-im-input, .cw-draft-body');
+    typeInto(ta, 'Sample draft');
+    const button = action === 'imessage' ? el.querySelector('.cw-im-send') : buttonWith(el, action === 'email' ? 'Send' : action);
+    click(button);
+    assert.equal(ta.disabled, true);
+    if (issue) click(buttonWith(el, 'Post comment'));
+    if (spec.type === 'github-pr') click(el.querySelector('.cw-approve'));
+    pending.resolve(false);
+    await new Promise(setImmediate);
+    assert.equal(sent.length, 1);
+    assert.equal(ta.value, 'Sample draft');
+    assert.equal(ta.disabled, false);
+    assert.doesNotMatch(text(el), /Sent .*pi/);
+    if (issue) assert.ok(buttonWith(el, 'Comment & Close'));
+    if (spec.type === 'github-pr') assert.match(text(el), /1 inline comment queued/);
+    pending = Promise.withResolvers();
+    click(button);
+    assert.equal(sent[1], sent[0]);
+    pending.resolve(true);
+    await new Promise(setImmediate);
+    assert.equal(ta.value, '');
+    assert.match(text(el), /Sent .*pi/);
+    if (issue) assert.ok(buttonWith(el, 'Comment & Reopen'));
+    if (spec.type === 'github-pr') assert.doesNotMatch(text(el), /inline comment queued/);
+  });
+}
+
 test("temporary DOM pending issue comment cannot be posted again by closing", async () => {
   const sent = [], pending = Promise.withResolvers();
   const el = render.renderWidget(ISSUE_SPEC, { onSend: p => { sent.push(p); return pending.promise; } });
