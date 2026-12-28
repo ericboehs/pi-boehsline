@@ -452,15 +452,15 @@ export async function claimTimerWake(deps: TimerWakeDeps): Promise<ClaimResult> 
           continue;
         }
         rows.delete(sessionId);
-        const wakeId = randomBytes(8).toString("hex");
+        const wakeId = back?.wakeId ?? randomBytes(8).toString("hex");
         state.wakes[wakeId] = { wakeId, sessionId, sessionFile: found.file, cwd: found.cwd, timerId, dueAt, at: now };
         state.spent[timerKey(sessionId, timerId, dueAt)] = now;
         state.claims.push({ wakeId, at: now });
         result.wake = { wakeId, sessionId, cwd: found.cwd, dueAt, seen: back?.reasons ?? [] };
       }
       save();
-      if (result.wake && result.wake.seen.length === 0) {
-        appendWakeLog("timer-claim", result.wake.sessionId, { wakeId: result.wake.wakeId, due: new Date(result.wake.dueAt).toISOString() }, now);
+      if (result.wake) {
+        appendWakeLog(result.wake.seen.length ? "timer-retry" : "timer-claim", result.wake.sessionId, { wakeId: result.wake.wakeId, due: new Date(result.wake.dueAt).toISOString() }, now);
       }
       return { ...result, chats: [...rows.values()], ...(unreadable ? { problem: unreadable } : {}) };
     });
@@ -487,7 +487,7 @@ export function releaseTimerWake(wakeId: string, reason: string, { hold = false,
     delete state.spent[key];
     state.claims = state.claims.filter((claim) => claim.wakeId !== wakeId);
     state.released[key] = {
-      at: now,
+      wakeId, at: now,
       ...(hold ? { until: now + LOOKUP_HOLD_MS } : {}),
       reasons: [...reasons.filter((known) => known !== reason), reason],
     };

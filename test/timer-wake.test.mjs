@@ -412,6 +412,25 @@ test("a release makes the timer claimable again, but not once the window has sta
   assert.throws(() => releaseTimerWake(again.wakeId, "Two words", {}));
 });
 
+test("temporary release, refusal, retry and failure share one audit id", async () => {
+  const made = chat();
+  const first = await claimed(made);
+  releaseTimerWake(first.wakeId, "busy", { now: mac.now });
+  mac.now += MIN;
+  const { wake } = await claimTimerWake(deps());
+  assert.equal(wake.wakeId, first.wakeId);
+  assert.deepEqual(wake.seen, ["busy"]);
+  rmSync(made.file);
+  assert.equal((await exec(wake.wakeId)).started.length, 0);
+  const result = await claimTimerWake(deps());
+  assert.equal(result.failures[0].wakeId, first.wakeId);
+  const lines = log().trim().split("\n");
+  for (const kind of ["claim", "release", "retry", "refuse", "fail"]) {
+    assert.ok(lines.some(line => line.includes(`timer-${kind}`) && line.includes(first.wakeId)), kind);
+  }
+  assert.ok(lines.every(line => line.includes(first.wakeId)));
+});
+
 test("20 min of Rex offline: the day's limit is untouched, and the log has one claim and one refusal", async () => {
   const made = chat();
   setTimerWake(true, START);

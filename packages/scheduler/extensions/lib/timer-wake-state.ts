@@ -70,7 +70,7 @@ export interface TimerWakeState {
   /** `session timer dueAt` → when it was spent. */
   spent: Record<string, number>;
   /** Released timers: when, until when a refused lookup holds them back, and why each time (once per reason). */
-  released: Record<string, { at: number; until?: number; reasons: string[] }>;
+  released: Record<string, { wakeId?: string; at: number; until?: number; reasons: string[] }>;
   /** Claims that count toward the limits. */
   claims: Array<{ wakeId: string; at: number }>;
   /** Chats a wake opened that still wait for their owner. */
@@ -144,6 +144,7 @@ function isState(value: unknown): value is TimerWakeState {
     && every(value.wakes, isWake)
     && every(value.spent, isTime)
     && every(value.released, (item) => isObject(item) && isTime(item.at) && (item.until === undefined || isTime(item.until))
+      && (item.wakeId === undefined || (typeof item.wakeId === "string" && WAKE_ID_RE.test(item.wakeId)))
       && Array.isArray(item.reasons) && item.reasons.every((reason) => typeof reason === "string"))
     && Array.isArray(value.claims) && value.claims.every((item) => isObject(item) && typeof item.wakeId === "string" && isTime(item.at))
     && every(value.opened, (item) => isObject(item) && typeof item.wakeId === "string" && isTime(item.dueAt))
