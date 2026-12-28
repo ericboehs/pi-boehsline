@@ -457,6 +457,24 @@ async function temporaryChild(t, session, waking, action) {
   return child;
 }
 
+test("temporary chat: explicit restart in a fresh process catches up the held one-shot", { timeout: 8000 }, async (t) => {
+  const session = makeSession();
+  saveTimers(session, [once("mine"), once("held")]);
+  claimed(session);
+  const pi = await wake(t, session);
+  await pi.quiet();
+  assert.deepEqual(ids(session), ["held"]);
+  await pi.shutdown();
+  const child = await temporaryChild(t, session, false, `
+    await pi.start();
+    await new Promise(resolve => setTimeout(resolve, 30));
+    await pi.quiet();
+    process.send(pi.delivered);
+  `);
+  const [delivered] = await nextEvent(child, "message");
+  assert.deepEqual(delivered.map(text => text.split("\n").at(-1)), ["say held"]);
+});
+
 for (const phase of ["before", "recorded", "after"]) {
   test(`temporary session SIGKILL ${phase} turn: restore only undelivered reminder`, { timeout: 8000 }, async (t) => {
     const session = makeSession();

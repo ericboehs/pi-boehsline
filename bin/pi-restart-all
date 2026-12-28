@@ -30,6 +30,7 @@ set -u
 
 state="${XDG_STATE_HOME:-$HOME/.local/state}/pi-restart"
 live="$state/live"
+scheduler="${PI_SCHEDULER_DIR:-${PI_AGENT_DIR:-$HOME/.pi/agent}/scheduler}"
 log="$state/last.log"
 dry=0 fg=0 wait_s="" only="" owner_pid="" reload_old=0 session_opt="" cd_opt=""
 while [ $# -gt 0 ]; do
@@ -84,7 +85,7 @@ if [ "$dry" = 0 ] && [ "$fg" = 0 ] && [ -z "$owner_pid" ]; then
   [ "$reload_old" = 1 ] && args+=(--reload-old)
   # Under the tmux server when there is one: outlives the pi (and its tool) that started it.
   # The tmux server's environment isn't ours: pass the bits the run depends on.
-  cmd="env $(printf '%q ' "PATH=$PATH" "SHELL=${SHELL:-/bin/zsh}" "XDG_STATE_HOME=${XDG_STATE_HOME:-$HOME/.local/state}" "$self" "${args[@]}") >$(printf '%q' "$log") 2>&1 </dev/null"
+  cmd="env $(printf '%q ' "PATH=$PATH" "SHELL=${SHELL:-/bin/zsh}" "XDG_STATE_HOME=${XDG_STATE_HOME:-$HOME/.local/state}" "PI_SCHEDULER_DIR=$scheduler" "$self" "${args[@]}") >$(printf '%q' "$log") 2>&1 </dev/null"
   if tmux run-shell -b "$cmd" 2>/dev/null; then
     echo "pi-restart-all: restarting in the background (tmux run-shell); log: $log"
   else
@@ -294,10 +295,21 @@ shell_in_pane() {
   done
 }
 
+timer_held() {
+  local id
+  [ -f "$1" ] || return 1
+  id=$(head -n 1 "$1" | jq -er 'select(.type == "session") | .id | strings | select(test("^[A-Za-z0-9_-]+$"))' 2>/dev/null) || return 1
+  jq -e --arg file "$1" --arg pid "$2" '.state == "live" and .sessionFile == $file and (.pid | tostring) == $pid and .timerWakeId and .ownerWrote != true' "$scheduler/sessions/$id.json" >/dev/null 2>&1
+}
+
 restart_one() {
   local rec="$1" pid pane socket session cwd name
   pid=$(field "$rec" pid); pane=$(field "$rec" pane); socket=$(field "$rec" socket)
   session=$(field "$rec" sessionFile); cwd=$(field "$rec" cwd)
+  if [ -z "$owner_pid" ] && timer_held "$session" "$pid"; then
+    say "$pane: opened by a timer, waiting for your first message: left running"
+    return
+  fi
   [ -n "$session_opt" ] && session="$session_opt"
   [ -n "$cd_opt" ] && cwd="$cd_opt"
   name="$pane ($(basename "$cwd"))"
