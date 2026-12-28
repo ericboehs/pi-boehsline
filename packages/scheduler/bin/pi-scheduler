@@ -32,7 +32,7 @@
  *   wake-exec <wakeId>        internal: what a woken tmux window runs
  *   timer-wake status         reopening a closed chat for a one-shot you set: is it on, and what is in flight
  *   timer-wake on|off         turn that on or off (off by default; Botsun does the opening)
- *   timer-wake mute <session> don't open this chat for its timers until you open it yourself
+ *   timer-wake mute <session> don't wake this chat until you write in it or set a one-shot there
  *   timer-wake claim|release  internal: what Botsun asks once a minute
  *   timer-wake-exec <wakeId>  internal: what the window Botsun opens runs
  *
@@ -185,7 +185,7 @@ function usage() {
     "  wake reset <session>      clear a session's failed-wake backoff",
     "  wake run --dry-run        what the next tick would wake, and why the rest wait",
     "  timer-wake status|on|off  let Botsun reopen a closed chat for a one-shot you set",
-    "  timer-wake mute <session> not this chat, until you open it yourself",
+    "  timer-wake mute <session> not this chat, until you write in it or set a one-shot there",
     "",
     "Flags: --name --model --cwd --without <tools,extensions,...> --with <none|...>",
     "       --tools/--no-tools --deliver/--no-deliver",
@@ -1088,7 +1088,7 @@ async function commandTimerWake(rest, flags) {
     },
     mute: () => {
       muteTimerWake(arg ?? die("timer-wake mute needs a session id"));
-      say({ muted: arg }, `${arg} stays closed until you open it`);
+      say({ muted: arg }, `Timers won't open ${arg} until you write in it or set a one-shot there`);
     },
     claim: async () => say(await claimTimerWake(defaultWakeDeps(SELF))),
     release: () => {

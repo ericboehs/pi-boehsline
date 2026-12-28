@@ -457,6 +457,21 @@ async function temporaryChild(t, session, waking, action) {
   return child;
 }
 
+for (const action of ["event", "manual", "type", "phone", "once"]) {
+  test(`temporary mute across ${action} and close`, async (t) => {
+    const session = makeSession();
+    claimed(session, {}, { wakes: {}, mutes: { [session.id]: NOW - MIN } });
+    const pi = await fakePi(session, [scheduler]).load();
+    await pi.start();
+    if (action === "event") pi.extension("event");
+    if (action === "type" || action === "phone") pi[action]("hello");
+    if (action === "once") await pi.commands.get("once").handler("2h hello", pi.ctx);
+    await pi.quiet();
+    await pi.shutdown();
+    assert.equal(session.id in readTimerWakeState().state.mutes, ["event", "manual"].includes(action));
+  });
+}
+
 test("temporary chat: explicit restart in a fresh process catches up the held one-shot", { timeout: 8000 }, async (t) => {
   const session = makeSession();
   saveTimers(session, [once("mine"), once("held")]);

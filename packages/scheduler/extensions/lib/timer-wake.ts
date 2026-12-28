@@ -303,7 +303,8 @@ function settle(state: TimerWakeState, deps: WakeDeps, now: number): void {
     delete state.opened[sessionId];
   }
   for (const [sessionId, at] of Object.entries(state.mutes)) {
-    if (openedByHand(readLifecycle(sessionId), at)) delete state.mutes[sessionId];
+    const record = readLifecycle(sessionId);
+    if (record?.ownerWrote && record.liveSince > at) delete state.mutes[sessionId];
   }
   for (const [sessionId, { lastAt }] of Object.entries(state.failures)) {
     const record = readLifecycle(sessionId);
@@ -493,7 +494,7 @@ export function releaseTimerWake(wakeId: string, reason: string, { hold = false,
   });
 }
 
-/** "Don't wake": this chat stays closed until its owner opens it. */
+/** "Don't wake": this chat stays closed until its owner writes in it. */
 export function muteTimerWake(sessionId: string, now = Date.now()): void {
   if (!SESSION_ID_RE.test(sessionId)) throw new Error("mute needs a session id");
   withTimerWakeState((state, save) => {

@@ -493,13 +493,15 @@ for (const [how, fields, mutes] of [
     if (!mutes) return;
     lifecycle(made, { liveSince: mac.now, closedAt: mac.now + SEC, lastSeen: mac.now + SEC });
     mac.now += MIN;
+    assert.deepEqual((await claimTimerWake(deps())).muted, [made.id]);
+    lifecycle(made, { ownerWrote: true, liveSince: mac.now, lastSeen: mac.now });
     const again = await claimTimerWake(deps());
-    assert.deepEqual(again.muted, [], "he opened it, so it is an ordinary chat again");
+    assert.deepEqual(again.muted, [], "he wrote in it, so it is an ordinary chat again");
     assert.equal(again.wake?.sessionId, made.id);
   });
 }
 
-test("an ordinary close keeps the timer, whatever kind it was; Don't wake holds until he opens the chat", async () => {
+test("an ordinary close keeps the timer, whatever kind it was; Don't wake holds until he writes in the chat", async () => {
   for (const how of ["user", "switched", "signal:SIGHUP", "signal:SIGTERM", "crash"]) {
     mac.now = START;
     rmSync(timerWakeStatePath(), { force: true });
@@ -516,6 +518,8 @@ test("an ordinary close keeps the timer, whatever kind it was; Don't wake holds 
   assert.deepEqual(wakes, []);
   assert.deepEqual(last.chats, [{ sessionId: made.id, dueAt: made.dueAt, reason: "muted" }]);
   lifecycle(made, { liveSince: mac.now, closedAt: mac.now, lastSeen: mac.now });
+  assert.equal((await passes(MIN)).wakes.length, 0);
+  lifecycle(made, { ownerWrote: true, liveSince: mac.now, lastSeen: mac.now });
   assert.equal((await passes(MIN)).wakes.length, 1);
   assert.throws(() => muteTimerWake("../x"));
 });

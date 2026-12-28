@@ -75,7 +75,7 @@ export interface TimerWakeState {
   claims: Array<{ wakeId: string; at: number }>;
   /** Chats a wake opened that still wait for their owner. */
   opened: Record<string, { wakeId: string; dueAt: number }>;
-  /** Chats that stay closed until their owner opens them, and since when. */
+  /** Chats that stay closed until their owner writes in them, and since when. */
   mutes: Record<string, number>;
   /** Failures in a row, and the last one's wake: its window may still be answered later. */
   failures: Record<string, { count: number; lastAt: number; wakeId: string; dueAt: number }>;

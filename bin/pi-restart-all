@@ -298,7 +298,7 @@ shell_in_pane() {
 timer_held() {
   local id
   [ -f "$1" ] || return 1
-  id=$(head -n 1 "$1" | jq -er 'select(.type == "session") | .id | strings | select(test("^[A-Za-z0-9_-]+$"))' 2>/dev/null) || return 1
+  id=$(head -n 1 "$1" | jq -er 'select(.type == "session") | .id | strings | select(test("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"))' 2>/dev/null) || return 1
   jq -e --arg file "$1" --arg pid "$2" '.state == "live" and .sessionFile == $file and (.pid | tostring) == $pid and .timerWakeId and .ownerWrote != true' "$scheduler/sessions/$id.json" >/dev/null 2>&1
 }
 

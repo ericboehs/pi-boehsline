@@ -46,6 +46,8 @@ import {
   WAKE_SENT,
   noteOutcome,
   readTimerWakeSwitch,
+  readTimerWakeState,
+  withTimerWakeState,
 } from "./lib/timer-wake-state.ts";
 import { OWNER_MESSAGE_EVENT, guardianOn, otherPi, wakeStanding } from "./lib/woken.ts";
 import { probeProcess, processStart } from "./lib/process-identity.ts";
@@ -1622,13 +1624,16 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
   const liftHold = () => {
     const ctx = activeCtx;
     const woken = wokenChat();
-    if (!ctx || !woken || woken.phase !== "held") return;
-    woken.phase = "releasing";
+    if (!ctx || !sessionId) return;
+    clearMute(ctx);
+    const id = sessionId;
     const current = lifecycleSlot().current;
-    if (current?.sessionId === woken.sessionId) {
+    if (current?.sessionId === id && !current.record.ownerWrote) {
       current.record = { ...current.record, ownerWrote: true };
       writeLifecycleSafely(current.sessionId, current.record);
     }
+    if (!woken || woken.phase !== "held") return;
+    woken.phase = "releasing";
     const held = tasks;
     clearRuntime();
     applyPlan(ctx, held, { catchUp: true, cause: "held" });
@@ -1673,6 +1678,21 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     pi.events?.emit?.(RELEASED_EVENT, { sessionId: woken.sessionId });
   };
 
+  const clearMute = (ctx: ExtensionContext) => {
+    const id = ctx.sessionManager.getSessionId();
+    const read = readTimerWakeState();
+    if ("state" in read && read.state.mutes[id] !== undefined) {
+      try {
+        withTimerWakeState((state, save) => {
+          delete state.mutes[id];
+          save();
+        }, 10);
+      } catch {
+        notice(ctx, "Could not clear Don't wake for this chat.", "warning");
+      }
+    }
+  };
+
   const addTask = (ctx: ExtensionContext, task: Omit<ScheduledTask, "id" | "createdAt">) => {
     if (tasks.length >= MAX_TASKS) throw new Error(`This session already has ${MAX_TASKS} scheduled tasks`);
     const complete: ScheduledTask = {
@@ -1682,6 +1702,7 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     };
     tasks.push(complete);
     persist();
+    if (complete.kind === "once" && !complete.source) clearMute(ctx);
     if (!complete.paused) armTask(complete, ctx, generation);
     updateStatus(ctx);
     if (wokenChat()?.phase === "held") notice(ctx, "A timer opened this chat, so its other timers wait for your first message.");
@@ -1815,6 +1836,7 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     tasks = tasks.map((candidate) => (candidate.id === task.id ? updated : candidate));
     disarm(task.id);
     persist();
+    if (updated.kind === "once") clearMute(ctx);
     if (!updated.paused) armTask(updated, ctx, generation);
     updateStatus(ctx);
     return updated;
