@@ -33,7 +33,7 @@
  *   timer-wake status         reopening a closed chat for a one-shot you set: is it on, and what is in flight
  *   timer-wake on|off         turn that on or off (off by default; Botsun does the opening)
  *   timer-wake mute <session> don't wake this chat until you write in it or set a one-shot there
- *   timer-wake claim|release  internal: what Botsun asks once a minute
+ *   timer-wake claim|release|told  internal: what Botsun asks once a minute
  *   timer-wake-exec <wakeId>  internal: what the window Botsun opens runs
  *
  * Flags for add/edit:
@@ -123,6 +123,7 @@ import {
 import {
   claimTimerWake,
   muteTimerWake,
+  toldTimerWake,
   releaseTimerWake,
   setTimerWake,
   timerWakeExec,
@@ -1091,6 +1092,7 @@ async function commandTimerWake(rest, flags) {
       say({ muted: arg }, `Timers won't open ${arg} until you write in it or set a one-shot there`);
     },
     claim: async () => say(await claimTimerWake(defaultWakeDeps(SELF))),
+    told: () => toldTimerWake(rest.slice(1)),
     release: () => {
       const released = releaseTimerWake(arg ?? die("timer-wake release needs a wake id"), flags.reason ?? die("release needs --reason"), { hold: flags.hold === true });
       say({ released }, released ? "Released" : "Not released");

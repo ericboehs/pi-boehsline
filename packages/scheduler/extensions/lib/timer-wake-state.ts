@@ -80,7 +80,7 @@ export interface TimerWakeState {
   /** Failures in a row, and the last one's wake: its window may still be answered later. */
   failures: Record<string, { count: number; lastAt: number; wakeId: string; dueAt: number }>;
   /** Failures not yet handed to Botsun. */
-  unsent: Array<{ sessionId: string; dueAt: number; reason: string }>;
+  unsent: Array<{ wakeId?: string; at?: number; sessionId: string; dueAt: number; reason: string }>;
   lastPassAt?: number;
   /** Nothing wakes before this: just booted, or the lid was just opened. */
   quietUntil?: number;
@@ -150,7 +150,9 @@ function isState(value: unknown): value is TimerWakeState {
     && every(value.mutes, isTime)
     && every(value.failures, (item) => isObject(item) && isTime(item.count) && isTime(item.lastAt) && typeof item.wakeId === "string" && isTime(item.dueAt))
     && Array.isArray(value.unsent)
-    && value.unsent.every((item) => isObject(item) && typeof item.sessionId === "string" && isTime(item.dueAt) && typeof item.reason === "string")
+    && value.unsent.every((item) => isObject(item)
+      && (item.wakeId === undefined || (typeof item.wakeId === "string" && WAKE_ID_RE.test(item.wakeId) && isTime(item.at)))
+      && typeof item.sessionId === "string" && isTime(item.dueAt) && typeof item.reason === "string")
     && (value.lastPassAt === undefined || isTime(value.lastPassAt))
     && (value.quietUntil === undefined || isTime(value.quietUntil));
 }

@@ -14,6 +14,7 @@ import { indexPath } from "../packages/scheduler/extensions/lib/session-index.ts
 import { lifecyclePath } from "../packages/scheduler/extensions/lib/lifecycle.ts";
 import { runWakePhase, wakeLogPath, wakeStatePath } from "../packages/scheduler/extensions/lib/wake.ts";
 import { noteOutcome, readTimerWakeState, timerWakeStatePath, timerWakeSwitchPath } from "../packages/scheduler/extensions/lib/timer-wake-state.ts";
+import * as timerWake from "../packages/scheduler/extensions/lib/timer-wake.ts";
 import {
   bypassMarkerPath,
   claimTimerWake,
@@ -106,6 +107,7 @@ async function passes(ms, extra) {
     last = await claimTimerWake(deps(extra));
     if (last.wake) wakes.push(last.wake);
     failures.push(...last.failures);
+    if (last.failures.length) timerWake.toldTimerWake(last.failures.map(item => item.wakeId));
   }
   return { last, wakes, failures };
 }
@@ -603,13 +605,48 @@ test("just booted, with no earlier pass to compare with: nothing until five minu
 
 // ── "When it goes wrong" ──
 
+test("temporary failure outbox: dropped reply, off, batch told including unknown id", async () => {
+  const wake = await claimed(chat());
+  noteOutcome(wake.wakeId, "not-started", mac.now);
+  const first = await claimTimerWake(deps());
+  setTimerWake(false, mac.now);
+  assert.deepEqual((await claimTimerWake(deps())).failures, first.failures);
+  assert.equal(first.failures[0].wakeId, wake.wakeId);
+  const args = [CLI, "timer-wake", "told", "aaaaaaaaaaaaaaaa", wake.wakeId];
+  for (let repeat = 0; repeat < 2; repeat++) {
+    assert.equal(childProcess.spawnSync(process.execPath, args, { env: { ...process.env, HOME: scratch } }).status, 0);
+  }
+  assert.deepEqual((await claimTimerWake(deps())).failures, []);
+});
+
+test("temporary failure outbox expires 24 hours after failure, not due time", async () => {
+  const wake = await claimed(chat());
+  mac.now += MIN;
+  noteOutcome(wake.wakeId, "timer-gone", mac.now);
+  const first = await claimTimerWake(deps());
+  mac.now += DAY - 1;
+  assert.deepEqual((await claimTimerWake(deps())).failures, first.failures);
+  mac.now++;
+  assert.deepEqual((await claimTimerWake(deps())).failures, []);
+  assert.deepEqual(state().unsent, []);
+});
+
+test("temporary legacy failure without id drains once", async () => {
+  setTimerWake(true, START);
+  const unsent = [{ sessionId: "legacy", dueAt: START, reason: "no-start" }];
+  writeFileSync(timerWakeStatePath(), JSON.stringify({ ...state(), unsent }));
+  assert.deepEqual((await claimTimerWake(deps())).failures, unsent);
+  assert.deepEqual((await claimTimerWake(deps())).failures, []);
+});
+
 test("a wake nobody started fails after 3 min, one still starting after 10; the Mac's sleep doesn't count", async () => {
   const made = chat();
   const wake = await claimed(made);
   mac.now += 3 * MIN - SEC;
   assert.deepEqual((await claimTimerWake(deps())).failures, []);
   mac.now += SEC;
-  assert.deepEqual((await claimTimerWake(deps())).failures, [{ sessionId: made.id, dueAt: made.dueAt, reason: "no-start" }]);
+  assert.deepEqual((await claimTimerWake(deps())).failures, [{ wakeId: wake.wakeId, sessionId: made.id, dueAt: made.dueAt, reason: "no-start" }]);
+  timerWake.toldTimerWake([wake.wakeId]);
   assert.deepEqual((await claimTimerWake(deps())).failures, [], "one push per timer");
   assert.ok(state().spent[`${made.id} t1 ${made.dueAt}`], "never tried again");
 

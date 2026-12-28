@@ -218,6 +218,7 @@ export function chatToOpen({ sessionId, entry, deps, trust }: ChatCheck): { prob
 // ── settling ──
 
 export interface WakeFailure {
+  wakeId?: string;
   sessionId: string;
   dueAt: number;
   reason: string;
@@ -278,7 +279,7 @@ function settle(state: TimerWakeState, deps: WakeDeps, now: number): void {
     }
     const count = (state.failures[wake.sessionId]?.count ?? 0) + 1;
     state.failures[wake.sessionId] = { count, lastAt: now, wakeId: wake.wakeId, dueAt: wake.dueAt };
-    state.unsent.push({ sessionId: wake.sessionId, dueAt: wake.dueAt, reason: result.failed });
+    state.unsent.push({ wakeId: wake.wakeId, at: now, sessionId: wake.sessionId, dueAt: wake.dueAt, reason: result.failed });
     appendWakeLog("timer-fail", wake.sessionId, { wakeId: wake.wakeId, reason: result.failed, failures: count }, now);
   }
   // A window answered after its wake had failed still opened the chat.
@@ -414,9 +415,11 @@ export async function claimTimerWake(deps: TimerWakeDeps): Promise<ClaimResult> 
     return withTimerWakeState((state, save) => {
       const early = tooSoon(state, deps, now);
       settle(state, deps, now);
+      const pendingFailures = state.unsent.filter(item => item.at === undefined || now - item.at < DAY);
+      state.unsent = pendingFailures.filter(item => item.wakeId !== undefined);
       const result: ClaimResult = {
         ...nothing(enabled),
-        failures: state.unsent.splice(0),
+        failures: pendingFailures.map(({ at: _at, ...failure }) => failure),
         opened: Object.entries(state.opened).map(([sessionId, { dueAt }]) => ({ sessionId, dueAt })),
         muted: Object.keys(state.mutes),
       };
@@ -491,6 +494,15 @@ export function releaseTimerWake(wakeId: string, reason: string, { hold = false,
     save();
     if (!again) appendWakeLog("timer-release", wake.sessionId, { wakeId, reason }, now);
     return true;
+  });
+}
+
+export function toldTimerWake(ids: string[]): void {
+  if (!ids.length || ids.some(id => !WAKE_ID_RE.test(id))) throw new Error("told needs wake ids");
+  const told = new Set(ids);
+  withTimerWakeState((state, save) => {
+    state.unsent = state.unsent.filter(item => !item.wakeId || !told.has(item.wakeId));
+    save();
   });
 }
 
