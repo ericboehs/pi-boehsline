@@ -147,7 +147,7 @@ test("a due timer is claimed once, saved as spent before anyone hears of it, and
   mac.now = made.dueAt - SEC;
   const early = await claimTimerWake(deps());
   assert.equal(early.wake, undefined);
-  assert.deepEqual(early.chats, [{ sessionId: made.id, dueAt: made.dueAt }], "its row says when");
+  assert.deepEqual(early.chats, [{ sessionId: made.id, dueAt: made.dueAt, cwd: made.cwd }], "its row says when");
   mac.now = made.dueAt;
   const { wake } = await claimTimerWake(deps());
   assert.match(wake.wakeId, /^[0-9a-f]{16}$/);
@@ -242,6 +242,23 @@ for (const [name, reason, setup] of [
     assert.deepEqual(started, []);
     assert.equal(state().wakes[wake.wakeId].outcome.reason, reason);
     assert.equal(state().wakes[wake.wakeId].execAt, undefined);
+  });
+}
+
+for (const [name, change, reason] of [
+  ["untrusted folder", () => { mac.trust = store(false); }, "trust-no"],
+  ["guardian bypass", marker, "bypassed"],
+  ["unreadable index", () => writeFileSync(indexPath(), "{"), "index"],
+  ["muted", made => muteTimerWake(made.id, mac.now), "muted"],
+]) {
+  test(`future reminder in a temporary home: ${name} has no verified row`, async () => {
+    const made = chat();
+    setTimerWake(true, START);
+    change(made);
+    const result = await claimTimerWake(deps());
+    assert.equal(result.wake, undefined);
+    assert.equal(result.problem ?? result.chats[0]?.reason, reason);
+    assert.equal(result.chats[0]?.cwd, undefined);
   });
 }
 

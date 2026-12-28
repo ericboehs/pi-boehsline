@@ -326,6 +326,7 @@ interface Candidate {
 /** A closed chat with a timer still to come, for its row on the phone. */
 export interface ChatStatus {
   sessionId: string;
+  cwd?: string;
   dueAt: number;
   /** Why it isn't opened, when it is known that it won't be right now. */
   reason?: string;
@@ -355,7 +356,7 @@ function upcoming(state: TimerWakeState, since: number, deps: WakeDeps, now: num
     return (entry.wakeable ?? [])
       .filter(({ id, dueAt, until }) =>
         dueAt > since
-        && Math.min(until, dueAt + DAY) - now >= MIN_LEFT_MS
+        && Math.min(until, dueAt + DAY) - Math.max(now, dueAt) >= MIN_LEFT_MS
         && state.spent[timerKey(sessionId, id, dueAt)] === undefined)
       .map(({ id, dueAt }) => ({ sessionId, entry, timerId: id, dueAt }));
   });
@@ -405,9 +406,8 @@ export async function claimTimerWake(deps: TimerWakeDeps): Promise<ClaimResult> 
   }
   const pi = resolvePi(readWakeConfig().config, deps);
   const now = deps.now();
-  // pi's code takes a moment to load, and most passes have nothing due.
-  const due = enabled && upcoming(seen.state, since, deps, now).timers.some((timer) => timer.dueAt <= now);
-  const trust = due ? await (deps.loadTrust ?? ((path) => loadTrustCode(path, deps.env.HOME)))(pi) : undefined;
+  const pending = enabled && upcoming(seen.state, since, deps, now).timers.length > 0;
+  const trust = pending ? await (deps.loadTrust ?? ((path) => loadTrustCode(path, deps.env.HOME)))(pi) : undefined;
 
   try {
     return withTimerWakeState((state, save) => {
@@ -430,33 +430,29 @@ export async function claimTimerWake(deps: TimerWakeDeps): Promise<ClaimResult> 
       const ready = timers
         .filter((timer) => timer.dueAt <= now)
         .sort((left, right) => (rested(left)?.at ?? 0) - (rested(right)?.at ?? 0) || left.dueAt - right.dueAt);
-      const reasons = new Map<string, string>();
+      const rows = new Map<string, ChatStatus>();
       const mayClaim = !early && !overLimit(state, now);
-      for (const timer of ready) {
+      for (const timer of [...ready, ...timers.filter(timer => timer.dueAt > now)]) {
         const { sessionId, entry, timerId, dueAt } = timer;
+        if (result.wake?.sessionId === sessionId || rows.get(sessionId)?.cwd) continue;
         const back = rested(timer);
         const rest = resting(sessionId, state) ?? (back?.until !== undefined && back.until > now ? back.reasons.at(-1) : undefined);
         const found = rest ? { problem: rest } : chatToOpen({ sessionId, entry, deps, trust });
         if ("problem" in found) {
-          if (!reasons.has(sessionId)) reasons.set(sessionId, found.problem);
+          if (!rows.has(sessionId)) rows.set(sessionId, { sessionId, dueAt, reason: found.problem });
           continue;
         }
-        if (!mayClaim || result.wake) {
-          const why = back?.reasons.at(-1) ?? (early ? "just-started" : result.wake ? undefined : "limit");
-          if (why && !reasons.has(sessionId)) reasons.set(sessionId, why);
+        if (dueAt > now || !mayClaim || result.wake) {
+          const reason = back?.reasons.at(-1) ?? (early ? "just-started" : !mayClaim || result.wake ? "limit" : undefined);
+          rows.set(sessionId, { sessionId, dueAt, ...(reason ? { reason } : { cwd: found.cwd }) });
           continue;
         }
+        rows.delete(sessionId);
         const wakeId = randomBytes(8).toString("hex");
         state.wakes[wakeId] = { wakeId, sessionId, sessionFile: found.file, cwd: found.cwd, timerId, dueAt, at: now };
         state.spent[timerKey(sessionId, timerId, dueAt)] = now;
         state.claims.push({ wakeId, at: now });
         result.wake = { wakeId, sessionId, cwd: found.cwd, dueAt, seen: back?.reasons ?? [] };
-      }
-      const rows = new Map<string, ChatStatus>();
-      for (const { sessionId, dueAt } of timers) {
-        if (rows.has(sessionId) || result.wake?.sessionId === sessionId) continue;
-        const reason = reasons.get(sessionId) ?? resting(sessionId, state);
-        rows.set(sessionId, { sessionId, dueAt, ...(reason ? { reason } : {}) });
       }
       save();
       if (result.wake && result.wake.seen.length === 0) {
