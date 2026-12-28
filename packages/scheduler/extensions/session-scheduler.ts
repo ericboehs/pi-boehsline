@@ -36,6 +36,7 @@ import {
   sessionHolder,
   updateSessionIndex,
 } from "./lib/session-index.ts";
+import { withLockedFile } from "./lib/locked-file.ts";
 import { HELD_EVENT, RELEASED_EVENT } from "./lib/hold.ts";
 import type { MisfirePolicy } from "./lib/task-registry.ts";
 import {
@@ -53,6 +54,7 @@ import {
   LIFECYCLE_VERSION,
   SESSION_ID_RE,
   closeHow,
+  lifecyclePath,
   readLifecycle,
   tmuxServerPid,
   writeClosedRecord,
@@ -1498,7 +1500,7 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
    * True when it must leave instead: another pi has the session, or that
    * can't be ruled out. Runs before anything here is written.
    */
-  const enterWoken = (ctx: ExtensionContext, reason: string | undefined): boolean => {
+  const enterWoken = (ctx: ExtensionContext, reason: string | undefined, locked: boolean): boolean => {
     const slot = lifecycleSlot();
     const wakeId = process.env[TIMER_WAKE_ID_ENV];
     const session = process.env[TIMER_WAKE_SESSION_ENV];
@@ -1508,7 +1510,7 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     slot.timerWakeConsumed = true;
     if (!first || reason !== "startup" || !ctx.hasUI || session === undefined || session !== ctx.sessionManager.getSessionId()) return false;
     const known = wakeId !== undefined && WAKE_ID_RE.test(wakeId) ? wakeId : undefined;
-    const other = otherPi(session);
+    const other = locked ? otherPi(session) : "unknown";
     if (other !== "nobody") {
       noteOutcome(known, other === "live" ? "open-elsewhere" : "cannot-tell");
       return true;
@@ -2264,16 +2266,30 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
   // the snapshot names a session id that no longer exists — and `session_tree`
   // must not replay a slot another branch already fired.
   pi.on("session_start", (event, ctx) => {
-    if (enterWoken(ctx, event?.reason)) {
-      leaving = true;
-      ctx.shutdown();
-      return;
+    const id = tracksLifecycle(ctx);
+    const start = (locked: boolean) => {
+      if (enterWoken(ctx, event?.reason, locked)) {
+        leaving = true;
+        ctx.shutdown();
+        return;
+      }
+      if (!id || !locked || sessionHolder(id) === undefined) startLifecycle(ctx, event?.reason);
+      restoreRuntime(ctx, {
+        catchUp: event?.reason === "startup" || event?.reason === "resume" || event?.reason === "reload",
+        opened: true,
+      });
+    };
+    if (!id) return start(false);
+    let acquired = false;
+    try {
+      withLockedFile(lifecyclePath(id), () => true, () => {
+        acquired = true;
+        start(true);
+      }, { attempts: 25 });
+    } catch (error) {
+      if (acquired) throw error;
+      start(false);
     }
-    startLifecycle(ctx, event?.reason);
-    restoreRuntime(ctx, {
-      catchUp: event?.reason === "startup" || event?.reason === "resume" || event?.reason === "reload",
-      opened: true,
-    });
   });
   pi.on("session_tree", (_event, ctx) => {
     if (!leaving) restoreRuntime(ctx);

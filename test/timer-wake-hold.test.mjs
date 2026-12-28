@@ -4,6 +4,7 @@ import { fakePi, makeSession, newProcess, saveTimers, savedTimers, schedulerDir,
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { once as nextEvent } from "node:events";
 import { syncBuiltinESMExports } from "node:module";
 import { hostname } from "node:os";
 import { join } from "node:path";
@@ -436,6 +437,74 @@ for (const [name, extension] of [
     assert.deepEqual([read(lifecyclePath(session.id)), read(indexPath())], before, name);
     assert.deepEqual(pi.delivered, [], name);
     assert.match(outcome(), name === "opened by hand during boot" || name === "held in the index" ? /^open-elsewhere$/ : /^cannot-tell$/, name);
+  });
+}
+
+async function temporaryChild(t, session, waking, action) {
+  const child = childProcess.spawn(process.execPath, ["--input-type=module", "-e", `
+    import { fakePi } from './test/helpers/woken-pi.mjs';
+    import { appendFileSync, existsSync } from 'node:fs';
+    import scheduler from './packages/scheduler/extensions/session-scheduler.ts';
+    process.env.PI_SCHEDULER_DIR = ${JSON.stringify(schedulerDir)};
+    const session = ${JSON.stringify(session)};
+    if (${waking}) Object.assign(process.env, { PI_TIMER_WAKE_SESSION: session.id, PI_TIMER_WAKE_ID: '${WAKE_ID}' });
+    Date.now = () => ${NOW};
+    const pi = await fakePi(session, [${guardian.toString()}, scheduler]).load();
+    process.on('message', () => {});
+    ${action}
+  `], { stdio: ["ignore", "inherit", "inherit", "ipc"] });
+  t.after(() => { if (child.connected) child.kill("SIGKILL"); });
+  return child;
+}
+
+for (const wakeFirst of [true, false]) {
+  test(`temporary concurrent readers: ${wakeFirst ? "wake" : "manual"} publishes first`, { timeout: 8000 }, async (t) => {
+    const session = makeSession();
+    saveTimers(session, [once("mine", { nextRunAt: NOW + HOUR })]);
+    const start = async (waking) => {
+      const child = await temporaryChild(t, session, waking, `
+        Object.defineProperty(pi.ctx, 'cwd', { get() {
+          if (!existsSync(session.file + '.go')) {
+            process.send('writing');
+            for (let i=0; i<300 && !existsSync(session.file + '.go'); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10);
+          }
+          return session.cwd;
+        }});
+        process.send('ready');
+        await new Promise(resolve => process.once('message', resolve));
+        await pi.start();
+        process.send({ exits: pi.shutdowns, notices: pi.notices });
+      `);
+      await nextEvent(child, "message");
+      return child;
+    };
+    const first = await start(wakeFirst);
+    const second = await start(!wakeFirst);
+    first.send("start");
+    await nextEvent(first, "message");
+    const locked = existsSync(`${lifecyclePath(session.id)}.lock`);
+    second.send("start");
+    const finished = Promise.all([nextEvent(first, "message"), nextEvent(second, "message")]);
+    await new Promise(resolve => setTimeout(resolve, 75));
+    writeFileSync(session.file + ".go", "");
+    const [[a], [b]] = await finished;
+    assert.equal(locked, true);
+    assert.equal(a.exits, 0);
+    assert.equal(b.exits, wakeFirst ? 0 : 1);
+    assert.equal(readLifecycle(session.id).pid, first.pid);
+    assert.equal(readSessionIndex().index.sessions[session.id].pid, first.pid);
+  });
+}
+
+for (const waking of [true, false]) {
+  test(`temporary unavailable session lock: ${waking ? "wake leaves" : "manual still starts"}`, async (t) => {
+    const session = makeSession();
+    mkdirSync(`${lifecyclePath(session.id)}.lock`);
+    const pi = waking ? await wake(t, session) : await fakePi(session, [scheduler]).load();
+    if (!waking) await pi.start();
+    assert.equal(pi.shutdowns, Number(waking));
+    assert.equal(existsSync(lifecyclePath(session.id)), !waking);
+    if (!waking) await pi.shutdown();
   });
 }
 
