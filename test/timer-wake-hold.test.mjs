@@ -549,6 +549,25 @@ test("switched off, pi behaves and writes as today; the index names wakeable tim
   await pi.shutdown();
 });
 
+for (const [name, make] of [
+  ["loop", () => loop("again", { wake: "always", nextRunAt: NOW + HOUR })],
+  ["agent reminder", () => once("agent", { source: "agent", wake: "always", nextRunAt: NOW + HOUR })],
+]) {
+  test(`temporary session with only this timer never publishes a reminder row: ${name}`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW });
+    const session = makeSession();
+    saveTimers(session, [make()]);
+    switchOn();
+    const pi = await fakePi(session, [scheduler]).load();
+    await pi.start();
+    await pi.shutdown();
+    const entry = readSessionIndex().index.sessions[session.id];
+    assert.equal(entry.count, 1);
+    assert.equal(entry.wakeable, undefined);
+    assert.deepEqual(pi.delivered, []);
+  });
+}
+
 test("an agent's one-shot becomes the owner's, and wakeable, with /once edit", async (t) => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW });
   const session = makeSession();
