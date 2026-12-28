@@ -85,7 +85,10 @@ if [ "$dry" = 0 ] && [ "$fg" = 0 ] && [ -z "$owner_pid" ]; then
   [ "$reload_old" = 1 ] && args+=(--reload-old)
   # Under the tmux server when there is one: outlives the pi (and its tool) that started it.
   # The tmux server's environment isn't ours: pass the bits the run depends on.
-  cmd="env $(printf '%q ' "PATH=$PATH" "SHELL=${SHELL:-/bin/zsh}" "XDG_STATE_HOME=${XDG_STATE_HOME:-$HOME/.local/state}" "PI_SCHEDULER_DIR=$scheduler" "$self" "${args[@]}") >$(printf '%q' "$log") 2>&1 </dev/null"
+  local_state="XDG_STATE_HOME=${XDG_STATE_HOME:-$HOME/.local/state}"
+  handoff=("PATH=$PATH" "SHELL=${SHELL:-/bin/zsh}" "$local_state")
+  [ "$scheduler" = "$HOME/.pi/agent/scheduler" ] || handoff+=("PI_SCHEDULER_DIR=$scheduler")
+  cmd="env $(printf '%q ' "${handoff[@]}" "$self" "${args[@]}") >$(printf '%q' "$log") 2>&1 </dev/null"
   if tmux run-shell -b "$cmd" 2>/dev/null; then
     echo "pi-restart-all: restarting in the background (tmux run-shell); log: $log"
   else
