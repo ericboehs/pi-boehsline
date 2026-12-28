@@ -543,6 +543,9 @@ test("switched off, pi behaves and writes as today; the index names wakeable tim
   switchOn();
   t.mock.timers.tick(MIN);
   assert.deepEqual(readSessionIndex().index.sessions[session.id].wakeable, [{ id: timer.id, dueAt: timer.nextRunAt, until: timer.nextRunAt + 24 * HOUR }], "an open chat follows the switch within a minute");
+  switchOn(true, NOW);
+  t.mock.timers.tick(MIN);
+  assert.equal(readSessionIndex().index.sessions[session.id].since, NOW);
   await pi.commands.get("once").handler(`edit ${timer.id} 2h --no-wake mine`, pi.ctx);
   assert.equal(savedTimers(session)[0].timerWake, "never");
   assert.equal("wakeable" in readSessionIndex().index.sessions[session.id], false);

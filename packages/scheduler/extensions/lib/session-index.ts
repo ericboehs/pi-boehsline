@@ -72,6 +72,7 @@ export interface SessionIndexEntry {
   wake?: WakeLevel;
   /** Written only while the timer wake is on. Without it the chat is never woken. */
   wakeable?: WakeableTimer[];
+  since?: number;
   /** Unpaused tasks. Zero means the entry is removed. */
   count: number;
   updatedAt: number;
@@ -111,6 +112,7 @@ function isEntry(value: unknown): value is SessionIndexEntry {
     && (entry.nextWakeDueAt === undefined || Number.isFinite(entry.nextWakeDueAt))
     && (entry.nextAlwaysDueAt === undefined || Number.isFinite(entry.nextAlwaysDueAt))
     && (entry.wake === undefined || entry.wake === "crash" || entry.wake === "always")
+    && (entry.since === undefined || Number.isFinite(entry.since))
     && (entry.wakeable === undefined || (Array.isArray(entry.wakeable) && entry.wakeable.every(isWakeable)));
 }
 
@@ -230,6 +232,7 @@ export interface IndexPlanInput {
   nextAlwaysDueAt?: number;
   wake?: WakeLevel;
   wakeable?: WakeableTimer[];
+  since?: number;
   count: number;
 }
 
@@ -260,7 +263,10 @@ export function planIndexEntry(input: IndexPlanInput, now = Date.now()): Session
   if (input.nextWakeDueAt !== undefined) entry.nextWakeDueAt = input.nextWakeDueAt;
   if (input.nextAlwaysDueAt !== undefined) entry.nextAlwaysDueAt = input.nextAlwaysDueAt;
   if (input.wake !== undefined) entry.wake = input.wake;
-  if (input.wakeable !== undefined && input.wakeable.length > 0) entry.wakeable = input.wakeable;
+  if (input.wakeable?.length) {
+    entry.wakeable = input.wakeable;
+    if (input.since !== undefined) entry.since = input.since;
+  }
   return entry;
 }
 

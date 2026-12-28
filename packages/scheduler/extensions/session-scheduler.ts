@@ -924,7 +924,11 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
   let releaseTimer: ReturnType<typeof setTimeout> | undefined;
   let startTimer: ReturnType<typeof setTimeout> | undefined;
   /** The timer wake's switch as the index was last written with. */
-  let indexedWakeOn: boolean | undefined;
+  let indexedSince: number | null | undefined;
+  const wakeSince = () => {
+    const { enabled, since } = readTimerWakeSwitch();
+    return enabled ? since : null;
+  };
 
   /** This chat's wake, while its owner hasn't written in it. */
   const wokenChat = (): WokenChat | undefined => {
@@ -1018,7 +1022,7 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     const wake: WakeLevel | undefined = wakeTasks.some((task) => task.wake === "always")
       ? "always"
       : wakeTasks.length > 0 ? "crash" : undefined;
-    const wakeOn = readTimerWakeSwitch().enabled;
+    const since = wakeSince();
     const entry = planIndexEntry({
       sessionFile: file,
       cwd: target?.cwd ?? process.cwd(),
@@ -1032,9 +1036,8 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
       ...(wakeTasks.length > 0 ? { nextWakeDueAt: Math.min(...wakeTasks.map((task) => task.nextRunAt)) } : {}),
       ...(alwaysTasks.length > 0 ? { nextAlwaysDueAt: Math.min(...alwaysTasks.map((task) => task.nextRunAt)) } : {}),
       ...(wake ? { wake } : {}),
-      ...(wakeOn ? { wakeable: wakeableTimers(armed) } : {}),
+      ...(since !== null ? { since, wakeable: wakeableTimers(armed) } : {}),
     });
-    indexedWakeOn = wakeOn;
 
     const { error } = updateSessionIndex(sessionId, entry, {
       owner: owner ?? (closed ? "release" : "claim"),
@@ -1048,12 +1051,15 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     }
     // Recorded only on success, so a failed update is retried on the next
     // agent_settled rather than considered done.
-    if (!error) indexedFile = file;
+    if (!error) {
+      indexedFile = file;
+      indexedSince = since;
+    }
   };
 
   /** An open chat learns that the timer wake was switched without waiting for its next change. */
   const followWakeSwitch = (ctx: ExtensionContext | undefined) => {
-    if (indexedWakeOn !== undefined && readTimerWakeSwitch().enabled !== indexedWakeOn) writeIndex(ctx);
+    if (indexedSince !== undefined && wakeSince() !== indexedSince) writeIndex(ctx);
   };
 
   // ── the lifecycle record ──

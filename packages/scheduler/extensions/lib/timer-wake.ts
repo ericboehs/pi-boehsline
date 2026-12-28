@@ -352,7 +352,7 @@ function upcoming(state: TimerWakeState, since: number, deps: WakeDeps, now: num
   const { index, error, corrupt } = readSessionIndex();
   if (error !== undefined || corrupt !== undefined) return { timers: [], problem: "index" };
   const timers = Object.entries(index.sessions).flatMap(([sessionId, entry]) => {
-    if (!SESSION_ID_RE.test(sessionId) || entry.host !== deps.hostname()) return [];
+    if (entry.since !== since || !SESSION_ID_RE.test(sessionId) || entry.host !== deps.hostname()) return [];
     return (entry.wakeable ?? [])
       .filter(({ id, dueAt, until }) =>
         dueAt > since
@@ -522,7 +522,7 @@ export function setTimerWake(enabled: boolean, now = Date.now()): SwitchResult {
       return { enabled: false };
     }
     if (before.enabled && "state" in readTimerWakeState()) return { enabled: true };
-    writePrivateJson(timerWakeSwitchPath(), { v: 1, enabled: true, since: now });
+    writePrivateJson(timerWakeSwitchPath(), { v: 1, enabled: true, since: Math.max(now, before.since + 1) });
     const mutesLost = withLockedFile(timerWakeStatePath(), readTimerWakeState, (read) => {
       const state = "state" in read ? read.state : emptyTimerWakeState();
       delete state.lastPassAt;

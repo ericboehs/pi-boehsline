@@ -80,7 +80,7 @@ function lifecycle(chat, fields = {}) {
 
 function index(chat, wakeable, fields = {}) {
   const file = existsSync(indexPath()) ? json(indexPath()) : { v: 1, sessions: {} };
-  file.sessions[chat.id] = { sessionFile: chat.file, cwd: chat.cwd, host: HOST, liveSince: 1, count: 1, updatedAt: 1, ...(wakeable ? { wakeable } : {}), ...fields };
+  file.sessions[chat.id] = { sessionFile: chat.file, cwd: chat.cwd, host: HOST, liveSince: 1, count: 1, updatedAt: 1, ...(wakeable ? { wakeable, since: START } : {}), ...fields };
   writeFileSync(indexPath(), JSON.stringify(file));
 }
 
@@ -675,6 +675,25 @@ for (const [reason, pushed] of [["guardian-off", true], ["timer-gone", true], ["
 }
 
 // ── R16: the switch ──
+
+for (const mode of ["off/on", "lost state", "legacy index"]) {
+  test(`temporary chat: future reminder across ${mode} needs a new visit`, async () => {
+    setTimerWake(true, START);
+    const made = chat();
+    const timers = json(indexPath()).sessions[made.id].wakeable;
+    if (mode === "lost state") rmSync(timerWakeStatePath());
+    if (mode === "off/on") setTimerWake(false, START + MIN);
+    if (mode === "legacy index") index(made, timers, { since: undefined });
+    setTimerWake(true, START + 2 * MIN);
+    mac.now = made.dueAt - MIN;
+    assert.deepEqual((await claimTimerWake(deps())).chats, []);
+    mac.now = made.dueAt;
+    assert.equal((await claimTimerWake(deps())).wake, undefined);
+    lifecycle(made, { liveSince: mac.now, closedAt: mac.now });
+    index(made, timers, { since: json(timerWakeSwitchPath()).since });
+    assert.equal((await claimTimerWake(deps())).wake.sessionId, made.id);
+  });
+}
 
 test("on, twice, keeps a waiting timer; off and on again doesn't bring back an old one", async () => {
   const made = chat();
