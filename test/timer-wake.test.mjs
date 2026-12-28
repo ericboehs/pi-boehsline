@@ -245,6 +245,12 @@ for (const [name, reason, setup] of [
   });
 }
 
+test("future reminder in a temporary home: too little misfire time even when exactly due", async () => {
+  chat(START + HOUR, { until: START + HOUR + MIN });
+  setTimerWake(true, START);
+  assert.deepEqual((await claimTimerWake(deps())).chats, []);
+});
+
 for (const [name, change, reason] of [
   ["untrusted folder", () => { mac.trust = store(false); }, "trust-no"],
   ["guardian bypass", marker, "bypassed"],
@@ -254,6 +260,7 @@ for (const [name, change, reason] of [
   test(`future reminder in a temporary home: ${name} has no verified row`, async () => {
     const made = chat();
     setTimerWake(true, START);
+    assert.equal((await claimTimerWake(deps())).chats[0]?.cwd, made.cwd);
     change(made);
     const result = await claimTimerWake(deps());
     assert.equal(result.wake, undefined);
