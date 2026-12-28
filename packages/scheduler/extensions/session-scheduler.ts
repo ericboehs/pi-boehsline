@@ -131,6 +131,7 @@ export interface ScheduledTask extends Schedule {
    * does not know.
    */
   timerWake?: "never";
+  handedOver?: { wakeId: string; text: string };
   /**
    * How late a missed fire may still be delivered: `skip` never, `always`
    * regardless, a number is the window in ms. Default: `PI_SCHEDULER_SESSION_MISFIRE`,
@@ -583,7 +584,15 @@ function readSnapshot(ctx: ExtensionContext): ScheduledTask[] {
     if (valid.length !== snapshot.tasks.length) {
       warn(`Dropped ${snapshot.tasks.length - valid.length} malformed session timer(s) while restoring`);
     }
-    return valid.map((task) => ({ ...task }));
+    return valid.flatMap(({ handedOver, ...task }) => {
+      if (handedOver && WAKE_ID_RE.test(handedOver.wakeId)) {
+        if (branch.slice(index + 1).some(entry => entry.type === "message" && entry.message.role === "user"
+          && messageText(entry.message.content) === handedOver.text)) return [];
+        const held = lifecycleSlot().woken;
+        if (held?.sessionId === sessionId && held.wakeId === handedOver.wakeId && held.awaiting?.task.id === task.id && !held.awaiting.returned) return [];
+      }
+      return [task];
+    });
   }
 
   return [];
@@ -969,10 +978,16 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
   const persist = () => {
     emitTasks();
     if (!sessionId) return;
+    const saved = tasks.map((task) => ({ ...task }));
+    const woken = wokenChat();
+    const awaiting = woken?.awaiting;
+    if (woken?.wakeId && awaiting && !awaiting.returned) {
+      saved.push({ ...awaiting.task, handedOver: { wakeId: woken.wakeId, text: awaiting.text } });
+    }
     pi.appendEntry(SNAPSHOT_TYPE, {
       version: SNAPSHOT_VERSION,
       sessionId,
-      tasks: tasks.map((task) => ({ ...task })),
+      tasks: saved,
     } satisfies SchedulerSnapshot);
     writeIndex(activeCtx);
   };
@@ -1263,9 +1278,8 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
       );
     }
 
-    // A one-shot is removed and persisted BEFORE the send, live or catch-up
-    // alike: at-most-once means the snapshot has to say "delivered" before the
-    // model can see the prompt. A failed send puts it back below.
+    const text = deliveryText(task, late);
+    if (woken && claimed) woken.awaiting = { task, text };
     const oneShot = task.kind === "once";
     if (oneShot) {
       const before = tasks;
@@ -1276,6 +1290,7 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
         // Not delivered, so not removed: a snapshot that dropped it here would
         // lose the reminder from both the session and the queue.
         tasks = before;
+        if (woken && claimed) woken.awaiting = undefined;
         deliveryInFlight = false;
         pending.set(id, fire);
         notice(ctx, `Could not record scheduled task ${id} as delivered, so it was not sent: ${error instanceof Error ? error.message : String(error)}`, "warning");
@@ -1285,11 +1300,7 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
       updateStatus(ctx);
     }
 
-    const text = deliveryText(task, late);
-    if (woken && claimed) {
-      woken.awaiting = { task, text };
-      awaitStart();
-    }
+    if (woken && claimed) awaitStart();
     try {
       // After a hold, another prompt may be on its way in: as a follow-up this one queues
       // behind it, where pi would refuse a bare one after the timer was already removed.
@@ -1569,14 +1580,16 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     const woken = wokenChat();
     const awaiting = woken?.awaiting;
     if (!woken || !awaiting || text !== awaiting.text) return;
+    if (!activeCtx?.sessionManager.getBranch().some(entry => entry.type === "message" && entry.message.role === "user"
+      && messageText(entry.message.content) === text)) return;
     clearTimeout(startTimer);
     woken.awaiting = undefined;
     if (awaiting.returned) {
       disarm(awaiting.task.id);
       tasks = tasks.filter((candidate) => candidate.id !== awaiting.task.id);
-      persist();
       updateStatus();
     }
+    persist();
     noteOutcome(woken.wakeId, WAKE_SENT);
   };
 
@@ -2250,13 +2263,11 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
   pi.on("input", (event) => {
     if (event.source === "interactive") liftHold();
   });
-  pi.on("before_agent_start", (event) => {
+  pi.on("before_agent_start", () => {
     const woken = wokenChat();
     if (woken && woken.phase !== "held") woken.started = true;
-    noteStart(event.prompt);
   });
-  // A prompt queued into a running turn has no before_agent_start of its own.
-  pi.on("message_start", (event) => {
+  pi.on("message_end", (event) => {
     if (event.message.role === "user") noteStart(messageText(event.message.content));
   });
 
@@ -2303,6 +2314,7 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     if (indexedFile !== sessionFilePath(ctx)) writeIndex(ctx);
     followWakeSwitch(ctx);
     touchLifecycle();
+    noteStart(wokenChat()?.awaiting?.text);
     sendClaimed();
     if (wokenChat()) stepRelease();
     else drainPending();

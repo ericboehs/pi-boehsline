@@ -86,7 +86,7 @@ test("only the claimed timer fires; the rest arrive after the owner's first mess
     assert.equal(pi.delivered.length, 1);
     assert.match(pi.delivered[0], /say mine$/);
     assert.equal(outcome(), "sent");
-    assert.deepEqual(savedTimers(session).map((task) => task.id), ["second", "agents", "often"], "removed before it was sent, the rest still listed");
+    assert.deepEqual(savedTimers(session).map((task) => task.id), ["second", "agents", "often"], "removed when delivered, the rest still listed");
     await pi.quiet();
     t.mock.timers.tick(HOUR);
     await pi.quiet();
@@ -208,7 +208,7 @@ test("a held timer past its misfire is dropped at the first message, with the us
 
 // ── a claimed prompt pi takes and then refuses ──
 
-const ids = (session) => savedTimers(session).map((task) => task.id);
+const ids = (session) => savedTimers(session).filter(task => !task.handedOver).map((task) => task.id);
 const expired = async () => false;
 
 test("an expired login: the timer is back after a minute, the wake failed, and it arrives with his first message", async (t) => {
@@ -455,6 +455,41 @@ async function temporaryChild(t, session, waking, action) {
   `], { stdio: ["ignore", "inherit", "inherit", "ipc"] });
   t.after(() => { if (child.connected) child.kill("SIGKILL"); });
   return child;
+}
+
+for (const phase of ["before", "recorded", "after"]) {
+  test(`temporary session SIGKILL ${phase} turn: restore only undelivered reminder`, { timeout: 8000 }, async (t) => {
+    const session = makeSession();
+    saveTimers(session, [once("mine")]);
+    claimed(session, {}, { spent: { mine: NOW } });
+    const child = await temporaryChild(t, session, true, `
+      const append = entry => appendFileSync(session.file, JSON.stringify(entry) + '\\n');
+      pi.api.appendEntry = (customType, data) => append({type:'custom', customType, data});
+      const send = pi.api.sendUserMessage;
+      pi.api.sendUserMessage = (text, options) => {
+        if ('${phase}' === 'before') return process.send('pending');
+        append({type:'message', message:{role:'user', content:text}});
+        if ('${phase}' === 'recorded') return process.send('recorded');
+        send(text, options);
+      };
+      pi.api.on('message_end', () => process.send('started'));
+      await pi.start();
+    `);
+    await nextEvent(child, "message");
+    child.kill("SIGKILL");
+    await nextEvent(child, "exit");
+    session.entries.push(...readFileSync(session.file, "utf8").trim().split("\n").slice(1).map(line => JSON.parse(line)));
+    if (phase === "after") assert.deepEqual(savedTimers(session), []);
+    else assert.equal(savedTimers(session)[0]?.handedOver?.wakeId, WAKE_ID);
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW });
+    const pi = await fakePi(session, [scheduler]).load();
+    await pi.start();
+    t.mock.timers.tick(1);
+    await pi.quiet();
+    assert.equal(pi.delivered.length, phase === "before" ? 1 : 0);
+    assert.deepEqual(readTimerWakeState().state.spent, { mine: NOW });
+    await pi.shutdown();
+  });
 }
 
 for (const wakeFirst of [true, false]) {

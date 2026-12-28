@@ -87,7 +87,12 @@ export function fakePi(session, extensions) {
     }
     await ended;
   };
-  const userMessage = (text) => fire("message_start", { type: "message_start", message: { role: "user", content: [{ type: "text", text }] } });
+  const userMessage = async (text) => {
+    const message = { role: "user", content: [{ type: "text", text }] };
+    await fire("message_start", { type: "message_start", message });
+    session.entries.push({ type: "message", message });
+    await fire("message_end", { type: "message_end", message });
+  };
   const fire = async (name, event) => {
     let result;
     for (const handler of handlers.get(name) ?? []) result = (await handler(event, ctx)) ?? result;
