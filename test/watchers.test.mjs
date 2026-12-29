@@ -1361,6 +1361,28 @@ test("dedupe in the host: an id seen before a restart isn't posted again", async
 	await shutdown(h2, s.ctx);
 });
 
+test("temporary held backlog reserves repeated events until its count arrives", async () => {
+	const s = setup({ hostState: false, events: [ev({ id: "a", kind: "act" })] });
+	const h = host(s, { complete: async () => okReply() });
+	let held = true;
+	h.pi.events.on("scheduler:held", ({ reply }) => reply(held));
+	await h.fire("session_start", { reason: "startup" }, s.ctx);
+	await waitFor(() => h.peek.outbox.length === 1);
+	const w = h.peek.runtimes.get("widgets");
+	const before = w.lastRunAt;
+	await h.commands.get("watchers").handler("resume widgets", s.ctx);
+	await waitFor(() => w.lastRunAt !== before && !w.running);
+	assert.ok(w.pendingIds.has("a"));
+	assert.equal(w.batches.size, 1);
+	assert.equal(h.sent.length, 0);
+	held = false;
+	h.pi.events.emit("scheduler:released", { sessionId: "x" });
+	assert.equal(h.sent.length, 1);
+	assert.match(h.sent[0].message.content, /1 event since the first check/);
+	assert.equal(w.pendingIds.size, 0);
+	await shutdown(h, s.ctx);
+});
+
 test("backlog: the first run posts one count, not a flood", async () => {
 	const s = setup({ hostState: false, events: Array.from({ length: 30 }, (_, i) => ev({ id: `b${i}`, kind: "act", subject: `pr:${i}` })) });
 	const h = host(s, { complete: async () => okReply() });

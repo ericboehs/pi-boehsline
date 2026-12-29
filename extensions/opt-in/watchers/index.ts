@@ -291,6 +291,7 @@ export function createWatchers(opts: HostOptions = {}) {
 		/** Forget ids that won't be delivered, so a later run can queue them again. */
 		function release(item: Outgoing) {
 			if ("delivered" in item) for (const d of item.delivered) item.w.pendingIds.delete(d.id);
+			else for (const id of item.seenIds ?? []) item.w.pendingIds.delete(id);
 			if (item.batch) drop(item.w, item.batch);
 		}
 
@@ -360,9 +361,11 @@ export function createWatchers(opts: HostOptions = {}) {
 			}
 			if ("note" in item) {
 				const { note, seenIds = [], state, batch } = item;
-				post(item, { customType: MSG_TYPE, display: true, content: note, details: { watcher: w.cfg.id, events: [] } }, { triggerTurn: false }, () =>
-					markDelivered(w, seenIds, state, batch),
-				);
+				post(item, { customType: MSG_TYPE, display: true, content: note, details: { watcher: w.cfg.id, events: [] } }, { triggerTurn: false }, () => {
+					for (const id of seenIds) w.pendingIds.delete(id);
+					markDelivered(w, seenIds, state, batch);
+					if (seenIds.length && !w.pendingIds.size) writeHost(w.dir, { lastPollAt: now() });
+				});
 				return;
 			}
 			const { delivered, guardianFailed } = item;
@@ -554,10 +557,11 @@ export function createWatchers(opts: HostOptions = {}) {
 			const fresh = out.events.map((e) => forceInfo(e, w.cfg.me)).filter((e) => !w.seen.has(e.id) && !w.pendingIds.has(e.id));
 			const host = readHost(w.dir);
 			const backlog = host.lastPollAt === undefined || started_ - host.lastPollAt > BACKLOG_AFTER_MS;
-			writeHost(w.dir, { lastPollAt: started_ });
+			if (!backlog || (!fresh.length && !w.pendingIds.size)) writeHost(w.dir, { lastPollAt: started_ });
 			if (backlog && fresh.length) {
 				// First run, or away a long while: one count, not a flood.
 				const ids = [...new Set(fresh.map((e) => e.id))];
+				for (const id of ids) w.pendingIds.add(id);
 				const batch: Batch = { minSeq: seq };
 				w.batches.add(batch);
 				send({
