@@ -257,8 +257,10 @@ claim, that window and the pi inside it each check again.
   there when you open the chat. Two such failures in a row stop that chat's
   wakes until you open it.
 - **Once the turn starts** the reminder stays sent. If that first turn ends in
-  an error after pi's retries, Botsun alerts you with the folder, not the chat
-  or the error. No alert if you cancel, write in the chat, or a later turn fails.
+  an error after pi's retries, Botsun alerts you without naming the chat or
+  the error. Relay iPhones also omit the folder. Canceling the turn, writing
+  in the chat or a later prompt failing sends no alert. Escape during a retry
+  wait leaves the error in place, so you still get the alert.
   This doesn't count toward the two failed wakes.
 
 `timer-wake.json` is the switch and `timer-wake-state.json` the record of what

@@ -856,7 +856,7 @@ interface WokenChat {
   /** The claimed prompt, until a turn starts on it. `returned`: that took too long, so the timer is listed again. */
   awaiting?: { task: ScheduledTask; text: string; returned?: boolean };
   started?: boolean;
-  sentDueAt?: number;
+  sent?: { dueAt: number; text: string };
 }
 
 const messageText = (content: unknown): string | undefined =>
@@ -1594,16 +1594,19 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     }
     persist();
     noteOutcome(woken.wakeId, WAKE_SENT);
-    if (!awaiting.returned) woken.sentDueAt = awaiting.task.nextRunAt;
+    if (!awaiting.returned) woken.sent = { dueAt: awaiting.task.nextRunAt, text };
   };
 
   const settleClaimed = (ctx: ExtensionContext, aborted: boolean) => {
     const woken = wokenChat();
-    if (woken?.sentDueAt === undefined) return;
-    const { wakeId, sessionId, sentDueAt: dueAt } = woken;
-    delete woken.sentDueAt;
+    if (!woken?.sent) return;
+    const { wakeId, sessionId, sent: { dueAt, text } } = woken;
+    delete woken.sent;
     if (!wakeId || aborted || woken.phase !== "held") return;
-    const last = ctx.sessionManager.getBranch().findLast(entry => entry.type === "message"
+    const branch = ctx.sessionManager.getBranch();
+    const user = branch.findLast(entry => entry.type === "message" && entry.message.role === "user");
+    if (user?.type !== "message" || user.message.role !== "user" || messageText(user.message.content) !== text) return;
+    const last = branch.findLast(entry => entry.type === "message"
       && (entry.message.role === "assistant" || entry.message.role === "user"));
     if (last?.type !== "message" || last.message.role !== "assistant" || last.message.stopReason !== "error") return;
     try {
@@ -2315,7 +2318,7 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
   pi.on("message_end", (event) => {
     if (event.message.role !== "user") return;
     const woken = wokenChat();
-    if (woken) delete woken.sentDueAt;
+    if (woken) delete woken.sent;
     noteStart(messageText(event.message.content));
   });
 

@@ -90,8 +90,8 @@ export function fakePi(session, extensions) {
   const userMessage = async (text) => {
     const message = { role: "user", content: [{ type: "text", text }] };
     await fire("message_start", { type: "message_start", message });
-    session.entries.push({ type: "message", message });
     await fire("message_end", { type: "message_end", message });
+    session.entries.push({ type: "message", message });
   };
   const fire = async (name, event) => {
     let result;
@@ -159,11 +159,12 @@ export function fakePi(session, extensions) {
     extension: (text) => api.sendUserMessage(text),
     busy: () => state.active,
     /** The running turn ends: what was queued into it was read, then agent_settled. */
-    async endTurn({ aborted = false } = {}) {
+    async endTurn({ aborted = false, afterQueue } = {}) {
       for (const { text, user } of queue.splice(0)) {
         pi.delivered.push(text);
         if (user) await userMessage(text);
       }
+      afterQueue?.();
       state.active = false;
       const ended = state.ended;
       state.settling = true;

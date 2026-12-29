@@ -85,9 +85,9 @@ test("only the claimed timer fires; the rest arrive after the owner's first mess
     const pi = await wake(t, session);
     assert.equal(pi.delivered.length, 1);
     assert.match(pi.delivered[0], /say mine$/);
+    await pi.quiet();
     assert.equal(outcome(), "sent");
     assert.deepEqual(savedTimers(session).map((task) => task.id), ["second", "agents", "often"], "removed when delivered, the rest still listed");
-    await pi.quiet();
     t.mock.timers.tick(HOUR);
     await pi.quiet();
     assert.equal(pi.delivered.length, 1, "held for as long as he is away");
@@ -211,7 +211,7 @@ test("a held timer past its misfire is dropped at the first message, with the us
 const ids = (session) => savedTimers(session).filter(task => !task.handedOver).map((task) => task.id);
 const expired = async () => false;
 
-for (const scenario of ["model error", "pi error after a pass", "error before queued output", "retry succeeds", "success", "aborted", "abort during retry", "owner intervened", "phone", "type", "later turn"]) {
+for (const scenario of ["model error", "pi error after a pass", "error before queued output", "retry succeeds", "success", "aborted", "Escape during retry leaves the error", "reminder succeeded, a steer from another chat then fails", "owner intervened", "phone", "type", "later turn"]) {
   test(`temporary reminder settlement: ${scenario}`, async (t) => {
     const session = makeSession();
     saveTimers(session, [once("mine")]);
@@ -219,7 +219,6 @@ for (const scenario of ["model error", "pi error after a pass", "error before qu
     const pi = await wake(t, session);
     const assistant = stopReason => session.entries.push({ type: "message", message: { role: "assistant", stopReason,
       ...(stopReason === "error" ? { errorMessage: "private failure" } : {}) } });
-    assert.equal(outcome(), "sent");
     if (scenario === "pi error after a pass") {
       const { state } = readTimerWakeState();
       delete state.wakes[WAKE_ID];
@@ -238,9 +237,19 @@ for (const scenario of ["model error", "pi error after a pass", "error before qu
       else pi[scenario]("my message");
       await settleTicks();
     }
-    assistant(["retry succeeds", "success"].includes(scenario) ? "stop" : scenario === "aborted" ? "aborted" : "error");
+    const steer = scenario.startsWith("reminder succeeded");
+    if (steer) {
+      assistant("stop");
+      pi.api.sendUserMessage("from another chat", { deliverAs: "steer" });
+      await settleTicks();
+    } else {
+      assistant(["retry succeeds", "success"].includes(scenario) ? "stop" : scenario === "aborted" ? "aborted" : "error");
+    }
     if (scenario === "error before queued output") session.entries.push({ type: "message", message: { role: "bashExecution" } });
-    await pi.endTurn({ aborted: scenario === "abort during retry" });
+    await pi.endTurn({ aborted: scenario === "aborted", afterQueue: steer ? () => assistant("error") : undefined });
+    if (steer) assert.equal(pi.delivered.at(-1), "from another chat");
+    if (scenario === "pi error after a pass") assert.equal(readTimerWakeState().state.opened[session.id].wakeId, WAKE_ID);
+    else assert.equal(outcome(), "sent");
     await pi.endTurn();
     const { state } = readTimerWakeState();
     const expected = { wakeId: WAKE_ID, sessionId: session.id, dueAt: NOW - MIN, at: Date.now(), reason: "turn-error" };
@@ -316,7 +325,7 @@ test("a turn that starts after 61 s: delivered once, and not listed any more", a
   assert.deepEqual(ids(session), ["second", "mine"]);
   pi.login = async () => true;
   unlock(true);
-  await settleTicks();
+  await pi.quiet();
   assert.deepEqual(ids(session), ["second"]);
   pi.type("hello");
   await pi.quiet();
@@ -547,8 +556,9 @@ for (const phase of ["before", "recorded", "after"]) {
         if ('${phase}' === 'recorded') return process.send('recorded');
         send(text, options);
       };
-      pi.api.on('message_end', () => process.send('started'));
+      pi.api.on('agent_settled', () => process.send('started'));
       await pi.start();
+      if ('${phase}' === 'after') await pi.quiet();
     `);
     await nextEvent(child, "message");
     child.kill("SIGKILL");
