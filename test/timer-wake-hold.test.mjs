@@ -546,6 +546,7 @@ async function temporaryChild(t, session, waking, action) {
     import { appendFileSync, existsSync } from 'node:fs';
     import scheduler from './packages/scheduler/extensions/session-scheduler.ts';
     process.env.PI_SCHEDULER_DIR = ${JSON.stringify(schedulerDir)};
+    process.env.BOEHSLINE_ENABLE = 'scheduler-tool';
     const session = ${JSON.stringify(session)};
     if (${waking}) Object.assign(process.env, { PI_TIMER_WAKE_SESSION: session.id, PI_TIMER_WAKE_ID: '${WAKE_ID}' });
     Date.now = () => ${NOW};
@@ -557,14 +558,15 @@ async function temporaryChild(t, session, waking, action) {
   return child;
 }
 
-test("temporary unanswered close stays muted across an immediate look", async t => {
+for (const signal of [false, true]) test(`temporary unanswered ${signal ? "signal" : "user"} close stays muted across an immediate look`, async t => {
   const session = makeSession();
   saveTimers(session, [once("mine"), once("later", { nextRunAt: NOW + HOUR })]);
   claimed(session);
   const pi = await wake(t, session);
   await pi.quiet();
+  if (signal) globalThis[Symbol.for("pi-boehsline.scheduler.lifecycle")].signal = "SIGHUP";
   await pi.shutdown();
-  assert.ok(readTimerWakeState().state.mutes[session.id]);
+  if (!signal) assert.ok(readTimerWakeState().state.mutes[session.id]);
   newProcess();
   const look = await fakePi(session, [scheduler]).load();
   await look.start();
@@ -632,7 +634,7 @@ for (const phase of ["before", "recorded", "rescheduled", "legacy snapshot", "af
       await pi.start();
       if ('${phase}' === 'rescheduled') {
         while (!pi.delivered.length) await new Promise(resolve => setTimeout(resolve, 5));
-        await pi.commands.get('once').handler('2h another', pi.ctx);
+        await pi.tools.get('schedule').execute('follow', { action: 'once', when: '2h', prompt: 'another' }, undefined, undefined, pi.ctx);
         process.send('rescheduled');
       }
       if ('${phase}' === 'after') await pi.quiet();
@@ -641,7 +643,7 @@ for (const phase of ["before", "recorded", "rescheduled", "legacy snapshot", "af
     child.kill("SIGKILL");
     await nextEvent(child, "exit");
     session.entries.push(...readFileSync(session.file, "utf8").trim().split("\n").slice(1).map(line => JSON.parse(line)));
-    if (phase === "rescheduled") assert.deepEqual(savedTimers(session).map(task => task.prompt), ["another"]);
+    if (phase === "rescheduled") assert.deepEqual(savedTimers(session).map(task => [task.prompt, task.source]), [["another", "agent"]]);
     else if (phase === "after") assert.deepEqual(savedTimers(session), []);
     else assert.equal(savedTimers(session)[0]?.handedOver?.wakeId, WAKE_ID);
     t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW });
