@@ -591,6 +591,27 @@ for (const phase of ["before", "recorded", "rescheduled", "legacy snapshot", "af
   });
 }
 
+test("temporary last reminder waits on login: a second pi leaves without an index entry", { timeout: 8000 }, async t => {
+  const session = makeSession();
+  saveTimers(session, [once("mine")]);
+  claimed(session);
+  const first = await temporaryChild(t, session, true, `
+    pi.login = () => new Promise(() => process.send(session.entries));
+    await pi.start();
+  `);
+  [session.entries] = await nextEvent(first, "message");
+  assert.equal(readSessionIndex().index.sessions[session.id], undefined);
+  assert.equal(savedTimers(session)[0].handedOver.wakeId, WAKE_ID);
+  const second = await fakePi(session, [scheduler]).load();
+  await second.start();
+  await second.quiet();
+  assert.equal(second.shutdowns, 1);
+  assert.equal(second.notices.length, 1);
+  assert.deepEqual(second.delivered, []);
+  assert.equal(readLifecycle(session.id).pid, first.pid);
+  await second.shutdown();
+});
+
 for (const wakeFirst of [true, false]) {
   test(`temporary concurrent readers: ${wakeFirst ? "wake" : "manual"} publishes first`, { timeout: 8000 }, async (t) => {
     const session = makeSession();
@@ -624,20 +645,20 @@ for (const wakeFirst of [true, false]) {
     const [[a], [b]] = await finished;
     assert.equal(locked, true);
     assert.equal(a.exits, 0);
-    assert.equal(b.exits, wakeFirst ? 0 : 1);
+    assert.equal(b.exits, 1);
     assert.equal(readLifecycle(session.id).pid, first.pid);
     assert.equal(readSessionIndex().index.sessions[session.id].pid, first.pid);
   });
 }
 
 for (const waking of [true, false]) {
-  test(`temporary unavailable session lock: ${waking ? "wake leaves" : "manual still starts"}`, async (t) => {
+  test(`temporary unavailable session lock: ${waking ? "wake leaves" : "manual leaves"}`, async (t) => {
     const session = makeSession();
     mkdirSync(`${lifecyclePath(session.id)}.lock`);
     const pi = waking ? await wake(t, session) : await fakePi(session, [scheduler]).load();
     if (!waking) await pi.start();
-    assert.equal(pi.shutdowns, Number(waking));
-    assert.equal(existsSync(lifecyclePath(session.id)), !waking);
+    assert.equal(pi.shutdowns, 1);
+    assert.equal(existsSync(lifecyclePath(session.id)), false);
     if (!waking) await pi.shutdown();
   });
 }

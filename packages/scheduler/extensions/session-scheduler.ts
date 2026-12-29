@@ -2341,9 +2341,14 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
   // must not replay a slot another branch already fired.
   pi.on("session_start", (event, ctx) => {
     const id = tracksLifecycle(ctx);
+    const fileId = ctx.sessionManager.getSessionId();
+    const target = fileId && SESSION_ID_RE.test(fileId) && sessionFilePath(ctx) ? fileId : undefined;
     const start = (locked: boolean) => {
-      if (enterWoken(ctx, event?.reason, locked)) {
+      const prior = target && locked ? readLifecycle(target) : undefined;
+      if (enterWoken(ctx, event?.reason, locked) || (target && (!locked ||
+        (prior?.state === "live" && prior.timerWakeId && otherPi(target) !== "nobody")))) {
         leaving = true;
+        notice(ctx, "Another pi may own this chat, so this one is closing.", "warning");
         ctx.shutdown();
         return;
       }
@@ -2353,10 +2358,10 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
         opened: true,
       });
     };
-    if (!id) return start(false);
+    if (!target) return start(false);
     let acquired = false;
     try {
-      withLockedFile(lifecyclePath(id), () => true, () => {
+      withLockedFile(lifecyclePath(target), () => true, () => {
         acquired = true;
         start(true);
       }, { attempts: 25 });
