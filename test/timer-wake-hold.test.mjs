@@ -541,30 +541,44 @@ test("temporary chat: explicit restart in a fresh process catches up the held on
   assert.deepEqual(delivered.map(text => text.split("\n").at(-1)), ["say held"]);
 });
 
-for (const phase of ["before", "recorded", "after"]) {
+for (const phase of ["before", "recorded", "rescheduled", "legacy snapshot", "after"]) {
   test(`temporary session SIGKILL ${phase} turn: restore only undelivered reminder`, { timeout: 8000 }, async (t) => {
     const session = makeSession();
     saveTimers(session, [once("mine")]);
     claimed(session, {}, { spent: { mine: NOW } });
     const child = await temporaryChild(t, session, true, `
       const append = entry => appendFileSync(session.file, JSON.stringify(entry) + '\\n');
-      pi.api.appendEntry = (customType, data) => append({type:'custom', customType, data});
+      const store = pi.api.appendEntry;
+      pi.api.appendEntry = (customType, data) => {
+        store(customType, data);
+        append({type:'custom', customType, data});
+      };
       const send = pi.api.sendUserMessage;
       pi.api.sendUserMessage = (text, options) => {
         if ('${phase}' === 'before') return process.send('pending');
         append({type:'message', message:{role:'user', content:text}});
+        if ('${phase}' === 'legacy snapshot') {
+          append(session.entries.at(-1));
+          return process.send('legacy');
+        }
         if ('${phase}' === 'recorded') return process.send('recorded');
         send(text, options);
       };
       pi.api.on('agent_settled', () => process.send('started'));
       await pi.start();
+      if ('${phase}' === 'rescheduled') {
+        while (!pi.delivered.length) await new Promise(resolve => setTimeout(resolve, 5));
+        await pi.commands.get('once').handler('2h another', pi.ctx);
+        process.send('rescheduled');
+      }
       if ('${phase}' === 'after') await pi.quiet();
     `);
     await nextEvent(child, "message");
     child.kill("SIGKILL");
     await nextEvent(child, "exit");
     session.entries.push(...readFileSync(session.file, "utf8").trim().split("\n").slice(1).map(line => JSON.parse(line)));
-    if (phase === "after") assert.deepEqual(savedTimers(session), []);
+    if (phase === "rescheduled") assert.deepEqual(savedTimers(session).map(task => task.prompt), ["another"]);
+    else if (phase === "after") assert.deepEqual(savedTimers(session), []);
     else assert.equal(savedTimers(session)[0]?.handedOver?.wakeId, WAKE_ID);
     t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW });
     const pi = await fakePi(session, [scheduler]).load();

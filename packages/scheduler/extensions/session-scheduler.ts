@@ -536,6 +536,18 @@ export function misfireText(task: ScheduledTask): string {
   return `caught up within ${formatDuration(ms)}`;
 }
 
+function recorded(ctx: ExtensionContext, wakeId: string, id: string, text: string): boolean {
+  const branch = ctx.sessionManager.getBranch();
+  const first = branch.findIndex(entry => {
+    if (entry.type !== "custom" || entry.customType !== SNAPSHOT_TYPE) return false;
+    const snapshot = entry.data as Partial<SchedulerSnapshot> | undefined;
+    return snapshot?.sessionId === ctx.sessionManager.getSessionId() && Array.isArray(snapshot?.tasks)
+      && snapshot.tasks.some(task => task?.id === id && task.handedOver?.wakeId === wakeId && task.handedOver.text === text);
+  });
+  return first >= 0 && branch.slice(first + 1).some(entry => entry.type === "message" && entry.message.role === "user"
+    && messageText(entry.message.content) === text);
+}
+
 /**
  * The newest snapshot for this session, or nothing.
  *
@@ -588,8 +600,7 @@ function readSnapshot(ctx: ExtensionContext): ScheduledTask[] {
     }
     return valid.flatMap(({ handedOver, ...task }) => {
       if (handedOver && WAKE_ID_RE.test(handedOver.wakeId)) {
-        if (branch.slice(index + 1).some(entry => entry.type === "message" && entry.message.role === "user"
-          && messageText(entry.message.content) === handedOver.text)) return [];
+        if (recorded(ctx, handedOver.wakeId, task.id, handedOver.text)) return [];
         const held = lifecycleSlot().woken;
         if (held?.sessionId === sessionId && held.wakeId === handedOver.wakeId && held.awaiting?.task.id === task.id && !held.awaiting.returned) return [];
       }
@@ -980,6 +991,7 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
   };
 
   const persist = () => {
+    noteStart(wokenChat()?.awaiting?.text, false);
     emitTasks();
     if (!sessionId) return;
     const saved = tasks.map((task) => ({ ...task }));
@@ -1580,12 +1592,11 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
   };
 
   /** A turn starts on `text`. If that is the claimed prompt, it was sent, however late. */
-  const noteStart = (text: string | undefined) => {
+  const noteStart = (text: string | undefined, save = true) => {
     const woken = wokenChat();
     const awaiting = woken?.awaiting;
     if (!woken || !awaiting || text !== awaiting.text) return;
-    if (!activeCtx?.sessionManager.getBranch().some(entry => entry.type === "message" && entry.message.role === "user"
-      && messageText(entry.message.content) === text)) return;
+    if (!activeCtx || !woken.wakeId || !recorded(activeCtx, woken.wakeId, awaiting.task.id, text)) return;
     clearTimeout(startTimer);
     woken.awaiting = undefined;
     if (awaiting.returned) {
@@ -1593,7 +1604,7 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
       tasks = tasks.filter((candidate) => candidate.id !== awaiting.task.id);
       updateStatus();
     }
-    persist();
+    if (save) persist();
     noteOutcome(woken.wakeId, WAKE_SENT);
     if (!awaiting.returned) woken.sent = { dueAt: awaiting.task.nextRunAt, text };
   };
@@ -2375,6 +2386,7 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
   pi.on("session_shutdown", (event, ctx) => {
     if (leaving) return;
     clearTimeout(startTimer);
+    noteStart(wokenChat()?.awaiting?.text);
     if (event?.reason !== "reload") returnClaimed(ctx);
     // Any reason: the process may outlive this session (/new, /resume, /fork),
     // and the index must not keep claiming a live pi holds it afterwards.
