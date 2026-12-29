@@ -904,6 +904,12 @@ function shellEnv(): NodeJS.ProcessEnv {
 	return { ...process.env, [pathKey]: updatedPath };
 }
 
+/** Bock Bock shows a build at its chat. A subagent's builds belong to the chat that started it. */
+function buildLabel(sessionId: string): string {
+	const parent = process.env.PI_SUBAGENT_CHILD === "1" ? /^\d+:(.+)$/.exec(process.env.PI_SUBAGENT_PARENT_ID ?? "") : null;
+	return parent?.[1] ?? sessionId;
+}
+
 /**
  * Session env injected into built-in bash commands (PI_SESSION_ID etc.).
  * Mirrors bash.js resolveSpawnContext; process.env may hold stale values on
@@ -921,6 +927,7 @@ function sessionEnv(ctx: unknown): Record<string, string> {
 			| undefined;
 		if (c?.sessionManager) {
 			env.PI_SESSION_ID = c.sessionManager.getSessionId();
+			env.BOCK_LABEL = buildLabel(env.PI_SESSION_ID);
 			const file = c.sessionManager.getSessionFile?.();
 			if (file) env.PI_SESSION_FILE = file;
 		}
@@ -2075,7 +2082,11 @@ export default function (pi: ExtensionAPI) {
 		const key = JSON.stringify([cwd, commandPrefix, shellPath]);
 		let definition = baseByCwd.get(key);
 		if (definition === undefined) {
-			definition = createBashToolDefinition(cwd, { commandPrefix, shellPath });
+			definition = createBashToolDefinition(cwd, {
+				commandPrefix,
+				shellPath,
+				spawnHook: (c) => ({ ...c, env: { ...c.env, ...(c.env.PI_SESSION_ID && { BOCK_LABEL: buildLabel(c.env.PI_SESSION_ID) }) } }),
+			});
 			baseByCwd.set(key, definition);
 		}
 		return definition;

@@ -46,8 +46,8 @@ async function tempShell(t, project = false) {
     sessionManager: { getSessionId: () => "fake-shell", getSessionFile: () => undefined } };
   await handlers.get("session_start")({ reason: "startup" }, ctx);
   shutdown = () => handlers.get("session_shutdown")({ reason: "quit" }, ctx);
-  const run = async (options = { timeout: 5 }) => {
-    const result = await bash.execute("shell", { command: 'printf "%s" "${BG_FAKE_SHELL:-default}"', ...options }, undefined, undefined, ctx);
+  const run = async (options = { timeout: 5 }, command = 'printf "%s" "${BG_FAKE_SHELL:-default}"') => {
+    const result = await bash.execute("shell", { command, ...options }, undefined, undefined, ctx);
     return result.content[0].text;
   };
   return { root, set, shell, run, completed: completed.promise };
@@ -99,4 +99,23 @@ test("a changed shellPath takes effect on the next call in the same directory", 
   assert.equal(await run(), "custom");
   set(undefined);
   assert.equal(await run(), "default");
+});
+
+test("a build is labelled with its chat, a subagent's with the chat that started it", { timeout: 10000 }, async (t) => {
+  const { run, completed } = await tempShell(t);
+  const names = ["PI_SUBAGENT_CHILD", "PI_SUBAGENT_PARENT_ID", "BOCK_LABEL"];
+  const before = names.map((name) => process.env[name]);
+  t.after(() => names.forEach((name, i) => before[i] === undefined ? delete process.env[name] : process.env[name] = before[i]));
+  const say = 'printf "%s" "$BOCK_LABEL"';
+  const both = async () => [await run({ timeout: 5 }, say), await run({}, say)];
+  delete process.env.PI_SUBAGENT_CHILD;
+  process.env.PI_SUBAGENT_PARENT_ID = "123:parent-chat";
+  process.env.BOCK_LABEL = "another-chat";
+  assert.deepEqual(await both(), ["fake-shell", "fake-shell"]);
+  process.env.PI_SUBAGENT_CHILD = "1";
+  assert.deepEqual(await both(), ["parent-chat", "parent-chat"]);
+  delete process.env.PI_SUBAGENT_PARENT_ID;
+  assert.deepEqual(await both(), ["fake-shell", "fake-shell"]);
+  await run({ background: true }, say);
+  assert.equal(readFileSync((await completed).logPath, "utf8"), "fake-shell");
 });
