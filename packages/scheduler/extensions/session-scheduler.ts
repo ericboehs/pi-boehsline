@@ -37,6 +37,8 @@ import {
   updateSessionIndex,
 } from "./lib/session-index.ts";
 import { withLockedFile } from "./lib/locked-file.ts";
+import { readBootTime } from "./lib/wake.ts";
+import { muteTimerWake } from "./lib/timer-wake.ts";
 import { HELD_EVENT, RELEASED_EVENT } from "./lib/hold.ts";
 import type { MisfirePolicy } from "./lib/task-registry.ts";
 import {
@@ -1148,6 +1150,13 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     const now = Date.now();
     const host = hostname();
     const before = readLifecycle(id);
+    if (before?.state === "closed" && before.timerWakeId && !before.ownerWrote && before.how !== "crash") {
+      const at = before.closedAt ?? before.lastSeen;
+      if (!before.how?.startsWith("signal:") || (readBootTime() ?? at) <= at) {
+        try { muteTimerWake(id, at); }
+        catch { notice(ctx, "Could not save Don't wake for this chat.", "warning"); }
+      }
+    }
     // A /reload keeps slot.current (endLifecycle leaves it): same process,
     // same session, so it keeps its open time, opener and wake id. The record
     // on disk is the fallback, for an instance that predates that.
@@ -1259,6 +1268,9 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
         closedAt: now,
         lastSeen: now,
       });
+      if (current.record.timerWakeId && !current.record.ownerWrote && (how === "user" || how === "switched")) {
+        muteTimerWake(current.sessionId, now);
+      }
     } catch {
       // As writeLifecycleSafely: a missing record means "never wake".
     }

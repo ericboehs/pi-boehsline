@@ -508,6 +508,21 @@ async function temporaryChild(t, session, waking, action) {
   return child;
 }
 
+test("temporary unanswered close stays muted across an immediate look", async t => {
+  const session = makeSession();
+  saveTimers(session, [once("mine"), once("later", { nextRunAt: NOW + HOUR })]);
+  claimed(session);
+  const pi = await wake(t, session);
+  await pi.quiet();
+  await pi.shutdown();
+  assert.ok(readTimerWakeState().state.mutes[session.id]);
+  newProcess();
+  const look = await fakePi(session, [scheduler]).load();
+  await look.start();
+  await look.shutdown();
+  assert.ok(readTimerWakeState().state.mutes[session.id]);
+});
+
 for (const action of ["event", "manual", "type", "phone", "once"]) {
   test(`temporary mute across ${action} and close`, async (t) => {
     const session = makeSession();
