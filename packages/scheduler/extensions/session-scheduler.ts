@@ -2371,7 +2371,8 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
         opened: true,
       });
     };
-    if (!target) return start(false);
+    // Only a chat somebody watches is recorded, so only that one waits for the lock.
+    if (!id || !target) return start(false);
     let acquired = false;
     try {
       withLockedFile(lifecyclePath(target), () => true, () => {
