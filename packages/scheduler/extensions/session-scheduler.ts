@@ -856,6 +856,7 @@ interface WokenChat {
   /** The claimed prompt, until a turn starts on it. `returned`: that took too long, so the timer is listed again. */
   awaiting?: { task: ScheduledTask; text: string; returned?: boolean };
   started?: boolean;
+  sentDueAt?: number;
 }
 
 const messageText = (content: unknown): string | undefined =>
@@ -1593,6 +1594,27 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     }
     persist();
     noteOutcome(woken.wakeId, WAKE_SENT);
+    if (!awaiting.returned) woken.sentDueAt = awaiting.task.nextRunAt;
+  };
+
+  const settleClaimed = (ctx: ExtensionContext, aborted: boolean) => {
+    const woken = wokenChat();
+    if (woken?.sentDueAt === undefined) return;
+    const { wakeId, sessionId, sentDueAt: dueAt } = woken;
+    delete woken.sentDueAt;
+    if (!wakeId || aborted || woken.phase !== "held") return;
+    const last = ctx.sessionManager.getBranch().findLast(entry => entry.type === "message");
+    if (last?.type !== "message" || last.message.role !== "assistant" || last.message.stopReason !== "error") return;
+    try {
+      withTimerWakeState((state, save) => {
+        if (state.wakes[wakeId]?.outcome?.reason !== WAKE_SENT && state.opened[sessionId]?.wakeId !== wakeId) return;
+        if (state.unsent.some(item => item.wakeId === wakeId)) return;
+        state.unsent.push({ wakeId, sessionId, dueAt, at: Date.now(), reason: "turn-error" });
+        save();
+      }, 25);
+    } catch {
+      notice(ctx, "Could not report the reminder's error to Botsun.", "warning");
+    }
   };
 
   /** Send the one timer this chat was opened for, if every check still passes. */
@@ -2290,7 +2312,10 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     if (woken && woken.phase !== "held") woken.started = true;
   });
   pi.on("message_end", (event) => {
-    if (event.message.role === "user") noteStart(messageText(event.message.content));
+    if (event.message.role !== "user") return;
+    const woken = wokenChat();
+    if (woken) delete woken.sentDueAt;
+    noteStart(messageText(event.message.content));
   });
 
   pi.events?.on?.("scheduler:list", (data) => (data as { reply?: (tasks: TaskView[]) => void } | undefined)?.reply?.(taskViews(tasks)));
@@ -2327,7 +2352,7 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
   pi.on("session_tree", (_event, ctx) => {
     if (!leaving) restoreRuntime(ctx);
   });
-  pi.on("agent_settled", (_event, ctx) => {
+  pi.on("agent_settled", (event, ctx) => {
     if (leaving) return;
     deliveryInFlight = false;
     activeCtx = ctx;
@@ -2337,6 +2362,7 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     followWakeSwitch(ctx);
     touchLifecycle();
     noteStart(wokenChat()?.awaiting?.text);
+    settleClaimed(ctx, event.aborted);
     sendClaimed();
     if (wokenChat()) stepRelease();
     else drainPending();

@@ -253,8 +253,13 @@ claim, that window and the pi inside it each check again.
 - **Limits:** one a minute, 4 an hour, 12 a day, 3 opened chats waiting for you.
   Nothing opens in the first 5 minutes after a boot or after the Mac slept.
 - **Never twice:** a timer is saved as spent before its chat is opened. If the
-  wake fails you get one push, and the timer is still there when you open the
-  chat. Two failures in a row stop that chat's wakes until you open it.
+  wake fails before the turn starts you get one push, and the timer is still
+  there when you open the chat. Two such failures in a row stop that chat's
+  wakes until you open it.
+- **Once the turn starts** the reminder stays sent. If that first turn ends in
+  an error after pi's retries, Botsun alerts you with the folder, not the chat
+  or the error. No alert if you cancel, write in the chat, or a later turn fails.
+  This doesn't count toward the two failed wakes.
 
 `timer-wake.json` is the switch and `timer-wake-state.json` the record of what
 fired, both 0600 and apart from the older waker's files. If the record is lost,

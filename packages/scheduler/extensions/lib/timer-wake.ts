@@ -419,7 +419,9 @@ export async function claimTimerWake(deps: TimerWakeDeps): Promise<ClaimResult> 
       state.unsent = pendingFailures.filter(item => item.wakeId !== undefined);
       const result: ClaimResult = {
         ...nothing(enabled),
-        failures: pendingFailures.map(({ at: _at, ...failure }) => failure),
+        failures: pendingFailures
+          .filter(item => item.reason !== "turn-error" || deps.env.BOTSUN_TIMER_TURN_ERRORS === "1")
+          .map(({ at: _at, ...failure }) => failure),
         opened: Object.entries(state.opened).map(([sessionId, { dueAt }]) => ({ sessionId, dueAt })),
         muted: Object.keys(state.mutes),
       };

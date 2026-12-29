@@ -211,6 +211,47 @@ test("a held timer past its misfire is dropped at the first message, with the us
 const ids = (session) => savedTimers(session).filter(task => !task.handedOver).map((task) => task.id);
 const expired = async () => false;
 
+for (const scenario of ["model error", "pi error after a pass", "retry succeeds", "success", "aborted", "abort during retry", "owner intervened", "phone", "type", "later turn"]) {
+  test(`temporary reminder settlement: ${scenario}`, async (t) => {
+    const session = makeSession();
+    saveTimers(session, [once("mine")]);
+    claimed(session);
+    const pi = await wake(t, session);
+    const assistant = stopReason => session.entries.push({ type: "message", message: { role: "assistant", stopReason,
+      ...(stopReason === "error" ? { errorMessage: "private failure" } : {}) } });
+    assert.equal(outcome(), "sent");
+    if (scenario === "pi error after a pass") {
+      const { state } = readTimerWakeState();
+      delete state.wakes[WAKE_ID];
+      state.opened[session.id] = { wakeId: WAKE_ID, dueAt: NOW - MIN };
+      writeFileSync(timerWakeStatePath(), JSON.stringify(state));
+    }
+    if (scenario === "retry succeeds") {
+      assistant("error");
+      assert.deepEqual(readTimerWakeState().state.unsent, []);
+    }
+    if (scenario === "owner intervened") pi.api.events.emit("botsun:owner-message", { sessionId: session.id });
+    if (scenario === "phone" || scenario === "type" || scenario === "later turn") {
+      assistant("stop");
+      await pi.endTurn();
+      if (scenario === "later turn") pi.extension("another prompt");
+      else pi[scenario]("my message");
+      await settleTicks();
+    }
+    assistant(["retry succeeds", "success"].includes(scenario) ? "stop" : scenario === "aborted" ? "aborted" : "error");
+    await pi.endTurn({ aborted: scenario === "abort during retry" });
+    await pi.endTurn();
+    const { state } = readTimerWakeState();
+    const expected = { wakeId: WAKE_ID, sessionId: session.id, dueAt: NOW - MIN, at: Date.now(), reason: "turn-error" };
+    assert.deepEqual(state.unsent, scenario.includes("error") ? [expected] : []);
+    assert.deepEqual(state.failures, {});
+    if (scenario !== "pi error after a pass") assert.equal(outcome(), "sent");
+    assert.deepEqual(savedTimers(session), []);
+    assert.equal(pi.delivered.filter(text => text.endsWith("say mine")).length, 1);
+    assert.deepEqual(pi.refused, []);
+  });
+}
+
 test("an expired login: the timer is back after a minute, the wake failed, and it arrives with his first message", async (t) => {
   const session = makeSession();
   saveTimers(session, [once("mine"), once("second")]);

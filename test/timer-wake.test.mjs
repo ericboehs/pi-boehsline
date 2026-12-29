@@ -624,6 +624,28 @@ test("just booted, with no earlier pass to compare with: nothing until five minu
 
 // ── "When it goes wrong" ──
 
+test("temporary turn-error outbox waits for a capable host and repeats until told without reopening", async () => {
+  const wake = await claimed(chat());
+  noteOutcome(wake.wakeId, "sent", mac.now);
+  const { sessionId, wakeId, dueAt } = wake;
+  const failure = { sessionId, wakeId, dueAt, reason: "turn-error" };
+  writeFileSync(timerWakeStatePath(), JSON.stringify({ ...state(), unsent: [{ ...failure, at: mac.now }] }));
+  assert.deepEqual((await claimTimerWake(deps())).failures, []);
+  assert.match(log(), /timer-done .+ reason=sent/);
+  const host = deps();
+  host.env.BOTSUN_TIMER_TURN_ERRORS = "1";
+  for (let i = 0; i < 2; i++) {
+    mac.now += MIN;
+    const pass = await claimTimerWake(host);
+    assert.deepEqual(pass.failures, [failure]);
+    assert.equal(pass.wake, undefined);
+    assert.deepEqual(state().failures, {});
+  }
+  timerWake.toldTimerWake([wakeId]);
+  assert.deepEqual((await claimTimerWake(host)).failures, []);
+  assert.deepEqual(state().unsent, []);
+});
+
 test("temporary failure outbox: dropped reply, off, batch told including unknown id", async () => {
   const wake = await claimed(chat());
   noteOutcome(wake.wakeId, "not-started", mac.now);
