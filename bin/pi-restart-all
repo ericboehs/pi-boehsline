@@ -298,21 +298,10 @@ shell_in_pane() {
   done
 }
 
-timer_held() {
-  local id
-  [ -f "$1" ] || return 1
-  id=$(head -n 1 "$1" | jq -er 'select(.type == "session") | .id | strings | select(test("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"))' 2>/dev/null) || return 1
-  jq -e --arg file "$1" --arg pid "$2" '.state == "live" and .sessionFile == $file and (.pid | tostring) == $pid and .timerWakeId and .ownerWrote != true' "$scheduler/sessions/$id.json" >/dev/null 2>&1
-}
-
 restart_one() {
   local rec="$1" pid pane socket session cwd name
   pid=$(field "$rec" pid); pane=$(field "$rec" pane); socket=$(field "$rec" socket)
   session=$(field "$rec" sessionFile); cwd=$(field "$rec" cwd)
-  if [ -z "$owner_pid" ] && timer_held "$session" "$pid"; then
-    say "$pane: opened by a timer, waiting for your first message: left running"
-    return
-  fi
   [ -n "$session_opt" ] && session="$session_opt"
   [ -n "$cd_opt" ] && cwd="$cd_opt"
   name="$pane ($(basename "$cwd"))"

@@ -19,6 +19,19 @@ import { promisify } from "node:util";
 const run = promisify(execFile);
 const CLI = join(dirname(dirname(fileURLToPath(import.meta.url))), "bin", "pi-scheduler");
 
+for (const [verb, code] of [["status", 0], ["off", 0], ["on", 1]]) {
+  test(`temporary timer-wake ${verb} reports the notice and leaves old files alone`, async t => {
+    const dir = withTempDir(t);
+    const files = ["timer-wake.json", "timer-wake-state.json"].map(name => join(dir, name));
+    for (const file of files) writeFileSync(file, '{"v":1,"enabled":true,"since":123}');
+    const result = await cli(dir, ["timer-wake", verb]).catch(error => error);
+    assert.equal(result.code ?? 0, code);
+    assert.equal(result.stdout, "Botsun now sends a notice instead of opening a closed chat.\n");
+    assert.equal(result.stderr, "");
+    for (const file of files) assert.equal(readFileSync(file, "utf8"), '{"v":1,"enabled":true,"since":123}');
+  });
+}
+
 function withTempDir(t) {
   const dir = mkdtempSync(join(tmpdir(), "pi-sched-cli-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

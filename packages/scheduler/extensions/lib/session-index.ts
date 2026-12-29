@@ -38,7 +38,7 @@ export const INDEX_VERSION = 1;
 /** The strongest wake level among a session's tasks: what the wake tick (lib/wake.ts) reads. */
 export type WakeLevel = "crash" | "always";
 
-/** A timer that may reopen its closed chat, and until when (lib/timer-wake.ts). */
+/** A reminder Botsun can notify about, and until when. */
 export interface WakeableTimer {
   id: string;
   dueAt: number;
@@ -71,8 +71,6 @@ export interface SessionIndexEntry {
   /** `always` > `crash` > absent, over the unpaused tasks. */
   wake?: WakeLevel;
   wakeable?: WakeableTimer[];
-  /** Written only while the timer wake is on. Without it the chat is never woken. */
-  since?: number;
   /** Unpaused tasks. Zero means the entry is removed. */
   count: number;
   updatedAt: number;
@@ -112,7 +110,6 @@ function isEntry(value: unknown): value is SessionIndexEntry {
     && (entry.nextWakeDueAt === undefined || Number.isFinite(entry.nextWakeDueAt))
     && (entry.nextAlwaysDueAt === undefined || Number.isFinite(entry.nextAlwaysDueAt))
     && (entry.wake === undefined || entry.wake === "crash" || entry.wake === "always")
-    && (entry.since === undefined || Number.isFinite(entry.since))
     && (entry.wakeable === undefined || (Array.isArray(entry.wakeable) && entry.wakeable.every(isWakeable)));
 }
 
@@ -232,7 +229,6 @@ export interface IndexPlanInput {
   nextAlwaysDueAt?: number;
   wake?: WakeLevel;
   wakeable?: WakeableTimer[];
-  since?: number;
   count: number;
 }
 
@@ -263,10 +259,7 @@ export function planIndexEntry(input: IndexPlanInput, now = Date.now()): Session
   if (input.nextWakeDueAt !== undefined) entry.nextWakeDueAt = input.nextWakeDueAt;
   if (input.nextAlwaysDueAt !== undefined) entry.nextAlwaysDueAt = input.nextAlwaysDueAt;
   if (input.wake !== undefined) entry.wake = input.wake;
-  if (input.wakeable?.length) {
-    entry.wakeable = input.wakeable;
-    if (input.since !== undefined) entry.since = input.since;
-  }
+  if (input.wakeable?.length) entry.wakeable = input.wakeable;
   return entry;
 }
 

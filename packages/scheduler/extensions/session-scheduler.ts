@@ -37,21 +37,7 @@ import {
   updateSessionIndex,
 } from "./lib/session-index.ts";
 import { withLockedFile } from "./lib/locked-file.ts";
-import { readBootTime } from "./lib/wake.ts";
-import { muteTimerWake } from "./lib/timer-wake.ts";
-import { HELD_EVENT, RELEASED_EVENT } from "./lib/hold.ts";
 import type { MisfirePolicy } from "./lib/task-registry.ts";
-import {
-  TIMER_WAKE_ID_ENV,
-  TIMER_WAKE_SESSION_ENV,
-  WAKE_ID_RE,
-  WAKE_SENT,
-  noteOutcome,
-  readTimerWakeSwitch,
-  readTimerWakeState,
-  withTimerWakeState,
-} from "./lib/timer-wake-state.ts";
-import { OWNER_MESSAGE_EVENT, guardianOn, otherPi, wakeStanding } from "./lib/woken.ts";
 import { probeProcess, processStart } from "./lib/process-identity.ts";
 import {
   type LifecycleRecord,
@@ -83,14 +69,7 @@ export const DEFAULT_SESSION_MISFIRE_MS = 24 * 3_600_000;
  */
 const LIVE_LATE_MS = 120_000;
 
-/** A timer wake is worth opening a chat for up to this late, whatever its misfire. */
 export const WAKE_WINDOW_MS = 24 * 3_600_000;
-
-/** Held timers go out this long after the owner's message if it started no turn. */
-export const RELEASE_IDLE_MS = 10_000;
-
-/** pi took the claimed timer's prompt; if no turn has started on it by then, it was refused. */
-export const START_WITHIN_MS = 60_000;
 
 /** The opt-in name in boehsline.json's `enable` list, and its settings key. */
 export const TOOL_OPT_IN = "scheduler-tool";
@@ -129,13 +108,7 @@ export interface ScheduledTask extends Schedule {
    * (lib/wake.ts) does the reopening.
    */
   wake?: WakeLevel;
-  /**
-   * `--no-wake`: never reopen the chat for this one-shot, even with the timer
-   * wake on. Its own field, because an older pi drops a timer whose `wake` it
-   * does not know.
-   */
   timerWake?: "never";
-  handedOver?: { wakeId: string; text: string };
   /**
    * How late a missed fire may still be delivered: `skip` never, `always`
    * regardless, a number is the window in ms. Default: `PI_SCHEDULER_SESSION_MISFIRE`,
@@ -279,10 +252,9 @@ export interface LateFire {
    * Why it is late: pi was not running, or the computer was asleep with pi
    * open (libuv's clock stops, so the timer fires at wake, however much later
    * that is). The two read very differently in a prompt, and only one of them
-   * is a catch-up. `held`: a timer wake opened the chat, and it waited for
-   * its owner.
+   * is a catch-up.
    */
-  cause: "closed" | "asleep" | "held";
+  cause: "closed" | "asleep";
 }
 
 /** A fire the restore decided not to deliver. */
@@ -308,7 +280,6 @@ export interface RestoreOptions {
   catchUp?: boolean;
   /** Staleness window for a missed fire; defaults to the task's own `misfire`, then the env, then 24h. */
   misfireMs?: number;
-  cause?: LateFire["cause"];
 }
 
 /**
@@ -337,7 +308,7 @@ export function taskMisfireMs(task: ScheduledTask, fallback = sessionMisfireMs()
 }
 
 /**
- * The timers that may reopen their closed chat: a one-shot its owner set,
+ * The reminders Botsun can notify about: a one-shot its owner set,
  * unpaused, not marked `--no-wake`, and worth delivering late. Never a loop,
  * and never an agent's own reminder, whatever its `wake` mark says.
  */
@@ -426,7 +397,7 @@ export function lateFire(
 export function planRestore(
   tasks: ScheduledTask[],
   now = Date.now(),
-  { catchUp = false, misfireMs, cause = "closed" }: RestoreOptions = {},
+  { catchUp = false, misfireMs }: RestoreOptions = {},
 ): RestorePlan {
   if (!catchUp) {
     const normalized = normalizeTasksForResume(tasks, now);
@@ -445,7 +416,7 @@ export function planRestore(
     }
 
     const capMs = misfireMs ?? taskMisfireMs(task);
-    const late = lateFire(task, now, { capMs, cause });
+    const late = lateFire(task, now, { capMs, cause: "closed" });
     // A recurring task is re-armed whether or not its missed fire is delivered:
     // losing the fire is a lost reminder, losing the loop is a lost timer.
     let rearmed: ScheduledTask | undefined;
@@ -538,18 +509,6 @@ export function misfireText(task: ScheduledTask): string {
   return `caught up within ${formatDuration(ms)}`;
 }
 
-function recorded(ctx: ExtensionContext, wakeId: string, id: string, text: string): boolean {
-  const branch = ctx.sessionManager.getBranch();
-  const first = branch.findIndex(entry => {
-    if (entry.type !== "custom" || entry.customType !== SNAPSHOT_TYPE) return false;
-    const snapshot = entry.data as Partial<SchedulerSnapshot> | undefined;
-    return snapshot?.sessionId === ctx.sessionManager.getSessionId() && Array.isArray(snapshot?.tasks)
-      && snapshot.tasks.some(task => task?.id === id && task.handedOver?.wakeId === wakeId && task.handedOver.text === text);
-  });
-  return first >= 0 && branch.slice(first + 1).some(entry => entry.type === "message" && entry.message.role === "user"
-    && messageText(entry.message.content) === text);
-}
-
 /**
  * The newest snapshot for this session, or nothing.
  *
@@ -600,14 +559,7 @@ function readSnapshot(ctx: ExtensionContext): ScheduledTask[] {
     if (valid.length !== snapshot.tasks.length) {
       warn(`Dropped ${snapshot.tasks.length - valid.length} malformed session timer(s) while restoring`);
     }
-    return valid.flatMap(({ handedOver, ...task }) => {
-      if (handedOver && WAKE_ID_RE.test(handedOver.wakeId)) {
-        if (recorded(ctx, handedOver.wakeId, task.id, handedOver.text)) return [];
-        const held = lifecycleSlot().woken;
-        if (held?.sessionId === sessionId && held.wakeId === handedOver.wakeId && held.awaiting?.task.id === task.id && !held.awaiting.returned) return [];
-      }
-      return [task];
-    });
+    return valid.map((task) => ({ ...task }));
   }
 
   return [];
@@ -669,9 +621,7 @@ export function deliveryText(task: ScheduledTask, late?: LateFire): string {
   const because = late
     ? late.cause === "asleep"
       ? ` because the computer was asleep`
-      : late.cause === "held"
-        ? ` because this session was waiting for the user's first message`
-        : ` because this session was not open`
+      : ` because this session was not open`
     : "";
   if (task.source !== "agent") {
     return late
@@ -847,37 +797,7 @@ interface LifecycleSlot {
   exitInstalled?: boolean;
   /** PI_WAKE_ID is taken by the first session_start only: a later /new is not the woken session. */
   wakeConsumed?: boolean;
-  /** The same for the timer wake's two variables. */
-  timerWakeConsumed?: boolean;
-  /** The chat a timer wake opened here. In the slot, so a /reload keeps the hold. */
-  woken?: WokenChat;
 }
-
-/**
- * A chat a timer wake opened, until its owner writes in it:
- *  - `held`: only the claimed timer may be sent, once, if its checks pass;
- *  - `releasing`: the owner's first message is on its way, and nothing may
- *    race it;
- *  - `reports`: held timers go first, then the job reports other extensions kept.
- */
-interface WokenChat {
-  sessionId: string;
-  wakeId?: string;
-  phase: "held" | "releasing" | "reports";
-  /** The claimed timer had its one chance. */
-  tried?: boolean;
-  /** The claimed prompt, until a turn starts on it. `returned`: that took too long, so the timer is listed again. */
-  awaiting?: { task: ScheduledTask; text: string; returned?: boolean };
-  ownerText?: string;
-  sent?: { dueAt: number; text: string };
-}
-
-const messageText = (content: unknown): string | undefined =>
-  typeof content === "string"
-    ? content
-    : Array.isArray(content)
-      ? content.flatMap((part: { type?: unknown; text?: unknown }) => (part.type === "text" ? [part.text] : [])).join("\n")
-      : undefined;
 
 function lifecycleSlot(): LifecycleSlot {
   const holder = globalThis as unknown as { [LIFECYCLE_KEY]?: LifecycleSlot };
@@ -927,7 +847,6 @@ const LAST_SEEN_EVERY_MS = 5 * 60_000;
  * open belongs to `/schedule` (durable-scheduler.ts).
  */
 export default function sessionScheduler(pi: ExtensionAPI): void {
-  pi.registerFlag?.("scheduler-timer-wake", { type: "boolean", description: "Require a scheduler that holds other timers during a wake" });
   let tasks: ScheduledTask[] = [];
   let activeCtx: ExtensionContext | undefined;
   let sessionId: string | undefined;
@@ -947,22 +866,6 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
   let signalListeners: Array<[NodeJS.Signals, () => void]> = [];
   let lifecycleTimer: ReturnType<typeof setTimeout> | undefined;
   let lastSeenWritten = 0;
-  /** Another pi has this session: this one is on its way out and writes nothing. */
-  let leaving = false;
-  let releaseTimer: ReturnType<typeof setTimeout> | undefined;
-  let startTimer: ReturnType<typeof setTimeout> | undefined;
-  /** The timer wake's switch as the index was last written with. */
-  let indexedSince: number | null | undefined;
-  const wakeSince = () => {
-    const { enabled, since } = readTimerWakeSwitch();
-    return enabled ? since : null;
-  };
-
-  /** This chat's wake, while its owner hasn't written in it. */
-  const wokenChat = (): WokenChat | undefined => {
-    const woken = lifecycleSlot().woken;
-    return woken && woken.sessionId === sessionId ? woken : undefined;
-  };
 
   const notice = (ctx: ExtensionContext, message: string, level: NoticeLevel = "info") => {
     if (ctx.hasUI) ctx.ui.notify(message, level);
@@ -993,19 +896,12 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
   };
 
   const persist = () => {
-    noteStart(wokenChat()?.awaiting?.text, false);
     emitTasks();
     if (!sessionId) return;
-    const saved = tasks.map((task) => ({ ...task }));
-    const woken = wokenChat();
-    const awaiting = woken?.awaiting;
-    if (woken?.wakeId && awaiting && !awaiting.returned) {
-      saved.push({ ...awaiting.task, handedOver: { wakeId: woken.wakeId, text: awaiting.text } });
-    }
     pi.appendEntry(SNAPSHOT_TYPE, {
       version: SNAPSHOT_VERSION,
       sessionId,
-      tasks: saved,
+      tasks: tasks.map((task) => ({ ...task })),
     } satisfies SchedulerSnapshot);
     writeIndex(activeCtx);
   };
@@ -1057,7 +953,6 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     const wake: WakeLevel | undefined = wakeTasks.some((task) => task.wake === "always")
       ? "always"
       : wakeTasks.length > 0 ? "crash" : undefined;
-    const since = wakeSince();
     const entry = planIndexEntry({
       sessionFile: file,
       cwd: target?.cwd ?? process.cwd(),
@@ -1072,7 +967,6 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
       ...(alwaysTasks.length > 0 ? { nextAlwaysDueAt: Math.min(...alwaysTasks.map((task) => task.nextRunAt)) } : {}),
       ...(wake ? { wake } : {}),
       wakeable: wakeableTimers(armed),
-      ...(since !== null ? { since } : {}),
     });
 
     const { error } = updateSessionIndex(sessionId, entry, {
@@ -1087,15 +981,7 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     }
     // Recorded only on success, so a failed update is retried on the next
     // agent_settled rather than considered done.
-    if (!error) {
-      indexedFile = file;
-      indexedSince = since;
-    }
-  };
-
-  /** An open chat learns that the timer wake was switched without waiting for its next change. */
-  const followWakeSwitch = (ctx: ExtensionContext | undefined) => {
-    if (indexedSince !== undefined && wakeSince() !== indexedSince) writeIndex(ctx);
+    if (!error) indexedFile = file;
   };
 
   // ── the lifecycle record ──
@@ -1151,13 +1037,6 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     const now = Date.now();
     const host = hostname();
     const before = readLifecycle(id);
-    if (before?.state === "closed" && before.timerWakeId && !before.ownerWrote && before.how !== "crash") {
-      const at = before.closedAt ?? before.lastSeen;
-      if (!before.how?.startsWith("signal:") || (readBootTime() ?? at) <= at) {
-        try { muteTimerWake(id, at); }
-        catch { notice(ctx, "Could not save Don't wake for this chat.", "warning"); }
-      }
-    }
     // A /reload keeps slot.current (endLifecycle leaves it): same process,
     // same session, so it keeps its open time, opener and wake id. The record
     // on disk is the fallback, for an instance that predates that.
@@ -1177,9 +1056,8 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
         liveSince: now,
         lastSeen: now,
         state: "live",
-        opener: (envWake && reason === "startup") || slot.woken?.sessionId === id ? "wake" : "manual",
+        opener: envWake && reason === "startup" ? "wake" : "manual",
         ...(envWake && reason === "startup" ? { wakeId: envWake } : {}),
-        ...(slot.woken?.sessionId === id ? { timerWakeId: slot.woken.wakeId ?? "unknown" } : {}),
       };
     slot.current = { sessionId: id, record: draft };
 
@@ -1269,9 +1147,6 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
         closedAt: now,
         lastSeen: now,
       });
-      if (current.record.timerWakeId && !current.record.ownerWrote && (how === "user" || how === "switched")) {
-        muteTimerWake(current.sessionId, now);
-      }
     } catch {
       // As writeLifecycleSafely: a missing record means "never wake".
     }
@@ -1285,11 +1160,9 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     deliveryInFlight = false;
   };
 
-  const drainPending = ({ claimed = false } = {}) => {
+  const drainPending = () => {
     const ctx = activeCtx;
     if (!ctx || deliveryInFlight || !ctx.isIdle()) return;
-    const woken = wokenChat();
-    if (woken && woken.phase !== "reports" && !claimed) return;
     const next = pending.entries().next().value as [string, QueuedFire] | undefined;
     if (!next) return;
 
@@ -1309,7 +1182,6 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
 
     const text = deliveryText(task, late);
     const oneShot = task.kind === "once";
-    if (woken && oneShot) woken.awaiting = { task, text };
     if (oneShot) {
       const before = tasks;
       tasks = tasks.filter((candidate) => candidate.id !== task.id);
@@ -1319,7 +1191,6 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
         // Not delivered, so not removed: a snapshot that dropped it here would
         // lose the reminder from both the session and the queue.
         tasks = before;
-        if (woken) woken.awaiting = undefined;
         deliveryInFlight = false;
         pending.set(id, fire);
         notice(ctx, `Could not record scheduled task ${id} as delivered, so it was not sent: ${error instanceof Error ? error.message : String(error)}`, "warning");
@@ -1329,15 +1200,10 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
       updateStatus(ctx);
     }
 
-    if (woken && oneShot) awaitStart();
     try {
-      // After a hold, another prompt may be on its way in: as a follow-up this one queues
-      // behind it, where pi would refuse a bare one after the timer was already removed.
-      if (woken) pi.sendUserMessage(text, { deliverAs: "followUp" });
-      else pi.sendUserMessage(text);
+      pi.sendUserMessage(text);
     } catch (error) {
       deliveryInFlight = false;
-      if (woken && oneShot) woken.awaiting = undefined;
       pending.set(id, fire);
       if (oneShot) {
         // The removal was already persisted, so the snapshot has to learn about
@@ -1367,10 +1233,6 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
   const armTask = (task: ScheduledTask, ctx: ExtensionContext, runtimeGeneration: number) => {
     const existing = timers.get(task.id);
     if (existing) clearTimeout(existing);
-    if (wokenChat()?.phase === "held") {
-      timers.delete(task.id);
-      return;
-    }
 
     const delay = Math.max(0, task.nextRunAt - Date.now());
     const timer = setTimeout(() => {
@@ -1384,7 +1246,6 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
       const now = Date.now();
       if (current.nextRunAt > now) {
         // A chunk expired, not the timer: re-arm, after re-reading the clock.
-        followWakeSwitch(activeCtx);
         armTask(current, ctx, runtimeGeneration);
         return;
       }
@@ -1484,25 +1345,7 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
       return;
     }
 
-    if (wokenChat()?.awaiting) awaitStart();
-    if (wokenChat()?.phase === "held") {
-      tasks = raw;
-      updateStatus(ctx);
-      writeIndex(ctx);
-      const runtimeGeneration = generation;
-      const attempt = setTimeout(() => {
-        if (runtimeGeneration === generation) sendClaimed();
-      }, 0);
-      attempt.unref?.();
-      return;
-    }
-
-    applyPlan(ctx, raw, { catchUp });
-    if (wokenChat()) armRelease();
-  };
-
-  const applyPlan = (ctx: ExtensionContext, raw: ScheduledTask[], options: RestoreOptions) => {
-    const plan = planRestore(raw, Date.now(), options);
+    const plan = planRestore(raw, Date.now(), { catchUp });
     const runtimeGeneration = generation;
     // A catch-up one-shot stays in the list, unarmed, until drainPending has
     // persisted its removal and sent it: quitting, crashing or reloading before
@@ -1532,219 +1375,6 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     }
   };
 
-  // ── a chat opened by a timer wake ──
-
-  /**
-   * Whether this pi was opened by a timer wake, from its environment. Both
-   * variables go at the first session start, so no child process has them.
-   * True when it must leave instead: another pi has the session, or that
-   * can't be ruled out. Runs before anything here is written.
-   */
-  const enterWoken = (ctx: ExtensionContext, reason: string | undefined, locked: boolean): boolean => {
-    const slot = lifecycleSlot();
-    const wakeId = process.env[TIMER_WAKE_ID_ENV];
-    const session = process.env[TIMER_WAKE_SESSION_ENV];
-    delete process.env[TIMER_WAKE_ID_ENV];
-    delete process.env[TIMER_WAKE_SESSION_ENV];
-    const first = !slot.timerWakeConsumed;
-    slot.timerWakeConsumed = true;
-    if (!first || reason !== "startup" || !ctx.hasUI || session === undefined || session !== ctx.sessionManager.getSessionId()) return false;
-    const known = wakeId !== undefined && WAKE_ID_RE.test(wakeId) ? wakeId : undefined;
-    const other = locked ? otherPi(session) : "unknown";
-    if (other !== "nobody") {
-      noteOutcome(known, other === "live" ? "open-elsewhere" : "cannot-tell");
-      return true;
-    }
-    slot.woken = { sessionId: session, phase: "held", ...(known ? { wakeId: known } : {}) };
-    return false;
-  };
-
-  /** The claimed timer wasn't sent: say why, on the screen and in the wake's record. */
-  const refuseClaimed = (ctx: ExtensionContext, woken: WokenChat, reason: string) => {
-    noteOutcome(woken.wakeId, reason);
-    notice(ctx, `This chat was opened for a timer that was not sent (${reason}). Its timers wait for your first message.`, "warning");
-  };
-
-  /**
-   * pi takes a prompt at once and refuses it later without a word to its
-   * sender (an expired login, a compaction). Only a turn that starts on it
-   * proves it was sent. While another turn runs, it may be queued in that one.
-   */
-  const awaitStart = () => {
-    clearTimeout(startTimer);
-    startTimer = setTimeout(() => {
-      if (!activeCtx || !wokenChat()?.awaiting) return;
-      if (activeCtx.isIdle()) returnClaimed(activeCtx);
-      else awaitStart();
-    }, START_WITHIN_MS);
-    startTimer.unref?.();
-  };
-
-  /** No turn started on the claimed prompt: its timer goes back in the list. */
-  const returnClaimed = (ctx: ExtensionContext) => {
-    const woken = wokenChat();
-    const awaiting = woken?.awaiting;
-    if (!woken || !awaiting || awaiting.returned) return;
-    awaiting.returned = true;
-    deliveryInFlight = false;
-    const { task } = awaiting;
-    if (!tasks.some((candidate) => candidate.id === task.id)) tasks = [...tasks, task];
-    try {
-      persist();
-    } catch {
-      // Still listed here, and the notice below says it wasn't sent.
-    }
-    if (woken.phase === "reports") {
-      clearRuntime();
-      woken.phase = "held";
-      updateStatus(ctx);
-      notice(ctx, "A held reminder did not start and is saved for your next message.", "warning");
-      return;
-    }
-    if (woken.phase !== "held") {
-      // He wrote meanwhile, so it goes with the other held timers.
-      const { catchUps: [fire] } = planRestore([task], Date.now(), { catchUp: true, misfireMs: Number.POSITIVE_INFINITY, cause: "held" });
-      if (fire) pending.set(task.id, fire);
-      armRelease();
-    }
-    updateStatus(ctx);
-    refuseClaimed(ctx, woken, "not-started");
-  };
-
-  /** A turn starts on `text`. If that is the claimed prompt, it was sent, however late. */
-  const noteStart = (text: string | undefined, save = true) => {
-    const woken = wokenChat();
-    const awaiting = woken?.awaiting;
-    if (!woken || !awaiting || text !== awaiting.text) return;
-    if (!activeCtx || !woken.wakeId || !recorded(activeCtx, woken.wakeId, awaiting.task.id, text)) return;
-    clearTimeout(startTimer);
-    woken.awaiting = undefined;
-    if (awaiting.returned) {
-      disarm(awaiting.task.id);
-      tasks = tasks.filter((candidate) => candidate.id !== awaiting.task.id);
-      updateStatus();
-    }
-    if (save) persist();
-    if (woken.phase === "reports") return;
-    noteOutcome(woken.wakeId, WAKE_SENT);
-    if (!awaiting.returned) woken.sent = { dueAt: awaiting.task.nextRunAt, text };
-  };
-
-  const settleClaimed = (ctx: ExtensionContext, aborted: boolean) => {
-    const woken = wokenChat();
-    if (!woken?.sent) return;
-    const { wakeId, sessionId, sent: { dueAt, text } } = woken;
-    delete woken.sent;
-    if (!wakeId || aborted || woken.phase !== "held" || lifecycleSlot().current?.record.ownerWrote) return;
-    const branch = ctx.sessionManager.getBranch();
-    const user = branch.findLast(entry => entry.type === "message" && entry.message.role === "user");
-    if (user?.type !== "message" || user.message.role !== "user" || messageText(user.message.content) !== text) return;
-    const last = branch.findLast(entry => entry.type === "message"
-      && (entry.message.role === "assistant" || entry.message.role === "user"));
-    if (last?.type !== "message" || last.message.role !== "assistant" || last.message.stopReason !== "error") return;
-    try {
-      withTimerWakeState((state, save) => {
-        if (state.wakes[wakeId]?.outcome?.reason !== WAKE_SENT && state.opened[sessionId]?.wakeId !== wakeId) return;
-        if (state.unsent.some(item => item.wakeId === wakeId)) return;
-        state.unsent.push({ wakeId, sessionId, dueAt, at: Date.now(), reason: "turn-error" });
-        save();
-      }, 25);
-    } catch {
-      notice(ctx, "Could not report the reminder's error to Botsun.", "warning");
-    }
-  };
-
-  /** Send the one timer this chat was opened for, if every check still passes. */
-  const sendClaimed = () => {
-    const ctx = activeCtx;
-    const woken = wokenChat();
-    if (!ctx || !woken || woken.phase !== "held" || woken.tried || !ctx.isIdle()) return;
-    woken.tried = true;
-    const refuse = (reason: string) => refuseClaimed(ctx, woken, reason);
-    const standing = wakeStanding(woken.wakeId, woken.sessionId);
-    if ("reason" in standing) return refuse(standing.reason);
-    if (!guardianOn(pi.events)) return refuse("guardian-off");
-    const { timerId, dueAt } = standing.wake;
-    const task = tasks.find((candidate) => candidate.id === timerId && candidate.nextRunAt === dueAt);
-    if (!task || wakeableTimers([task]).length === 0) return refuse("timer-gone");
-    const [fire] = planRestore([task], Date.now(), { catchUp: true }).catchUps;
-    if (!fire) return refuse(dueAt > Date.now() ? "timer-not-due" : "timer-too-late");
-    pending.set(task.id, fire);
-    drainPending({ claimed: true });
-    if (!deliveryInFlight) refuse("not-started");
-  };
-
-  const ownerInput = (text: string | undefined) => {
-    const ctx = activeCtx;
-    const woken = wokenChat();
-    if (!ctx || !sessionId) return;
-    clearMute(ctx);
-    const id = sessionId;
-    const current = lifecycleSlot().current;
-    if (current?.sessionId === id && !current.record.ownerWrote) {
-      current.record = { ...current.record, ownerWrote: true };
-      writeLifecycleSafely(current.sessionId, current.record);
-    }
-    if (woken?.phase === "held") woken.ownerText = text;
-  };
-
-  const liftHold = (text: string | undefined) => {
-    const ctx = activeCtx;
-    const woken = wokenChat();
-    if (!ctx || !woken || woken.phase !== "held" || text === undefined || text !== woken.ownerText) return;
-    delete woken.ownerText;
-    woken.phase = "releasing";
-    const held = tasks;
-    clearRuntime();
-    applyPlan(ctx, held, { catchUp: true, cause: "held" });
-    armRelease();
-  };
-
-  const armRelease = () => {
-    clearTimeout(releaseTimer);
-    const runtimeGeneration = generation;
-    releaseTimer = setTimeout(() => {
-      if (runtimeGeneration !== generation || !activeCtx || !wokenChat()) return;
-      if (activeCtx.isIdle()) {
-        deliveryInFlight = false;
-        stepRelease();
-        // A send that failed waits for the next settle rather than failing every ten seconds.
-        if (pending.size > 0 && !deliveryInFlight) return;
-      }
-      armRelease();
-    }, RELEASE_IDLE_MS);
-    releaseTimer.unref?.();
-  };
-
-  /** One thing at a time: each held timer in its own turn, then the reports. */
-  const stepRelease = () => {
-    const woken = wokenChat();
-    if (!woken || woken.phase === "held") return;
-    // Until it is known what became of the claimed prompt, nothing goes past it.
-    if (woken.awaiting && !woken.awaiting.returned) return;
-    woken.phase = "reports";
-    drainPending();
-    if (pending.size > 0 || deliveryInFlight) return;
-    clearTimeout(releaseTimer);
-    lifecycleSlot().woken = undefined;
-    pi.events?.emit?.(RELEASED_EVENT, { sessionId: woken.sessionId });
-  };
-
-  const clearMute = (ctx: ExtensionContext) => {
-    const id = ctx.sessionManager.getSessionId();
-    const read = readTimerWakeState();
-    if ("state" in read && read.state.mutes[id] !== undefined) {
-      try {
-        withTimerWakeState((state, save) => {
-          delete state.mutes[id];
-          save();
-        }, 10);
-      } catch {
-        notice(ctx, "Could not clear Don't wake for this chat.", "warning");
-      }
-    }
-  };
-
   const addTask = (ctx: ExtensionContext, task: Omit<ScheduledTask, "id" | "createdAt">) => {
     if (tasks.length >= MAX_TASKS) throw new Error(`This session already has ${MAX_TASKS} scheduled tasks`);
     const complete: ScheduledTask = {
@@ -1754,10 +1384,8 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     };
     tasks.push(complete);
     persist();
-    if (complete.kind === "once" && !complete.source) clearMute(ctx);
     if (!complete.paused) armTask(complete, ctx, generation);
     updateStatus(ctx);
-    if (wokenChat()?.phase === "held") notice(ctx, "A timer opened this chat, so its other timers wait until your message reaches a turn.");
     if (!sessionHasAssistantMessage(ctx)) {
       notice(
         ctx,
@@ -1888,7 +1516,6 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     tasks = tasks.map((candidate) => (candidate.id === task.id ? updated : candidate));
     disarm(task.id);
     persist();
-    if (updated.kind === "once") clearMute(ctx);
     if (!updated.paused) armTask(updated, ctx, generation);
     updateStatus(ctx);
     return updated;
@@ -2326,27 +1953,6 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     });
   }
 
-  pi.events?.on?.(HELD_EVENT, (data) => {
-    // Before this instance's session_start the slot still knows: a /reload keeps the hold.
-    const held = leaving || (activeCtx ? wokenChat() : lifecycleSlot().woken) !== undefined;
-    if (activeCtx || held) (data as { reply?: (held: boolean) => void } | undefined)?.reply?.(held);
-  });
-  pi.events?.on?.(OWNER_MESSAGE_EVENT, (data) => {
-    const owner = data as { sessionId?: unknown; text?: string } | undefined;
-    if (sessionId !== undefined && owner?.sessionId === sessionId) ownerInput(owner.text);
-  });
-  pi.on("input", (event) => {
-    if (event.source === "interactive") ownerInput(event.text);
-  });
-  pi.on("message_end", (event) => {
-    if (event.message.role !== "user") return;
-    const woken = wokenChat();
-    if (woken) delete woken.sent;
-    const text = messageText(event.message.content);
-    if (text !== woken?.awaiting?.text) liftHold(text);
-    noteStart(text);
-  });
-
   pi.events?.on?.("scheduler:list", (data) => (data as { reply?: (tasks: TaskView[]) => void } | undefined)?.reply?.(taskViews(tasks)));
   // Catch-up (delivering a fire that came due while pi was not running) only
   // on a real restore. `new`, `fork` and `clone` have nothing to catch up —
@@ -2354,29 +1960,17 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
   // must not replay a slot another branch already fired.
   pi.on("session_start", (event, ctx) => {
     const id = tracksLifecycle(ctx);
-    const fileId = ctx.sessionManager.getSessionId();
-    const target = fileId && SESSION_ID_RE.test(fileId) && sessionFilePath(ctx) ? fileId : undefined;
     const start = (locked: boolean) => {
-      // A missing lock alone closes nothing: only a live pi that a timer opened does.
-      const prior = target ? readLifecycle(target) : undefined;
-      if (enterWoken(ctx, event?.reason, locked) || (target && prior?.state === "live" && prior.timerWakeId
-        && otherPi(target) !== "nobody")) {
-        leaving = true;
-        notice(ctx, "A reminder has opened this chat in another pi, so this one is closing.", "warning");
-        ctx.shutdown();
-        return;
-      }
       if (!id || !locked || sessionHolder(id) === undefined) startLifecycle(ctx, event?.reason);
       restoreRuntime(ctx, {
         catchUp: event?.reason === "startup" || event?.reason === "resume" || event?.reason === "reload",
         opened: true,
       });
     };
-    // Only a chat somebody watches is recorded, so only that one waits for the lock.
-    if (!id || !target) return start(false);
+    if (!id) return start(false);
     let acquired = false;
     try {
-      withLockedFile(lifecyclePath(target), () => true, () => {
+      withLockedFile(lifecyclePath(id), () => true, () => {
         acquired = true;
         start(true);
       }, { attempts: 25 });
@@ -2385,36 +1979,22 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
       start(false);
     }
   });
-  pi.on("session_tree", (_event, ctx) => {
-    if (!leaving) restoreRuntime(ctx);
-  });
-  pi.on("agent_settled", (event, ctx) => {
-    if (leaving) return;
+  pi.on("session_tree", (_event, ctx) => restoreRuntime(ctx));
+  pi.on("agent_settled", (_event, ctx) => {
     deliveryInFlight = false;
     activeCtx = ctx;
     // pi writes the session file with the first reply, so a session that had
     // none at restore time can be indexed now.
     if (indexedFile !== sessionFilePath(ctx)) writeIndex(ctx);
-    followWakeSwitch(ctx);
     touchLifecycle();
-    noteStart(wokenChat()?.awaiting?.text);
-    settleClaimed(ctx, event.aborted);
-    sendClaimed();
-    if (wokenChat()) stepRelease();
-    else drainPending();
+    drainPending();
   });
   pi.on("session_shutdown", (event, ctx) => {
-    if (leaving) return;
-    clearTimeout(startTimer);
-    noteStart(wokenChat()?.awaiting?.text);
-    if (event?.reason !== "reload") returnClaimed(ctx);
     // Any reason: the process may outlive this session (/new, /resume, /fork),
     // and the index must not keep claiming a live pi holds it afterwards.
     writeIndex(ctx, { closed: true });
     endLifecycle(event?.reason);
     clearRuntime();
-    clearTimeout(releaseTimer);
-    if (event?.reason !== "reload") lifecycleSlot().woken = undefined;
     if (ctx.hasUI) ctx.ui.setStatus("session-scheduler", undefined);
     activeCtx = undefined;
     sessionId = undefined;

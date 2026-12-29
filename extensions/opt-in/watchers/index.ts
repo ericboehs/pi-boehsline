@@ -32,7 +32,6 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { optIn } from "../../../lib/opt-in.ts";
-import { RELEASED_EVENT, chatHeld } from "../../../packages/scheduler/extensions/lib/hold.ts";
 import { commandProblem, type JudgeChoice, loadConfig, type LoadResult, matchesCwd, pickJudge, type WatcherConfig } from "./config.ts";
 import { forceInfo, normalize, parseOutput, textFor, type WatchEvent } from "./contract.ts";
 import { applyVerdicts, type Delivered, formatMessage, freeTexts, wakeGate, WAKES_PER_HOUR, wantsWake } from "./delivery.ts";
@@ -347,8 +346,7 @@ export function createWatchers(opts: HostOptions = {}) {
 
 		function send(item: Outgoing) {
 			if (runtimes.get(item.w.cfg.id) !== item.w) return drop(item.w, item.batch);
-			// A timer opened this chat and its owner hasn't written yet: nothing else starts a turn.
-			if (compacting || chatHeld(pi.events)) {
+			if (compacting) {
 				outbox.push(item);
 				return;
 			}
@@ -751,7 +749,6 @@ export function createWatchers(opts: HostOptions = {}) {
 			compacting = false;
 			flushOutbox();
 		};
-		pi.events.on(RELEASED_EVENT, flushOutbox);
 		pi.on("session_compact", endCompaction);
 		pi.on("session_compact_failed", endCompaction);
 

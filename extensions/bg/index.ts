@@ -138,7 +138,6 @@ import {
 	processIdentity,
 	processIdentitySync,
 } from "../../packages/scheduler/extensions/lib/process-identity.ts";
-import { RELEASED_EVENT, chatHeld } from "../../packages/scheduler/extensions/lib/hold.ts";
 import { cursorDetailsRequested } from "../opt-in/cursor-agent/runner.ts";
 import { registerBgCodemode } from "./codemode.ts";
 
@@ -1371,15 +1370,6 @@ export default function (pi: ExtensionAPI) {
 	let handoff: BgHandoff | undefined;
 	/** Inside session_start: wakes wait until it returns. */
 	let starting = false;
-	/** Ended while a chat its timer opened waits for its owner: reported after his first message. */
-	const waiting = new Map<string, Job>();
-	const startsTurn = (job: Job) => !job.quiet && !(job.killedByUser && !job.wakeOnKill) && WAKE !== "off" && WAKE !== "nextTurn";
-	pi.events.on(RELEASED_EVENT, () => {
-		if (disposed) return;
-		const ready = [...waiting.values()];
-		waiting.clear();
-		for (const job of ready) if (!job.reported) deliver(job);
-	});
 	const report = (job: Job) => {
 		if (starting) setTimeout(() => deliver(job), 0);
 		else deliver(job);
@@ -1866,13 +1856,6 @@ export default function (pi: ExtensionAPI) {
 	function deliver(job: Job): void {
 		if (!disposed) {
 			try {
-				if (startsTurn(job) && chatHeld(pi.events)) {
-					if (!waiting.has(job.id)) ctxRef?.ui?.notify(`bg ${job.id} finished; it reports after your first message`, "info");
-					waiting.set(job.id, job);
-					syncTicker();
-					persist(job);
-					return;
-				}
 				deliverHere(job);
 				job.reported = true;
 				persist(job);

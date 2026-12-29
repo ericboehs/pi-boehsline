@@ -1140,22 +1140,17 @@ test("compaction: nothing is sent while compacting; the buffer flushes after ses
 	assert.equal(h.sent.length, 0);
 });
 
-test("a chat a timer opened: an act event waits for the owner's first message, then arrives once", async () => {
+test("temporary watcher: an act event waits for compaction, then arrives once", async () => {
 	const s = setup({ events: [ev({ id: "a", kind: "act", actor: "hubot" })] });
 	const h = host(s, { complete: async () => okReply() });
-	let held = true;
-	h.pi.events.on("scheduler:held", ({ reply }) => reply(held));
 	await h.fire("session_start", { reason: "startup" }, s.ctx);
+	await h.fire("session_before_compact", {}, s.ctx);
 	await waitFor(() => h.sent.length + h.peek.outbox.length > 0);
 	assert.deepEqual([h.sent.length, h.peek.outbox.length], [0, 1]);
-	await h.fire("session_before_compact", {}, s.ctx);
 	await h.fire("session_compact", {}, s.ctx);
-	assert.equal(h.sent.length, 0, "a compaction's end doesn't let it out");
-	held = false;
-	h.pi.events.emit("scheduler:released", { sessionId: "x" });
 	assert.equal(h.sent.length, 1);
 	assert.deepEqual(h.sent[0].options, { deliverAs: "followUp", triggerTurn: true });
-	h.pi.events.emit("scheduler:released", { sessionId: "x" });
+	await h.fire("session_compact", {}, s.ctx);
 	assert.equal(h.sent.length, 1);
 	await shutdown(h, s.ctx);
 });
@@ -1364,9 +1359,8 @@ test("dedupe in the host: an id seen before a restart isn't posted again", async
 test("temporary held backlog reserves repeated events until its count arrives", async () => {
 	const s = setup({ hostState: false, events: [ev({ id: "a", kind: "act" })] });
 	const h = host(s, { complete: async () => okReply() });
-	let held = true;
-	h.pi.events.on("scheduler:held", ({ reply }) => reply(held));
 	await h.fire("session_start", { reason: "startup" }, s.ctx);
+	await h.fire("session_before_compact", {}, s.ctx);
 	await waitFor(() => h.peek.outbox.length === 1);
 	const w = h.peek.runtimes.get("widgets");
 	const before = w.lastRunAt;
@@ -1375,8 +1369,7 @@ test("temporary held backlog reserves repeated events until its count arrives", 
 	assert.ok(w.pendingIds.has("a"));
 	assert.equal(w.batches.size, 1);
 	assert.equal(h.sent.length, 0);
-	held = false;
-	h.pi.events.emit("scheduler:released", { sessionId: "x" });
+	await h.fire("session_compact", {}, s.ctx);
 	assert.equal(h.sent.length, 1);
 	assert.match(h.sent[0].message.content, /1 event since the first check/);
 	assert.equal(w.pendingIds.size, 0);

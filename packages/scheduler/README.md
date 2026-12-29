@@ -225,50 +225,10 @@ every session with timers also publishes a one-line entry to
 This is what the `pi-scheduler` tick reads to wake a session for a `--wake`
 timer.
 
-## Opening a closed chat for its one-shot
-
-With [Botsun](https://github.com/ericboehs/botsun) on the same Mac, a closed chat
-can be opened once for a `/once` reminder you set yourself. **Off by default**:
-`pi-scheduler timer-wake on`. A chat you closed before turning it on opens for
-its timers only after you've opened it once.
-
-Botsun asks `pi-scheduler timer-wake claim` once a minute and opens at most the
-one chat it names, in a window that runs `pi-scheduler timer-wake-exec`. The
-claim, that window and the pi inside it each check again.
-
-- **What wakes:** your own unpaused one-shot, not marked `--no-wake`, due after
-  the switch went on, with 2 minutes left before its `misfire` (24 h at most).
-  Never a `/loop`, never an agent's own reminder (`/once edit` makes it yours).
-- **What stops it:** the chat is open or that can't be told, its folder isn't
-  trusted (`defaultProjectTrust` doesn't count), the approval guardian was left
-  bypassed, its file isn't a plain file of yours in pi's sessions folder, or the
-  older waker below is on.
-- **In the opened chat** only that timer is sent. Other timers, finished jobs and
-  watcher events wait until your message reaches a turn. A command that only
-  edits a timer doesn't count. Automatic restarts skip it; a
-  restart you request catches up as on a manual open. Close it without writing
-  and its reminders won't wake it until you write in it or set a one-shot there;
-  `timer-wake mute <session>` does the same. Opening alone doesn't clear the mute.
-  A shutdown of the Mac doesn't count as closing it.
-- **If pi refuses it** (an expired login), so that no turn has started on it
-  after a minute, the timer goes back in the chat's list and the wake counts as
-  failed.
-- **Limits:** one a minute, 4 an hour, 12 a day, 3 opened chats waiting for you.
-  Nothing opens in the first 5 minutes after a boot or after the Mac slept.
-- **Never twice:** a timer is saved as spent before its chat is opened. If the
-  wake fails before the turn starts you get one push, and the timer is still
-  there when you open the chat. Two such failures in a row stop that chat's
-  wakes until you open it.
-- **Once the turn starts** the reminder stays sent. If that first turn ends in
-  an error after pi's retries, Botsun alerts you without naming the chat or
-  the error. Relay iPhones also omit the folder. Canceling the turn, writing
-  in the chat or a later prompt failing sends no alert. Escape during a retry
-  wait leaves the error in place, so you still get the alert.
-  This doesn't count toward the two failed wakes.
-
-`timer-wake.json` is the switch and `timer-wake-state.json` the record of what
-fired, both 0600 and apart from the older waker's files. If the record is lost,
-nothing opens until `timer-wake on` starts a new one.
+Botsun uses the index's `wakeable` list to send a notice instead of opening a
+closed chat. It lists your unpaused `/once` reminders that allow catch-up and
+aren't marked `--no-wake`, not loops or reminders the agent set for itself.
+The retired `pi-scheduler timer-wake` command leaves its old files alone.
 
 ## Waking closed sessions
 

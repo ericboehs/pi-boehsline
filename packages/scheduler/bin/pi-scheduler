@@ -30,11 +30,6 @@
  *   wake reset <session>      clear a session's failed-wake backoff
  *   wake run --dry-run        what the next tick would wake, and why the rest wait
  *   wake-exec <wakeId>        internal: what a woken tmux window runs
- *   timer-wake status         reopening a closed chat for a one-shot you set: is it on, and what is in flight
- *   timer-wake on|off         turn that on or off (off by default; Botsun does the opening)
- *   timer-wake mute <session> don't wake this chat until you write in it or set a one-shot there
- *   timer-wake claim|release|told  internal: what Botsun asks once a minute
- *   timer-wake-exec <wakeId>  internal: what the window Botsun opens runs
  *
  * Flags for add/edit:
  *   --name <name>        stable handle, nicer than the generated id
@@ -120,15 +115,6 @@ import {
   wakeLogTail,
   windowPath,
 } from "../extensions/lib/wake.ts";
-import {
-  claimTimerWake,
-  muteTimerWake,
-  toldTimerWake,
-  releaseTimerWake,
-  setTimerWake,
-  timerWakeExec,
-  timerWakeStatus,
-} from "../extensions/lib/timer-wake.ts";
 
 const SELF = fileURLToPath(import.meta.url);
 const LABEL = "com.ericboehs.pi-scheduler";
@@ -185,8 +171,6 @@ function usage() {
     "  wake on|off | bg on|off   turn waking closed sessions (or bg-job wakes) on or off",
     "  wake reset <session>      clear a session's failed-wake backoff",
     "  wake run --dry-run        what the next tick would wake, and why the rest wait",
-    "  timer-wake status|on|off  let Botsun reopen a closed chat for a one-shot you set",
-    "  timer-wake mute <session> not this chat, until you write in it or set a one-shot there",
     "",
     "Flags: --name --model --cwd --without <tools,extensions,...> --with <none|...>",
     "       --tools/--no-tools --deliver/--no-deliver",
@@ -231,15 +215,13 @@ const COMMAND_FLAGS = {
   uninstall: [],
   wake: ["dry-run"],
   "wake-exec": [],
-  "timer-wake": ["json", "reason", "hold"],
-  "timer-wake-exec": [],
 };
 
 /** Flags that take a value, as written on the command line. */
 const VALUE_FLAGS = new Set([
-  "name", "model", "cwd", "with", "without", "deliver", "misfire", "timeout", "prompt", "schedule", "id", "reason",
+  "name", "model", "cwd", "with", "without", "deliver", "misfire", "timeout", "prompt", "schedule", "id",
 ]);
-const BOOL_FLAGS = new Set(["tools", "no-tools", "no-deliver", "all", "dry-run", "json", "hold"]);
+const BOOL_FLAGS = new Set(["tools", "no-tools", "no-deliver", "all", "dry-run", "json"]);
 
 /**
  * Split flags out of an argv tail, leaving the positional words untouched.
@@ -270,7 +252,6 @@ function parseFlags(argv, allowed) {
     if (arg === "--all") { permit("all", arg); flags.all = true; continue; }
     if (arg === "--dry-run") { permit("dry-run", arg); flags.dryRun = true; continue; }
     if (arg === "--json") { permit("json", arg); flags.json = true; continue; }
-    if (arg === "--hold") { permit("hold", arg); flags.hold = true; continue; }
     if (arg === "-n") {
       permit("limit", arg);
       const raw = argv[++index];
@@ -1051,69 +1032,15 @@ async function commandWakeExec(wakeId) {
   if (code !== 0) process.exitCode = code;
 }
 
-const TIMER_WAKE_PROBLEMS = {
-  "switch-unreadable": "timer-wake.json can't be read, so it counts as off",
-  "state-lost": "its record of what already fired is gone, so nothing wakes until `timer-wake on`",
-  "old-waker": "the older waker is on; turn it off with `pi-scheduler wake off`",
-};
-/** The switch's own words: a chat closed before it was on isn't known to it yet. */
-const TIMER_WAKE_ON_NOTE = "A chat you closed before turning this on opens for its timers only after you've opened it once.";
-
-async function commandTimerWake(rest, flags) {
-  const [verb = "status", arg] = rest;
-  if ((flags.reason !== undefined || flags.hold) && verb !== "release") die("--reason and --hold go with timer-wake release");
-  const say = (result, text) => process.stdout.write(`${flags.json ? JSON.stringify(result) : text}\n`);
-  const describe = (status) => [
-    `Opening closed chats for their timers is ${status.enabled ? "on" : "off"}`,
-    ...(status.problem ? [`Not working: ${TIMER_WAKE_PROBLEMS[status.problem] ?? status.problem}`] : []),
-    ...(status.mutesLost ? ["A new record was started, so every \"Don't wake\" is forgotten."] : []),
-  ];
-  const verbs = {
-    status: () => {
-      const status = timerWakeStatus();
-      say(status, [
-        ...describe(status),
-        `In flight: ${status.inFlight}. Opened: ${status.lastHour} this hour, ${status.lastDay} today.`,
-        ...status.muted.map((id) => `Don't wake: ${id}`),
-      ].join("\n"));
-    },
-    on: () => {
-      const { mutesLost } = setTimerWake(true);
-      const result = { ...timerWakeStatus(), ...(mutesLost ? { mutesLost } : {}) };
-      say(result, [...describe(result), TIMER_WAKE_ON_NOTE].join("\n"));
-    },
-    off: () => {
-      setTimerWake(false);
-      const status = timerWakeStatus();
-      say(status, describe(status).join("\n"));
-    },
-    mute: () => {
-      muteTimerWake(arg ?? die("timer-wake mute needs a session id"));
-      say({ muted: arg }, `Timers won't open ${arg} until you write in it or set a one-shot there`);
-    },
-    claim: async () => say(await claimTimerWake(defaultWakeDeps(SELF))),
-    told: () => toldTimerWake(rest.slice(1)),
-    release: () => {
-      const released = releaseTimerWake(arg ?? die("timer-wake release needs a wake id"), flags.reason ?? die("release needs --reason"), { hold: flags.hold === true });
-      say({ released }, released ? "Released" : "Not released");
-    },
-  };
-  // Asked for by a person without --json, a claim would open nothing and use up the timer.
-  if (verb === "claim" && !flags.json) die("timer-wake claim is for Botsun and needs --json");
-  const run = Object.hasOwn(verbs, verb) ? verbs[verb] : undefined;
-  if (!run) die(`unknown timer-wake command ${verb}; use status, on, off or mute <session>`);
-  return run();
-}
-
-async function commandTimerWakeExec(wakeId) {
-  const code = await timerWakeExec(wakeId, { ...defaultWakeDeps(SELF), spawnPi: spawnPiInTerminal });
-  if (code !== 0) process.exitCode = code;
-}
-
 async function main() {
   const [command, ...argv] = process.argv.slice(2);
   if (command === undefined || command === "help" || command === "-h" || command === "--help") {
     return usage();
+  }
+  if (command === "timer-wake") {
+    process.stdout.write("Botsun now sends a notice instead of opening a closed chat.\n");
+    if (!["status", "off"].includes(argv[0] ?? "status")) process.exitCode = 1;
+    return;
   }
   const allowed = COMMAND_FLAGS[command];
   if (allowed === undefined) return die(`unknown command ${command}`);
@@ -1136,8 +1063,6 @@ async function main() {
     case "uninstall": return commandUninstall();
     case "wake": return commandWake(rest, flags);
     case "wake-exec": return commandWakeExec(rest[0] ?? die("wake-exec needs a wake id"));
-    case "timer-wake": return commandTimerWake(rest, flags);
-    case "timer-wake-exec": return commandTimerWakeExec(rest[0] ?? die("timer-wake-exec needs a wake id"));
     default: return die(`unknown command ${command}`);
   }
 }

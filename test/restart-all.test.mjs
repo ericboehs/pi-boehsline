@@ -77,21 +77,6 @@ async function restartFixture() {
 }
 
 
-test("temporary restart: skip only the unanswered timer chat", async (t) => {
-	const f = await restartFixture();
-	t.after(() => f.cleanup());
-	writeFileSync(f.sessionFile, '{"type":"session","id":"held"}\n');
-	mkdirSync(path.join(f.root, "sessions"));
-	for (const ownerWrote of [false, true]) {
-		writeFileSync(path.join(f.root, "sessions", "held.json"), JSON.stringify({ state: "live", pid: f.sleeper.pid, sessionFile: f.sessionFile, timerWakeId: "abc", ownerWrote }));
-		const result = spawnSync(SCRIPT, ["--dry-run"], { encoding: "utf8",
-			env: { ...process.env, PATH: `${f.bin}:${process.env.PATH}`, XDG_STATE_HOME: f.state, PI_SCHEDULER_DIR: f.root } });
-		assert.equal(result.status, 0);
-		assert.equal(result.stdout.includes("would restart"), ownerWrote);
-		assert.equal(result.stdout.includes("opened by a timer"), !ownerWrote);
-	}
-});
-
 test("pi-restart-all --dry-run --only --session --cd prints the command it would type", async (t) => {
 	const f = await restartFixture();
 	t.after(() => f.cleanup());
