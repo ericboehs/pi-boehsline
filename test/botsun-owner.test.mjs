@@ -1842,7 +1842,10 @@ test("slash commands from the phone run instead of reaching the model", async ()
 
 	assert.equal((await say("/model")).error, "say which model, e.g. /model opus (the picker needs the keyboard)");
 	assert.equal((await say("/reload")).error, "/reload only works at the keyboard");
+	const words = [];
+	m.pi.events.on("botsun:owner-message", event => words.push(event));
 	assert.deepEqual(await say("/review src/a.ts"), { ok: true, delivered: "command" });
+	assert.deepEqual(words, []);
 	assert.deepEqual(m.sent.at(-1), { content: "/review src/a.ts", options: { expandPromptTemplates: true } });
 	assert.deepEqual(await say("/Users/eric/a.md is the file"), { ok: true, delivered: "prompt" }, "a path goes in as text");
 	assert.deepEqual(await say("/whatever"), { ok: true, delivered: "prompt" }, "unknown commands go in as typed");

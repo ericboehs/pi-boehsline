@@ -3477,11 +3477,11 @@ function runIsQuiet(): boolean {
 	return state?.quiet === true;
 }
 
-function sendUser(pi: ExtensionAPI, content: string | UserContent[], options?: Parameters<ExtensionAPI["sendUserMessage"]>[1]): void {
+function sendUser(pi: ExtensionAPI, content: string | UserContent[], options?: Parameters<ExtensionAPI["sendUserMessage"]>[1], prompt = true): void {
 	inputAt = Date.now();
 	try { pi.events?.emit?.(QUIET_MINE_EVENT, {}); } catch {}
 	pi.sendUserMessage(content, options);
-	// The scheduler holds a chat its timer opened until its owner writes in it. Everything sent here is his.
+	if (!prompt) return;
 	try { pi.events?.emit?.(OWNER_MESSAGE_EVENT, { sessionId: store[STORE]?.sessionId ?? null }); } catch {}
 }
 // Whether the approval guardian is bypassed (its state event), for the phone's red title.
@@ -3966,7 +3966,7 @@ function runCommand(pi: ExtensionAPI, ctx: ExtensionContext, text: string, busy:
 		// has begun, past any try/catch, so neither may be sent bare then.
 		const how = known.source === "extension" || busy ? "now" : taken();
 		if (how === "held") return "wait for the compaction to finish";
-		sendUser(pi, text.trim(), { expandPromptTemplates: true, ...(busy ? { deliverAs: "steer" as const } : how === "followUp" ? { deliverAs: "followUp" as const } : {}) });
+		sendUser(pi, text.trim(), { expandPromptTemplates: true, ...(busy ? { deliverAs: "steer" as const } : how === "followUp" ? { deliverAs: "followUp" as const } : {}) }, known.source !== "extension");
 		observe?.(Promise.resolve("uncertain"));
 		return busy && known.source !== "extension" ? { delivered: "steer" } : null;
 	}
