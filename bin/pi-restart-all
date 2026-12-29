@@ -30,7 +30,6 @@ set -u
 
 state="${XDG_STATE_HOME:-$HOME/.local/state}/pi-restart"
 live="$state/live"
-scheduler="${PI_SCHEDULER_DIR:-${PI_AGENT_DIR:-$HOME/.pi/agent}/scheduler}"
 log="$state/last.log"
 dry=0 fg=0 wait_s="" only="" owner_pid="" reload_old=0 session_opt="" cd_opt=""
 while [ $# -gt 0 ]; do
@@ -87,7 +86,6 @@ if [ "$dry" = 0 ] && [ "$fg" = 0 ] && [ -z "$owner_pid" ]; then
   # The tmux server's environment isn't ours: pass the bits the run depends on.
   local_state="XDG_STATE_HOME=${XDG_STATE_HOME:-$HOME/.local/state}"
   handoff=("PATH=$PATH" "SHELL=${SHELL:-/bin/zsh}" "$local_state")
-  [ "$scheduler" = "$HOME/.pi/agent/scheduler" ] || handoff+=("PI_SCHEDULER_DIR=$scheduler")
   cmd="env $(printf '%q ' "${handoff[@]}" "$self" "${args[@]}") >$(printf '%q' "$log") 2>&1 </dev/null"
   if tmux run-shell -b "$cmd" 2>/dev/null; then
     echo "pi-restart-all: restarting in the background (tmux run-shell); log: $log"

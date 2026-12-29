@@ -145,8 +145,6 @@ export interface ReadIndexResult {
    * version cannot represent.
    */
   error?: string;
-  /** Sessions whose entry was dropped as malformed: unknown, not absent. */
-  malformed?: string[];
 }
 
 /**
@@ -186,12 +184,10 @@ export function readSessionIndex(): ReadIndexResult {
     return { index: emptyIndex(), corrupt: `unexpected shape (v ${String(candidate.v)})` };
   }
   const sessions: Record<string, SessionIndexEntry> = {};
-  const malformed: string[] = [];
   for (const [id, entry] of Object.entries(candidate.sessions)) {
     if (isEntry(entry)) sessions[id] = entry;
-    else malformed.push(id);
   }
-  return { index: { v: INDEX_VERSION, sessions }, ...(malformed.length > 0 ? { malformed } : {}) };
+  return { index: { v: INDEX_VERSION, sessions } };
 }
 
 function writeIndex(index: SessionIndex): void {
