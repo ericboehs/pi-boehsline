@@ -3482,7 +3482,8 @@ function sendUser(pi: ExtensionAPI, content: string | UserContent[], options?: P
 	try { pi.events?.emit?.(QUIET_MINE_EVENT, {}); } catch {}
 	pi.sendUserMessage(content, options);
 	if (!prompt) return;
-	try { pi.events?.emit?.(OWNER_MESSAGE_EVENT, { sessionId: store[STORE]?.sessionId ?? null }); } catch {}
+	const text = typeof content === "string" ? content : content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n");
+	try { pi.events?.emit?.(OWNER_MESSAGE_EVENT, { sessionId: store[STORE]?.sessionId ?? null, text }); } catch {}
 }
 // Whether the approval guardian is bypassed (its state event), for the phone's red title.
 let bypassed = false;

@@ -868,7 +868,7 @@ interface WokenChat {
   tried?: boolean;
   /** The claimed prompt, until a turn starts on it. `returned`: that took too long, so the timer is listed again. */
   awaiting?: { task: ScheduledTask; text: string; returned?: boolean };
-  started?: boolean;
+  ownerText?: string;
   sent?: { dueAt: number; text: string };
 }
 
@@ -1307,8 +1307,8 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     }
 
     const text = deliveryText(task, late);
-    if (woken && claimed) woken.awaiting = { task, text };
     const oneShot = task.kind === "once";
+    if (woken && oneShot) woken.awaiting = { task, text };
     if (oneShot) {
       const before = tasks;
       tasks = tasks.filter((candidate) => candidate.id !== task.id);
@@ -1318,7 +1318,7 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
         // Not delivered, so not removed: a snapshot that dropped it here would
         // lose the reminder from both the session and the queue.
         tasks = before;
-        if (woken && claimed) woken.awaiting = undefined;
+        if (woken) woken.awaiting = undefined;
         deliveryInFlight = false;
         pending.set(id, fire);
         notice(ctx, `Could not record scheduled task ${id} as delivered, so it was not sent: ${error instanceof Error ? error.message : String(error)}`, "warning");
@@ -1328,7 +1328,7 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
       updateStatus(ctx);
     }
 
-    if (woken && claimed) awaitStart();
+    if (woken && oneShot) awaitStart();
     try {
       // After a hold, another prompt may be on its way in: as a follow-up this one queues
       // behind it, where pi would refuse a bare one after the timer was already removed.
@@ -1336,7 +1336,7 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
       else pi.sendUserMessage(text);
     } catch (error) {
       deliveryInFlight = false;
-      if (woken && claimed) woken.awaiting = undefined;
+      if (woken && oneShot) woken.awaiting = undefined;
       pending.set(id, fire);
       if (oneShot) {
         // The removal was already persisted, so the snapshot has to learn about
@@ -1593,6 +1593,13 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     } catch {
       // Still listed here, and the notice below says it wasn't sent.
     }
+    if (woken.phase === "reports") {
+      clearRuntime();
+      woken.phase = "held";
+      updateStatus(ctx);
+      notice(ctx, "A held reminder did not start and is saved for your next message.", "warning");
+      return;
+    }
     if (woken.phase !== "held") {
       // He wrote meanwhile, so it goes with the other held timers.
       const { catchUps: [fire] } = planRestore([task], Date.now(), { catchUp: true, misfireMs: Number.POSITIVE_INFINITY, cause: "held" });
@@ -1617,6 +1624,7 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
       updateStatus();
     }
     if (save) persist();
+    if (woken.phase === "reports") return;
     noteOutcome(woken.wakeId, WAKE_SENT);
     if (!awaiting.returned) woken.sent = { dueAt: awaiting.task.nextRunAt, text };
   };
@@ -1626,7 +1634,7 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     if (!woken?.sent) return;
     const { wakeId, sessionId, sent: { dueAt, text } } = woken;
     delete woken.sent;
-    if (!wakeId || aborted || woken.phase !== "held") return;
+    if (!wakeId || aborted || woken.phase !== "held" || lifecycleSlot().current?.record.ownerWrote) return;
     const branch = ctx.sessionManager.getBranch();
     const user = branch.findLast(entry => entry.type === "message" && entry.message.role === "user");
     if (user?.type !== "message" || user.message.role !== "user" || messageText(user.message.content) !== text) return;
@@ -1665,13 +1673,7 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     if (!deliveryInFlight) refuse("not-started");
   };
 
-  /**
-   * The owner wrote. That only lifts the hold: his message is still on its
-   * way in, and a second prompt now would cost one of the two. What was held
-   * goes from the next agent_settled, or once the chat has been idle a while
-   * when his message started no turn.
-   */
-  const liftHold = () => {
+  const ownerInput = (text: string | undefined) => {
     const ctx = activeCtx;
     const woken = wokenChat();
     if (!ctx || !sessionId) return;
@@ -1682,7 +1684,14 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
       current.record = { ...current.record, ownerWrote: true };
       writeLifecycleSafely(current.sessionId, current.record);
     }
-    if (!woken || woken.phase !== "held") return;
+    if (woken?.phase === "held") woken.ownerText = text;
+  };
+
+  const liftHold = (text: string | undefined) => {
+    const ctx = activeCtx;
+    const woken = wokenChat();
+    if (!ctx || !woken || woken.phase !== "held" || text === undefined || text !== woken.ownerText) return;
+    delete woken.ownerText;
     woken.phase = "releasing";
     const held = tasks;
     clearRuntime();
@@ -1696,14 +1705,6 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     releaseTimer = setTimeout(() => {
       if (runtimeGeneration !== generation || !activeCtx || !wokenChat()) return;
       if (activeCtx.isIdle()) {
-        const woken = wokenChat();
-        if (woken?.awaiting?.returned && !woken.started) {
-          // His message was refused as well: keep everything for the next one.
-          clearRuntime();
-          woken.phase = "held";
-          updateStatus();
-          return;
-        }
         deliveryInFlight = false;
         stepRelease();
         // A send that failed waits for the next settle rather than failing every ten seconds.
@@ -1755,7 +1756,7 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     if (complete.kind === "once" && !complete.source) clearMute(ctx);
     if (!complete.paused) armTask(complete, ctx, generation);
     updateStatus(ctx);
-    if (wokenChat()?.phase === "held") notice(ctx, "A timer opened this chat, so its other timers wait for your first message.");
+    if (wokenChat()?.phase === "held") notice(ctx, "A timer opened this chat, so its other timers wait until your message reaches a turn.");
     if (!sessionHasAssistantMessage(ctx)) {
       notice(
         ctx,
@@ -2330,20 +2331,19 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     if (activeCtx || held) (data as { reply?: (held: boolean) => void } | undefined)?.reply?.(held);
   });
   pi.events?.on?.(OWNER_MESSAGE_EVENT, (data) => {
-    if (sessionId !== undefined && (data as { sessionId?: unknown } | undefined)?.sessionId === sessionId) liftHold();
+    const owner = data as { sessionId?: unknown; text?: string } | undefined;
+    if (sessionId !== undefined && owner?.sessionId === sessionId) ownerInput(owner.text);
   });
   pi.on("input", (event) => {
-    if (event.source === "interactive") liftHold();
-  });
-  pi.on("before_agent_start", () => {
-    const woken = wokenChat();
-    if (woken && woken.phase !== "held") woken.started = true;
+    if (event.source === "interactive") ownerInput(event.text);
   });
   pi.on("message_end", (event) => {
     if (event.message.role !== "user") return;
     const woken = wokenChat();
     if (woken) delete woken.sent;
-    noteStart(messageText(event.message.content));
+    const text = messageText(event.message.content);
+    if (text !== woken?.awaiting?.text) liftHold(text);
+    noteStart(text);
   });
 
   pi.events?.on?.("scheduler:list", (data) => (data as { reply?: (tasks: TaskView[]) => void } | undefined)?.reply?.(taskViews(tasks)));

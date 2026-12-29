@@ -242,7 +242,8 @@ claim, that window and the pi inside it each check again.
   bypassed, its file isn't a plain file of yours in pi's sessions folder, or the
   older waker below is on.
 - **In the opened chat** only that timer is sent. Other timers, finished jobs and
-  watcher events wait for your first message. Automatic restarts skip it; a
+  watcher events wait until your message reaches a turn. A command that only
+  edits a timer doesn't count. Automatic restarts skip it; a
   restart you request catches up as on a manual open. Close it without writing
   and its reminders won't wake it until you write in it or set a one-shot there;
   `timer-wake mute <session>` does the same. Opening alone doesn't clear the mute.

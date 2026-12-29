@@ -125,7 +125,7 @@ test("the first message only lifts the hold: nothing goes out from its own event
   assert.deepEqual(pi.refused, []);
 });
 
-test("a first message that starts no turn: held timers go after 10 idle seconds", async (t) => {
+test("a first message that starts no turn: held timers wait past 10 idle seconds", async (t) => {
   const session = makeSession();
   saveTimers(session, [once("mine", { nextRunAt: NOW + HOUR }), once("second"), once("third")]);
   claimed(session);
@@ -136,9 +136,12 @@ test("a first message that starts no turn: held timers go after 10 idle seconds"
   assert.equal(pi.delivered.length, 0);
   t.mock.timers.tick(200);
   await settleTicks();
+  assert.equal(pi.delivered.length, 0);
+  pi.phone("ready");
+  await settleTicks();
   assert.equal(pi.delivered.length, 1, "one at a time");
   await pi.quiet();
-  assert.equal(pi.delivered.length, 2);
+  assert.equal(pi.delivered.slice(1).length, 2);
   assert.deepEqual(pi.refused, []);
 });
 
@@ -187,8 +190,11 @@ test("/reload while his message is on its way still releases what was held", asy
   assert.deepEqual(pi.delivered, [], "still waits its turn");
   t.mock.timers.tick(10_100);
   await pi.quiet();
-  assert.equal(pi.delivered.length, 1);
-  assert.match(pi.delivered[0], /say second/);
+  assert.deepEqual(pi.delivered, []);
+  pi.phone("ready");
+  await pi.quiet();
+  assert.equal(pi.delivered.slice(1).length, 1);
+  assert.match(pi.delivered[1], /say second/);
 });
 
 test("a held timer past its misfire is dropped at the first message, with the usual notice", async (t) => {
@@ -314,6 +320,49 @@ for (const how of ["type", "phone"]) {
     assert.equal(pi.refused.length, 2);
   });
 }
+
+test("temporary held one-shot refused after the owner turn remains retryable", async t => {
+  const session = makeSession();
+  saveTimers(session, [once("mine"), once("second")]);
+  claimed(session);
+  const pi = await wake(t, session);
+  await pi.quiet();
+  pi.type("ready");
+  await settleTicks();
+  pi.login = expired;
+  await pi.quiet();
+  assert.equal(savedTimers(session)[0]?.handedOver?.wakeId, WAKE_ID);
+  t.mock.timers.tick(MIN);
+  assert.deepEqual(ids(session), ["second"]);
+  pi.login = async () => true;
+  pi.type("again");
+  await pi.quiet();
+  assert.match(pi.delivered.at(-1), /say second$/);
+  assert.deepEqual(ids(session), []);
+});
+
+test("temporary successful wake keeps overdue work saved after a refused owner reply", async t => {
+  const session = makeSession();
+  saveTimers(session, [once("mine"), once("second")]);
+  claimed(session);
+  const pi = await wake(t, session);
+  await pi.quiet();
+  pi.login = expired;
+  pi.phone("hello");
+  await settleTicks();
+  t.mock.timers.tick(20_000);
+  await settleTicks();
+  assert.deepEqual(ids(session), ["second"]);
+  assert.deepEqual(pi.refused, ["hello"]);
+  pi.login = async () => true;
+  pi.extension("not the owner");
+  await pi.quiet();
+  assert.deepEqual(ids(session), ["second"]);
+  pi.type("ready");
+  await pi.quiet();
+  assert.match(pi.delivered.at(-1), /say second$/);
+  assert.deepEqual(ids(session), []);
+});
 
 test("a turn that starts after 61 s: delivered once, and not listed any more", async (t) => {
   const session = makeSession();

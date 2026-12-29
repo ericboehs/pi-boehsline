@@ -153,7 +153,7 @@ export function fakePi(session, extensions) {
     /** From his phone: Botsun's extension sends it, then says so. */
     phone(text, sessionId = session.id) {
       api.sendUserMessage(text);
-      api.events.emit("botsun:owner-message", { sessionId });
+      api.events.emit("botsun:owner-message", { sessionId, text });
     },
     /** Another agent's words, or an event subscription. */
     extension: (text) => api.sendUserMessage(text),

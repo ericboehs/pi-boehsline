@@ -5377,7 +5377,7 @@ test("every sendUser marks its next input as Eric's before sending it", async ()
 		await ask({ type: "say", text, nonce, device_id: 7, signature: signed(key, 7, nonce, "sid-a", text) }),
 		{ ok: true, delivered: "prompt" },
 	);
-	assert.deepEqual(order, ["mark", "send", { sessionId: "sid-a" }], "the mark is emitted synchronously before pi gets the message, the owner's word once after");
+	assert.deepEqual(order, ["mark", "send", { sessionId: "sid-a", text }], "the mark is emitted synchronously before pi gets the message, the owner's word once after");
 });
 
 test("the prompt names each session the way the phone does, and drops the name when it has none", async () => {
