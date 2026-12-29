@@ -211,7 +211,7 @@ test("a held timer past its misfire is dropped at the first message, with the us
 const ids = (session) => savedTimers(session).filter(task => !task.handedOver).map((task) => task.id);
 const expired = async () => false;
 
-for (const scenario of ["model error", "pi error after a pass", "retry succeeds", "success", "aborted", "abort during retry", "owner intervened", "phone", "type", "later turn"]) {
+for (const scenario of ["model error", "pi error after a pass", "error before queued output", "retry succeeds", "success", "aborted", "abort during retry", "owner intervened", "phone", "type", "later turn"]) {
   test(`temporary reminder settlement: ${scenario}`, async (t) => {
     const session = makeSession();
     saveTimers(session, [once("mine")]);
@@ -239,6 +239,7 @@ for (const scenario of ["model error", "pi error after a pass", "retry succeeds"
       await settleTicks();
     }
     assistant(["retry succeeds", "success"].includes(scenario) ? "stop" : scenario === "aborted" ? "aborted" : "error");
+    if (scenario === "error before queued output") session.entries.push({ type: "message", message: { role: "bashExecution" } });
     await pi.endTurn({ aborted: scenario === "abort during retry" });
     await pi.endTurn();
     const { state } = readTimerWakeState();

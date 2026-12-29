@@ -1603,7 +1603,8 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     const { wakeId, sessionId, sentDueAt: dueAt } = woken;
     delete woken.sentDueAt;
     if (!wakeId || aborted || woken.phase !== "held") return;
-    const last = ctx.sessionManager.getBranch().findLast(entry => entry.type === "message");
+    const last = ctx.sessionManager.getBranch().findLast(entry => entry.type === "message"
+      && (entry.message.role === "assistant" || entry.message.role === "user"));
     if (last?.type !== "message" || last.message.role !== "assistant" || last.message.stopReason !== "error") return;
     try {
       withTimerWakeState((state, save) => {
