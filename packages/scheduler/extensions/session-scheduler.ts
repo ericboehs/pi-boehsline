@@ -2356,11 +2356,12 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     const fileId = ctx.sessionManager.getSessionId();
     const target = fileId && SESSION_ID_RE.test(fileId) && sessionFilePath(ctx) ? fileId : undefined;
     const start = (locked: boolean) => {
-      const prior = target && locked ? readLifecycle(target) : undefined;
-      if (enterWoken(ctx, event?.reason, locked) || (target && (!locked ||
-        (prior?.state === "live" && prior.timerWakeId && otherPi(target) !== "nobody")))) {
+      // A missing lock alone closes nothing: only a live pi that a timer opened does.
+      const prior = target ? readLifecycle(target) : undefined;
+      if (enterWoken(ctx, event?.reason, locked) || (target && prior?.state === "live" && prior.timerWakeId
+        && otherPi(target) !== "nobody")) {
         leaving = true;
-        notice(ctx, "Another pi may own this chat, so this one is closing.", "warning");
+        notice(ctx, "A reminder has opened this chat in another pi, so this one is closing.", "warning");
         ctx.shutdown();
         return;
       }

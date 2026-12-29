@@ -717,15 +717,26 @@ for (const wakeFirst of [true, false]) {
   });
 }
 
-for (const waking of [true, false]) {
-  test(`temporary unavailable session lock: ${waking ? "wake leaves" : "manual leaves"}`, async (t) => {
+test("temporary unavailable session lock: a wake leaves", async (t) => {
+  const session = makeSession();
+  mkdirSync(`${lifecyclePath(session.id)}.lock`);
+  const pi = await wake(t, session);
+  assert.equal(pi.shutdowns, 1);
+  assert.equal(existsSync(lifecyclePath(session.id)), false);
+});
+
+for (const [timerWakeId, shutdowns] of [[undefined, 0], [WAKE_ID, 1]]) {
+  test(`temporary unavailable session lock: a chat opened by hand ${shutdowns ? "leaves only for a live timer pi" : "stays open"}`, async (t) => {
     const session = makeSession();
+    writeFileSync(lifecyclePath(session.id), JSON.stringify({
+      v: 1, sessionFile: session.file, cwd: session.cwd, host: hostname(), pid: process.ppid, liveSince: 1, lastSeen: 1, state: "live", opener: "manual",
+      ...(timerWakeId ? { timerWakeId } : {}),
+    }));
     mkdirSync(`${lifecyclePath(session.id)}.lock`);
-    const pi = waking ? await wake(t, session) : await fakePi(session, [scheduler]).load();
-    if (!waking) await pi.start();
-    assert.equal(pi.shutdowns, 1);
-    assert.equal(existsSync(lifecyclePath(session.id)), false);
-    if (!waking) await pi.shutdown();
+    const pi = await fakePi(session, [scheduler]).load();
+    await pi.start();
+    assert.equal(pi.shutdowns, shutdowns);
+    await pi.shutdown();
   });
 }
 
