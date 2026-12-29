@@ -632,10 +632,13 @@ export async function timerWakeExec(wakeId: string, deps: WakeExecDeps & TimerWa
   appendWakeLog("timer-exec", sessionId, { wakeId }, deps.now());
 
   const { PI_WAKE_ID: _old, ...env } = deps.env;
-  const { code } = await deps.spawnPi(pi, ["--session", wake.sessionFile], {
+  const { code } = await deps.spawnPi(pi, ["--session", wake.sessionFile, "--scheduler-timer-wake"], {
     cwd: verdict.cwd,
     env: { ...env, [TIMER_WAKE_ID_ENV]: wakeId, [TIMER_WAKE_SESSION_ENV]: sessionId },
   });
-  if (code !== 0) appendWakeLog("timer-exit", sessionId, { wakeId, code }, deps.now());
+  if (code !== 0) {
+    if (readLifecycle(sessionId)?.timerWakeId !== wakeId) noteOutcome(wakeId, "no-start", deps.now());
+    appendWakeLog("timer-exit", sessionId, { wakeId, code }, deps.now());
+  }
   return code;
 }

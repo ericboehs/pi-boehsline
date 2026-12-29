@@ -335,7 +335,8 @@ test("the window saves its own pid, then starts pi on the absolute file with bot
   assert.deepEqual(started, []);
   const [pi, args, options] = saved.args;
   assert.equal(pi, PI);
-  assert.deepEqual(args, ["--session", made.file], "no --approve, never an id");
+  assert.deepEqual(args, ["--session", made.file, "--scheduler-timer-wake"], "no --approve, never an id");
+  assert.equal(state().wakes[wake.wakeId].outcome.reason, "no-start");
   assert.equal(options.cwd, made.cwd);
   assert.equal(options.env.PI_TIMER_WAKE_ID, wake.wakeId);
   assert.equal(options.env.PI_TIMER_WAKE_SESSION, made.id);

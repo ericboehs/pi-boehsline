@@ -914,6 +914,7 @@ const LAST_SEEN_EVERY_MS = 5 * 60_000;
  * open belongs to `/schedule` (durable-scheduler.ts).
  */
 export default function sessionScheduler(pi: ExtensionAPI): void {
+  pi.registerFlag?.("scheduler-timer-wake", { type: "boolean", description: "Require a scheduler that holds other timers during a wake" });
   let tasks: ScheduledTask[] = [];
   let activeCtx: ExtensionContext | undefined;
   let sessionId: string | undefined;
