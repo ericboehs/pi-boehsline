@@ -13,6 +13,8 @@ import { beforeEach, test } from "node:test";
 import bg from "../extensions/bg/index.ts";
 import { registerBgCodemode } from "../extensions/bg/codemode.ts";
 import scheduler, { wakeableTimers } from "../packages/scheduler/extensions/session-scheduler.ts";
+import { claimTimerWake, setTimerWake } from "../packages/scheduler/extensions/lib/timer-wake.ts";
+import { defaultWakeDeps } from "../packages/scheduler/extensions/lib/wake.ts";
 import { indexPath, readSessionIndex } from "../packages/scheduler/extensions/lib/session-index.ts";
 import { lifecyclePath, readLifecycle } from "../packages/scheduler/extensions/lib/lifecycle.ts";
 import { processStart } from "../packages/scheduler/extensions/lib/process-identity.ts";
@@ -826,14 +828,68 @@ test("only the owner's own one-shot without --no-wake is wakeable", () => {
   assert.deepEqual(wakeableTimers([once("x", { paused: true })]), []);
 });
 
-test("switched off, pi behaves and writes as today; the index names wakeable timers only while it is on", async (t) => {
+for (const mode of ["absent", "off"]) {
+  test(`with the switch ${mode}, the index follows edits and cancellations without authorizing a claim`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW });
+    if (mode === "off") switchOn(false);
+    const session = makeSession();
+    saveTimers(session, [once("mine", { nextRunAt: NOW + HOUR }), once("other", { nextRunAt: NOW + 3 * HOUR })]);
+    const pi = await fakePi(session, [scheduler]).load();
+    await pi.start();
+    const row = (id, dueAt) => ({ id, dueAt, until: dueAt + 24 * HOUR });
+    const other = row("other", NOW + 3 * HOUR);
+    const check = (...rows) => {
+      const entry = readSessionIndex().index.sessions[session.id];
+      assert.deepEqual(entry.wakeable, rows);
+      assert.equal("since" in entry, false);
+    };
+    check(row("mine", NOW + HOUR), other);
+    await pi.commands.get("once").handler("edit mine 2h moved", pi.ctx);
+    check(row("mine", NOW + 2 * HOUR), other);
+    await pi.commands.get("once").handler("cancel mine", pi.ctx);
+    check(other);
+    await pi.shutdown();
+    check(other);
+
+    setTimerWake(true, NOW);
+    t.mock.timers.tick(3 * HOUR);
+    const deps = { ...defaultWakeDeps(import.meta.filename), env: { HOME: scratch } };
+    assert.deepEqual(await claimTimerWake(deps), { enabled: true, failures: [], chats: [], opened: [], muted: [] });
+  });
+}
+
+for (const [name, excluded] of [
+  ["loop", loop("again")],
+  ["agent timer", once("agent", { source: "agent" })],
+  ["paused timer", once("paused", { paused: true })],
+  ["--misfire=skip", once("skip", { misfire: "skip" })],
+  ["--no-wake", once("never", { timerWake: "never" })],
+]) {
+  test(`with waking off, the reminder index excludes ${name}`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW });
+    switchOn(false);
+    const session = makeSession();
+    const dueAt = NOW + HOUR;
+    saveTimers(session, [once("mine", { nextRunAt: dueAt }), { ...excluded, nextRunAt: dueAt }]);
+    const pi = await fakePi(session, [scheduler]).load();
+    await pi.start();
+    await pi.shutdown();
+    const entry = readSessionIndex().index.sessions[session.id];
+    assert.deepEqual(entry.wakeable, [{ id: "mine", dueAt, until: dueAt + 24 * HOUR }]);
+    assert.equal("since" in entry, false);
+  });
+}
+
+test("a live timer fires normally and the index follows the wake switch", async (t) => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW });
   const session = makeSession();
   saveTimers(session, [once("mine", { nextRunAt: NOW + HOUR })]);
   const pi = await fakePi(session, [guardian, scheduler]).load();
   await pi.start();
   assert.deepEqual(readdirSync(schedulerDir).sort(), ["session-timers.json", "sessions"], "neither timer-wake file");
-  assert.equal("wakeable" in readSessionIndex().index.sessions[session.id], false);
+  const entry = readSessionIndex().index.sessions[session.id];
+  assert.deepEqual(entry.wakeable, [{ id: "mine", dueAt: NOW + HOUR, until: NOW + 25 * HOUR }]);
+  assert.equal("since" in entry, false);
   assert.equal(pi.emitted.includes("approval-guardian:status"), false);
   t.mock.timers.tick(HOUR);
   await pi.quiet();
@@ -844,6 +900,7 @@ test("switched off, pi behaves and writes as today; the index names wakeable tim
   switchOn();
   t.mock.timers.tick(MIN);
   assert.deepEqual(readSessionIndex().index.sessions[session.id].wakeable, [{ id: timer.id, dueAt: timer.nextRunAt, until: timer.nextRunAt + 24 * HOUR }], "an open chat follows the switch within a minute");
+  assert.equal(readSessionIndex().index.sessions[session.id].since, NOW - 2 * HOUR);
   switchOn(true, NOW);
   t.mock.timers.tick(MIN);
   assert.equal(readSessionIndex().index.sessions[session.id].since, NOW);

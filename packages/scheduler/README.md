@@ -202,6 +202,8 @@ every session with timers also publishes a one-line entry to
 
 - Metadata only: no prompts ever go in it, so a process that reads it learns
   when a session is next due and nothing about what you scheduled.
+- `wakeable` lists your eligible one-shot reminders even when waking is off;
+  only when waking is on does the index include the `since` timestamp required to claim them.
 - `count` is unpaused timers; `nextWakeDueAt` and `wake` cover the tasks asking
   to be woken, strongest level wins (`always` > `crash`); `nextAlwaysDueAt` is
   the earliest `always` one alone, the only one that may reopen a session you

@@ -1071,7 +1071,8 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
       ...(wakeTasks.length > 0 ? { nextWakeDueAt: Math.min(...wakeTasks.map((task) => task.nextRunAt)) } : {}),
       ...(alwaysTasks.length > 0 ? { nextAlwaysDueAt: Math.min(...alwaysTasks.map((task) => task.nextRunAt)) } : {}),
       ...(wake ? { wake } : {}),
-      ...(since !== null ? { since, wakeable: wakeableTimers(armed) } : {}),
+      wakeable: wakeableTimers(armed),
+      ...(since !== null ? { since } : {}),
     });
 
     const { error } = updateSessionIndex(sessionId, entry, {

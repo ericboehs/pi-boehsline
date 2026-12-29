@@ -70,8 +70,8 @@ export interface SessionIndexEntry {
   nextAlwaysDueAt?: number;
   /** `always` > `crash` > absent, over the unpaused tasks. */
   wake?: WakeLevel;
-  /** Written only while the timer wake is on. Without it the chat is never woken. */
   wakeable?: WakeableTimer[];
+  /** Written only while the timer wake is on. Without it the chat is never woken. */
   since?: number;
   /** Unpaused tasks. Zero means the entry is removed. */
   count: number;
