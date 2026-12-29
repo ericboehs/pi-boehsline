@@ -557,7 +557,7 @@ export function createWatchers(opts: HostOptions = {}) {
 			const fresh = out.events.map((e) => forceInfo(e, w.cfg.me)).filter((e) => !w.seen.has(e.id) && !w.pendingIds.has(e.id));
 			const host = readHost(w.dir);
 			const backlog = host.lastPollAt === undefined || started_ - host.lastPollAt > BACKLOG_AFTER_MS;
-			if (!backlog || (!fresh.length && !w.pendingIds.size)) writeHost(w.dir, { lastPollAt: started_ });
+			writeHost(w.dir, backlog && (fresh.length || w.pendingIds.size) ? host : { lastPollAt: started_ });
 			if (backlog && fresh.length) {
 				// First run, or away a long while: one count, not a flood.
 				const ids = [...new Set(fresh.map((e) => e.id))];
