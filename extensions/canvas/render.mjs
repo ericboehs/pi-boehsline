@@ -673,7 +673,14 @@ export function renderMarkdown(text, opts = {}) {
   // live document owns would already start an <img> fetch). What survives is
   // appended to the detached div this returns.
   const tpl = document.createElement("template");
-  tpl.innerHTML = window.DOMPurify.sanitize(taskBoxes(window.marked.parse(text, { gfm: true })), MD_CLEAN);
+  const html = taskBoxes(window.marked.parse(text, opts.prOrigin === undefined ? { gfm: true } : { gfm: true, breaks: true }));
+  if (opts.prOrigin === undefined) tpl.innerHTML = window.DOMPurify.sanitize(html, MD_CLEAN);
+  else {
+    tpl.innerHTML = html;
+    preparePrHtml(tpl.content, opts.prOrigin);
+    tpl.innerHTML = window.DOMPurify.sanitize(tpl.innerHTML, PR_CLEAN);
+    cleanPrAttributes(tpl.content, opts.prOrigin);
+  }
   for (const bad of tpl.content.querySelectorAll("picture, source, video, audio, track")) bad.remove();
   // Dropping the attribute is what stops the fetch; the element (and its text)
   // stays, so <td background> keeps its cell.
@@ -2764,9 +2771,8 @@ function floorMermaid(svg) {
 // Flag, a Tapback) arm on the first tap and send on a "Send?" chip, so a phone
 // scroll that grazes one can't fire a prompt.
 //
-// Nothing here builds HTML: every string is a text node (at most inline or
-// mentionTokens) and only http(s) links, #rrggbb colours and tone names reach an
-// attribute, so a hostile body, title, subject or patch stays text.
+// Widgets build text nodes directly, delegating formatted PR and email bodies
+// to the shared sanitizing renderers.
 
 const CW_HEX = /^#[0-9a-f]{6}$/i;
 const CW_TONE = /^(ok|warn|bad|accent|dim|c[1-8])$/;
@@ -3254,24 +3260,58 @@ function prIdentity(spec) {
   return `${prOrigin(spec.url).slice(8)}/${String(spec.repo).toLowerCase()}#${spec.number}`;
 }
 
-function prDescription(text, origin) {
-  const out = h("div", { class: "cw-card-body pr-description" });
-  let block, list;
-  for (const line of cwText(text).split("\n")) {
-    if (line.startsWith("```")) {
-      if (block) block = null;
-      else { block = h("pre"); out.append(block); }
-      list = null;
-    } else if (block) block.append(`${line}\n`);
-    else if (/^[-*] /.test(line)) {
-      if (!list) { list = h("ul"); out.append(list); }
-      list.append(h("li", {}, cwRich(line.slice(2), origin)));
-    } else {
-      list = null;
-      if (line.trim()) out.append(h(/^#{1,6} /.test(line) ? "h4" : "p", {}, cwRich(line.replace(/^#{1,6} /, ""), origin)));
+const PR_CLEAN = {
+  ...MD_CLEAN,
+  ALLOWED_TAGS: "p div span h1 h2 h3 h4 h5 h6 strong b em i del s strike code pre ul ol li blockquote table thead tbody tfoot tr th td hr br a sub sup details summary".split(" "),
+  ALLOWED_ATTR: ["href", "open", "class", "start"],
+  ALLOW_ARIA_ATTR: false,
+  ALLOW_DATA_ATTR: false,
+};
+
+function preparePrHtml(root, origin) {
+  const depths = new WeakMap();
+  for (const n of root.querySelectorAll("*")) {
+    const depth = (depths.get(n.parentElement) || 0) + 1;
+    if (depth > 100) throw new RangeError();
+    depths.set(n, depth);
+  }
+  for (const n of root.querySelectorAll("script,style,button,textarea,select,iframe,video,audio,object,svg,math")) n.remove();
+  for (const img of root.querySelectorAll("img")) img.replaceWith(img.getAttribute("alt") || "");
+  for (const a of root.querySelectorAll("a")) {
+    const href = a.getAttribute("href") || "";
+    const site = prOrigin(href);
+    if (origin === "https://github.com" && site === "https://redirect.github.com") {
+      const url = new URL(href);
+      url.hostname = "github.com";
+      a.setAttribute("href", url.href);
+    } else if (!site || site !== origin) {
+      if (href && a.textContent.trim() !== href) a.append(` (${href})`);
+      a.replaceWith(...a.childNodes);
     }
   }
-  return out;
+}
+
+function cleanPrAttributes(root, origin) {
+  for (const n of root.querySelectorAll("*")) {
+    for (const attr of n.getAttributeNames()) {
+      if (attr === "open" && n.localName === "details") continue;
+      if (attr === "start" && n.localName === "ol") continue;
+      if (attr === "class" && n.matches("pre > code") && /^language-[\w.+-]+$/.test(n.className)) continue;
+      if (attr === "href" && n.localName === "a" && origin && prOrigin(n.getAttribute(attr)) === origin) continue;
+      n.removeAttribute(attr);
+    }
+  }
+}
+
+function prBody(text, origin, opts) {
+  const source = cwText(text);
+  try {
+    const body = renderMarkdown(source, { prOrigin: origin, onCopy: opts.onCopy });
+    body.className = "pr-body";
+    return body;
+  } catch {
+    return h("div", { class: "pr-body" }, h("pre", {}, source));
+  }
 }
 
 const prReviews = new Map();
@@ -3364,16 +3404,17 @@ function cwGithubPr(spec, opts) {
   };
   const shown = (list, total, noun) => list.length < total ? [h("div", { class: "cw-hint" }, `${list.length} of ${total} ${noun} shown`)] : [];
   const convPane = () => {
-    const out = [h("div", { class: "cw-card" }, h("div", { class: "cw-card-head" }, `@${cwLine(spec.author, 80) || "author"} opened this pull request${age(spec.createdAt)}${spec.edited ? " · edited" : ""}`), prDescription(spec.body || "No description", origin)), ...shown(history, spec.reviewCount, "reviews"), ...shown(threads, spec.threadCount, "threads"), ...shown(comments, spec.commentCount, "comments")];
+    const body = text => prBody(text, origin, opts);
+    const out = [h("div", { class: "cw-card" }, h("div", { class: "cw-card-head" }, `@${cwLine(spec.author, 80) || "author"} opened this pull request${age(spec.createdAt)}${spec.edited ? " · edited" : ""}`), h("div", { class: "cw-card-body" }, body(spec.body || "No description"))), ...shown(history, spec.reviewCount, "reviews"), ...shown(threads, spec.threadCount, "threads"), ...shown(comments, spec.commentCount, "comments")];
     if (spec.decision === "REVIEW_REQUIRED") out.push(h("div", { class: "cw-check" }, reviewText));
     for (const r of history) out.push(h("div", { class: "cw-card" },
       h("div", { class: "cw-card-head" }, `${cwLine(r.author, 80)} ${{ APPROVED: "approved", CHANGES_REQUESTED: "asked for changes" }[r.state] || "reviewed"}${age(r.at)}`),
-      r.body ? h("div", { class: "cw-card-body cw-pre" }, cwRich(r.body, origin)) : null));
+      r.body ? h("div", { class: "cw-card-body" }, body(r.body)) : null));
     threads.forEach((t, index) => {
       const act = (label, kind) => cwAction(label, kind === "ask" ? "cw-primary" : "", () => widgetPrompt("github-pr", spec, { kind, index }), opts, () => markSent("Sent thread request to pi"));
       out.push(h("div", { class: "cw-card pr-thread" }, h("div", { class: "cw-card-head" }, `${cwLine(t.author, 80)}${age(t.at)}`),
         h("div", { class: "cw-card-body" }, h("div", { class: "cw-mono pr-dim" }, `${cwLine(t.file, 300)}, line ${t.line ?? "?"}`),
-          h("p", { class: "cw-pre" }, cwRich(t.body, origin)), t.resolved ? h("b", { class: "pr-ok" }, "Resolved") : h("div", { class: "cw-btns" }, widgetPrompt('github-pr', spec, {kind:'resolve',index}) ? act("Resolve", "resolve") : null, act(`Ask ${chatName || "chat"}`, "ask")))));
+          body(t.body), t.resolved ? h("b", { class: "pr-ok" }, "Resolved") : h("div", { class: "cw-btns" }, widgetPrompt('github-pr', spec, {kind:'resolve',index}) ? act("Resolve", "resolve") : null, act(`Ask ${chatName || "chat"}`, "ask")))));
     });
     for (const c of comments) {
       const author = cwLine(c.author, 80) || "someone";
@@ -3382,7 +3423,7 @@ function cwGithubPr(spec, opts) {
           "div",
           { class: "cw-card" },
           h("div", { class: "cw-card-head" }, h("span", { class: "cw-card-author" }, c.avatarData ? cwAvatar(author, null, "cw-av-sm", c.avatarData) : null, h("b", {}, `@${author}`), ` commented${age(c.at)}`)),
-          h("div", { class: "cw-card-body cw-pre" }, cwRich(c.body, origin)),
+          h("div", { class: "cw-card-body" }, body(c.body)),
           c.reactions?.length ? cwReactionRow(c.reactions, (item, on) => widgetPrompt("github-pr", spec, { kind: "reaction", emoji: item.e, on, author }), opts) : null,
         ),
       );

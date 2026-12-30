@@ -1406,7 +1406,67 @@ test('fake conflicts outrank failures, link to Files and send no external conten
   assert.match(text(el.querySelector('.cw-pane')),/^Merge conflicts/);
 });
 
-for (const resolved of [true,false]) test(`fake thread resolved=${resolved} renders formatted description, review and safe actions`,()=>{
+function fakePrHost(t) {
+  const { marked, DOMPurify } = window;
+  t.after(() => Object.assign(window, { marked, DOMPurify }));
+  const host = stubHost();
+  host.marked.parse = (source, options) => {
+    host.options = options;
+    return source.replace(/^## (.+)\n- (.+)\n- (.+)$/m, '<h2>$1</h2><ul><li>$2</li><li>$3</li></ul>')
+      .replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>');
+  };
+  return host;
+}
+
+function fakeConversation(body, opts = {}, extra = {}) {
+  const el = render.renderWidget({ ...PR_SPEC, url: 'https://github.com/acme/widgets/pull/418', body, comments: [], ...extra }, opts);
+  click(el.querySelector('[data-open=conv]'));
+  return el.querySelector('.cw-pane');
+}
+
+test('fake PR uses GFM with breaks and native folds for all four bodies', t => {
+  const host = fakePrHost(t);
+  const body = readFileSync(new URL('./fixtures/pr-body.md', import.meta.url), 'utf8');
+  const pane = fakeConversation(body, {}, { reviews: [{body}], threads: [{body}], comments: [{body}] });
+  assert.deepEqual(host.options, { gfm: true, breaks: true });
+  assert.equal(host.calls.length, 4);
+  assert.equal(pane.querySelectorAll('.pr-body').length, 4);
+  for (const block of pane.querySelectorAll('.pr-body')) {
+    assert.equal(block.closest('.cw-pre'), null);
+    assert.equal(block.querySelector('a').href, 'https://github.com/ruby/setup-ruby');
+    assert.equal(block.querySelector('blockquote h2').textContent, 'v1.349.0');
+    assert.equal(block.querySelector('ul li a').href, 'https://github.com/ruby/setup-ruby/pull/994');
+    const fold = block.querySelector('details');
+    assert.equal(fold.open, false);
+    fold.querySelector('summary').click();
+    assert.equal(fold.open, true);
+    fold.querySelector('summary').click();
+    assert.equal(fold.open, false);
+  }
+});
+
+test('fake PR keeps formatted prose, open folds, tasks and copyable fences without drawing diagrams', t => {
+  fakePrHost(t);
+  let copied;
+  const pane = fakeConversation('<details open><summary>Changes</summary><p><strong>b</strong><em>i</em><del>d</del><br><sub>s</sub><sup>t</sup><kbd>Esc</kbd></p><hr><ol><li><ul><li><input checked="" disabled="" type="checkbox"></li></ul></li></ol><table><tr><td>x</td></tr></table><pre><code class="language-mermaid">diagram</code></pre></details>', { onCopy: s => copied = s, mermaid: assert.fail });
+  assert.ok(pane.querySelector('details').open);
+  for (const selector of ['p strong','em','del','br','sub','sup','hr','ol ul li','table td','pre code.language-mermaid']) assert.ok(pane.querySelector(selector), selector);
+  assert.equal(pane.querySelector('kbd,input'), null);
+  assert.match(text(pane), /Esc☑/);
+  pane.querySelector('.copy').click();
+  assert.equal(copied, 'diagram');
+});
+
+for (const missing of ['marked','DOMPurify','parse error','deep HTML']) test(`fake PR preserves plain text on fallback: ${missing}`, t => {
+  fakePrHost(t);
+  if (missing === 'parse error') window.marked.parse = () => { throw new RangeError(); };
+  else if (missing !== 'deep HTML') window[missing] = undefined;
+  const body = '<details>'.repeat(600) + 'unfinished <a href="';
+  assert.equal(fakeConversation(body).querySelector('.pr-body pre').textContent, body);
+});
+
+for (const resolved of [true,false]) test(`fake thread resolved=${resolved} renders formatted description, review and safe actions`, t => {
+  fakePrHost(t);
   const opts = {};
   const sent = sends(opts);
   const el = render.renderWidget({...PR_SPEC,changedFiles:1,chatName:'Maple',url:'https://example.test/acme/widgets/pull/418',createdAt:'2020-01-01T00:00:00Z',edited:true,
@@ -1416,7 +1476,7 @@ for (const resolved of [true,false]) test(`fake thread resolved=${resolved} rend
   click([...el.querySelectorAll('[data-open=conv]')].at(-1));
   const pane=el.querySelector('.cw-pane');
   assert.match(text(pane.firstElementChild),/ago · edited/);
-  assert.equal(pane.querySelector('h4').textContent,'Hello');
+  assert.equal(pane.querySelector('h2').textContent,'Hello');
   assert.equal(pane.querySelector('li code').textContent,'safe');
   assert.equal(pane.querySelectorAll('a').length,1);
   assert.equal(el.querySelector('.pr-menu').lastElementChild.textContent,'Open on GitHub');
@@ -1633,7 +1693,8 @@ test('fake PR drafts coexist across hosts and numbers', () => {
   assert.equal(draw('code.test',7).querySelector('.pr-comment').value,'mine');
 });
 
-test('fake PR prose links only to own HTTPS origin', () => {
+test('fake PR prose links only to own HTTPS origin', t => {
+  fakePrHost(t);
   const body = '[outside](https://other.test/a) [inside](https://code.test/x)';
   const el = render.renderWidget({...PR_SPEC,body,url:'https://code.test/o/r/pull/1',reviews:[{body}],threads:[{body}],comments:[{body}]});
   click(el.querySelector('[data-open=conv]'));
@@ -1737,7 +1798,8 @@ test("fake live updates keep the open review, summary, queued and in-progress wo
   assert.equal(other.querySelector(".cw-pr-details").hidden, true);
 });
 
-test("renderWidget's github-pr queues inline review comments and sends the whole review", () => {
+test("renderWidget's github-pr queues inline review comments and sends the whole review", t => {
+  fakePrHost(t);
   const opts = {};
   const sent = sends(opts);
   const el = render.renderWidget(PR_SPEC, opts);

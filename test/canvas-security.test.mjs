@@ -16,6 +16,8 @@ import { join } from "node:path";
 import { Writable } from "node:stream";
 import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
+import { JSDOM } from "jsdom";
+import { renderMarkdown } from "../extensions/canvas/render.mjs";
 
 const ROOT_DIR = fileURLToPath(new URL("..", import.meta.url));
 const DAEMON = join(ROOT_DIR, "extensions/canvas/daemon.mjs");
@@ -752,6 +754,41 @@ test("/canvas opens Canvas.app when there is one, else drives Safari", async () 
 });
 
 // ── one markdown renderer ────────────────────────────────────────────────────
+
+function fakePrMarkdown(t, html, prOrigin = 'https://github.com') {
+  const { window } = new JSDOM();
+  const { document } = window;
+  Object.assign(globalThis, { window, document });
+  t.after(() => { window.close(); delete globalThis.window; delete globalThis.document; });
+  window.marked = { parse: source => source };
+  window.DOMPurify = { sanitize(source, policy) {
+    const tpl = document.createElement('template');
+    tpl.innerHTML = source;
+    for (const node of tpl.content.querySelectorAll('*')) {
+      if (!policy.ALLOWED_TAGS?.includes(node.localName)) node.replaceWith(...node.childNodes);
+    }
+    return tpl.innerHTML;
+  } };
+  return renderMarkdown(html, { prOrigin });
+}
+
+test('fake PR drops active content and keeps unknown prose and image alt only', t => {
+  const el = fakePrMarkdown(t, '<script>bad</script><style>bad</style><form><button>bad</button><input></form><video>bad</video><iframe>bad</iframe><unknown>ok</unknown><img src="/pixel" alt="picture"><img src="data:,x">');
+  assert.equal(el.textContent, 'okpicture');
+  assert.equal(el.querySelector('*'), null);
+});
+
+test('fake PR strips supplied widget attributes even from allowed tags', t => {
+  const el = fakePrMarkdown(t, '<p class="cw-btn" id="x" name="y" style="display:none" role="button" aria-label="x" data-open="conv" onclick="bad()">words</p>');
+  assert.equal(el.querySelector('p').outerHTML, '<p>words</p>');
+});
+
+for (const site of ['https://github.com', 'https://code.test']) test(`fake PR limits redirect rewriting and links for ${site}`, t => {
+  const dest = 'https://redirect.github.com/o/r?q=1#part';
+  const el = fakePrMarkdown(t, `<a href="${dest}">change</a><a href="https://user@github.com/x">user</a><a href="http://github.com/x">http</a><a href="https://other.test">https://other.test</a><a href="/relative">path</a><a href="javascript:void(0)">bad</a>`, site);
+  assert.deepEqual([...el.querySelectorAll('a')].map(a => a.href), site === 'https://github.com' ? ['https://github.com/o/r?q=1#part'] : []);
+  assert.equal(el.textContent, (site === 'https://github.com' ? 'change' : `change (${dest})`) + 'user (https://user@github.com/x)http (http://github.com/x)https://other.testpath (/relative)bad (javascript:void(0))');
+});
 
 test("page.mjs renders markdown through render.mjs: no sanitize policy of its own", () => {
   const page = readFileSync(join(ROOT_DIR, "extensions/canvas/page.mjs"), "utf8");

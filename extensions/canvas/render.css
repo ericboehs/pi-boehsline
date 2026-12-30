@@ -495,10 +495,20 @@ button.cw-pill.cw-armed, button.cw-tap.cw-armed { outline: 2px solid var(--cw-ac
 .cw-pr .pr-menu button { width: 100%; min-height: 46px; text-align: left; padding: 6px 15px; font: 15px -apple-system, system-ui, sans-serif; border: 0; border-radius: 0; border-bottom: 1px solid var(--cw-line); background: none; color: var(--cw-ink); overflow-wrap: anywhere; }
 .cw-pr .pr-menu .cw-send-review { color: var(--cw-accent); }
 .cw-pr .pr-menu a { display: flex; min-height: 46px; align-items: center; padding: 0 15px; color: var(--cw-accent); font-size: 15px; }
-.cw-pr .pr-description :is(p,h4,ul) { margin: 6px 0; }
-.cw-pr .pr-description ul { padding-left: 18px; }
-.cw-pr .pr-description pre { white-space: pre-wrap; }
-.cw-pr .pr-description, .cw-pr .pr-thread, .cw-pr .cw-branch { overflow-wrap: anywhere; white-space: normal; }
+.cw-pr .pr-body, .cw-pr .pr-thread, .cw-pr .cw-branch { overflow-wrap: anywhere; white-space: normal; }
+.cw-pr .pr-body { min-width: 0; overflow-x: auto; }
+.cw-pr .pr-body :is(p,h1,h2,h3,h4,h5,h6,ul,ol,blockquote,table,pre) { margin: 6px 0; }
+.cw-pr .pr-body :is(h1,h2,h3,h4,h5,h6) { font-size: 14px; line-height: 1.35; }
+.cw-pr .pr-body :is(ul,ol) { padding-inline-start: 22px; }
+.cw-pr .pr-body blockquote { border-inline-start: 3px solid var(--cw-line); padding-inline-start: 10px; color: var(--cw-dim); }
+.cw-pr .pr-body summary { min-height: 44px; padding-block: 12px; cursor: pointer; font-weight: 600; }
+.cw-pr .pr-body :is(table,pre) { display: block; max-width: 100%; overflow-x: auto; }
+.cw-pr .pr-body table { border-collapse: collapse; overflow-wrap: normal; }
+.cw-pr .pr-body :is(td,th) { padding: 5px 8px; border: 1px solid var(--cw-line); }
+.cw-pr .pr-body pre { white-space: pre; padding: 8px; background: var(--cw-soft); border-radius: 6px; }
+.cw-pr .pr-body > pre { white-space: pre-wrap; }
+.cw-pr .pr-body pre code { background: none; padding: 0; }
+.cw-pr .pr-body .code-head { justify-content: space-between; color: var(--cw-dim); }
 .cw-pr .cw-head .cw-title { overflow-wrap: anywhere; }
 .cw-pr .pr-form, .cw-pr .cw-merge-question:not(:empty) { padding: 10px; }
 .cw-pr .cw-merge-question { overflow-wrap: anywhere; }
