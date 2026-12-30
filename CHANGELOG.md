@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- The nightly memory review also merges duplicate facts and archives facts a newer one replaced (same scope only, at most 10 a night, restorable for 30 days). The example uses an Anthropic model.
+
 ### Fixed
 
 - Canvas no longer posts a pending issue comment again on Close. Other cards stay editable while an instruction is sending.
