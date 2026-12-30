@@ -38,6 +38,7 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { optIn } from "../../../lib/opt-in.ts";
 import * as fifo from "./queue.ts";
+import { PROMPT_STARTING_MS } from "../../../lib/prompt-starting.ts";
 import { ownerName } from "../../../lib/owner-name.ts";
 import { sanitize, sliceChars, squash } from "../../../lib/text.ts";
 import { installRemoteDialogs, originalDialogs, type DialogTool } from "../../../lib/remote-dialogs.ts";
@@ -3457,7 +3458,6 @@ let compacting: string | null = null;
 // so for a moment a sent prompt is neither streaming nor busy. A locked phone's close counts it as
 // running for a while.
 let inputAt = 0;
-const PROMPT_STARTING_MS = 10_000;
 // How long a compaction may hold the phone's words before they go back to it, unsent (dropHeld):
 // a compaction that never ends mustn't swallow them.
 const HELD_MAX_MS = 10 * 60_000;

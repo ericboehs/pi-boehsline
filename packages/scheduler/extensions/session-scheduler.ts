@@ -11,6 +11,7 @@ import { Type } from "typebox";
 // top of the commands, so it reads the same boehsline.json `enable` list (and
 // shows up in /boehsline) as every other opt-in.
 import { enabled, loadConfig, optIns, settingsFor } from "../../../lib/config.ts";
+import { PROMPT_STARTING_MS } from "../../../lib/prompt-starting.ts";
 import { activateToolSearch } from "../../../lib/tool-search.ts";
 
 import {
@@ -90,6 +91,7 @@ type NoticeLevel = "info" | "warning" | "error";
 interface QueuedFire {
   task: ScheduledTask;
   after?: number;
+  deadline?: number | "refused" | "busy";
   /** Set when the fire is late: it carries the "was due at" prefix. */
   late?: LateFire;
 }
@@ -442,7 +444,7 @@ export function planRestore(
     due.push({ task, late });
   }
 
-  const priority = new Set(wakeableTimers(tasks).map(({ id }) => id));
+  const priority = new Set(wakeableTimers(tasks).filter(timer => timer.dueAt <= now && now < timer.until).map(({ id }) => id));
   due.sort((left, right) => Number(priority.has(right.task.id)) - Number(priority.has(left.task.id))
     || left.late.dueAt - right.late.dueAt);
   const catchUps = due.slice(0, MAX_CATCHUPS);
@@ -562,23 +564,27 @@ function readSnapshot(ctx: ExtensionContext): ScheduledTask[] {
     }
     const messages = userTexts(ctx, index + 1);
     // A prompt sent as written carries no id: the same words count only from its due time on.
-    return valid.filter(task => task.kind !== "once" || !(
-      userTexts(ctx, index + 1, task.nextRunAt).includes(deliveryText(task)) || messages.some(text =>
-        text.startsWith(`[Scheduled task ${task.id} ${task.source === "agent" ? "(one-shot)" : "was due at "}`)
-        && text.endsWith(`]\n${task.prompt}`)
-      )
-    )).map(task => ({ ...task }));
+    return valid.filter(task => {
+      if (task.kind !== "once" || task.paused) return true;
+      const match = messages.findIndex(({ at, texts }) => texts.some(text =>
+        (at >= task.nextRunAt && text === deliveryText(task)) ||
+        (text.startsWith(`[Scheduled task ${task.id} ${task.source === "agent" ? "(one-shot)" : "was due at "}`)
+          && text.endsWith(`]\n${task.prompt}`))));
+      if (match < 0) return true;
+      messages.splice(match, 1);
+      return false;
+    }).map(task => ({ ...task }));
   }
 
   return [];
 }
 
-function userTexts(ctx: ExtensionContext, after: number, since?: number): string[] {
-  return ctx.sessionManager.getBranch().slice(after).flatMap(entry => {
+function userTexts(ctx: ExtensionContext, after: number) {
+  return ctx.sessionManager.getBranch().slice(after).flatMap((entry, offset) => {
     if (entry.type !== "message" || entry.message.role !== "user") return [];
-    if (since !== undefined && !(Date.parse(entry.timestamp) >= since)) return [];
     const { content } = entry.message;
-    return typeof content === "string" ? [content] : content.flatMap(part => part.type === "text" ? [part.text] : []);
+    const texts = typeof content === "string" ? [content] : content.flatMap(part => part.type === "text" ? [part.text] : []);
+    return [{ index: after + offset, at: Date.parse(entry.timestamp), texts }];
   });
 }
 
@@ -1178,9 +1184,17 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
   };
 
   const confirmDeliveries = (ctx: ExtensionContext) => {
-    for (const [id, fire] of pending) {
+    const attempts = [...pending.values()].filter(fire => fire.after !== undefined).reverse();
+    if (!attempts.length) return;
+    const end = ctx.sessionManager.getBranch().length;
+    const messages = userTexts(ctx, Math.min(...attempts.map(fire => fire.after!)));
+    for (const fire of attempts) {
       const { task, late, after } = fire;
-      if (after === undefined || !userTexts(ctx, after).includes(deliveryText(task, late))) continue;
+      const id = task.id;
+      const match = messages.findIndex(({ index, texts }) => index >= after! && texts.includes(deliveryText(task, late)));
+      fire.after = end;
+      if (match < 0) continue;
+      messages.splice(match, 1);
       pending.delete(id);
       if (task.kind === "once") {
         tasks = tasks.filter(candidate => candidate.id !== id);
@@ -1196,37 +1210,52 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     }
   };
 
+  const watchAttempt = (ctx: ExtensionContext, fire: QueuedFire) => {
+    const id = fire.task.id;
+    const deadline = fire.deadline = Date.now() + PROMPT_STARTING_MS;
+    setTimeout(() => {
+      if (pending.get(id) !== fire || fire.deadline !== deadline) return;
+      confirmDeliveries(ctx);
+      if (!pending.has(id)) return;
+      if (!ctx.isIdle() || ctx.hasPendingMessages?.()) {
+        fire.deadline = "busy";
+        return;
+      }
+      fire.deadline = "refused";
+      notice(ctx, `Scheduled task ${id} not sent; waiting for the next turn or reopen`, "warning");
+      drainPending();
+    }, PROMPT_STARTING_MS).unref?.();
+  };
+
   const drainPending = () => {
     const ctx = activeCtx;
     if (!ctx || !ctx.isIdle() || ctx.hasPendingMessages?.()) return;
+    for (const fire of pending.values()) {
+      if (fire.deadline === "busy") watchAttempt(ctx, fire);
+      if (typeof fire.deadline === "number") return;
+    }
     for (const [id, fire] of pending) {
-      if (fire.after !== undefined) continue;
-      fire.after = ctx.sessionManager.getBranch().length;
+      if (fire.deadline === "refused") continue;
       try {
         if ("model" in ctx && (!ctx.model || ctx.model.provider === "unknown")) {
           throw new Error("Select a model and sign in");
         }
+        fire.after = ctx.sessionManager.getBranch().length;
+        fire.deadline = Date.now() + PROMPT_STARTING_MS;
         pi.sendUserMessage(deliveryText(fire.task, fire.late), { deliverAs: "followUp" });
       } catch (error) {
+        delete fire.after;
+        fire.deadline = "refused";
         notice(ctx, `Could not deliver scheduled task ${id} (not sent): ${error instanceof Error ? error.message : String(error)}`, "error");
         continue;
       }
       confirmDeliveries(ctx);
-      if (pending.get(id) === fire) {
-        setTimeout(() => {
-          if (pending.get(id) !== fire || !ctx.isIdle() || ctx.hasPendingMessages?.()) return;
-          confirmDeliveries(ctx);
-          if (pending.has(id)) {
-            notice(ctx, `Scheduled task ${id} not sent; waiting for the next turn or reopen`, "warning");
-            drainPending();
-          }
-        }, 500).unref?.();
-      }
+      if (pending.has(id) && typeof fire.deadline === "number") watchAttempt(ctx, fire);
       return;
     }
   };
 
-  const deliveryStatus = (task: ScheduledTask) => pending.get(task.id)?.after !== undefined ? " · not sent" : "";
+  const deliveryStatus = (task: ScheduledTask) => pending.get(task.id)?.deadline === "refused" ? " · not sent" : "";
 
   /** One line per fire the restore refused, so a lost reminder is never silent. */
   const describeSkipped = (fire: SkippedFire): string => {
@@ -2003,10 +2032,18 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
       if (generation === current) confirmDeliveries(ctx);
     }, 0).unref?.();
   });
+  pi.on("agent_start", () => {
+    for (const fire of pending.values()) if (typeof fire.deadline === "number") fire.deadline = "busy";
+  });
   pi.on("agent_settled", (_event, ctx) => {
     activeCtx = ctx;
     confirmDeliveries(ctx);
-    if (!ctx.hasPendingMessages?.()) for (const fire of pending.values()) delete fire.after;
+    if (ctx.isIdle() && !ctx.hasPendingMessages?.()) for (const fire of pending.values()) {
+      if (fire.deadline === "refused" || (typeof fire.deadline === "number" && fire.deadline <= Date.now())) {
+        delete fire.after;
+        delete fire.deadline;
+      }
+    }
     // pi writes the session file with the first reply, so a session that had
     // none at restore time can be indexed now.
     if (indexedFile !== sessionFilePath(ctx)) writeIndex(ctx);

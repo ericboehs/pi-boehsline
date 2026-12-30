@@ -483,6 +483,7 @@ function temporaryDue(ids) {
 test("temporary silent refusal keeps the snapshot, index and list without blocking the next reminder", async t => {
   const ui = await mount({ branch: temporaryDue(["first", "second"]), idle: false });
   t.after(ui.shutdown);
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
   const accept = ui.pi.sendUserMessage;
   const attempts = [];
   ui.pi.sendUserMessage = (text, options) => {
@@ -494,8 +495,13 @@ test("temporary silent refusal keeps the snapshot, index and list without blocki
   assert.equal(latestTasks(ui).length, 2);
   assert.equal(readSessionIndex().index.sessions["session-a"].count, 2);
   await ui.run("once", "list");
+  assert.doesNotMatch(ui.notices.at(-1).message, /not sent/);
+  t.mock.timers.tick(9_999);
+  await ui.settle();
+  assert.equal(attempts.length, 1);
+  t.mock.timers.tick(1);
+  await ui.run("once", "list");
   assert.match(ui.notices.at(-1).message, /first .+not sent/);
-  await new Promise(resolve => setTimeout(resolve, 600));
   assert.match(ui.sent[0], /task second /);
   assert.deepEqual(latestTasks(ui).map(task => task.id), ["first"]);
   ui.setIdle(true);
@@ -511,10 +517,12 @@ for (const missing of ["model", "sign-in"]) {
   test(`temporary missing ${missing} leaves a reminder for reopen`, async t => {
     const ui = await mount({ branch: temporaryDue(["retry"]), idle: false });
     ui.ctx.model = missing === "model" ? undefined : { provider: "fake" };
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
     if (missing === "sign-in") ui.pi.sendUserMessage = () => {};
     ui.setIdle(true);
     await ui.settle();
-    if (missing === "sign-in") await new Promise(resolve => setTimeout(resolve, 600));
+    if (missing === "sign-in") t.mock.timers.tick(10_000);
+    t.mock.timers.reset();
     assert.deepEqual(ui.sent, []);
     assert.match(ui.notices.at(-1).message, /not sent/);
     await ui.shutdown();
@@ -524,6 +532,56 @@ for (const missing of ["model", "sign-in"]) {
     assert.deepEqual(latestTasks(reopened), []);
   });
 }
+
+test("temporary duplicate live reminders consume a single entry only once", async t => {
+  const ui = await mount();
+  t.after(ui.shutdown);
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  await ui.run("once", "1m same");
+  await ui.run("once", "1m same");
+  const first = latestTasks(ui)[0].id;
+  const accept = ui.pi.sendUserMessage;
+  ui.pi.sendUserMessage = () => {};
+  t.mock.timers.tick(60_000);
+  ui.pi.sendUserMessage = accept;
+  t.mock.timers.tick(10_000);
+  assert.deepEqual(ui.sent, ["same"]);
+  await ui.settle();
+  assert.deepEqual(latestTasks(ui).map(task => task.id), [first]);
+});
+
+test("temporary duplicate snapshot reminders consume a multipart entry only once", async t => {
+  const text = { type: "text", text: "same" };
+  const entry = { type: "message", timestamp: new Date().toISOString(), message: { role: "user", content: [text, text] } };
+  const ui = await mount({ branch: [...temporaryDue(["first", "second"]), entry] });
+  t.after(ui.shutdown);
+  assert.equal(ui.sent.length, 1);
+  assert.match(ui.sent[0], /task second /);
+});
+
+test("temporary slow preflight survives a settle and busy time does not count", async t => {
+  const ui = await mount({ branch: temporaryDue(["slow", "next"]), idle: false });
+  t.after(ui.shutdown);
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  const calls = [];
+  ui.pi.sendUserMessage = text => calls.push(text);
+  ui.setIdle(true);
+  await ui.settle();
+  t.mock.timers.tick(900);
+  await ui.settle();
+  assert.equal(calls.length, 1);
+  ui.setIdle(false);
+  await ui.handlers.agent_start({}, ui.ctx);
+  t.mock.timers.tick(12_000);
+  ui.setIdle(true);
+  await ui.settle();
+  t.mock.timers.tick(9_999);
+  assert.equal(calls.length, 1);
+  ui.entries.push({ type: "message", message: { role: "user", content: calls[0] } });
+  await ui.settle();
+  assert.equal(calls.length, 2);
+  assert.match(calls[1], /task next /);
+});
 
 test("temporary delayed entry confirms only its own reminder even across a crash", async t => {
   const ui = await mount({ branch: temporaryDue(["later"]), idle: false });
@@ -664,6 +722,15 @@ test("a re-arm less than a quarter interval away is skipped, intervals only", ()
     advanceRecurringTask(daily, now).nextRunAt,
     "unchanged for daily",
   );
+});
+
+test("temporary expired notice windows lose priority at the exact limit", () => {
+  const now = 100_000_000;
+  const tasks = Array.from({ length: 6 }, (_, i) => ({
+    id: String(i), kind: "once", prompt: "check", createdAt: 1, misfire: "always",
+    nextRunAt: i === 5 ? now - 1 : now - 86_400_000 - (4 - i),
+  }));
+  assert.deepEqual(planRestore(tasks, now, { catchUp: true }).catchUps.map(f => f.task.id), ["5", "0", "1", "2", "3"]);
 });
 
 test("temporary restore reserves five slots for notice candidates then older agent timers", () => {

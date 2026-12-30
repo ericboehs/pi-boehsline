@@ -78,7 +78,7 @@ next resume the session, rather than being dropped:
   re-arms to the next future slot from its interval — one catch-up, never a
   replay. After compaction succeeds or fails, queued fires resume as soon as
   pi is idle.
-- Missed fires eligible for a phone notice go first, then the others, oldest
+- Missed fires still within their phone notice window go first, then the others, oldest
   first within each group. They run one at a time, waiting for the agent
   to settle between them, and at most `5` per restore. The rest are skipped
   with a notice (a recurring timer among them still re-arms).
@@ -89,8 +89,10 @@ next resume the session, rather than being dropped:
   while paused, and tree navigation never catches up: an older branch can hold
   a slot that already fired.
 - A one-shot stays in the list, snapshot and index until its own user message
-  appears in the chat. If pi refuses it, the list says `not sent`. Other fires
-  can still run. It retries after the next turn or when you reopen the chat,
+  appears in the chat. One message settles only one timer, even on reopen.
+  Other fires wait while a prompt starts. If pi refuses it outright or stays
+  idle for 10 seconds without the message, the list says `not sent` and
+  other fires can run. It retries after the next turn or when you reopen the chat,
   subject to the catch-up limits. Its message found after the snapshot (for a
   timer you set: the same words, from the due time on) also prevents a repeat if
   pi exited before it could save the removal.
