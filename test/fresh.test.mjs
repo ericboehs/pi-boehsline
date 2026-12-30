@@ -163,6 +163,16 @@ function command(emit = () => {}, on = () => {}) {
   return ctx => handler("", ctx);
 }
 
+test('fake PR watch is not a fresh blocker', async () => {
+  let warning;
+  const run = command((event, req) => {
+    if (event === 'bg:list') req.reply([{ id: 'watch', name: 'Pull request #212', meta: { kind: 'watch' } }]);
+    if (event === 'fresh:check') req.block('other work');
+  });
+  await run({ sessionManager: { getSessionId: () => 'made-up' }, async waitForIdle() {}, ui: { notify(text) { warning = text; } } });
+  assert.equal(warning, '/fresh blocked:\nother work');
+});
+
 test("idle check precedes refusal for jobs, subagents, timers and live extension state", async () => {
   let idle = false, warning;
   const run = command((event, req) => {

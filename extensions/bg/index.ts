@@ -387,6 +387,7 @@ interface JobRecord {
 }
 
 interface Job extends JobRecord {
+	stop?: () => void;
 	quiet: boolean;
 	/** This instance holds the ChildProcess, whose exit event reports the job. */
 	own: boolean;
@@ -1135,6 +1136,7 @@ class BgPanel {
 	private jobList(): Job[] {
 		// Running first, then most recently started.
 		return this.deps.getJobs().sort((a, b) => {
+			if (!!a.stop !== !!b.stop) return a.stop ? 1 : -1;
 			const aDone = a.endedAt === undefined ? 0 : 1;
 			const bDone = b.endedAt === undefined ? 0 : 1;
 			return aDone - bDone || b.startedAt - a.startedAt;
@@ -1143,7 +1145,7 @@ class BgPanel {
 
 	private current(): Job | undefined {
 		const jobs = this.jobList();
-		return jobs.find((job) => job.id === this.selectedId) ?? jobs[0];
+		return this.selectedId ? jobs.find((job) => job.id === this.selectedId) : jobs[0];
 	}
 
 	/** Move the selection by `delta` rows, resolving through ids. */
@@ -1162,7 +1164,7 @@ class BgPanel {
 	private load(): void {
 		const job = this.current();
 		if (!job) return;
-		this.lines = tailLines(job.logPath, VIEWER_WINDOW_BYTES);
+		this.lines = job.stop ? [] : tailLines(job.logPath, VIEWER_WINDOW_BYTES);
 		if (this.follow) this.scroll = this.maxScroll();
 	}
 
@@ -1194,6 +1196,7 @@ class BgPanel {
 	private stopSelected(): void {
 		const job = this.current();
 		if (job && job.endedAt === undefined) this.deps.kill(job);
+		if (job?.stop) { this.selectedId = undefined; this.mode = "list"; }
 		this.invalidate();
 	}
 
@@ -1263,8 +1266,9 @@ class BgPanel {
 		const { theme } = this.deps;
 		const jobs = this.jobList();
 		if (this.selectedId === undefined) this.selectedId = jobs[0]?.id;
-		const active = jobs.filter((job) => job.endedAt === undefined).length;
-		const finished = jobs.length - active;
+		const work = jobs.filter(job => !job.stop);
+		const active = work.filter((job) => job.endedAt === undefined).length;
+		const finished = work.length - active;
 		const out = [
 			truncateToWidth(theme.fg("accent", "Background"), width),
 			truncateToWidth(
@@ -1274,8 +1278,9 @@ class BgPanel {
 			"",
 		];
 
-		jobs.forEach((job) => {
-			const status = ` (${statusOf(job)})`;
+		jobs.forEach((job, index) => {
+			if (index === work.length) out.push("", theme.fg("accent", "Watching"));
+			const status = job.stop ? "" : ` (${statusOf(job)})`;
 			const room = Math.max(10, width - visibleWidth(status) - 3);
 			const truncated = visibleWidth(job.command) > room;
 			const command = truncateToWidth(job.command, truncated ? room - 1 : room);
@@ -1305,6 +1310,7 @@ class BgPanel {
 			return this.renderList(width);
 		}
 
+		if (job.stop) return [job.name, `https://${job.meta?.host}/${job.meta?.repo}/pull/${job.meta?.pr}`, "x to stop · Esc to go back"].map(line => truncateToWidth(line, width));
 		const label = 10;
 		const wrap = Math.max(20, width - label);
 		const commandLines: string[] = [];
@@ -1435,11 +1441,13 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 	/** What other extensions see (`bg:jobs`, `bg:list`): every job past the foreground race, running or finished. */
+	const watches = new Map<string, Job>();
+	const rows = () => [...jobs.values(), ...watches.values()];
 	const snapshot = (includeQuiet = false) =>
-		[...jobs.values()]
+		rows()
 			.filter((job) => includeQuiet || !job.quiet)
-			.map(({ id, name, title, command, cwd, logPath, startedAt, endedAt, exitCode, signal, killedByUser }) => ({
-				id, name, ...(title ? { title } : {}), command, cwd, logPath, startedAt, endedAt, exitCode, signal, killedByUser,
+			.map(({ id, name, title, command, cwd, logPath, startedAt, endedAt, exitCode, signal, killedByUser, stop, meta }) => ({
+				...(stop ? { meta } : {}), id, name, ...(title ? { title } : {}), command, cwd, logPath, startedAt, endedAt, exitCode, signal, killedByUser,
 			}));
 	/** A job belongs to the open session only when both are known: an unknown owner is nobody's. */
 	const mine = (job: Job, session: unknown) =>
@@ -2011,6 +2019,7 @@ export default function (pi: ExtensionAPI) {
 
 	/** Stop a job's whole process group, only ever while its pid is provably still the job. */
 	function kill(job: Job): boolean {
+		if (job.stop) { job.stop(); return true; }
 		if (job.endedAt !== undefined || job.pid === undefined) return false;
 		const pid = job.pid;
 		const state = pidState(job, pid);
@@ -2287,7 +2296,7 @@ export default function (pi: ExtensionAPI) {
 
 	async function openPanel(ctx: ExtensionContext): Promise<void> {
 		if (!ctx.hasUI) return;
-		if (jobs.size === 0) {
+		if (jobs.size === 0 && !watches.size) {
 			ctx.ui.notify("No background jobs", "info");
 			return;
 		}
@@ -2297,7 +2306,7 @@ export default function (pi: ExtensionAPI) {
 				new BgPanel({
 					tui: tui as unknown as PanelDeps["tui"],
 					theme,
-					getJobs: () => [...jobs.values()],
+					getJobs: rows,
 					kill,
 					done: () => done(undefined),
 				}) as never,
@@ -2356,12 +2365,21 @@ export default function (pi: ExtensionAPI) {
 		persist(job);
 	});
 
+	pi.events.on("bg:watch", data => {
+		const row = data as Pick<Job, "id" | "name" | "startedAt" | "stop" | "meta">;
+		if (disposed || !row?.id || typeof row.stop !== "function" || row.meta?.kind !== "watch" || jobs.has(row.id)) return;
+		watches.set(row.id, { ...row, command: row.name, cwd: "", logPath: "", pid: undefined, sessionId, quiet: false, own: false, killedByUser: false });
+		pi.events.emit("bg:jobs", snapshot());
+	});
+	pi.events.on("bg:unwatch", data => {
+		if (watches.delete((data as { id: string })?.id)) pi.events.emit("bg:jobs", snapshot());
+	});
 	pi.events.on("bg:list", (data) => {
 		const req = data as { includeQuiet?: boolean; session?: unknown; reply?: (jobs: unknown) => void } | undefined;
 		if (req && "session" in req) {
 			const { session } = req;
 			req.reply?.(snapshot().flatMap((row) => {
-				const job = jobs.get(row.id);
+				const job = jobs.get(row.id) ?? watches.get(row.id);
 				return job && mine(job, session) ? [{ ...row, sessionId: session }] : [];
 			}));
 			return;
@@ -2373,7 +2391,7 @@ export default function (pi: ExtensionAPI) {
 			id?: unknown; session?: unknown; startedAt?: unknown; wake?: unknown; accepted?: boolean; reply?: (r: { killed: boolean; ended?: boolean }) => void;
 		} | undefined;
 		if (!req || typeof req.id !== "string" || req.accepted) return;
-		const job = jobs.get(req.id);
+		const job = jobs.get(req.id) ?? watches.get(req.id);
 		if (!job) return; // another instance (an adopted job's) may hold it
 		const scoped = "session" in req || "startedAt" in req;
 		if (scoped && (job.quiet || !mine(job, req.session) || req.startedAt !== job.startedAt)) return;
@@ -2468,6 +2486,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", async (event, ctx) => {
+		if (watches.size) { watches.clear(); pi.events.emit("bg:jobs", snapshot()); }
 		stopTimers();
 		if (ctx.mode === "tui") ctx.ui.setWidget(WIDGET_KEY, undefined);
 		const orphans = running();

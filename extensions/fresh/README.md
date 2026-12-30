@@ -29,7 +29,7 @@ the current session ID instead. This assumes trusted local session files.
 
 | Component | On `/fresh` |
 | --- | --- |
-| bg and subagent | Refuses and lists running jobs, including quiet jobs, `codemode_bg` scripts and background subagents. Foreground work settles first. |
+| bg and subagent | Ignores PR watches. Refuses and lists running jobs, including quiet jobs, `codemode_bg` scripts and background subagents. Foreground work settles first. |
 | Scheduler | Refuses with IDs and `/loop cancel <id>` for session timers, including paused ones. Durable host schedules keep their original creator ID. |
 | Canvas | Keeps the original `/s/<id>` page, sections, image signatures and inbox via `freshRoot` in the header, including repeated refreshes. Links guessed from the new ID are not aliases. |
 | todo | Same file and claim owner via the original ID or `PI_TODO_AGENT`. Do not run both sessions concurrently: they share the page and owner. |
@@ -37,7 +37,7 @@ the current session ID instead. This assumes trusted local session files.
 | botsun-owner | Normal resume handoff reuses the live connection and announces the new session file and ID. |
 | stash | Moves to the new session, so a draft is never in two stacks; the original's is then empty. |
 | goal, watch, meeting | Refuses while active. Meeting arming and skill-mode snapshots carry over. |
-| pr-tracker, tmux-attention | Not session-ID keyed; restart for the branch and pane. |
+| pr-tracker, tmux-attention | Restart for the branch and pane. PR watch preferences belong to the old session. |
 | memory | Durable store unchanged; frozen prompt block rebuilt, new writes attributed to new ID. |
 | session-icon | Carries the last branch look even before the cut; Botsun can update it. |
 | turn-timer, failover | Runtime counters and fallback attempts reset; current model persists. |

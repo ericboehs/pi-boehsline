@@ -1,30 +1,35 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { outcome, watch } from './watch.ts';
 import { piGit } from "../../lib/safe-git.ts";
 
 const SECTION_ID = "github-pr";
 const POLL_MS = 60_000;
+const budget = Symbol.for('pi-boehsline.pr-watch-events');
+const eventLooks = (globalThis as typeof globalThis & { [budget]?: Map<string,number[]> })[budget] ??= new Map<string,number[]>();
 const GH_TIMEOUT_MS = 15_000;
 const GIT_TIMEOUT_MS = 3_000;
 const FIELDS = "number,title,url,state,isDraft,reviewDecision,mergeStateStatus,statusCheckRollup,author,headRefName,baseRefName,headRefOid,additions,deletions,body,comments,changedFiles,id,createdAt,mergeable,reviews,reviewRequests,autoMergeRequest";
 
-const EXTRA = `query($id:ID!) { node(id:$id) { ... on PullRequest {
-  headRefOid lastEditedAt commits { totalCount } repository { autoMergeAllowed }
-  comments { totalCount } reviews { totalCount }
+const EXTRA = `query($id:ID!) { viewer { login } node(id:$id) { ... on PullRequest {
+  headRefOid lastEditedAt commits { totalCount } repository { autoMergeAllowed isPrivate }
+  comments(last:100) { totalCount nodes { id databaseId authorAssociation author { __typename } } }
+  reviews(last:100) { totalCount nodes { id databaseId authorAssociation } }
   reviewThreads(last:30) { totalCount nodes { isResolved path line originalLine comments(last:1) {
-    nodes { databaseId author { login } body createdAt }
+    nodes { id databaseId authorAssociation author { login __typename } body createdAt }
   } } }
 } } }`;
 
-type Reply = { author?: { login: string }; createdAt?: string; body: string; databaseId?: number };
+export type Reply = { id?: string; authorAssociation?: string; author?: { login: string; __typename?: string }; createdAt?: string; body: string; databaseId?: number };
 type Extra = {
   headRefOid: string; lastEditedAt?: string; commits?: { totalCount: number };
-  repository?: { autoMergeAllowed?: boolean };
-  comments?: { totalCount: number }; reviews?: { totalCount: number };
+  repository?: { autoMergeAllowed?: boolean; isPrivate?: boolean };
+  comments?: { totalCount: number; nodes?: Reply[] }; reviews?: { totalCount: number; nodes?: Reply[] };
   reviewThreads?: { totalCount: number; nodes: { isResolved: boolean; path: string; line?: number; originalLine?: number; comments: { nodes: Reply[] } }[] };
 };
 
-type Check = { name?: string; context?: string; description?: string; status?: string; conclusion?: string; state?: string };
+export type Check = { id?: string; completedAt?: string; createdAt?: string; targetUrl?: string; detailsUrl?: string; name?: string; context?: string; description?: string; status?: string; conclusion?: string; state?: string };
 export type Pr = {
+  viewer?: string;
   number: number;
   headRefOid?: string;
   headRefName?: string;
@@ -51,16 +56,6 @@ export type Pr = {
   statusCheckRollup?: Check[] | null;
 };
 export type Tracker = { title: string; id: string; state: string; note?: string; href: string };
-
-/** One check's outcome. CheckRuns carry status+conclusion; StatusContexts carry state. */
-function outcome(c: Check): "pass" | "fail" | "pending" | "skip" {
-  const v = String(c.conclusion || c.state || "").toUpperCase();
-  if (c.status && c.status.toUpperCase() !== "COMPLETED") return "pending";
-  if (["SUCCESS"].includes(v)) return "pass";
-  if (["NEUTRAL", "SKIPPED", "STALE"].includes(v)) return "skip";
-  if (["PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", ""].includes(v)) return "pending";
-  return "fail"; // FAILURE, ERROR, CANCELLED, TIMED_OUT, ACTION_REQUIRED, STARTUP_FAILURE
-}
 
 /** "8/8 checks passed", "1 of 8 checks failed", "3 of 8 checks running", or "" with no checks. */
 export function checksText(checks: Check[] | null | undefined): { text: string; failed: boolean } {
@@ -174,8 +169,30 @@ export default function prTracker(pi: ExtensionAPI) {
   let lastBody: string | undefined;
   let failures = 0;
   let retryAt = 0;
-  let activeUntil = 0;
-  let wanted: 'settle' | 'command' | undefined;
+  let settled = -Infinity;
+  let wanted: 'settle' | 'event' | 'deadline' | 'command' | undefined;
+  let eventTimer: ReturnType<typeof setTimeout> | undefined;
+  let eventAt = Infinity, lastLook = -Infinity;
+  const watcher = watch(pi, schedule, cancelEvent);
+  function cancelEvent() {
+    clearTimeout(eventTimer);
+    eventAt = Infinity;
+  }
+  function schedule(at?: number) {
+    const due = Math.max(at || lastLook + 30_000, Date.now(), retryAt);
+    if (!ctxRef || eventAt <= due) return;
+    const session = at === undefined ? ctxRef.sessionManager.getSessionId() : undefined;
+    const recent = session ? (eventLooks.get(session) ?? []).filter(time => time > due - 60 * POLL_MS) : [];
+    if (recent.length >= 40) return;
+    clearTimeout(eventTimer);
+    eventAt = due;
+    eventTimer = setTimeout(() => {
+      eventAt = Infinity;
+      if (session) eventLooks.set(session,[...recent,Date.now()]);
+      if (ctxRef) void kick(ctxRef, at ? 'deadline' : 'event');
+    }, Math.max(0, due - Date.now()));
+    eventTimer.unref?.();
+  }
   let refreshed = 0;
   let open = false; // the branch's PR is open: worth polling
   let running: Promise<void> | undefined;
@@ -193,7 +210,9 @@ export default function prTracker(pi: ExtensionAPI) {
 
   async function branchOf(cwd: string): Promise<string> {
     const r = await piGit(pi, ["symbolic-ref", "--quiet", "--short", "HEAD"], { cwd, timeout: GIT_TIMEOUT_MS }).catch(() => undefined);
-    return r?.code === 0 ? r.stdout.trim() : "";
+    if (r?.code === 1 && !r.killed) return '';
+    if (r?.code !== 0 || !r.stdout.trim()) throw Error('Branch unavailable');
+    return r.stdout.trim();
   }
 
   async function read(cwd: string, ...args: string[]) {
@@ -211,13 +230,23 @@ export default function prTracker(pi: ExtensionAPI) {
     }
     const url = new URL(JSON.parse(found.stdout).url);
     if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash || !/^\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(url.pathname)) throw Error("Invalid PR");
+    if (ctxRef === ctx) watcher.end(url.href);
     const pr: Pr = JSON.parse(await read(cwd, "pr", "view", url.href, "--json", FIELDS));
     if (pr.url !== url.href || !pr.id || !pr.headRefOid) throw Error("Missing head");
+    if (ctxRef === ctx && ['MERGED','CLOSED'].includes(pr.state)) watcher.end();
     if (ctxRef === ctx && lastBody && cached?.head !== `${pr.url}:${pr.headRefOid}`) await stale(ctx);
     const result = JSON.parse(await read(cwd, "api", "graphql", "--hostname", url.host, "-f", `query=${EXTRA}`, "-f", `id=${pr.id}`));
     if (result.errors?.length || !result.data?.node) throw Error("Incomplete response");
     if (result.data.node.headRefOid !== pr.headRefOid) throw changed;
+    pr.viewer = result.data.viewer?.login;
     pr.extra = result.data.node;
+    for (const field of ['comments','reviews'] as const) {
+      const details = new Map(pr.extra?.[field]?.nodes?.map(c => [c.id,c]));
+      for (const c of pr[field] ?? []) {
+        const info = details.get(c.id);
+        if (info) Object.assign(c,info,{author:{...c.author,...info.author}});
+      }
+    }
     return pr;
   }
   const changed = Error("Head changed");
@@ -229,19 +258,25 @@ export default function prTracker(pi: ExtensionAPI) {
   }
 
   async function refresh(ctx: ExtensionContext, reason: string): Promise<void> {
-    if (reason !== 'command' && Date.now() < retryAt) return;
+    if (reason === 'poll' && eventAt <= Date.now()) return;
+    if (reason === 'event' && Date.now() < Math.max(lastLook + 30_000, retryAt)) return schedule(0);
     if (reason === 'start') await stale(ctx);
     const branch = await branchOf(ctx.cwd);
     if (ctxRef !== ctx) return;
+    if (!branch || branch !== lastBranch) watcher.end();
+    if (!branch) throw Error('Detached HEAD');
+    if (reason !== 'command' && Date.now() < retryAt) return;
     if (reason === 'poll' && branch === lastBranch && !failures) {
       if (!open) return;
-      if (lastBody && Date.now() > activeUntil && !JSON.parse(lastBody).running && Date.now() - refreshed < 5 * POLL_MS) return;
+      if (lastBody && Date.now() > settled + 10 * POLL_MS && !JSON.parse(lastBody).running && Date.now() - refreshed < 5 * POLL_MS) return;
     }
-    if (!branch) throw Error("Branch unavailable");
+    cancelEvent();
+    lastLook = Date.now();
     lastBranch = branch;
     const pr = await prOf(ctx);
     if (ctxRef !== ctx) return;
     if (!pr) {
+      watcher.end();
       if (lastBody !== "") await put(ctx, { kind: "widget", id: SECTION_ID, remove: true });
       open = false;
       failures = retryAt = 0;
@@ -250,7 +285,7 @@ export default function prTracker(pi: ExtensionAPI) {
     }
     const url = new URL(pr.url);
     const repo = url.pathname.match(/^\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/);
-    if (url.protocol !== "https:" || !repo?.[1] || !Number.isSafeInteger(pr.number) || Number(repo[2]) !== pr.number) throw Error("Invalid number");
+    if (url.protocol !== "https:" || !repo?.[1] || pr.number < 1 || !Number.isSafeInteger(pr.number) || Number(repo[2]) !== pr.number) throw Error("Invalid number");
     const head = `${pr.url}:${pr.headRefOid}`;
     if (cached?.head !== head) {
       const diff = await read(ctx.cwd, "pr", "diff", pr.url, "--color", "never");
@@ -263,16 +298,21 @@ export default function prTracker(pi: ExtensionAPI) {
     const identity = `${url.host}/${repo[1].toLowerCase()}#${pr.number}`;
     if (body !== lastBody) await put(ctx, { kind: "widget", id: SECTION_ID, title: `GitHub · ${repo[1]} #${pr.number}`, body, thread: true, identity });
     if (ctxRef !== ctx) return;
+    const after = await branchOf(ctx.cwd);
+    if (ctxRef !== ctx) return;
+    if (after !== branch) { watcher.end(); throw changed; }
     open = pr.state === "OPEN";
     failures = retryAt = 0;
     refreshed = Date.now();
     lastBody = body;
+    watcher.sync(pr, repo[1], ctx, settled + 5000);
+    if (watcher.active()) schedule(lastLook + 5 * POLL_MS);
   }
 
-  const kick = (ctx: ExtensionContext, reason: 'poll' | 'settle' | 'command' | 'start'): Promise<void> => {
-    if (reason === 'settle') activeUntil = Date.now() + 10 * POLL_MS;
+  const kick = (ctx: ExtensionContext, reason: 'poll' | 'settle' | 'event' | 'deadline' | 'command' | 'start'): Promise<void> => {
+    if (reason === 'settle') settled = Date.now();
     if (running) {
-      if (reason === 'command' || (reason === 'settle' && !wanted)) wanted = reason;
+      if (reason === 'command' || (reason === 'settle' && wanted !== 'command') || ((reason === 'event' || reason === 'deadline') && !wanted)) wanted = reason;
       return running;
     }
     ctxRef = ctx;
@@ -293,9 +333,13 @@ export default function prTracker(pi: ExtensionAPI) {
   };
 
   pi.on("session_start", (_e, ctx) => {
+    watcher.start(ctx);
+    cancelEvent();
+    lastLook = -Infinity;
     lastBranch = "";
     lastBody = undefined;
-    failures = retryAt = refreshed = activeUntil = 0;
+    failures = retryAt = refreshed = 0;
+    settled = -Infinity;
     wanted = undefined;
     cached = undefined;
     running = undefined;
@@ -311,12 +355,20 @@ export default function prTracker(pi: ExtensionAPI) {
   pi.on("session_shutdown", () => {
     if (timer) clearInterval(timer);
     timer = undefined;
+    cancelEvent();
     ctxRef = undefined;
+    return watcher.close();
   });
 
   pi.registerCommand("pr-tracker", {
-    description: "Refresh the canvas card for this branch's GitHub PR",
-    handler: async (_args, ctx) => {
+    description: "Refresh the canvas card for this branch's GitHub PR or watch on|off",
+    handler: async (args, ctx) => {
+      if (args.trim()) {
+        const match = /^watch (on|off)$/.exec(args.trim());
+        if (!match) return ctx.ui.notify('Usage: /pr-tracker watch on|off', 'warning');
+        const ok = watcher.toggle(match[1] === 'on');
+        return ctx.ui.notify(ok ? `PR watch ${match[1]}` : 'No open PR for this chat', 'info');
+      }
       await kick(ctx, 'command');
       ctx.ui.notify(failures ? "PR card not refreshed" : lastBody ? `PR card: ${JSON.parse(lastBody).state}` : "No PR for this branch", "info");
     },

@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
 import { setImmediate as settle } from "node:timers/promises";
+import prTracker from '../extensions/pr-tracker/index.ts';
 import { visibleWidth } from "@earendil-works/pi-tui";
 
 // Real log files, but controlled child exits and a fake clock: no sleeping,
@@ -108,6 +109,7 @@ function touchNow(file) {
 }
 
 async function mount(t, { mode = "tui", wake = "followUp", session } = {}) {
+  if (!process.kill.mock) mockKill(t);
   // Each wake policy is read at module load; query imports isolate the constants.
   process.env.PI_BG_WAKE = wake;
   const { default: backgroundTasks } = await import(`../extensions/bg/index.ts?wake=${wake}`);
@@ -271,6 +273,60 @@ async function boot(t, backgroundTasks, { reason, ...options } = {}) {
   await next.start(reason);
   return next;
 }
+
+for (const stop of ['x','phone']) test(`fake watch row without a job: ${stop}`, async t => {
+  const session = sid('watch');
+  const h = await mount(t,{session});
+  const meta = { kind:'watch', host:'code.test', repo:'garden/peas', pr:12 };
+  const entries = [], handlers = {}, url = 'https://code.test/garden/peas/pull/12';
+  h.ctx.sessionManager.getEntries = () => entries;
+  prTracker({
+    on:(k,f)=>handlers[k]=f, registerCommand:(_,cmd)=>handlers.command=cmd.handler,
+    events:{emit:(k,v)=>k==='canvas:put'?v.reply():h.emit(k,v)},
+    appendEntry:(customType,data)=>entries.push({type:'custom',customType,data}),
+    async exec(cmd,args) {
+      if(cmd==='env') return {code:0,stdout:'topic'};
+      const pr = {url,title:'peas',id:'made-up',number:12,headRefOid:'abc',state:'OPEN'};
+      const fields = args.at(-1).split(',');
+      const data = args[0]==='api'?{data:{viewer:{login:'Me'},node:{headRefOid:'abc',repository:{isPrivate:false}}}}:Object.fromEntries(fields.map(k=>[k,pr[k]]));
+      return {code:0,stdout:args[1]==='diff'?'':JSON.stringify(data)};
+    },
+  });
+  handlers.session_start({},h.ctx); await settle();
+  const {id,startedAt}=h.list()[0];
+  assert.deepEqual(h.list()[0].meta,meta);
+  assert.deepEqual(h.jobEvents.at(-1),h.list());
+  assert.equal(h.list()[0].stop,undefined);
+  assert.deepEqual(h.render(),[]);
+  assert.equal(h.children.length,0);
+  const done = h.openPanel(), panel = h.panel();
+  assert.match(panel.render(100).join('\n'),/0 active jobs[\s\S]*Watching\n❯ Pull request #12/);
+  panel.handleInput('\r');
+  assert.match(panel.render(100).join('\n'),/Pull request #12\nhttps:\/\/code.test\/garden\/peas\/pull\/12/);
+  assert.doesNotMatch(panel.render(100).join('\n'),/Log:|Output:/);
+  if (stop === 'x') panel.handleInput('x');
+  else {
+    const req = {id,session,startedAt};
+    h.emit('bg:kill',{...req,session:'someone'});
+    h.emit('bg:kill',{...req,startedAt:0});
+    assert.equal(entries.length,0);
+    h.emit('bg:list',{session,reply:rows=>assert.equal(rows[0].sessionId,session)});
+    let reply;
+    h.emit('bg:kill',{...req,reply:r=>reply=r});
+    assert.equal(reply.killed,true);
+  }
+  assert.deepEqual(entries.map(e=>e.data),[{session,url,on:false}]);
+  await handlers.command('',h.ctx);
+  assert.deepEqual(h.list(),[]);
+  await handlers.session_shutdown({reason:'reload'},h.ctx);
+  assert.deepEqual(h.jobEvents.at(-1),[]);
+  assert.deepEqual(h.sent,[]);
+  panel.handleInput('q');
+  await done;
+  await h.shutdown('reload');
+  h.emit('bg:watch',{id,meta,stop(){}});
+  assert.deepEqual(h.list(),[]);
+});
 
 test("bash no longer advertises a tickler parameter", async (t) => {
   const h = await mount(t);

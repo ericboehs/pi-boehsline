@@ -107,8 +107,8 @@ function blockers(pi: ExtensionAPI, sessionId: string): string[] {
     if (child.state === "running") reasons.push(`Subagent ${child.id}: ${child.title}`);
   }
   pi.events.emit("fresh:check", { block: (reason: string) => reasons.push(reason) });
-  pi.events.emit("bg:list", { includeQuiet: true, reply: (jobs: { id: string; name: string; endedAt?: number }[]) => {
-    for (const j of jobs) if (j.endedAt == null) reasons.push(`Job ${j.id}: ${j.name} (wait or stop in /bg)`);
+  pi.events.emit("bg:list", { includeQuiet: true, reply: (jobs: { id: string; name: string; endedAt?: number; meta?: { kind?: string } }[]) => {
+    for (const j of jobs) if (j.endedAt == null && j.meta?.kind !== 'watch') reasons.push(`Job ${j.id}: ${j.name} (wait or stop in /bg)`);
   } });
   pi.events.emit("scheduler:list", { reply: (tasks: { id: string; name: string }[]) => {
     for (const t of tasks) reasons.push(`Timer ${t.id}: ${t.name} (/loop cancel ${t.id})`);

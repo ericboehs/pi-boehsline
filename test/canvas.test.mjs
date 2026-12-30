@@ -1368,6 +1368,19 @@ test("normalizeSpec: steps, json and timeline", () => {
   assert.throws(() => normalizeSpec("timeline", '{"events":[{"title":"x"}],"order":"random"}'), /order must be time or given/);
 });
 
+test('fake canvas watch has an address but never reads a log', async () => {
+  const meta = {kind:'watch',host:'code.test',repo:'garden/peas',pr:12};
+  const row = {id:'abcdef',name:'Pull request #12',command:'PR',startedAt:1000,meta};
+  const [job] = jobsSpec([row,{...row,endedAt:2000}],()=>assert.fail('read log')).jobs;
+  assert.deepEqual([job.kind,job.host,job.repo,job.pr,job.tail],['watch','code.test','garden/peas',12,null]);
+  assert.deepEqual(jobsSpec([{...row,endedAt:2000}],()=>assert.fail()).jobs,[]);
+  const page = (await import('node:fs')).readFileSync(new URL('../extensions/canvas/page.mjs', import.meta.url), 'utf8');
+  const body = page.split('case "jobs":').find(s => s.includes('followJobs(')).split('case "json":')[0];
+  const render = new Function('fetch','url','renderJobs','followJobs','jobDetail','h',`return (async () => {${body}})()`);
+  const line = await render(async () => ({text: () => JSON.stringify({jobs:[job]})}), '', s => assert.deepEqual(s.jobs,[]), s => s, null, (tag,_,children) => ({tag,children}));
+  assert.deepEqual(line.children,[{tag:'small',children:'Watching PR #12'}]);
+});
+
 test("Background jobs: log tails and the card spec", () => {
   assert.equal(logTail("a\n\x1b[32mb\x1b[0m\nprog 10%\rprog 90%\rprog 100%\n\n"), "a\nb\nprog 100%", "colours dropped, \\r keeps the last state, trailing blanks trimmed");
   assert.equal(logTail("1\n2\n3\n4", 2), "3\n4");

@@ -14,6 +14,8 @@ simctl create Foo` is `simctl create`, `set -e; timeout 600 bundle exec rspec sp
 run`, `op run --` and shell keywords. The widget, `/bg`, `bg:jobs`/`bg:list` (the canvas card,
 and Botsun through it) all show the same `name`.
 
+**Watching** in `/bg` is separate. `bg:watch` adds a live row with an id, name, startedAt, stop callback and `meta: {kind: "watch", host, repo, pr}`. `bg:unwatch` removes it by id. Snapshots include the metadata, never the callback. Enter shows its address; `x` or `bg:kill` stops it. There is no job process, log, completion, registry or handoff for a watch. [PR tracker](../pr-tracker/README.md) owns its lifetime and messages.
+
 Running background jobs appear in a compact widget **above the prompt**, not
 in the footer:
 

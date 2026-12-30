@@ -1022,7 +1022,7 @@ export function streamable(command: string): boolean {
 }
 
 /** A job as bg.ts reports it on `bg:jobs`. */
-export type BgJob = { id: string; name: string; title?: string; command: string; cwd?: string; logPath: string; startedAt: number; endedAt?: number; exitCode?: number | null; signal?: string | null; killedByUser?: boolean };
+export type BgJob = { meta?: { kind?: string; host?: string; repo?: string; pr?: number }; id: string; name: string; title?: string; command: string; cwd?: string; logPath: string; startedAt: number; endedAt?: number; exitCode?: number | null; signal?: string | null; killedByUser?: boolean };
 
 // eslint-disable-next-line no-control-regex
 const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g;
@@ -1157,14 +1157,16 @@ export function jobsCard(jobs: BgJob[], scheduled: ScheduledView[], read: (path:
 export function jobsSpec(jobs: BgJob[], read: (path: string) => string | null, lines = 200, scheduled: ScheduledView[] = []) {
   const iso = (ms?: number) => (typeof ms === "number" ? new Date(ms).toISOString() : null);
   const live = (j: BgJob) => j.endedAt == null;
-  const order = [...jobs].sort((a, b) => (live(a) !== live(b) ? (live(a) ? -1 : 1) : live(a) ? a.startedAt - b.startedAt : (b.endedAt ?? 0) - (a.endedAt ?? 0)));
+  const order = jobs.filter(j => j.meta?.kind !== 'watch' || live(j)).sort((a, b) => (live(a) !== live(b) ? (live(a) ? -1 : 1) : live(a) ? a.startedAt - b.startedAt : (b.endedAt ?? 0) - (a.endedAt ?? 0)));
   return {
     jobs: order.map((j) => {
-      const hidden = !streamable(j.command);
+      const watch = j.meta?.kind === 'watch' ? j.meta : undefined;
+      const hidden = !!watch || !streamable(j.command);
       const raw = hidden ? null : read(j.logPath);
       return {
         id: j.id,
         name: j.name,
+        ...(watch ? { kind: 'watch', host: watch.host, repo: watch.repo, pr: watch.pr } : {}),
         // A subagent's or Cursor run's short title (bg:start's title), for its row; a plain bash job has none.
         ...(typeof j.title === "string" && j.title ? { title: j.title } : {}),
         command: j.command.replace(/\s+/g, " ").trim().slice(0, 300),
@@ -3385,7 +3387,7 @@ export default function canvas(pi: ExtensionAPI) {
   }
   function syncJobsTimer() {
     // Ticks while the card shows any job: running ones for their logs, finished ones to leave after JOBS_KEEP_MS.
-    const live = bgJobs.some((j) => bgShown.has(j.id));
+    const live = bgJobs.some((j) => j.meta?.kind !== 'watch' && bgShown.has(j.id));
     if (live && !bgTimer) {
       bgTimer = setInterval(() => void serial(writeJobs).catch(() => {}), JOBS_EVERY_MS);
       bgTimer.unref?.();

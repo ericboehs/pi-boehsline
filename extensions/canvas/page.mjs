@@ -899,7 +899,13 @@ async function sectionBody(id, sec, el) {
     case "kanban":
       return sectionKanban(JSON.parse(await (await fetch(url)).text()), sec);
     case "jobs":
-      return renderJobs(followJobs(JSON.parse(await (await fetch(url)).text())), { onOpen: jobDetail });
+      const spec = JSON.parse(await (await fetch(url)).text());
+      const watching = (spec.jobs || []).filter(j => j.kind === "watch" && !j.ended);
+      spec.jobs = (spec.jobs || []).filter(j => j.kind !== "watch");
+      const work = renderJobs(followJobs(spec), { onOpen: jobDetail });
+      if (!watching.length) return work;
+      return h("div", {}, watching.map(j => h("small", { class: "k-muted" }, `Watching PR #${j.pr}`)),
+        spec.jobs.length || spec.scheduled?.length ? work : null);
     case "json":
       return renderJson(await (await fetch(url)).text(), { copyButton, copyText });
     case "timeline":

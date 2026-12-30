@@ -329,7 +329,7 @@ the review prompt — so a renderer never reaches for a page global.
   the card), staying at the bottom unless you scrolled up. A finished job stays, with ✓ or ✗ and its exit
   code or signal and duration, for 10 minutes; when no job is left the card
   goes. The extension learns about jobs from `bg.ts`'s `bg:jobs` events and
-  asks with `bg:list` on startup, so neither imports the other. Commands
+  asks with `bg:list` on startup, so neither imports the other. A live PR watch has `kind: "watch"`, `host`, `repo` and `pr` in the jobs feed. The page lists it separately without a log or running clock and drops it when watching ends. Commands
   likely to print secrets show no output, as with Running. Haiku neither
   trims nor sees this card.
   While `/watch` runs, in this session or another, a **Watching** card

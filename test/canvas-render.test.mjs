@@ -1203,7 +1203,8 @@ test("the page draws jobs with render.mjs's renderer, styled by render.css", () 
   const page = read("page.mjs");
   const css = read("render.css");
   assert.match(page, /import \{[^}]*\brenderJobs\b[^}]*\} from "\.\/render\.mjs"/);
-  assert.match(page, /case "jobs":\n\s*return renderJobs\(followJobs\([^\n]*\{ onOpen: jobDetail \}\);/);
+  assert.match(page, /case "jobs":\n[^:]*?const work = renderJobs\(followJobs\(spec\), \{ onOpen: jobDetail \}\);\n\s*if \(!watching.length\) return work;/);
+  assert.match(page, /Watching PR #\$\{j.pr\}/);
   assert.doesNotMatch(page, /function (renderJobs|jobState|jobTime|elapsedText)\b|const (jobDot|jobLog|fullDate) =/, "no copy of its own");
   for (const rule of [".jobs", ".job", ".job-el", ".job-cmd", ".job .pulse.ok", ".job-m-log", ".job-m-none"]) {
     assert.ok(css.includes(`\n${rule} {`), `render.css styles ${rule}`);
