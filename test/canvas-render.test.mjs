@@ -9,6 +9,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { readFileSync } from "node:fs";
+import { createRequire } from 'node:module';
+import { signPrImages } from '../extensions/canvas/image-proxy.mjs';
 
 import { JSDOM } from "jsdom";
 
@@ -1428,6 +1430,61 @@ const fakePicture = 'https://pics.test/a?x=1&y=2';
 const fakePath = `/s/fake/img/${'a'.repeat(32)}/YWJjZGVm`;
 const fakeImg = '<img src="https://pics.test/a?x=1&amp;y=2" alt="plot">';
 
+function prTestHost(t) {
+  const { purify, marked } = fakePrHost(t);
+  if (process.env.CANVAS_TEST_VENDOR) {
+    const require = createRequire(import.meta.url);
+    window.marked = require(`${process.env.CANVAS_TEST_VENDOR}/marked.js`);
+    window.DOMPurify = require(`${process.env.CANVAS_TEST_VENDOR}/purify.js`)(window);
+    window.DOMPurify.addHook('uponSanitizeElement', (node, data) => {
+      if (['picture', 'source'].includes(data.tagName)) node.remove();
+    });
+  } else {
+    const sanitize = purify.sanitize;
+    purify.sanitize = (s, cfg) => sanitize(s.replace(/<picture>[\s\S]*?<\/picture>/gi, ''), cfg);
+    const parse = marked.parse;
+    marked.parse = s => parse(s.replace(/!\[(\w+)\]\(([^)]+)\)/g, (_, alt, src) => `<img alt="${alt}" src="${encodeURI(src)}">`));
+  }
+}
+
+for (const signed of [true, false]) test(`fake PR unwraps picture before the media hook, signed=${signed}`, t => {
+  prTestHost(t);
+  const body = `<picture><source srcset="https://pics.test/dark">${fakeImg}</picture>`;
+  const block = fakeConversation(body, {}, {images: signed ? {[fakePicture]:fakePath} : undefined}).querySelector('.pr-body');
+  assert.equal(block.querySelector('picture,source'), null);
+  assert.equal(block.querySelector('img')?.getAttribute('src'), signed ? fakePath : undefined);
+  assert.equal(block.textContent.trim(), signed ? '' : 'plot');
+});
+
+test('fake PR matches a signed Unicode picture after Markdown URL encoding', t => {
+  prTestHost(t);
+  const src = 'https://pics.test/café.png';
+  const body = `![plot](${src})`;
+  const images = signPrImages({body}, 'fake', Buffer.alloc(32));
+  assert.equal(fakeConversation(body, {}, {images}).querySelector('.pr-body img')?.getAttribute('src'), images[src]);
+});
+
+for (const body of ['<div><img src="unfinished', '<p>\n<a href="unfinished', '<div></div>']) test(`fake PR restores empty markup as plain text: ${body}`, t => {
+  prTestHost(t);
+  assert.equal(fakeConversation(body).querySelector('.pr-body').textContent, body);
+});
+
+test('fake PR leaves comments, dropped content, rules and breaks alone', t => {
+  prTestHost(t);
+  const mixed = '<!-- hidden --><div><img src="unfinished';
+  for (const body of ['<!-- hidden -->', '<button>hidden</button>', '<img src="/unknown">', '<hr>', '<br>', mixed]) {
+    const block = fakeConversation(body).querySelector('.pr-body');
+    assert.equal(block.textContent.trim(), body === mixed ? body : '');
+    if (body === '<hr>' || body === '<br>') assert.ok(block.querySelector('hr,br'));
+  }
+});
+
+test('fake PR shows a percent-encoded foreign address once without conflating reserved delimiters', t => {
+  prTestHost(t);
+  const block = fakeConversation('<a href="https://pics.test/caf%C3%A9">https://pics.test/café</a> <a href="https://pics.test/a%2Fb">https://pics.test/a/b</a>').querySelector('.pr-body');
+  assert.equal(block.textContent.trim(), 'https://pics.test/café https://pics.test/a/b (https://pics.test/a%2Fb)');
+});
+
 test('fake PR pictures use only signed paths, lazy loading and alt on failure', t => {
   const { calls } = fakePrHost(t);
   const pane = fakeConversation(`<a href="https://github.com/file">${fakeImg}</a>`, {}, { images: { [fakePicture]: fakePath } });
@@ -1447,14 +1504,18 @@ test('fake PR bubble preserves a host-rewritten signed path and waits for both f
   const rewritten = fakePath.replace('/s/fake/img/', '/canvas-img/fake/');
   purify.sanitize = (html, cfg) => sanitize(html,cfg).replace(fakePath,rewritten);
   const pane = fakeConversation(`<details><summary>A</summary><details><summary>B</summary><a href="https://other.test/file">${fakeImg}</a></details></details>`, {imgSrc:/^\/canvas-img\//}, {images:{[fakePicture]:fakePath}});
-  const img = pane.querySelector('.pr-body img');
-  assert.equal(img.closest('a'), null);
+  const slot = pane.querySelector('.pr-body details details span:empty');
+  assert.equal(pane.querySelector('.pr-body img'), null);
+  assert.equal(slot.closest('a'), null);
   assert.doesNotMatch(text(pane), /other.test/);
-  assert.equal(img.getAttribute('src'), null);
+  assert.equal(slot.getAttribute('src'), null);
   for (const [i,fold] of pane.querySelectorAll('details').entries()) {
     fold.open = true;
     fold.dispatchEvent(new window.Event('toggle'));
-    assert.equal(img.getAttribute('src'), i ? rewritten : null);
+    const img = pane.querySelector('.pr-body img');
+    if (!i) assert.equal(img, null);
+    assert.equal((img || slot).getAttribute('src'), i ? rewritten : null);
+    if (i) assert.equal(img.closest('a'), null);
   }
 });
 

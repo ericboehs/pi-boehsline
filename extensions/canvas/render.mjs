@@ -677,10 +677,14 @@ export function renderMarkdown(text, opts = {}) {
   if (opts.prOrigin === undefined) tpl.innerHTML = window.DOMPurify.sanitize(html, MD_CLEAN);
   else {
     tpl.innerHTML = html;
-    if (!tpl.content.hasChildNodes() && /<[^>]*$/.test(html)) throw new SyntaxError();
     const paths = preparePrHtml(tpl.content, opts.prOrigin, opts.images);
     tpl.innerHTML = window.DOMPurify.sanitize(tpl.innerHTML, PR_CLEAN);
     cleanPrAttributes(tpl.content, opts.prOrigin, paths);
+    if (text.trim() && !tpl.content.textContent.trim() && !tpl.content.querySelector("img,hr,br")) {
+      tpl.innerHTML = html;
+      if (!prDroppedOnly(tpl.content)) el.append(h("pre", {}, text));
+      return el;
+    }
   }
   for (const bad of tpl.content.querySelectorAll("picture, source, video, audio, track")) bad.remove();
   // Dropping the attribute is what stops the fetch; the element (and its text)
@@ -3260,6 +3264,21 @@ function prOrigin(url) {
   return "";
 }
 
+function prLink(href, origin) {
+  if (!/^https:\/\//i.test(href)) return;
+  try {
+    const url = new URL(href);
+    if (url.username || url.password) return;
+    if (origin === "https://github.com" && url.origin === "https://redirect.github.com") url.hostname = "github.com";
+    if (url.origin === origin) return url.href;
+  } catch {}
+}
+
+function prLabelMatches(label, href) {
+  if (label === href) return true;
+  try { return decodeURI(label) === decodeURI(href); } catch { return false; }
+}
+
 function prIdentity(spec) {
   return `${prOrigin(spec.url).slice(8)}/${String(spec.repo).toLowerCase()}#${spec.number}`;
 }
@@ -3281,17 +3300,26 @@ function loadPrImage(img, allowed) {
   img.setAttribute("loading", "lazy");
   img.addEventListener("error", fallback, { once: true });
   if (!img.closest("details:not([open])")) return;
-  img.removeAttribute("src");
+  const slot = document.createElement("span");
   const folds = [];
   const show = () => {
     if (folds.some(fold => !fold.open)) return;
     for (const fold of folds) fold.removeEventListener("toggle", show);
-    img.setAttribute("src", src);
+    slot.replaceWith(img);
   };
   for (let fold = img.closest("details"); fold; fold = fold.parentElement?.closest("details")) {
     folds.push(fold);
     fold.addEventListener("toggle", show);
   }
+  img.replaceWith(slot);
+}
+
+const PR_DROP = "script,style,button,input,textarea,select,iframe,video,audio,object,svg,math,source,track,embed";
+
+function prDroppedOnly(node) {
+  if (node.nodeType === 8 || node.matches?.(PR_DROP + ",img")) return true;
+  const children = [...node.childNodes].filter(n => n.nodeType !== 3 || n.textContent.trim());
+  return children.length > 0 && children.every(prDroppedOnly);
 }
 
 function preparePrHtml(root, origin, images) {
@@ -3301,24 +3329,27 @@ function preparePrHtml(root, origin, images) {
     if (depth > 100) throw new RangeError();
     depths.set(n, depth);
   }
-  for (const n of root.querySelectorAll("script,style,button,textarea,select,iframe,video,audio,object,svg,math")) n.remove();
+  for (const n of root.querySelectorAll(PR_DROP)) n.remove();
+  for (const picture of root.querySelectorAll("picture")) picture.replaceWith(...picture.childNodes);
   for (const a of root.querySelectorAll("a")) {
     const href = a.getAttribute("href") || "";
-    const site = prOrigin(href);
-    if (origin === "https://github.com" && site === "https://redirect.github.com") {
-      const url = new URL(href);
-      url.hostname = "github.com";
-      a.setAttribute("href", url.href);
-    } else if (!site || site !== origin) {
+    const checked = prLink(href, origin);
+    if (checked) a.setAttribute("href", checked);
+    else {
       const label = a.textContent.trim();
-      if (href && label !== href && (label || !a.querySelector("img"))) a.append(` (${href})`);
+      if (href && !prLabelMatches(label, href) && (label || !a.querySelector("img"))) a.append(` (${href})`);
       a.replaceWith(...a.childNodes);
     }
+  }
+  const signed = new Map();
+  for (const [key, path] of Object.entries(images || {})) {
+    try { signed.set(new URL(key).href, path); } catch {}
   }
   const paths = new Set();
   for (const img of root.querySelectorAll("img")) {
     const src = (img.getAttribute("src") || "").trim();
-    const path = images && Object.hasOwn(images, src) && images[src];
+    let path;
+    try { path = signed.get(new URL(src).href); } catch {}
     const match = typeof path === "string" && PR_IMAGE.exec(path);
     if (!match || !/^https?:\/\//i.test(src)) {
       img.replaceWith(img.getAttribute("alt") || "");
@@ -3339,7 +3370,13 @@ function cleanPrAttributes(root, origin, paths) {
       if (attr === "open" && n.localName === "details") continue;
       if (attr === "start" && n.localName === "ol") continue;
       if (attr === "class" && n.matches("pre > code") && /^language-[\w.+-]+$/.test(n.className)) continue;
-      if (attr === "href" && n.localName === "a" && origin && prOrigin(n.getAttribute(attr)) === origin) continue;
+      if (attr === "href" && n.localName === "a") {
+        const checked = prLink(n.getAttribute(attr), origin);
+        if (checked) {
+          n.setAttribute(attr, checked);
+          continue;
+        }
+      }
       n.removeAttribute(attr);
     }
   }

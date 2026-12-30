@@ -756,7 +756,7 @@ test("/canvas opens Canvas.app when there is one, else drives Safari", async () 
 // ── one markdown renderer ────────────────────────────────────────────────────
 
 function fakePrMarkdown(t, html, prOrigin = 'https://github.com') {
-  const { window } = new JSDOM();
+  const { window } = new JSDOM('', { url: 'https://canvas.test/cards/' });
   const { document } = window;
   Object.assign(globalThis, { window, document });
   t.after(() => { window.close(); delete globalThis.window; delete globalThis.document; });
@@ -771,6 +771,12 @@ function fakePrMarkdown(t, html, prOrigin = 'https://github.com') {
   } };
   return renderMarkdown(html, { prOrigin });
 }
+
+test('fake PR writes only the checked absolute address on an unrelated HTTPS page', t => {
+  const el = fakePrMarkdown(t, '<a href="HTTPS://GITHUB.COM:443/a/../b">ok</a><a href="https:github.com/x">short</a><a href="//github.com/x">host</a><a href="x">relative</a>');
+  assert.deepEqual([...el.querySelectorAll('a')].map(a => [a.origin, a.getAttribute('href')]), [['https://github.com', 'https://github.com/b']]);
+  assert.equal(el.textContent, 'okshort (https:github.com/x)host (//github.com/x)relative (x)');
+});
 
 test('fake PR drops active content and keeps unknown prose and image alt only', t => {
   const el = fakePrMarkdown(t, '<script>bad</script><style>bad</style><form><button>bad</button><input></form><video>bad</video><iframe>bad</iframe><unknown>ok</unknown><img src="/pixel" alt="picture"><img src="data:,x">');
