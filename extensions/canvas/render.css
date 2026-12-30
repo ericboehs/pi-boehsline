@@ -497,6 +497,7 @@ button.cw-pill.cw-armed, button.cw-tap.cw-armed { outline: 2px solid var(--cw-ac
 .cw-pr .pr-menu a { display: flex; min-height: 46px; align-items: center; padding: 0 15px; color: var(--cw-accent); font-size: 15px; }
 .cw-pr .pr-body, .cw-pr .pr-thread, .cw-pr .cw-branch { overflow-wrap: anywhere; white-space: normal; }
 .cw-pr .pr-body { min-width: 0; overflow-x: auto; }
+.cw-pr .pr-body img { max-width: 100%; max-height: 420px; width: auto; height: auto; object-fit: contain; vertical-align: middle; }
 .cw-pr .pr-body :is(p,h1,h2,h3,h4,h5,h6,ul,ol,blockquote,table,pre) { margin: 6px 0; }
 .cw-pr .pr-body :is(h1,h2,h3,h4,h5,h6) { font-size: 14px; line-height: 1.35; }
 .cw-pr .pr-body :is(ul,ol) { padding-inline-start: 22px; }

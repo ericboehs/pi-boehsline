@@ -42,7 +42,7 @@ import { writeAtomic } from "../../lib/fs-util.ts";
 import { LIST_CONFIG, needsConfig, safeGitArgs, safeGitEnv } from "../../lib/safe-git.ts";
 import { oneLine, textOf as joinText } from "../../lib/text.ts";
 import { validRecipient } from "./actions.mjs";
-import { readImageSecret, signBodyHtml } from "./image-proxy.mjs";
+import { readImageSecret, signBodyHtml, signPrImages } from "./image-proxy.mjs";
 
 export const PORT = Number(process.env.PI_CANVAS_PORT || 8790);
 export const STATUS_MODEL = process.env.PI_CANVAS_MODEL || "github-copilot/claude-haiku-5.5";
@@ -81,9 +81,13 @@ export function makeRoot(root = canvasRoot()): string {
 let imageSecret = "";
 const imageKey = () => (imageSecret ||= readImageSecret(makeRoot()));
 
-/** Signs the remote images in an email body for that session's page; nothing to sign without a session. */
-export function imageSigner(sessionId: string) {
-  return (html: string) => (sessionId ? signBodyHtml(html, sessionId, imageKey) : html);
+type ImageSigner = ((html: string) => string) & { prImages?: (spec: Record<string, unknown>) => Record<string, string> | undefined };
+
+/** Signs remote email and PR images for that session's page. */
+export function imageSigner(sessionId: string): ImageSigner {
+  return Object.assign((html: string) => (sessionId ? signBodyHtml(html, sessionId, imageKey) : html), {
+    prImages: (spec: Record<string, unknown>) => signPrImages(spec, sessionId, imageKey),
+  });
 }
 
 /**
@@ -2329,7 +2333,7 @@ export function withoutExternalBanner(text: string): string {
  * canvas limit. A message's own text may keep its newlines; everything that is
  * a label is flattened to one line.
  */
-export function normalizeWidget(s: any, signHtml?: (html: string) => string, slackCacheDir?: string): string {
+export function normalizeWidget(s: any, signHtml?: ImageSigner, slackCacheDir?: string): string {
   if (!s || typeof s !== "object" || Array.isArray(s)) throw new Error('widget needs a JSON object with a "type"');
   const type = s.type;
   if (typeof type !== "string" || !(WIDGET_TYPES as readonly string[]).includes(type)) throw new Error(`widget.type must be one of ${WIDGET_TYPES.join(", ")}`);
@@ -2616,6 +2620,7 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
       ...(s.inlineComments != null ? { inlineComments: inlineComments(s.inlineComments) } : {}),
       ...(body(s.draft, "draft") ? { draft: body(s.draft, "draft") } : {}),
     };
+    out.images = signHtml?.prImages?.(out);
   } else if (type === "github-issue") {
     if (!line(s.title, "title", 300)) throw new Error("title is required");
     out = {
@@ -3003,6 +3008,15 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
   }
 
   let json = JSON.stringify(out);
+  if (type === "github-pr" && out.images && Buffer.byteLength(json) > WIDGET_MAX_BYTES) {
+    const images = out.images as Record<string, string>;
+    for (const url of Object.keys(images).reverse()) {
+      delete images[url];
+      if (!Object.keys(images).length) delete out.images;
+      json = JSON.stringify(out);
+      if (Buffer.byteLength(json) <= WIDGET_MAX_BYTES) break;
+    }
+  }
   // A theme's emoji (up to 160 KB) and icon (64 KB) can leave too little of the 256 KB budget
   // for the messages themselves; rather than throw away a whole valid thread, drop the extras
   // — emoji, then the workspace icon, then each message's cached avatar, oldest first — until it
@@ -3043,7 +3057,7 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
  * draws. Throws with a message that says what to fix. `ext` is the source
  * file's extension when the body came from a path (.csv/.tsv for tables).
  */
-export function normalizeSpec(kind: string, text: string, ext = "", signHtml?: (html: string) => string): string {
+export function normalizeSpec(kind: string, text: string, ext = "", signHtml?: ImageSigner): string {
   if (kind === "terminal") {
     let s: any;
     try {

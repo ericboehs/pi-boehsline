@@ -677,16 +677,20 @@ export function renderMarkdown(text, opts = {}) {
   if (opts.prOrigin === undefined) tpl.innerHTML = window.DOMPurify.sanitize(html, MD_CLEAN);
   else {
     tpl.innerHTML = html;
-    preparePrHtml(tpl.content, opts.prOrigin);
+    if (!tpl.content.hasChildNodes() && /<[^>]*$/.test(html)) throw new SyntaxError();
+    const paths = preparePrHtml(tpl.content, opts.prOrigin, opts.images);
     tpl.innerHTML = window.DOMPurify.sanitize(tpl.innerHTML, PR_CLEAN);
-    cleanPrAttributes(tpl.content, opts.prOrigin);
+    cleanPrAttributes(tpl.content, opts.prOrigin, paths);
   }
   for (const bad of tpl.content.querySelectorAll("picture, source, video, audio, track")) bad.remove();
   // Dropping the attribute is what stops the fetch; the element (and its text)
   // stays, so <td background> keeps its cell.
   for (const el of tpl.content.querySelectorAll("[srcset], [background], [poster]")) for (const attr of ["srcset", "background", "poster"]) el.removeAttribute(attr);
   const imgOk = opts.imgSrc instanceof RegExp ? opts.imgSrc : DATA_IMG;
-  for (const img of tpl.content.querySelectorAll("img")) if (!imgOk.test(img.getAttribute("src") || "")) img.remove();
+  for (const img of tpl.content.querySelectorAll("img")) {
+    if (opts.prOrigin !== undefined) loadPrImage(img, opts.imgSrc);
+    else if (!imgOk.test(img.getAttribute("src") || "")) img.remove();
+  }
   if (typeof opts.url === "function") {
     for (const n of tpl.content.querySelectorAll("img[src], a[href]")) {
       const attr = n.tagName === "IMG" ? "src" : "href";
@@ -3262,13 +3266,35 @@ function prIdentity(spec) {
 
 const PR_CLEAN = {
   ...MD_CLEAN,
-  ALLOWED_TAGS: "p div span h1 h2 h3 h4 h5 h6 strong b em i del s strike code pre ul ol li blockquote table thead tbody tfoot tr th td hr br a sub sup details summary".split(" "),
-  ALLOWED_ATTR: ["href", "open", "class", "start"],
+  ALLOWED_TAGS: "p div span h1 h2 h3 h4 h5 h6 strong b em i del s strike code pre ul ol li blockquote table thead tbody tfoot tr th td hr br a sub sup details summary img".split(" "),
+  ALLOWED_ATTR: ["href", "open", "class", "start", "src", "alt"],
   ALLOW_ARIA_ATTR: false,
   ALLOW_DATA_ATTR: false,
 };
 
-function preparePrHtml(root, origin) {
+const PR_IMAGE = /^\/s\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/img\/([0-9a-f]{32}\/[A-Za-z0-9_-]{8,8192})$/;
+
+function loadPrImage(img, allowed) {
+  const src = img.getAttribute("src");
+  const fallback = () => img.replaceWith(img.alt);
+  if (!src || (allowed instanceof RegExp && !allowed.test(src))) return fallback();
+  img.setAttribute("loading", "lazy");
+  img.addEventListener("error", fallback, { once: true });
+  if (!img.closest("details:not([open])")) return;
+  img.removeAttribute("src");
+  const folds = [];
+  const show = () => {
+    if (folds.some(fold => !fold.open)) return;
+    for (const fold of folds) fold.removeEventListener("toggle", show);
+    img.setAttribute("src", src);
+  };
+  for (let fold = img.closest("details"); fold; fold = fold.parentElement?.closest("details")) {
+    folds.push(fold);
+    fold.addEventListener("toggle", show);
+  }
+}
+
+function preparePrHtml(root, origin, images) {
   const depths = new WeakMap();
   for (const n of root.querySelectorAll("*")) {
     const depth = (depths.get(n.parentElement) || 0) + 1;
@@ -3276,7 +3302,6 @@ function preparePrHtml(root, origin) {
     depths.set(n, depth);
   }
   for (const n of root.querySelectorAll("script,style,button,textarea,select,iframe,video,audio,object,svg,math")) n.remove();
-  for (const img of root.querySelectorAll("img")) img.replaceWith(img.getAttribute("alt") || "");
   for (const a of root.querySelectorAll("a")) {
     const href = a.getAttribute("href") || "";
     const site = prOrigin(href);
@@ -3285,15 +3310,32 @@ function preparePrHtml(root, origin) {
       url.hostname = "github.com";
       a.setAttribute("href", url.href);
     } else if (!site || site !== origin) {
-      if (href && a.textContent.trim() !== href) a.append(` (${href})`);
+      const label = a.textContent.trim();
+      if (href && label !== href && (label || !a.querySelector("img"))) a.append(` (${href})`);
       a.replaceWith(...a.childNodes);
     }
   }
+  const paths = new Set();
+  for (const img of root.querySelectorAll("img")) {
+    const src = (img.getAttribute("src") || "").trim();
+    const path = images && Object.hasOwn(images, src) && images[src];
+    const match = typeof path === "string" && PR_IMAGE.exec(path);
+    if (!match || !/^https?:\/\//i.test(src)) {
+      img.replaceWith(img.getAttribute("alt") || "");
+      continue;
+    }
+    paths.add(path);
+    paths.add(`/canvas-img/${match[1]}/${match[2]}`);
+    img.setAttribute("src", path);
+    img.removeAttribute("srcset");
+  }
+  return paths;
 }
 
-function cleanPrAttributes(root, origin) {
+function cleanPrAttributes(root, origin, paths) {
   for (const n of root.querySelectorAll("*")) {
     for (const attr of n.getAttributeNames()) {
+      if (n.localName === "img" && (attr === "alt" || (attr === "src" && paths.has(n.getAttribute(attr))))) continue;
       if (attr === "open" && n.localName === "details") continue;
       if (attr === "start" && n.localName === "ol") continue;
       if (attr === "class" && n.matches("pre > code") && /^language-[\w.+-]+$/.test(n.className)) continue;
@@ -3303,10 +3345,10 @@ function cleanPrAttributes(root, origin) {
   }
 }
 
-function prBody(text, origin, opts) {
+function prBody(text, origin, images, opts) {
   const source = cwText(text);
   try {
-    const body = renderMarkdown(source, { prOrigin: origin, onCopy: opts.onCopy });
+    const body = renderMarkdown(source, { prOrigin: origin, images, imgSrc: opts.imgSrc, onCopy: opts.onCopy });
     body.className = "pr-body";
     return body;
   } catch {
@@ -3404,7 +3446,7 @@ function cwGithubPr(spec, opts) {
   };
   const shown = (list, total, noun) => list.length < total ? [h("div", { class: "cw-hint" }, `${list.length} of ${total} ${noun} shown`)] : [];
   const convPane = () => {
-    const body = text => prBody(text, origin, opts);
+    const body = text => prBody(text, origin, spec.images, opts);
     const out = [h("div", { class: "cw-card" }, h("div", { class: "cw-card-head" }, `@${cwLine(spec.author, 80) || "author"} opened this pull request${age(spec.createdAt)}${spec.edited ? " · edited" : ""}`), h("div", { class: "cw-card-body" }, body(spec.body || "No description"))), ...shown(history, spec.reviewCount, "reviews"), ...shown(threads, spec.threadCount, "threads"), ...shown(comments, spec.commentCount, "comments")];
     if (spec.decision === "REVIEW_REQUIRED") out.push(h("div", { class: "cw-check" }, reviewText));
     for (const r of history) out.push(h("div", { class: "cw-card" },

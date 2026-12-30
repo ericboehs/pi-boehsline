@@ -215,6 +215,32 @@ const serializeImg = (attrs) => `<img${attrs.map(({ name, value }) => (value == 
 
 const attrOf = (attrs, name) => attrs.find((a) => a.name === name);
 
+export function signPrImages(spec, sessionId, secret) {
+  if (!SESSION_ID.test(sessionId)) return;
+  const bodies = [spec.body, ...[spec.reviews, spec.threads, spec.comments].flatMap(rows => (rows || []).map(row => row.body))];
+  const images = new Map();
+  let key;
+  for (const body of bodies) {
+    if (!body) continue;
+    const pattern = /<img(?=[\s/>])|!\[(?:\\.|[^\]\\\n])*\]\(\s*(?:<([^>\n]+)>|((?:\\.|[^\s()\\]|\([^()\s]*\))+))/gi;
+    for (const match of body.matchAll(pattern)) {
+      let src = match[1] || match[2];
+      if (!src) {
+        const tag = parseTag(body, match.index);
+        if (!tag) break;
+        const attr = name => decodeEntities(attrOf(tag.attrs, name)?.value ?? "").trim();
+        if (tinyLength(attr("width")) || tinyLength(attr("height")) || tinyStyle(attr("style"))) continue;
+        src = attr("src");
+      } else src = decodeEntities(src.replace(/\\([()])/g, "$1"));
+      if (!REMOTE.test(src) || src.length > 2048 || images.has(src) || !URL.canParse(src)) continue;
+      key ??= typeof secret === "function" ? secret() : secret;
+      images.set(src, signedImageUrl(key, sessionId, src));
+      if (images.size === 30) return Object.fromEntries(images);
+    }
+  }
+  return images.size ? Object.fromEntries(images) : undefined;
+}
+
 /**
  * The first srcset candidate, when it is remote. A signed srcset is more
  * trouble than it is worth (the sanitizer drops the attribute, and its commas

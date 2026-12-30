@@ -65,8 +65,8 @@ test("fake resumed session anchors one private entry per tracked PR only on opt-
   assert.equal(entries.length, 2);
 });
 
-import canvasExtension, { postThreadCard, ActivityTracker, daemonModules, daemonVersion, STATUS_PROMPT, checkChart, compareOptions, deliverInbox, drainReadyInbox, normalizeSpec, parseDelimited, diffSkipReason, fileId, filesMarkdown, refreshFiles, snapshotBase, syncCopies, gitDiff, isSensitivePath, jobsSpec, jobsCard, durableViews, readDurableViews, scheduledSpec, sessionViews, MAX_SCHEDULED, logTail, looksLikeDiff, makePatch, isSectionId, parseExtras, shotsMarkdown, agentTraffic, agentsMarkdown, bashExit, runSpec, streamable, tailLines, readPeers, resolvePeerName, tallyFiles, lastReply, sessionInfo, uniichatInfo, lastTurn, mergeOps, normalizeCode, normalizeOptions, normalizeTracker, normalizeTree, normalizeWidget, hasExternalSenderBanner, withoutExternalBanner, slackCachedAvatar, slackCachedChannelName, slackCachedUserId, teemsCachedAvatar, githubCachedAvatar, imessageCachedAvatar, WIDGET_TYPES, WIDGET_MAX_TEXT, WIDGET_MAX_EMAIL_BODY, WIDGET_MAX_BYTES, WIDGET_MAX_DECK_ITEMS, WIDGET_MAX_REMINDERS, WIDGET_MAX_EVENTS, parseLineRange, nextSteps, claimInbox, ackInbox, withoutNextSteps, leftHalfBounds, openTodos, parseStatus, tmuxMeta, todoBoard, turnDigest, upsertSection, worthStatus } from "../extensions/canvas/index.ts";
-import { checkImagePath, signBodyHtml } from "../extensions/canvas/image-proxy.mjs";
+import canvasExtension, { imageSigner, postThreadCard, ActivityTracker, daemonModules, daemonVersion, STATUS_PROMPT, checkChart, compareOptions, deliverInbox, drainReadyInbox, normalizeSpec, parseDelimited, diffSkipReason, fileId, filesMarkdown, refreshFiles, snapshotBase, syncCopies, gitDiff, isSensitivePath, jobsSpec, jobsCard, durableViews, readDurableViews, scheduledSpec, sessionViews, MAX_SCHEDULED, logTail, looksLikeDiff, makePatch, isSectionId, parseExtras, shotsMarkdown, agentTraffic, agentsMarkdown, bashExit, runSpec, streamable, tailLines, readPeers, resolvePeerName, tallyFiles, lastReply, sessionInfo, uniichatInfo, lastTurn, mergeOps, normalizeCode, normalizeOptions, normalizeTracker, normalizeTree, normalizeWidget, hasExternalSenderBanner, withoutExternalBanner, slackCachedAvatar, slackCachedChannelName, slackCachedUserId, teemsCachedAvatar, githubCachedAvatar, imessageCachedAvatar, WIDGET_TYPES, WIDGET_MAX_TEXT, WIDGET_MAX_EMAIL_BODY, WIDGET_MAX_BYTES, WIDGET_MAX_DECK_ITEMS, WIDGET_MAX_REMINDERS, WIDGET_MAX_EVENTS, parseLineRange, nextSteps, claimInbox, ackInbox, withoutNextSteps, leftHalfBounds, openTodos, parseStatus, tmuxMeta, todoBoard, turnDigest, upsertSection, worthStatus } from "../extensions/canvas/index.ts";
+import { checkImagePath, signBodyHtml, signPrImages } from "../extensions/canvas/image-proxy.mjs";
 import { allowedHost, byteRange, clipTarget, hiddenChange, newestMtime, sectionsChanged, sessionOf, visibleSections, latestClient, listSessions, pageSections, prune, queueMessage, queueNote, readAcks, readReply, readWatch, replyPreview, sessionForPane, sessionState, tmuxOf, withKit, PLAN_JS, SANDBOXED_SECTION_CSP, scriptableType, parseGitStatus, usageRows, gitInfo, sessionInfoOf } from "../extensions/canvas/daemon.mjs";
 
 const msg = (role, content, extra = {}) => ({ type: "message", message: { role, content, ...extra } });
@@ -2323,6 +2323,60 @@ test("withoutExternalBanner cuts text between a start and its end, never tags, n
   const attr = '<a href="https://example.com/?q=ZjQcmQRYFpfptBannerStart">x</a>';
   assert.equal(withoutExternalBanner(attr), attr, "a marker inside an attribute is markup, not text");
   assert.equal(withoutExternalBanner('<p title="<x>">a < b ZjQcmQRYFpfptBannerStart c</p>'), '<p title="<x>">a < b  c</p>', "a stray < in prose stays text");
+});
+
+function fakeSignedPr(fields) {
+  const signer = Object.assign(assert.fail.bind(assert), { prImages: spec => signPrImages(spec, 'fake-session', 'test-only') });
+  return JSON.parse(normalizeSpec('widget', JSON.stringify({ type:'github-pr', changedFiles:1, images:{ 'https://fake.test/a':'forged' }, ...fields }), '', signer));
+}
+
+test('fake temporary PR session uses the canvas writer signer', t => {
+  const root = mkdtempSync(join(tmpdir(), 'fake-pr-images-'));
+  const previous = process.env.PI_CANVAS_ROOT;
+  process.env.PI_CANVAS_ROOT = root;
+  t.after(() => {
+    if (previous === undefined) delete process.env.PI_CANVAS_ROOT;
+    else process.env.PI_CANVAS_ROOT = previous;
+    rmSync(root, { recursive:true, force:true });
+  });
+  const spec = {type:'github-pr', body:'![view](https://fake.test/view)', images:{other:'fake'}};
+  const saved = JSON.parse(normalizeSpec('widget', JSON.stringify(spec), '', imageSigner('made-up')));
+  assert.deepEqual(Object.keys(saved.images), ['https://fake.test/view']);
+  assert.match(saved.images['https://fake.test/view'], /^\/s\/made-up\/img\/[0-9a-f]{32}\/[A-Za-z0-9_-]+$/);
+});
+
+test('fake signed PR keeps conversation text when signed paths exceed the card budget', () => {
+  const reviews = Array.from({length:10}, (_,i) => ({author:'A', state:'COMMENTED', body:i < 5
+    ? Array.from({length:6}, (_,j) => `![](${'https://fake.test/'+i+j+'a'.repeat(2020)})`).join(' ')
+    : 'x'.repeat(16000)}));
+  const spec = fakeSignedPr({reviews});
+  assert.equal(spec.reviews.at(-1).body.length, 16000);
+  assert.ok(Object.keys(spec.images).length < 30);
+  assert.ok(Buffer.byteLength(JSON.stringify(spec)) <= WIDGET_MAX_BYTES);
+});
+
+test('fake signed PR rebuilds its image map across all four bodies', () => {
+  const spec = fakeSignedPr({ body:'![figure](https://fake.test/a)', reviews:[{ author:'A', state:'COMMENTED', body:'<IMG SRC="https://fake.test/b?x=1&amp;y=2">' }], threads:[{ author:'B', file:'a', line:2, commentId:3, body:'![x](http://fake.test/c?a=1&#38;b=2 "title")' }], comments:[{author:'C',body:'<img src=https://fake.test/d>'}] });
+  assert.deepEqual(Object.keys(spec.images), ['https://fake.test/a','https://fake.test/b?x=1&y=2','http://fake.test/c?a=1&b=2','https://fake.test/d']);
+  for (const [url,path] of Object.entries(spec.images)) {
+    const [, , session, , sig, b64] = path.split('/');
+    assert.equal(session, 'fake-session');
+    assert.equal(checkImagePath('test-only', session, sig, b64), url);
+  }
+});
+
+test('fake signed PR omits incoming paths, pixels, non-web and oversized addresses', () => {
+  const body = '<img width="1" src="https://fake.test/a"><img height=0 src="https://fake.test/b"><img style="height:1px" src="https://fake.test/c">![local](file:///x) ![big](https://fake.test/' + 'a'.repeat(2048) + ')';
+  assert.ok(!('images' in fakeSignedPr({body})));
+});
+
+test('fake signed PR limits distinct images to 30 including a 2048-character URL', () => {
+  const first = 'https://fake.test/'.padEnd(2048,'a');
+  const body = `![](${first}) ` + Array.from({length:32}, (_,i) => `![](https://fake.test/${i})`).join(' ');
+  const { images } = fakeSignedPr({body});
+  assert.equal(Object.keys(images).length, 30);
+  assert.ok(images[first]);
+  assert.ok(!images['https://fake.test/29']);
 });
 
 test("normalizeWidget signs an email's remote images for its session and keeps a role on a toolbar action", () => {

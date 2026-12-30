@@ -16,6 +16,7 @@ export function signedImageUrl(secret: string, sessionId: string, url: string): 
 export function checkImagePath(secret: string, sessionId: string, sig: string, b64: string): string | null;
 export function addressBlocked(address: string): boolean;
 export function signBodyHtml(html: string, sessionId: string, secret: string | (() => string)): string;
+export function signPrImages(spec: Record<string, unknown>, sessionId: string, secret: string | (() => string)): Record<string, string> | undefined;
 
 export type ImageAnswer = { status: number; error?: string; url: string; type?: string; body?: Buffer; cached?: boolean };
 

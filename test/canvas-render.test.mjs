@@ -1424,6 +1424,47 @@ function fakeConversation(body, opts = {}, extra = {}) {
   return el.querySelector('.cw-pane');
 }
 
+const fakePicture = 'https://pics.test/a?x=1&y=2';
+const fakePath = `/s/fake/img/${'a'.repeat(32)}/YWJjZGVm`;
+const fakeImg = '<img src="https://pics.test/a?x=1&amp;y=2" alt="plot">';
+
+test('fake PR pictures use only signed paths, lazy loading and alt on failure', t => {
+  const { calls } = fakePrHost(t);
+  const pane = fakeConversation(`<a href="https://github.com/file">${fakeImg}</a>`, {}, { images: { [fakePicture]: fakePath } });
+  assert.ok(calls[0].input.includes(fakePath));
+  assert.ok(!calls[0].input.includes('pics.test'));
+  const img = pane.querySelector('.pr-body a img');
+  assert.equal(img.getAttribute('src'), fakePath);
+  assert.equal(img.getAttribute('loading'), 'lazy');
+  img.dispatchEvent(new window.Event('error'));
+  assert.equal(pane.querySelector('.pr-body a').textContent, 'plot');
+  assert.equal(pane.querySelector('.pr-body img'), null);
+});
+
+test('fake PR bubble preserves a host-rewritten signed path and waits for both folds', t => {
+  const { purify } = fakePrHost(t);
+  const sanitize = purify.sanitize;
+  const rewritten = fakePath.replace('/s/fake/img/', '/canvas-img/fake/');
+  purify.sanitize = (html, cfg) => sanitize(html,cfg).replace(fakePath,rewritten);
+  const pane = fakeConversation(`<details><summary>A</summary><details><summary>B</summary><a href="https://other.test/file">${fakeImg}</a></details></details>`, {imgSrc:/^\/canvas-img\//}, {images:{[fakePicture]:fakePath}});
+  const img = pane.querySelector('.pr-body img');
+  assert.equal(img.closest('a'), null);
+  assert.doesNotMatch(text(pane), /other.test/);
+  assert.equal(img.getAttribute('src'), null);
+  for (const [i,fold] of pane.querySelectorAll('details').entries()) {
+    fold.open = true;
+    fold.dispatchEvent(new window.Event('toggle'));
+    assert.equal(img.getAttribute('src'), i ? rewritten : null);
+  }
+});
+
+for (const [reason, images] of [['missing',undefined],['unknown',{other:fakePath}],['remote',{[fakePicture]:fakePicture}],['wrong shape',{[fakePicture]:fakePath+'?extra'}],['host path',{[fakePicture]:fakePath.replace('/s/fake/img/','/canvas-img/fake/')}]] ) test(`fake PR picture falls back for ${reason}`, t => {
+  fakePrHost(t);
+  const pane = fakeConversation(`<a href="https://other.test/file">${fakeImg}</a><img src="data:,x">`, {}, {images});
+  assert.equal(pane.querySelector('.pr-body').textContent, 'plot');
+  assert.equal(pane.querySelector('.pr-body img,.pr-body a'), null);
+});
+
 test('fake PR uses GFM with breaks and native folds for all four bodies', t => {
   const host = fakePrHost(t);
   const body = readFileSync(new URL('./fixtures/pr-body.md', import.meta.url), 'utf8');
@@ -1455,6 +1496,12 @@ test('fake PR keeps formatted prose, open folds, tasks and copyable fences witho
   assert.match(text(pane), /Esc☑/);
   pane.querySelector('.copy').click();
   assert.equal(copied, 'diagram');
+});
+
+test('fake PR keeps a cut-off tag readable rather than clearing the tab', t => {
+  fakePrHost(t);
+  const body = '<a href="unfinished';
+  assert.equal(fakeConversation(body).querySelector('.pr-body').textContent, body);
 });
 
 for (const missing of ['marked','DOMPurify','parse error','deep HTML']) test(`fake PR preserves plain text on fallback: ${missing}`, t => {
