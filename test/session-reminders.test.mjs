@@ -50,7 +50,10 @@ function temporaryChat(t, tasks, extensions = [scheduler]) {
     registerCommand: (name, options) => commands.set(name, options), registerTool() {}, registerShortcut() {}, registerMessageRenderer() {},
     getActiveTools: () => [], getAllTools: () => [], setActiveTools() {},
     appendEntry: (customType, data) => entries.push({ type: 'custom', customType, data }),
-    sendUserMessage: text => delivered.push(text),
+    sendUserMessage: text => {
+      delivered.push(text);
+      entries.push({ type: 'message', message: { role: 'user', content: text } });
+    },
     sendMessage: (message, options) => { if (options.triggerTurn) delivered.push(message.content); },
     events: { on() {}, emit: name => emitted.push(name) },
   };
@@ -123,7 +126,9 @@ test('a live timer fires normally and --no-wake removes the reminder row', async
   assert.equal('since' in pi.entry(), false);
   assert.equal(pi.emitted.includes('approval-guardian:status'), false);
   t.mock.timers.tick(HOUR);
-  assert.deepEqual(pi.delivered, ['say mine']);
+  assert.deepEqual(pi.delivered, ['[Scheduled task mine]\nsay mine']);
+  assert.deepEqual(pi.saved(), []);
+  assert.equal(pi.entry(), undefined);
   await pi.run('2h mine');
   const [timer] = pi.saved();
   assert.deepEqual(pi.entry().wakeable, [{ id: timer.id, dueAt: timer.nextRunAt, until: timer.nextRunAt + 24 * HOUR }]);
