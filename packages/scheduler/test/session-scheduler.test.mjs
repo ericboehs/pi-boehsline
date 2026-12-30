@@ -119,6 +119,7 @@ async function mount({
     sendUserMessage: (prompt) => {
       sentOrder.push({ prompt, snapshotTasks: lastSnapshotTasks() });
       sent.push(prompt);
+      entries.push({ type: "message", message: { role: "user", content: [{ type: "text", text: prompt }] } });
       isIdle = false;
     },
   };
@@ -155,7 +156,7 @@ async function mount({
 }
 
 function latestTasks(ui) {
-  return ui.entries.at(-1)?.data?.tasks ?? [];
+  return ui.entries.findLast(entry => entry.type === "custom")?.data?.tasks ?? [];
 }
 
 test("registers only the session-scoped commands, and no LLM tools", async (t) => {
@@ -449,7 +450,7 @@ test("a due task waits for agent_settled when the session is busy", async (t) =>
 
   ui.setIdle(true);
   await ui.handlers.agent_settled({}, ui.ctx);
-  assert.deepEqual(ui.sent, ["wake up"]);
+  assert.deepEqual(ui.sent, ["[Scheduled task deadbeef]\nwake up"]);
 });
 
 test("an overdue one-shot is delivered once on resume, with a late prefix", async (t) => {
@@ -463,19 +464,86 @@ test("an overdue one-shot is delivered once on resume, with a late prefix", asyn
   assert.deepEqual(latestTasks(ui), [], "and retired from the snapshot as usual");
 });
 
-test("the snapshot records the removal before the catch-up is sent", async (t) => {
+test("the snapshot records removal only after the catch-up arrives", async (t) => {
   const dueAt = Date.now() - 60_000;
   const task = { id: "0rder1ng", kind: "once", prompt: "persist first", createdAt: dueAt - 1_000, nextRunAt: dueAt };
   const ui = await mount({ branch: [snapshot("session-a", [task])] });
   t.after(ui.shutdown);
 
   assert.equal(ui.sent.length, 1);
-  // The appended snapshot that emptied the list came before the message went
-  // out: at-most-once means a crash between the two loses the prompt, never
-  // delivers it twice.
   const appended = ui.entries.filter((entry) => entry.type === "custom");
   assert.deepEqual(appended.at(-1).data.tasks, []);
-  assert.equal(ui.sentOrder[0].snapshotTasks, 0, "snapshot was already empty when the send happened");
+  assert.equal(ui.sentOrder[0].snapshotTasks, 1, "still recorded at submission");
+});
+
+function temporaryDue(ids) {
+  return [snapshot("session-a", ids.map((id, i) => ({ id, kind: "once", prompt: "same", createdAt: 1, nextRunAt: Date.now() - 5000 + i })))];
+}
+
+test("temporary silent refusal keeps the snapshot, index and list without blocking the next reminder", async t => {
+  const ui = await mount({ branch: temporaryDue(["first", "second"]), idle: false });
+  t.after(ui.shutdown);
+  const accept = ui.pi.sendUserMessage;
+  const attempts = [];
+  ui.pi.sendUserMessage = (text, options) => {
+    attempts.push(options);
+    if (attempts.length > 1) accept(text);
+  };
+  ui.setIdle(true);
+  await ui.settle();
+  assert.equal(latestTasks(ui).length, 2);
+  assert.equal(readSessionIndex().index.sessions["session-a"].count, 2);
+  await ui.run("once", "list");
+  assert.match(ui.notices.at(-1).message, /first .+not sent/);
+  await new Promise(resolve => setTimeout(resolve, 600));
+  assert.match(ui.sent[0], /task second /);
+  assert.deepEqual(latestTasks(ui).map(task => task.id), ["first"]);
+  ui.setIdle(true);
+  await ui.settle();
+  assert.match(ui.sent[1], /task first /);
+  assert.equal(attempts.length, 3);
+  assert.ok(attempts.every(o => o.deliverAs === "followUp"));
+  assert.deepEqual(latestTasks(ui), []);
+  assert.equal(readSessionIndex().index.sessions["session-a"], undefined);
+});
+
+for (const missing of ["model", "sign-in"]) {
+  test(`temporary missing ${missing} leaves a reminder for reopen`, async t => {
+    const ui = await mount({ branch: temporaryDue(["retry"]), idle: false });
+    ui.ctx.model = missing === "model" ? undefined : { provider: "fake" };
+    if (missing === "sign-in") ui.pi.sendUserMessage = () => {};
+    ui.setIdle(true);
+    await ui.settle();
+    if (missing === "sign-in") await new Promise(resolve => setTimeout(resolve, 600));
+    assert.deepEqual(ui.sent, []);
+    assert.match(ui.notices.at(-1).message, /not sent/);
+    await ui.shutdown();
+    const reopened = await mount({ branch: ui.entries });
+    t.after(reopened.shutdown);
+    assert.equal(reopened.sent.length, 1);
+    assert.deepEqual(latestTasks(reopened), []);
+  });
+}
+
+test("temporary delayed entry confirms only its own reminder even across a crash", async t => {
+  const ui = await mount({ branch: temporaryDue(["later"]), idle: false });
+  t.after(ui.shutdown);
+  let text;
+  ui.pi.sendUserMessage = prompt => { text = prompt; };
+  ui.setIdle(true);
+  await ui.settle();
+  assert.equal(latestTasks(ui).length, 1);
+  const message = { role: "user", content: [{ type: "text", text }] };
+  await ui.handlers.message_end({ message }, ui.ctx);
+  ui.entries.push({ type: "message", message });
+  const branch = [...ui.entries];
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(latestTasks(ui), []);
+  ui.pi.sendUserMessage = () => assert.fail("already delivered");
+  await ui.settle();
+  const reopened = await mount({ branch });
+  t.after(reopened.shutdown);
+  assert.deepEqual(reopened.sent, []);
 });
 
 test("a missed fire past its cap is dropped with a notice, not delivered", async (t) => {
@@ -711,8 +779,6 @@ test("a crash after delivery does not re-fire the catch-up", async (t) => {
   t.after(ui.shutdown);
   assert.equal(ui.sent.length, 1);
 
-  // Kill the process without a shutdown: the appended snapshot is the only
-  // thing that survives, which is why it is written before the send.
   const entries = ui.entries.map((entry) => ({ ...entry }));
   const restarted = await mount({ branch: entries, reason: "resume" });
   t.after(restarted.shutdown);
@@ -987,8 +1053,9 @@ test("a one-shot that fails to deliver is kept, not silently dropped", async (t)
     registerCommand: () => {},
     registerTool: () => {},
     appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
-    sendUserMessage: () => {
+    sendUserMessage: text => {
       if (failNext) throw new Error("the agent is wedged");
+      entries.push({ type: "message", message: { role: "user", content: text } });
     },
   });
 
@@ -1128,7 +1195,7 @@ test("without an interactive session the tool refuses to set timers that could n
   assert.match(textOf(await ui.tool({ action: "list" })), /No timers/);
 });
 
-test("an agent's timer fires labelled as its own; a user's fires verbatim", async (t) => {
+test("an agent's timer fires labelled as its own; a user's one-shot carries its id", async (t) => {
   const ui = await mount(withTool);
   t.after(ui.shutdown);
 
@@ -1138,7 +1205,7 @@ test("an agent's timer fires labelled as its own; a user's fires verbatim", asyn
   assert.match(ui.sent[0], /^\[Scheduled task [0-9a-f]{8} \(one-shot\) that you set with the schedule tool fired\]\nlook at CI$/);
 
   const user = { id: "u", kind: "once", prompt: "verbatim", createdAt: 0, nextRunAt: 0 };
-  assert.equal(deliveryText(user), "verbatim");
+  assert.equal(deliveryText(user), "[Scheduled task u]\nverbatim");
 });
 
 test("the tool quotes prompts, so trailing punctuation never doubles up", async (t) => {

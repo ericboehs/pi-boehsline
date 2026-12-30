@@ -88,12 +88,12 @@ next resume the session, rather than being dropped:
 - `paused` timers are untouched. `/loop resume` still skips what was missed
   while paused, and tree navigation never catches up: an older branch can hold
   a slot that already fired.
-- **At most once, and never abandoned.** A one-shot — catch-up or live — is
-  removed from the snapshot and saved *before* its prompt is sent, and put back
-  if the send fails, so a crash between the two loses that prompt rather than
-  repeating it. Until it is actually delivered a catch-up one-shot stays in the
-  snapshot (unarmed), so quitting, crashing or `/reload`-ing first retries it on
-  the next resume. A recurring catch-up is re-armed before it is queued, so a
+- A one-shot stays in the list, snapshot and index until its own user message
+  appears in the chat. If pi refuses it, the list says `not sent`. Other fires
+  can still run. It retries after the next turn or when you reopen the chat,
+  subject to the catch-up limits. A matching message after the snapshot also
+  prevents a repeat if pi exited before it could save the removal.
+  A recurring catch-up is re-armed before it is queued, so a
   queued recurring fire that never gets sent is the one thing catch-up can lose.
 - Nothing is armed or caught up in print mode (`pi -p --session`), or when
   another live pi holds the session: the list is restored, no timer is armed and
@@ -164,7 +164,7 @@ see a notice whenever the agent adds, cancels, pauses or resumes a timer.
 When an agent-set timer fires, its prompt arrives labelled
 `[Scheduled task <id> (...) that you set with the schedule tool fired]`, so
 the model reads it as its own reminder rather than a new request from you.
-Timers you set fire verbatim, as before.
+Your one-shots carry their timer ID above the prompt so pi can recognize delivery.
 
 The tool is `deferred`: it is not in the prompt until the agent finds it with
 `tool_search`, so enabling it costs nothing in sessions that never schedule.

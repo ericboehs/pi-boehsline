@@ -89,6 +89,7 @@ type NoticeLevel = "info" | "warning" | "error";
 /** A fire waiting for the agent to be idle. */
 interface QueuedFire {
   task: ScheduledTask;
+  after?: number;
   /** Set when the fire is late: it carries the "was due at" prefix. */
   late?: LateFire;
 }
@@ -437,8 +438,6 @@ export function planRestore(
       });
       continue;
     }
-    // A catch-up one-shot stays in the list until drainPending persists its
-    // removal before the send, so its restore alone changes nothing.
     if (task.kind !== "once") changed = true;
     due.push({ task, late });
   }
@@ -561,10 +560,24 @@ function readSnapshot(ctx: ExtensionContext): ScheduledTask[] {
     if (valid.length !== snapshot.tasks.length) {
       warn(`Dropped ${snapshot.tasks.length - valid.length} malformed session timer(s) while restoring`);
     }
-    return valid.map((task) => ({ ...task }));
+    const messages = userTexts(ctx, index + 1);
+    return valid.filter(task => task.kind !== "once" || !messages.some(text =>
+      text === deliveryText(task) || (
+        text.startsWith(`[Scheduled task ${task.id} ${task.source === "agent" ? "(one-shot)" : "was due at "}`)
+        && text.endsWith(`]\n${task.prompt}`)
+      )
+    )).map(task => ({ ...task }));
   }
 
   return [];
+}
+
+function userTexts(ctx: ExtensionContext, after: number): string[] {
+  return ctx.sessionManager.getBranch().slice(after).flatMap(entry => {
+    if (entry.type !== "message" || entry.message.role !== "user") return [];
+    const { content } = entry.message;
+    return typeof content === "string" ? [content] : content.flatMap(part => part.type === "text" ? [part.text] : []);
+  });
 }
 
 function sessionHasAssistantMessage(ctx: ExtensionContext): boolean {
@@ -628,7 +641,7 @@ export function deliveryText(task: ScheduledTask, late?: LateFire): string {
   if (task.source !== "agent") {
     return late
       ? `[Scheduled task ${task.id} was due at ${when}, ${lateText(late)}${because}]\n${task.prompt}`
-      : task.prompt;
+      : task.kind === "once" ? `[Scheduled task ${task.id}]\n${task.prompt}` : task.prompt;
   }
   const kind = task.kind === "once" ? "one-shot" : `recurring, ${describeSchedule(task)}`;
   const lateNote = late ? `; it was due at ${when} and is ${lateText(late)}${because}` : "";
@@ -853,7 +866,6 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
   let activeCtx: ExtensionContext | undefined;
   let sessionId: string | undefined;
   let generation = 0;
-  let deliveryInFlight = false;
   let holder: number | undefined;
   const heldMessage = () => `Timers are held by pi pid ${holder}; change them in that chat.`;
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -1161,68 +1173,58 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     for (const timer of timers.values()) clearTimeout(timer);
     timers.clear();
     pending.clear();
-    deliveryInFlight = false;
+  };
+
+  const confirmDeliveries = (ctx: ExtensionContext) => {
+    for (const [id, fire] of pending) {
+      const { task, late, after } = fire;
+      if (after === undefined || !userTexts(ctx, after).includes(deliveryText(task, late))) continue;
+      pending.delete(id);
+      if (task.kind === "once") {
+        tasks = tasks.filter(candidate => candidate.id !== id);
+        try {
+          persist();
+        } catch {
+          notice(ctx, `Scheduled task ${id} arrived but its snapshot could not be updated`, "warning");
+          writeIndex(ctx);
+        }
+      } else writeIndex(ctx);
+      updateStatus(ctx);
+      notice(ctx, `Scheduled task ${id} fired${late ? ` (${lateText(late)})` : ""}`, late ? "warning" : "info");
+    }
   };
 
   const drainPending = () => {
     const ctx = activeCtx;
-    if (!ctx || deliveryInFlight || !ctx.isIdle()) return;
-    const next = pending.entries().next().value as [string, QueuedFire] | undefined;
-    if (!next) return;
-
-    const [id, fire] = next;
-    const { task, late } = fire;
-    pending.delete(id);
-    deliveryInFlight = true;
-    updateStatus(ctx);
-    if (ctx.hasUI) {
-      ctx.ui.notify(
-        late
-          ? `Scheduled task ${task.id} was due at ${new Date(late.dueAt).toLocaleString()} and is ${lateText(late)}; delivering it now`
-          : `Scheduled task ${task.id} fired`,
-        late ? "warning" : "info",
-      );
-    }
-
-    const text = deliveryText(task, late);
-    const oneShot = task.kind === "once";
-    if (oneShot) {
-      const before = tasks;
-      tasks = tasks.filter((candidate) => candidate.id !== task.id);
+    if (!ctx || !ctx.isIdle() || ctx.hasPendingMessages?.()) return;
+    for (const [id, fire] of pending) {
+      if (fire.after !== undefined) continue;
+      fire.after = ctx.sessionManager.getBranch().length;
       try {
-        persist();
-      } catch (error) {
-        // Not delivered, so not removed: a snapshot that dropped it here would
-        // lose the reminder from both the session and the queue.
-        tasks = before;
-        deliveryInFlight = false;
-        pending.set(id, fire);
-        notice(ctx, `Could not record scheduled task ${id} as delivered, so it was not sent: ${error instanceof Error ? error.message : String(error)}`, "warning");
-        return;
-      }
-      // No longer queued and no longer listed: the chip counts neither.
-      updateStatus(ctx);
-    }
-
-    try {
-      pi.sendUserMessage(text);
-    } catch (error) {
-      deliveryInFlight = false;
-      pending.set(id, fire);
-      if (oneShot) {
-        // The removal was already persisted, so the snapshot has to learn about
-        // the failure too or the reminder is gone from both places.
-        tasks = [...tasks, task];
-        try {
-          persist();
-        } catch {
-          // Nothing more to do; the notice below still tells the user.
+        if ("model" in ctx && (!ctx.model || ctx.model.provider === "unknown")) {
+          throw new Error("Select a model and sign in");
         }
+        pi.sendUserMessage(deliveryText(fire.task, fire.late), { deliverAs: "followUp" });
+      } catch (error) {
+        notice(ctx, `Could not deliver scheduled task ${id} (not sent): ${error instanceof Error ? error.message : String(error)}`, "error");
+        continue;
       }
-      notice(ctx, `Could not deliver scheduled task ${id}: ${error instanceof Error ? error.message : String(error)}`, "error");
+      confirmDeliveries(ctx);
+      if (pending.get(id) === fire) {
+        setTimeout(() => {
+          if (pending.get(id) !== fire || !ctx.isIdle() || ctx.hasPendingMessages?.()) return;
+          confirmDeliveries(ctx);
+          if (pending.has(id)) {
+            notice(ctx, `Scheduled task ${id} not sent; waiting for the next turn or reopen`, "warning");
+            drainPending();
+          }
+        }, 500).unref?.();
+      }
       return;
     }
   };
+
+  const deliveryStatus = (task: ScheduledTask) => pending.get(task.id)?.after !== undefined ? " · not sent" : "";
 
   /** One line per fire the restore refused, so a lost reminder is never silent. */
   const describeSkipped = (fire: SkippedFire): string => {
@@ -1346,9 +1348,6 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
 
     const plan = planRestore(raw, Date.now(), { catchUp });
     const runtimeGeneration = generation;
-    // A catch-up one-shot stays in the list, unarmed, until drainPending has
-    // persisted its removal and sent it: quitting, crashing or reloading before
-    // then leaves it in the snapshot, so the next resume retries it.
     const catchUpOneShots = plan.catchUps
       .filter((fire) => fire.task.kind === "once")
       .map((fire) => fire.task);
@@ -1358,7 +1357,6 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
       if (!task.paused) armTask(task, ctx, runtimeGeneration);
     }
     // A recurring catch-up is re-armed here, so its snapshot has to say so.
-    // A one-shot's removal is persisted by drainPending, just before the send.
     if (plan.changed) persist();
     for (const fire of plan.skipped) notice(ctx, describeSkipped(fire), "warning");
     updateStatus(ctx);
@@ -1648,7 +1646,7 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
       notice(
         ctx,
         listed.length > 0
-          ? listed.map(formatTask).join("\n")
+          ? listed.map(task => formatTask(task) + deliveryStatus(task)).join("\n")
           : onlyOnce
             ? "No one-shot tasks in this session"
             : "No timers in this session",
@@ -1898,7 +1896,7 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
         }
         case "list":
           return {
-            text: tasks.length > 0 ? tasks.map((task) => formatTaskForAgent(task)).join("\n") : "No timers in this session",
+            text: tasks.length > 0 ? tasks.map((task) => formatTaskForAgent(task) + deliveryStatus(task)).join("\n") : "No timers in this session",
             tasks: tasks.map((task) => ({ ...task })),
           };
         case "cancel": {
@@ -1996,9 +1994,17 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
   pi.on("session_compact", afterCompact);
   pi.on("session_compact_failed", afterCompact);
   pi.on("session_tree", (_event, ctx) => restoreRuntime(ctx));
+  pi.on("message_end", (event, ctx) => {
+    if (event.message.role !== "user" || !pending.size) return;
+    const current = generation;
+    setTimeout(() => {
+      if (generation === current) confirmDeliveries(ctx);
+    }, 0).unref?.();
+  });
   pi.on("agent_settled", (_event, ctx) => {
-    deliveryInFlight = false;
     activeCtx = ctx;
+    confirmDeliveries(ctx);
+    if (!ctx.hasPendingMessages?.()) for (const fire of pending.values()) delete fire.after;
     // pi writes the session file with the first reply, so a session that had
     // none at restore time can be indexed now.
     if (indexedFile !== sessionFilePath(ctx)) writeIndex(ctx);
@@ -2008,6 +2014,7 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
   pi.on("session_shutdown", (event, ctx) => {
     // Any reason: the process may outlive this session (/new, /resume, /fork),
     // and the index must not keep claiming a live pi holds it afterwards.
+    confirmDeliveries(ctx);
     writeIndex(ctx, { closed: true });
     endLifecycle(event?.reason);
     clearRuntime();
