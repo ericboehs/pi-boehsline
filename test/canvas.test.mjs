@@ -16,7 +16,56 @@ import { basename, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import canvasExtension, { ActivityTracker, daemonModules, daemonVersion, STATUS_PROMPT, checkChart, compareOptions, deliverInbox, drainReadyInbox, normalizeSpec, parseDelimited, diffSkipReason, fileId, filesMarkdown, refreshFiles, snapshotBase, syncCopies, gitDiff, isSensitivePath, jobsSpec, jobsCard, durableViews, readDurableViews, scheduledSpec, sessionViews, MAX_SCHEDULED, logTail, looksLikeDiff, makePatch, isSectionId, parseExtras, shotsMarkdown, agentTraffic, agentsMarkdown, bashExit, runSpec, streamable, tailLines, readPeers, resolvePeerName, tallyFiles, lastReply, sessionInfo, uniichatInfo, lastTurn, mergeOps, normalizeCode, normalizeOptions, normalizeTracker, normalizeTree, normalizeWidget, hasExternalSenderBanner, withoutExternalBanner, slackCachedAvatar, slackCachedChannelName, slackCachedUserId, teemsCachedAvatar, githubCachedAvatar, imessageCachedAvatar, WIDGET_TYPES, WIDGET_MAX_TEXT, WIDGET_MAX_EMAIL_BODY, WIDGET_MAX_BYTES, WIDGET_MAX_DECK_ITEMS, WIDGET_MAX_REMINDERS, WIDGET_MAX_EVENTS, parseLineRange, nextSteps, claimInbox, ackInbox, withoutNextSteps, leftHalfBounds, openTodos, parseStatus, tmuxMeta, todoBoard, turnDigest, upsertSection, worthStatus } from "../extensions/canvas/index.ts";
+test('fake PR extra fields survive widget normalization without unexpected properties', () => {
+  const spec={type:'github-pr',chatName:'Maple',autoAllowed:true,autoMerge:true,commits:3,edited:true,createdAt:'2020-01-01',conflicts:true,decision:'REVIEW_REQUIRED',requested:'Rosa',reviews:[{author:'Max',state:'COMMENTED',body:'hi'}],threads:[{author:'Rosa',body:'question',file:'a.rb',line:1,commentId:89,resolved:false}]};
+  assert.deepEqual(JSON.parse(normalizeWidget({...spec,ignored:'unknown'})),spec);
+  assert.throws(()=>normalizeWidget({...spec,threads:Array(31).fill(spec.threads[0])}),/at most 30/);
+});
+
+test('temporary fake session hooks anchor on start, resume and tree change', async t => {
+  const root=mkdtempSync(join(tmpdir(),'fake-pr-hooks-'));
+  const old=process.env.PI_CANVAS_ROOT;
+  process.env.PI_CANVAS_ROOT=root;
+  t.after(()=>{ if(old===undefined) delete process.env.PI_CANVAS_ROOT; else process.env.PI_CANVAS_ROOT=old; rmSync(root,{recursive:true,force:true}); });
+  const handlers={}, entries=[];
+  const pi=new Proxy({on:(name,fn)=>handlers[name]=fn,appendEntry:(customType,data)=>{entries.push({customType,data}); throw Error('stop before daemon');}}, {get:(o,k)=>o[k]??(()=>{})});
+  await canvasExtension(pi);
+  mkdirSync(join(root,'fake'));
+  writeFileSync(join(root,'fake','sections.json'),JSON.stringify([{kind:'widget',title:'Fake',id:'github-pr',identity:'code.test/o/r#4'}]));
+  const ctx={sessionManager:{getSessionId:()=> 'fake',getBranch:()=>[]}};
+  for(const reason of ['startup','resume','tree']) assert.throws(()=>handlers[reason==='tree'?'session_tree':'session_start']({reason},ctx),/stop before daemon/);
+  assert.deepEqual(entries.map(x=>x.data.identity),Array(3).fill('code.test/o/r#4'));
+});
+
+test('fake sibling branches each get one marker despite title changes and resume', () => {
+  const entries = [{id:'root'}, {id:'a',parentId:'root'}, {id:'b',parentId:'root'}];
+  for (let leaf of ['a','b','a1','b1']) {
+    const branch = () => {
+      const result = [];
+      for (let id = leaf; id;) { const entry = entries.find(e=>e.id===id); result.unshift(entry); id=entry.parentId; }
+      return result;
+    };
+    const pi = {appendEntry(customType,data){entries.push({type:'custom',customType,data,parentId:leaf,id:leaf+'1'});leaf+='1';}};
+    postThreadCard(pi,{sessionManager:{getBranch:branch,getEntries:()=>entries}},{id:'github-pr',kind:'widget',identity:'code.test/o/r#4',title:leaf},true);
+    assert.equal(branch().filter(x=>x.customType==='canvas-card').length,1);
+  }
+  assert.equal(entries.length,5);
+});
+
+test("fake resumed session anchors one private entry per tracked PR only on opt-in", () => {
+  const entries = [];
+  const pi = { appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }) };
+  const post = (title, thread) => postThreadCard(pi, { sessionManager: { getBranch: () => structuredClone(entries) } }, { id: "github-pr", title, identity:`example.test/o/garden#${title.at(-1)}`, kind: "widget", body: "not sent" }, thread);
+  post("garden #1", false);
+  assert.equal(entries.length, 0);
+  post("garden #1", true);
+  post("garden #1", true);
+  assert.deepEqual(entries, [{ type: "custom", customType: "canvas-card", data: { id: "github-pr", title: "garden #1", identity:'example.test/o/garden#1', kind: "widget" } }]);
+  post("garden #2", true);
+  assert.equal(entries.length, 2);
+});
+
+import canvasExtension, { postThreadCard, ActivityTracker, daemonModules, daemonVersion, STATUS_PROMPT, checkChart, compareOptions, deliverInbox, drainReadyInbox, normalizeSpec, parseDelimited, diffSkipReason, fileId, filesMarkdown, refreshFiles, snapshotBase, syncCopies, gitDiff, isSensitivePath, jobsSpec, jobsCard, durableViews, readDurableViews, scheduledSpec, sessionViews, MAX_SCHEDULED, logTail, looksLikeDiff, makePatch, isSectionId, parseExtras, shotsMarkdown, agentTraffic, agentsMarkdown, bashExit, runSpec, streamable, tailLines, readPeers, resolvePeerName, tallyFiles, lastReply, sessionInfo, uniichatInfo, lastTurn, mergeOps, normalizeCode, normalizeOptions, normalizeTracker, normalizeTree, normalizeWidget, hasExternalSenderBanner, withoutExternalBanner, slackCachedAvatar, slackCachedChannelName, slackCachedUserId, teemsCachedAvatar, githubCachedAvatar, imessageCachedAvatar, WIDGET_TYPES, WIDGET_MAX_TEXT, WIDGET_MAX_EMAIL_BODY, WIDGET_MAX_BYTES, WIDGET_MAX_DECK_ITEMS, WIDGET_MAX_REMINDERS, WIDGET_MAX_EVENTS, parseLineRange, nextSteps, claimInbox, ackInbox, withoutNextSteps, leftHalfBounds, openTodos, parseStatus, tmuxMeta, todoBoard, turnDigest, upsertSection, worthStatus } from "../extensions/canvas/index.ts";
 import { checkImagePath, signBodyHtml } from "../extensions/canvas/image-proxy.mjs";
 import { allowedHost, byteRange, clipTarget, hiddenChange, newestMtime, sectionsChanged, sessionOf, visibleSections, latestClient, listSessions, pageSections, prune, queueMessage, queueNote, readAcks, readReply, readWatch, replyPreview, sessionForPane, sessionState, tmuxOf, withKit, PLAN_JS, SANDBOXED_SECTION_CSP, scriptableType, parseGitStatus, usageRows, gitInfo, sessionInfoOf } from "../extensions/canvas/daemon.mjs";
 
@@ -2153,6 +2202,8 @@ test("normalizeWidget takes the six types and keeps only the source's typed fiel
     }),
   );
   assert.equal(pr.type, "github-pr");
+  const tracked = JSON.parse(normalizeWidget({ type: "github-pr", changedFiles: 32, mergeable: false, statusText: "checks running" }));
+  assert.deepEqual([tracked.changedFiles, tracked.mergeable, tracked.statusText], [32, false, "checks running"]);
   assert.equal(pr.number, 418, "a #418 string becomes the number");
   assert.equal(pr.state, "open", "state is lowercased");
   assert.equal(pr.diff[0].file, "changes.patch", "a bare patch gets a name");

@@ -33,7 +33,7 @@
 //   .stats, .steps, .tlw, .jsonv, .code, .tree, .opts, .kanban, .tracker,
 //   .term, .pipe, .jobs, .diffview, .mmd   the rest; their rules are in render.css
 
-import { buildTree, cardKey, cardPrompt, codeFromText, codeLayout, inlineTokens, lineLabel, mentionTokens, optionLetter, optionPrompt, pipeRows, reactionNameOk, teamsChatKind, trackerTone, widgetPrompt, wrapLabel } from "./nav.mjs";
+import { buildTree, cardKey, cardPrompt, codeFromText, codeLayout, inlineTokens, lineLabel, mentionTokens, optionLetter, optionPrompt, pipeRows, reactionNameOk, teamsChatKind, trackerTone, widgetPrompt, prPrompt, WIDGET_PROMPT_MAX, wrapLabel } from "./nav.mjs";
 
 export const h = (tag, attrs = {}, ...kids) => {
   const el = document.createElement(tag);
@@ -1685,7 +1685,15 @@ export function keepOpen(root, swap) {
     const pre = d.querySelector("pre");
     was.set(d.dataset.key, pre ? { top: pre.scrollTop, end: pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 2 } : null);
   }
+  const active = document.activeElement;
+  const review = root.contains(active) && active.matches(".cw-pr textarea") ? active.closest(".cw-pr").review : null;
+  const cursor = review ? [active.selectionStart, active.selectionEnd] : null;
   swap();
+  if (review && root.querySelector(".cw-pr")?.review === review) {
+    const next = root.querySelector(active.matches(".cw-summary") ? ".cw-pr .cw-summary" : active.matches(".pr-comment") ? ".cw-pr .pr-comment" : ".cw-pr .cw-inline-compose textarea");
+    next?.focus({ preventScroll: true });
+    next?.setSelectionRange(...cursor);
+  }
   if (!was.size) return;
   for (const d of root.querySelectorAll("details[data-key]")) {
     if (!was.has(d.dataset.key)) continue;
@@ -2774,8 +2782,9 @@ const cwSendable = (opts) => typeof opts?.onSend === "function";
 const cwReplyDirect = (spec) => (spec?.reply && typeof spec.reply === "object" && spec.reply.direct && typeof spec.reply.direct === "object" ? spec.reply.direct : null);
 
 /** Inline text as DOM: `code`, **bold**, [links](https://…), @mentions, text. */
-const cwRich = (text) =>
+const cwRich = (text, origin) =>
   mentionTokens(text).map((t) =>
+    t.t === "a" && origin !== undefined && (!origin || prOrigin(t.href) !== origin) ? `${t.v} (${t.href})` :
     t.t === "code" ? h("code", {}, t.v)
     : t.t === "b" ? h("b", {}, t.v)
     : t.t === "mention" ? h("span", { class: "cw-mention" }, t.v)
@@ -3118,8 +3127,6 @@ function cwQuickReplies(list, composer) {
 }
 
 // ── the diff a PR widget carries ──
-// A + in the gutter of a new-side line opens a box under it; what you write is
-// queued for the review prompt (Approve / Request changes / Comment), not sent.
 
 function cwReviewThread(mine, open, path, line, ctx) {
   const box = h("div", { class: "cw-thread-box" });
@@ -3131,19 +3138,19 @@ function cwReviewThread(mine, open, path, line, ctx) {
       ctx.st.inline = ctx.st.inline.filter((x) => x !== c);
       ctx.redraw();
     });
-    box.append(h("div", { class: "cw-note-card" }, h("div", { class: "cw-note-head" }, h("span", {}, `Pending inline comment · line ${c.line}`), rm), h("div", { class: "cw-note-body" }, cwRich(c.body))));
+    box.append(h("div", { class: "cw-note-card" }, h("div", { class: "cw-note-head" }, h("span", {}, `Pending inline comment · line ${c.line}${c.revision ? ` · ${c.revision.slice(0, 8)}` : ""}`), rm), h("div", { class: "cw-note-body" }, cwRich(c.body, ctx.origin))));
   }
   if (open) {
     const ta = h("textarea", { class: "cw-input", rows: 2, placeholder: `Draft an inline comment on line ${line}…` });
     ta.value = ctx.st.draft;
     ta.addEventListener("input", () => (ctx.st.draft = ta.value));
-    const save = h("button", { class: "cw-btn cw-primary", type: "button" }, "Add comment");
+    const save = h("button", { class: "cw-btn cw-primary", type: "button" }, "Add");
     save.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
       const body = ta.value.trim();
       if (!body) return;
-      ctx.st.inline.push({ id: `n${Date.now()}`, file: path, line, body });
+      ctx.st.inline.push({ ...ctx.st.open, id: `n${Date.now()}`, body });
       ctx.st.open = null;
       ctx.st.draft = "";
       ctx.redraw();
@@ -3176,22 +3183,34 @@ function cwDiff(entry, ctx) {
           tbody.append(h("tr", { class: "cw-note" }, h("td", { class: "cw-gut" }), h("td", { class: "cw-ln" }), h("td", { class: "cw-code" }, r.text)));
           continue;
         }
-        const line = r.t === "del" ? null : r.b;
+        const deleted = r.t === "del";
+        const line = deleted ? r.a : r.b;
         const gut = h("td", { class: "cw-gut" });
+        const row = h("tr", { class: `cw-${r.t}` }, gut, h("td", { class: "cw-ln" }, r.t === "del" ? r.a : r.b), h("td", { class: "cw-code" }, r.text));
         if (line != null && cwSendable(ctx.opts)) {
           const plus = h("button", { class: "cw-plus", type: "button", title: `Comment on line ${line}`, "aria-label": `Comment on line ${line}` }, "+");
-          plus.addEventListener("click", (e) => {
+          const compose = (e) => {
             e.preventDefault();
             e.stopPropagation();
-            ctx.st.open = { file: path, line };
+            if (ctx.st.open && ctx.st.draft) return;
+            ctx.st.open = { file: path, line, deleted, revision: ctx.revision, original: r.text, index: ctx.index };
             ctx.st.draft = "";
             ctx.redraw();
-          });
+            ctx.pane.querySelector(".cw-inline-compose textarea")?.focus({ preventScroll: true });
+          };
+          plus.addEventListener("click", compose);
+          row.addEventListener("click", compose);
           gut.append(plus);
         }
-        tbody.append(h("tr", { class: `cw-${r.t}` }, gut, h("td", { class: "cw-ln" }, r.t === "del" ? r.a : r.b), h("td", { class: "cw-code" }, r.text)));
-        const mine = line == null ? [] : ctx.st.inline.filter((c) => c.file === path && c.line === line);
-        const open = line != null && ctx.st.open && ctx.st.open.file === path && ctx.st.open.line === line;
+        tbody.append(row);
+        const matches = c => c?.file === path && c.line === line && !!c.deleted === deleted && (c.original == null || c.original === r.text);
+        const mine = ctx.st.inline.filter(matches);
+        const open = matches(ctx.st.open);
+        if (mine.length || open) {
+          ctx.seen ??= new Set();
+          for (const comment of mine) ctx.seen.add(comment);
+          if (open) ctx.seen.add(ctx.st.open);
+        }
         if (mine.length || open) tbody.append(h("tr", { class: "cw-thread" }, h("td", { colspan: 3 }, cwReviewThread(mine, open, path, line, ctx))));
       }
     }
@@ -3208,44 +3227,111 @@ function cwDiff(entry, ctx) {
 }
 
 // ── github-pr ──
-// GitHub's own chrome: repo and number, state and branch pills, Files /
-// Conversation / Checks tabs, the diff with inline comments, and a review bar
-// whose buttons hand the whole review (summary + inline comments) to pi.
 
 const CW_PR_STATE = { open: ["● Open", "open"], draft: ["● Draft", "draft"], merged: ["✓ Merged", "merged"], closed: ["✗ Closed", "closed"] };
 
+export function prAction(spec) {
+  if ((spec.state || "open") !== "open") return null;
+  if (spec.conflicts || spec.mergeStatus === "DIRTY") return "conflicts";
+  const checks = Array.isArray(spec.checks) ? spec.checks : [];
+  if (checks.some(c => c.status === "bad")) return "fix";
+  if (spec.stale || spec.decision === "CHANGES_REQUESTED") return null;
+  const running = spec.running || checks.some(c => c.status === "warn");
+  if (spec.autoAllowed && (spec.autoMerge || spec.decision === "REVIEW_REQUIRED" || running)) return "auto";
+  if (running || (spec.decision && spec.decision !== "APPROVED") || (spec.mergeStatus && spec.mergeStatus !== "CLEAN")) return null;
+  return spec.mergeable === true && checks.length && checks.every(c => c.status === "ok") ? "merge" : null;
+}
+
+function prOrigin(url) {
+  try {
+    const u = new URL(url);
+    if (u.protocol === "https:" && !u.username && !u.password) return u.origin;
+  } catch {}
+  return "";
+}
+
+function prIdentity(spec) {
+  return `${prOrigin(spec.url).slice(8)}/${String(spec.repo).toLowerCase()}#${spec.number}`;
+}
+
+function prDescription(text, origin) {
+  const out = h("div", { class: "cw-card-body pr-description" });
+  let block, list;
+  for (const line of cwText(text).split("\n")) {
+    if (line.startsWith("```")) {
+      if (block) block = null;
+      else { block = h("pre"); out.append(block); }
+      list = null;
+    } else if (block) block.append(`${line}\n`);
+    else if (/^[-*] /.test(line)) {
+      if (!list) { list = h("ul"); out.append(list); }
+      list.append(h("li", {}, cwRich(line.slice(2), origin)));
+    } else {
+      list = null;
+      if (line.trim()) out.append(h(/^#{1,6} /.test(line) ? "h4" : "p", {}, cwRich(line.replace(/^#{1,6} /, ""), origin)));
+    }
+  }
+  return out;
+}
+
+const prReviews = new Map();
+
+export function prReview(spec, previous) {
+  const identity = prIdentity(spec);
+  const terminal = ["merged", "closed"].includes(spec.state);
+  if (previous?.identity === identity) {
+    if (terminal && !previous.terminal) previous.collapsed = true;
+    previous.terminal = terminal;
+    return previous;
+  }
+  return {
+    identity, terminal, collapsed: false, expanded: false, tab: "files", summary: cwText(spec.draft), open: null, draft: "",
+    inline: (Array.isArray(spec.inlineComments) ? spec.inlineComments : []).map((c, i) => ({ id: c.id || `i${i}`, file: cwLine(c.file, 300), line: Number(c.line) || 0, body: cwText(c.body) })),
+  };
+}
+
+function prIcon(name, tone = "dim", size = 18) {
+  const paths = {
+    pr: "M5 6.5v7M5 6.5a2 2 0 1 0 0-4 2 2 0 0 0 0 4zm0 7a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm10 0V8a2.5 2.5 0 0 0-2.5-2.5H9.5M15 13.5a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM11.5 3 9 5.5 11.5 8",
+    merged: "M5 6.5v7M5 6.5a2 2 0 1 0 0-4 2 2 0 0 0 0 4zm0 7a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm10-2.5a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM5 6.5c0 4 4 6.5 8 6.5",
+    person: "M10 3a3 3 0 1 0 0 6 3 3 0 0 0 0-6M4 17a6 6 0 0 1 12 0",
+    files: "M6 2.5h5.5l4 4v11H6zM11.5 2.5v4h4", conv: "M3.5 4h13v9.5H9L5.5 16.5v-3h-2z",
+    ok: "M4 10.5l4 4 8-9", bad: "M5 5l10 10M15 5L5 15", warn: "M10 2.5a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15zM10 6v4l2.5 1.5",
+    down: "M6 8l4 4 4-4", up: "M6 12l4-4 4 4", back: "M12 4 6 10l6 6", send: "M10 16V4M5 9l5-5 5 5",
+  };
+  return svg("svg", { width: size, height: size, class: `pr-${tone}`, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", "stroke-width": 1.8, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": true }, svg("path", { d: paths[name] }));
+}
+
 function cwGithubPr(spec, opts) {
+  const destination = prPrompt(spec, {kind:'approve'});
+  if (!destination || destination.length > WIDGET_PROMPT_MAX) opts = {...opts, onSend:undefined};
+  const { onSend } = opts;
+  if (onSend) opts = { ...opts, onSend: (prompt, event) => void onSend(prompt, event) };
   const comments = Array.isArray(spec.comments) ? spec.comments : [];
   const checks = Array.isArray(spec.checks) ? spec.checks : [];
   const files = Array.isArray(spec.diff) ? spec.diff : [];
-  const st = {
-    tab: "files",
-    summary: cwText(spec.draft),
-    open: null,
-    draft: "",
-    inline: (Array.isArray(spec.inlineComments) ? spec.inlineComments : []).map((c, i) => ({ id: c.id || `i${i}`, file: cwLine(c.file, 300), line: Number(c.line) || 0, body: cwText(c.body) })),
-  };
+  const threads = Array.isArray(spec.threads) ? spec.threads : [];
+  const history = Array.isArray(spec.reviews) ? spec.reviews : [];
+  const origin = prOrigin(spec.url);
+  const latest = history.find((r, i) => r.state === spec.decision && r.revision === spec.revision && history.findIndex(x => x.author === r.author) === i);
+  const reviewer = latest?.author === "unknown" ? "" : cwLine(latest?.author, 80);
+  const missing = field => !!spec.revision && spec[field] == null;
+  const reviewText = spec.decision === "REVIEW_REQUIRED" ? (spec.requested ? `Waits for ${cwLine(spec.requested)}’s review` : "Waits for review")
+    : spec.decision === "CHANGES_REQUESTED" ? (reviewer ? `${reviewer} asked for changes` : "Changes requested")
+    : spec.decision === "APPROVED" ? (reviewer ? `${reviewer} approved` : "Approved") : missing("reviewCount") ? "Not loaded" : history.length ? `${cwLine(history[0].author, 80)} reviewed` : "";
+  const key = opts.sectionId && JSON.stringify([opts.reviewScope, opts.sectionId, prIdentity(spec)]);
+  const st = prReview(spec, key && prReviews.get(key));
+  if (key) prReviews.set(key, st);
   const root = h("div", { class: "cw cw-gh cw-pr" });
+  root.review = st;
 
   const ok = checks.filter((c) => c.status === "ok").length;
-  const [stateLabel, stateCls] = CW_PR_STATE[spec.state] || CW_PR_STATE.open;
-  root.append(
-    h(
-      "div",
-      { class: "cw-head" },
-      h("div", { class: "cw-repo-row" }, h("span", { class: "cw-mono" }, `GitHub PR · ${cwLine(spec.repo, 140) || "repository"}`), spec.author ? h("span", {}, `@${cwLine(spec.author, 80)}`) : null),
-      h("div", { class: "cw-title-row" }, h("h3", { class: "cw-title" }, cwLine(spec.title, 300) || "(untitled)"), spec.number != null ? h("span", { class: "cw-num" }, `#${spec.number}`) : null),
-      h(
-        "div",
-        { class: "cw-pill-row" },
-        h("span", { class: `cw-pill cw-state ${stateCls}` }, stateLabel),
-        spec.head || spec.base ? h("span", { class: "cw-pill cw-branch" }, `${cwLine(spec.head, 160) || "?"} → ${cwLine(spec.base, 160) || "?"}`) : null,
-        checks.length ? h("span", { class: `cw-pill cw-checks ${checks.some((c) => c.status === "bad") ? "bad" : ok === checks.length ? "ok" : "warn"}` }, `${ok}/${checks.length} checks`) : null,
-        spec.additions != null || spec.deletions != null ? h("span", { class: "cw-pill cw-diffstat" }, h("span", { class: "a" }, `+${spec.additions || 0}`), " ", h("span", { class: "d" }, `−${spec.deletions || 0}`)) : null,
-      ),
-    ),
-  );
-
+  const [stateLabel, stateCls] = Object.hasOwn(CW_PR_STATE, spec.state) ? CW_PR_STATE[spec.state] : CW_PR_STATE.open;
+  const branches = spec.base || spec.head ? `${cwLine(spec.base, 160) || "?"} ← ${cwLine(spec.head, 160) || "?"}` : "";
+  const metadata = h("div", { class: "cw-head" }, h("h3", { class: "cw-title" }, cwLine(spec.title, 300) || "(untitled)"),
+    h("div", { class: "cw-branch cw-mono" }, branches, h("span", { class: "pr-ok" }, ` +${spec.additions || 0}`), h("span", { class: "pr-bad" }, ` −${spec.deletions || 0}`),
+      stateCls !== "open" ? h("b", { class: `pr-${stateCls === "closed" ? "bad" : stateCls === "merged" ? "merged" : "dim"}` }, ` ${stateLabel.slice(2)}`) : null));
+  metadata.hidden = true;
   const tabs = h("div", { class: "cw-tabs", role: "tablist" });
   const pane = h("div", { class: "cw-pane" });
   const pending = h("span", { class: "cw-pending" });
@@ -3253,39 +3339,89 @@ function cwGithubPr(spec, opts) {
   summary.value = st.summary;
   summary.addEventListener("input", () => (st.summary = summary.value));
 
-  const promptFor = (kind) => widgetPrompt("github-pr", spec, { kind, summary: st.summary, comments: st.inline.map(({ file, line, body }) => ({ file, line, body })) });
-
+  const checked = action => {
+    const prompt = prPrompt(spec, action);
+    const over = prompt.length - WIDGET_PROMPT_MAX;
+    if (over <= 0) {
+      status.classList.remove("show");
+      return prompt;
+    }
+    closeMenu();
+    if (action.kind === "comment" && !action.comments) pane.append(status);
+    else toolbar.after(status);
+    markSent(`Too long by ${over} character${over === 1 ? "" : "s"}`);
+    return null;
+  };
+  const promptFor = kind => {
+    if (st.tab !== "files" && st.inline.length) filesPane();
+    return checked({ kind, summary: st.summary, comments: st.inline });
+  };
+  const age = at => {
+    const m = Math.floor((Date.now() - Date.parse(at)) / 60000);
+    if (!Number.isFinite(m)) return "";
+    const days = Math.floor(m / 1440);
+    return ` · ${m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.floor(m / 60)} h ago` : `${days} day${days === 1 ? "" : "s"} ago`}`;
+  };
+  const shown = (list, total, noun) => list.length < total ? [h("div", { class: "cw-hint" }, `${list.length} of ${total} ${noun} shown`)] : [];
   const convPane = () => {
-    const out = [];
-    if (spec.body) out.push(h("div", { class: "cw-card" }, h("div", { class: "cw-card-head" }, h("span", {}, h("b", {}, `@${cwLine(spec.author, 80) || "author"}`), " opened this pull request"), h("span", { class: "cw-dim" }, "Author")), h("div", { class: "cw-card-body cw-pre" }, cwRich(spec.body))));
+    const out = [h("div", { class: "cw-card" }, h("div", { class: "cw-card-head" }, `@${cwLine(spec.author, 80) || "author"} opened this pull request${age(spec.createdAt)}${spec.edited ? " · edited" : ""}`), prDescription(spec.body || "No description", origin)), ...shown(history, spec.reviewCount, "reviews"), ...shown(threads, spec.threadCount, "threads"), ...shown(comments, spec.commentCount, "comments")];
+    if (spec.decision === "REVIEW_REQUIRED") out.push(h("div", { class: "cw-check" }, reviewText));
+    for (const r of history) out.push(h("div", { class: "cw-card" },
+      h("div", { class: "cw-card-head" }, `${cwLine(r.author, 80)} ${{ APPROVED: "approved", CHANGES_REQUESTED: "asked for changes" }[r.state] || "reviewed"}${age(r.at)}`),
+      r.body ? h("div", { class: "cw-card-body cw-pre" }, cwRich(r.body, origin)) : null));
+    threads.forEach((t, index) => {
+      const act = (label, kind) => cwAction(label, kind === "ask" ? "cw-primary" : "", () => widgetPrompt("github-pr", spec, { kind, index }), opts, () => markSent("Sent thread request to pi"));
+      out.push(h("div", { class: "cw-card pr-thread" }, h("div", { class: "cw-card-head" }, `${cwLine(t.author, 80)}${age(t.at)}`),
+        h("div", { class: "cw-card-body" }, h("div", { class: "cw-mono pr-dim" }, `${cwLine(t.file, 300)}, line ${t.line ?? "?"}`),
+          h("p", { class: "cw-pre" }, cwRich(t.body, origin)), t.resolved ? h("b", { class: "pr-ok" }, "Resolved") : h("div", { class: "cw-btns" }, widgetPrompt('github-pr', spec, {kind:'resolve',index}) ? act("Resolve", "resolve") : null, act(`Ask ${chatName || "chat"}`, "ask")))));
+    });
     for (const c of comments) {
       const author = cwLine(c.author, 80) || "someone";
       out.push(
         h(
           "div",
           { class: "cw-card" },
-          h("div", { class: "cw-card-head" }, h("span", { class: "cw-card-author" }, c.avatarData ? cwAvatar(author, null, "cw-av-sm", c.avatarData) : null, h("b", {}, `@${author}`), c.at ? ` commented ${cwLine(c.at, 60)}` : " commented")),
-          h("div", { class: "cw-card-body cw-pre" }, cwRich(c.body)),
+          h("div", { class: "cw-card-head" }, h("span", { class: "cw-card-author" }, c.avatarData ? cwAvatar(author, null, "cw-av-sm", c.avatarData) : null, h("b", {}, `@${author}`), ` commented${age(c.at)}`)),
+          h("div", { class: "cw-card-body cw-pre" }, cwRich(c.body, origin)),
           c.reactions?.length ? cwReactionRow(c.reactions, (item, on) => widgetPrompt("github-pr", spec, { kind: "reaction", emoji: item.e, on, author }), opts) : null,
         ),
       );
     }
-    if (!out.length) out.push(h("div", { class: "cw-empty" }, "No conversation in this widget."));
+    const comment = h("textarea", { class: "cw-input pr-comment", placeholder: "Comment", rows: 2 });
+    comment.value = st.comment || "";
+    comment.addEventListener("input", () => { st.comment = comment.value; });
+    const post = cwAction("Comment", "cw-primary pr-post", () => comment.value.trim() ? checked({ kind: "comment", summary: comment.value }) : null, opts, () => {
+      st.sent = { comment: comment.value };
+      comment.value = st.comment = "";
+      showSent();
+    });
+    out.push(comment, post);
     return out;
   };
   const checksPane = () =>
     checks.length
-      ? checks.map((c) => h("div", { class: "cw-check" }, h("span", { class: `cw-dot ${c.status === "ok" ? "ok" : c.status === "bad" ? "bad" : "warn"}` }), h("b", {}, cwLine(c.name, 140)), c.detail ? h("span", { class: "cw-dim" }, cwLine(c.detail, 160)) : null))
-      : [h("div", { class: "cw-empty" }, "No checks in this widget.")];
+      ? shown(checks, spec.checkCount, "checks").concat(checks.map((c) => h("div", { class: "cw-check" }, h("span", { class: `cw-dot ${c.status === "ok" ? "ok" : c.status === "bad" ? "bad" : "warn"}` }), h("b", {}, cwLine(c.name, 140)), c.detail ? h("span", { class: "cw-dim" }, cwLine(c.detail, 160)) : null)))
+      : [h("div", { class: "cw-empty" }, missing("checkCount") ? "Not loaded" : "No checks in this widget.")];
   const filesPane = () => {
-    if (!files.length) return [h("div", { class: "cw-empty" }, "No diff in this widget.")];
     const wrap = h("div", { class: "cw-diffs" });
-    for (const entry of files) wrap.append(...cwDiff(entry, { opts, st, redraw: draw }));
+    const ctx = { opts, st, pane, origin, revision: spec.revision, redraw: draw, seen: new Set() };
+    if (spec.conflicts) wrap.append(h("div", { class: "pr-conflict" }, h("b", { class: "pr-bad" }, "Merge conflicts"), h("p", {}, `Someone changed the same lines on ${cwLine(spec.base, 160) || "the base branch"}.`), cwAction(labels.conflicts, "cw-primary", () => promptFor("conflicts"), opts, () => markSent("Sent request to pi"))));
+    if (!files.length) wrap.append(h("div", { class: "cw-empty" }, "No diff in this widget."));
+    for (const [index, entry] of files.entries()) {
+      wrap.append(...cwDiff(entry, { ...ctx, index }));
+    }
+    for (const c of [...st.inline, ...(st.open ? [st.open] : [])]) {
+      c.earlier = !ctx.seen?.has(c);
+      if (!c.earlier) continue;
+      wrap.append(h("div", { class: "cw-stale" }, `${c.file}:${c.line} · Line no longer shown · written on an earlier version`, cwReviewThread(c === st.open ? [] : [c], c === st.open, c.file, c.line, ctx)));
+    }
+    const left = spec.changedFiles - files.length;
+    if (left > 0) wrap.append(h("div", { class: "cw-omitted" }, `${left} file${left === 1 ? "" : "s"} left out. `, origin ? h("a", { href: spec.url, target: "_blank", rel: "noopener noreferrer" }, "View on GitHub") : null));
     return [wrap];
   };
 
-  const tabBtn = (id, label, badge) => {
-    const b = h("button", { class: `cw-tab${st.tab === id ? " active" : ""}`, type: "button", role: "tab", "aria-selected": String(st.tab === id), "data-tab": id }, label, badge ? h("span", { class: "cw-cnt" }, badge) : null);
+  const tabBtn = (id, label) => {
+    const b = h("button", { class: `cw-tab${st.tab === id ? " active" : ""}`, type: "button", role: "tab", "aria-selected": String(st.tab === id), "data-tab": id }, label);
     b.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -3295,49 +3431,208 @@ function cwGithubPr(spec, opts) {
     return b;
   };
   function draw() {
-    tabs.replaceChildren(tabBtn("files", "Files", files.length ? String(files.length) : ""), tabBtn("conv", "Conversation", comments.length ? String(comments.length) : ""), tabBtn("checks", "Checks", checks.length ? `${ok}/${checks.length}` : ""));
+    metadata.hidden = false;
+    tabs.replaceChildren(tabBtn("files", "Files"), tabBtn("checks", "Checks"), tabBtn("conv", "Conversation"));
     pane.replaceChildren(...(st.tab === "conv" ? convPane() : st.tab === "checks" ? checksPane() : filesPane()));
     const n = st.inline.length;
     pending.textContent = n ? `${n} inline comment${n === 1 ? "" : "s"} queued` : "";
+    reviewButton.replaceChildren(n ? `Review ${n}` : "Review", prIcon("down", "current", 15));
+    send.hidden = !n;
+    send.textContent = `Send ${n} to ${chatName || "chat"}`;
   }
 
-  const status = h("div", { class: "cw-sent-bar" });
+  const status = h("div", { class: "cw-sent-bar", role: "status" });
   const markSent = (note) => {
     status.textContent = note;
     status.classList.add("show");
+    if (!root.contains(status)) root.append(status);
   };
-  const review = (label, cls, kind, note) => cwAction(label, cls, () => summary.disabled ? null : promptFor(kind), opts, () => {
-    st.summary = summary.value = "";
+  const chatName = cwLine(spec.chatName, 60);
+  const receipt = h("div", { class: "cw-sent-bar", role: "status" });
+  function showSent() {
+    const sent = st.sent;
+    if (!sent) return;
+    const n = sent.inline?.length;
+    const restore = h("button", { type: "button", class: "cw-btn" }, "Bring Back");
+    restore.addEventListener("click", () => {
+      if (st.sent !== sent) return;
+      st.sent = null;
+      receipt.replaceChildren();
+      receipt.classList.remove("show");
+      const prepend = (a, b) => [a, b].filter(Boolean).join("\n");
+      if (sent.comment) {
+        st.comment = prepend(sent.comment, st.comment);
+        st.tab = "conv";
+      } else {
+        st.inline.unshift(...sent.inline);
+        summary.value = st.summary = prepend(sent.summary, st.summary);
+        choose(st.verdict ?? sent.verdict);
+      }
+      draw();
+    });
+    receipt.replaceChildren(`Sent ${n ? `${n} note${n === 1 ? "" : "s"} ` : ""}to ${chatName || "chat"} `, restore);
+    receipt.classList.add("show");
+  }
+  const review = (label, cls, kind) => cwAction(label, cls, () => {
+    if (["comment", "changes"].includes(kind) && !st.summary.trim()) {
+      summary.focus({ preventScroll: true });
+      return null;
+    }
+    return promptFor(kind);
+  }, opts, () => {
+    st.sent = { inline: st.inline, summary: st.summary, verdict: st.verdict };
+    summary.value = st.summary = "";
     st.inline = [];
+    choose(null);
+    closeMenu();
     draw();
-    markSent(note);
-  }, (busy) => {
-    summary.disabled = pane.inert = busy;
-    for (const button of reviews) button.disabled = busy;
+    showSent();
   });
   const reviews = [
-    review("✓ Approve", "cw-approve", "approve", "Sent APPROVE review to pi"),
-    review("✕ Request changes", "cw-changes", "changes", "Sent Request Changes review to pi"),
-    review("Comment", "", "comment", "Sent review comment to pi"),
+    review("✓ Approve", "cw-approve", "approve"),
+    review("✕ Request changes", "cw-changes", "changes"),
+    review("Comment", "", "comment"),
   ];
-  root.append(
-    tabs,
-    pane,
-    h(
-      "div",
-      { class: "cw-actions" },
-      summary,
-      pending,
-      h(
-        "div",
-        { class: "cw-btns" },
-        ...reviews,
-        cwAction("Squash & merge", "cw-merge", () => promptFor("merge"), opts, () => markSent("Sent squash-merge request to pi")),
-        ...cwSpecActions(spec, opts),
-      ),
-      status,
-    ),
-  );
+  const send = review("", "cw-send-review", "send");
+  const candidate = prAction(spec);
+  const request = candidate && prPrompt(spec, {kind:candidate});
+  const action = request && request.length <= WIDGET_PROMPT_MAX ? candidate : null;
+  const confirm = h("div", { class: "cw-merge-question" });
+  const merge = label => {
+    const button = h("button", { class: "cw-btn cw-merge", type: "button" }, label);
+    button.disabled = !cwSendable(opts);
+    button.addEventListener("click", () => {
+      const cancel = h("button", { type: "button" }, "Cancel");
+      cancel.addEventListener("click", () => confirm.replaceChildren());
+      const submit = cwAction("Confirm Merge", "cw-approve", () => promptFor("merge"), opts, () => {
+        confirm.replaceChildren();
+        markSent("Sent squash-merge request to pi");
+      });
+      confirm.replaceChildren(h("div", {}, request), h("div", { class: "cw-btns" }, submit, cancel));
+      closeMenu();
+      if (st.expanded) toolbar.after(confirm);
+      else button.after(confirm);
+    });
+    return button;
+  };
+  const number = `#${spec.number ?? "?"}`;
+  const title = cwLine(spec.title, 300) || "(untitled)";
+  const reviewButton = h("button", { type: "button", class: "pr-review", "aria-expanded": "false" });
+  reviewButton.disabled = !cwSendable(opts);
+  const back = h("button", { type: "button", class: "pr-back", "aria-label": "Back" }, prIcon("back", "current"));
+  const toolbar = h("div", { class: "pr-toolbar" }, back, h("b", {}, number), reviewButton);
+  const cancel = h("button", { type: "button" }, "Cancel");
+  const form = h("div", { class: "pr-form" }, summary, h("div", { class: "cw-btns" }, cancel, ...reviews));
+  const verdicts = ["Approve", "Request Changes", "Comment"];
+  function choose(i) {
+    st.verdict = i;
+    form.hidden = i == null;
+    reviews.forEach((b, index) => { b.hidden = index !== i; });
+    summary.placeholder = i === 0 ? "Optional review summary" : verdicts[i] || "Review summary";
+    summary.required = i != null && i !== 0;
+  }
+  choose(st.verdict);
+  cancel.addEventListener("click", () => choose(null));
+  const menu = h("div", { class: "pr-menu" }, send, ...verdicts.map((label, i) => {
+    const b = h("button", { type: "button", disabled: !cwSendable(opts) }, label);
+    b.addEventListener("click", () => { closeMenu(); choose(i); summary.focus({ preventScroll: true }); });
+    return b;
+  }), action === "merge" ? merge("Merge") : null, ...cwSpecActions(spec, opts),
+  origin ? h("a", { href: spec.url, target: "_blank", rel: "noopener noreferrer" }, "Open on GitHub") : null);
+  function outside(e) {
+    if (!menu.contains(e.target) && !reviewButton.contains(e.target)) closeMenu();
+  }
+  function closeMenu() {
+    root.ownerDocument.removeEventListener("click", outside, true);
+    menu.hidden = true;
+    reviewButton.setAttribute("aria-expanded", "false");
+  }
+  closeMenu();
+  reviewButton.addEventListener("click", () => {
+    if (!menu.hidden) return closeMenu();
+    confirm.replaceChildren();
+    menu.hidden = false;
+    menu.scrollTop = 0;
+    root.ownerDocument.addEventListener("click", outside, true);
+    reviewButton.setAttribute("aria-expanded", "true");
+  });
+  root.addEventListener("keydown", e => {
+    if (e.key !== "Escape" || menu.hidden) return;
+    e.stopPropagation();
+    closeMenu();
+    reviewButton.focus({ preventScroll: true });
+  });
+  const details = h("div", { class: "cw-pr-details" }, toolbar, receipt, menu, form, pending, metadata, tabs, pane);
+  showSent();
+  const count = spec.changedFiles ?? files.length;
+  const failed = spec.failedCount ?? checks.filter(c => c.status === "bad").length;
+  const totalChecks = spec.checkCount ?? checks.length;
+  const checkTone = failed ? "bad" : spec.running || ok < checks.length ? "warn" : checks.length ? "ok" : "dim";
+  const tone = ({ draft: "dim", closed: "dim", merged: "merged" })[stateCls] || (spec.conflicts || failed || spec.decision === "CHANGES_REQUESTED" ? "bad" : action === "merge" ? "ok" : "warn");
+  const checkText = missing("checkCount") ? "Not loaded" : !totalChecks ? "No checks" : failed ? `${failed} of ${totalChecks} checks failed` : spec.runningCount ? `${spec.runningCount} of ${totalChecks} checks running` : ok === checks.length ? `All ${totalChecks} checks passed` : `Checks run, ${ok} of ${totalChecks} done`;
+  const toggle = h("button", { class: "cw-toggle", type: "button", "aria-label": `${number} ${title}, ${stateCls}, ${checkText}` });
+  const repo = h("div", { class: "pr-repo" }, cwLine(spec.repo, 140), branches ? h("span", { class: "cw-mono" }, ` · ${branches}`) : null, stateCls === "open" ? null : h("b", { class: `pr-${tone}` }, ` · ${stateLabel.slice(2)}`));
+  if (stateCls === "open" && !action && !reviewText && !spec.running && ok === checks.length && spec.mergeable === false) {
+    const reason = new Map([["BEHIND", "Behind base"], ["BLOCKED", "Blocked by rules"], ["UNKNOWN", "Mergeability unknown"]]);
+    repo.append(h("div", { class: "pr-warn" }, reason.get(spec.mergeStatus) || "Not ready to merge"));
+  }
+  const row = (tab, icon, ...label) => {
+    const b = h("button", { class: "pr-row", type: "button", "data-open": tab }, icon, h("span", {}, ...label), h("span", { class: "pr-dim", "aria-hidden": true }, "›"));
+    b.addEventListener("click", () => {
+      const keyboard = b.matches(":focus-visible");
+      opts.onExpand?.();
+      st.expanded = true;
+      st.tab = tab;
+      confirm.replaceChildren();
+      draw();
+      expand();
+      if (keyboard) back.focus({ preventScroll: true });
+    });
+    return b;
+  };
+  const unresolved = threads.filter(t => !t.resolved);
+  const last = [...threads, ...comments.slice().reverse()].sort((a,b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0))[0];
+  const nThreads = spec.threadCount ?? threads.length;
+  const nComments = spec.commentCount ?? comments.length;
+  const total = nThreads + nComments;
+  const counts = [total ? `${total} comment${total === 1 ? '' : 's'}` : 'No comments'];
+  if (total && unresolved.length === total) counts[0] = `${total} open comment${total === 1 ? '' : 's'}`;
+  else if (unresolved.length) counts.push(`${unresolved.length} open${threads.length < nThreads ? ' shown' : ''}`);
+  else if (!nComments && nThreads && nThreads === threads.length) counts.push('resolved');
+  if (threads.length < nThreads) counts.push(`${threads.length} of ${nThreads} threads shown`);
+  if (comments.length < nComments) counts.push(`${comments.length} of ${nComments} comments shown`);
+  const commentText = missing('threadCount') || missing('commentCount') ? 'Not loaded' : counts.join(', ');
+  const labels = {
+    fix: chatName ? `Ask ${chatName} to fix it` : "Fix the failed checks",
+    conflicts: chatName ? `Ask ${chatName} to resolve them` : "Resolve the conflicts",
+    auto: spec.autoMerge ? "Merges when ready · tap to cancel" : "Merge when ready",
+  };
+  const main = action === "merge" ? merge("Merge") : action ? cwAction(labels[action], action === "auto" ? "cw-merge" : "", () => promptFor(action), opts, () => markSent("Sent request to pi")) : null;
+  if (main) {
+    main.classList.add("pr-row", "pr-main");
+    main.prepend(prIcon(action === "merge" ? "merged" : action === "auto" ? "warn" : "send", "current"));
+  }
+  const rows = h("div", { class: "pr-rows" }, repo,
+    spec.conflicts ? row("files", prIcon("bad", "bad"), h("b", { class: "pr-bad" }, "Merge conflicts")) : null,
+    row("files", prIcon("files"), `${count} file${count === 1 ? "" : "s"} `, h("span", { class: "pr-ok" }, `+${spec.additions || 0}`), h("span", { class: "pr-bad" }, ` −${spec.deletions || 0}`), spec.commits != null ? h("span", { class: "pr-dim" }, ` · ${spec.commits} commit${spec.commits === 1 ? "" : "s"}`) : null),
+    row("checks", prIcon(checkTone === "dim" ? "warn" : checkTone, checkTone), checkText),
+    reviewText ? row("conv", prIcon("person", spec.decision === "APPROVED" ? "ok" : spec.decision === "CHANGES_REQUESTED" ? "bad" : "dim"), reviewText) : null,
+    row("conv", prIcon("conv"), commentText, last ? h("span", { class: "pr-dim" }, ` · ${cwLine(last.author, 80)}: ${cwLine(last.body, 180)}`) : null), main);
+  const compact = h("div", { class: "cw-pr-compact" }, toggle, rows);
+  function expand() {
+    details.hidden = !st.expanded;
+    compact.hidden = st.expanded;
+    rows.hidden = st.collapsed;
+    toggle.setAttribute("aria-expanded", String(!st.collapsed));
+    toggle.replaceChildren(prIcon(stateCls === "merged" ? "merged" : "pr", tone, st.collapsed ? 18 : 20),
+      h("span", {}, h("span", { class: "pr-dim" }, number), ` ${title}`),
+      ...(st.collapsed && !st.terminal && checks.length ? [prIcon(checkTone, checkTone)] : []), prIcon(st.collapsed ? "down" : "up"));
+  }
+  toggle.addEventListener("click", () => { st.collapsed = !st.collapsed; confirm.replaceChildren(); expand(); });
+  back.addEventListener("click", () => { st.expanded = false; closeMenu(); confirm.replaceChildren(); expand(); toggle.focus({ preventScroll: true }); });
+  if (spec.stale) root.append(h("div", { class: "cw-hint pr-warn" }, `Not refreshed since ${new Date(spec.stale).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}`));
+  root.append(compact, details, status);
+  expand();
   draw();
   return root;
 }

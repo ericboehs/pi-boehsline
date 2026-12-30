@@ -1056,16 +1056,50 @@ const who = (name, fallback = "someone") => `@${oneText(String(name ?? "").repla
  * The prompt an action on a GitHub PR sends: the review's verdict and summary
  * plus every inline comment (file:line and its body), or the merge.
  */
-function prPrompt(spec, a) {
-  const where = prWhere(spec);
+export function prPrompt(spec, a) {
+  const tracked = spec.changedFiles != null;
+  let where = prWhere(spec);
+  if (tracked) {
+    let url;
+    try { url = new URL(spec.url); } catch { return ''; }
+    if (!Number.isSafeInteger(spec.number) || spec.number < 1 || !/^[\w.-]+\/[\w.-]+$/.test(spec.repo) || spec.url !== `https://${url.host}/${spec.repo}/pull/${spec.number}`) return '';
+    where = `#${spec.number} in ${url.host}/${spec.repo}`;
+    if (where.length > WIDGET_PROMPT_MAX) return '';
+  }
+  if (a.kind === "conflicts") return `On ${where}, resolve the merge conflicts.`;
+  if (a.kind === "auto" && spec.autoAllowed === true) return spec.autoMerge ? `Cancel GitHub auto-merge on ${where}.` : `Enable GitHub auto-merge on ${where} using squash merge.`;
+  if (a.kind === "resolve" || a.kind === "ask") {
+    const thread = spec.threads?.[a.index];
+    if (!thread || thread.resolved || !Number.isSafeInteger(a.index) || a.index < 0) return "";
+    const stable = Number.isSafeInteger(thread.commentId) && thread.commentId > 0;
+    if (!stable && a.kind === 'resolve') return '';
+    const ref = stable ? `containing review comment #${thread.commentId}` : `number ${a.index + 1} (newest first)`;
+    return `On ${where}, ${a.kind === "resolve" ? "resolve" : "look into"} the review thread ${ref}.`;
+  }
+  if (a.kind === "fix") {
+    const names = (Array.isArray(spec.checks) ? spec.checks : []).filter(c => c?.status === "bad")
+      .map(c => oneText(String(c.name ?? "").replace(/[\p{Cc}\p{Cf}]/gu, " "), 80)).filter(Boolean).slice(0, 5).map(name => JSON.stringify(name));
+    return names.length ? `On ${where}, fix the failed checks: ${names.join(", ")}.` : "";
+  }
   const summary = String(a.summary ?? "").trim();
   const comments = (Array.isArray(a.comments) ? a.comments : [])
     .filter((c) => c && String(c.body ?? "").trim())
-    .map((c) => `- \`${oneText(c.file, 120) || "code"}:${oneText(c.line, 10) || "?"}\`: ${String(c.body).trim()}`);
+    .map((c) => {
+      const index = c.index ?? spec.diff?.findIndex?.(item => item.file === c.file) ?? -1;
+      const file = tracked ? (index < 0 ? "line no longer shown" : `file ${index + 1} in the PR diff`) : oneText(c.file, 120) || "code";
+      const version = /^[a-f0-9]{3,64}$/i.test(c.revision || "") ? ` at ${c.revision.slice(0, 8)}${c.earlier ? " (written on an earlier version)" : ""}` : "";
+      return `- \`${file}:${oneText(c.line, 10) || "?"}\`${c.deleted ? " (deleted side)" : ""}${version}: ${String(c.body).trim()}`;
+    });
   const inline = comments.length ? `\n\nInline review comments:\n${comments.join("\n")}` : "";
+  if (a.kind === "send") return inline ? `My comments on ${where}:${summary ? `\n\n${quoted(summary)}` : ""}${inline}` : "";
   if (a.kind === "approve") return `On ${where}, submit an APPROVE review${summary ? ` with this summary:\n\n${quoted(summary)}` : ""}${inline}`;
   if (a.kind === "changes") return `On ${where}, request changes${summary ? ` with this summary:\n\n${quoted(summary)}` : ""}${inline}`;
   if (a.kind === "comment") return `On ${where}, post a review comment${summary ? `:\n\n${quoted(summary)}` : ""}${inline}`;
+  if (a.kind === 'merge' && tracked) {
+    if (!/^[a-f0-9]{7,64}$/i.test(spec.revision || '')) return '';
+    const head = spec.revision.slice(0, 8);
+    return `Squash and merge ${where} at ${head}, then delete the branch. Merge only if ${head} is still the head.`;
+  }
   if (a.kind === "merge") return `Squash-merge ${where} once its checks pass${spec.head ? `, then delete the branch \`${oneText(spec.head, 80)}\`` : ""}.`;
   if (a.kind === "reaction" && !reactionNameOk(oneText(a.emoji, 50))) return "";
   if (a.kind === "reaction") return `${a.on ? "Add" : "Remove"} the ${oneText(a.emoji, 50)} reaction on ${who(a.author)}'s comment on ${where}.`;

@@ -1,11 +1,7 @@
 # pr-tracker
 
-A [canvas](../canvas/README.md) tracker card for the GitHub PR on the current branch. It shows the number, a colored state, the title linked to the PR, and a note with the checks, review and merge status. **Command:** `/pr-tracker` refreshes it now.
+The current branch’s PR appears in the [canvas](../canvas/README.md) and supported chats. `/pr-tracker` refreshes it. Saved cards start stale. A successful read clears the warning; only a confirmed absence removes the card.
 
-- It reads `gh pr view` when the session starts, after every run, and once a minute while the PR is open.
-- State: `merged` and `closed` once the PR is done. While open: `draft`, then `failed` (a check failed), then `review` (review required or changes requested), then `approved`, otherwise `open`.
-- The note reads like `8/8 checks passed · approved · ready to merge`.
-- Without `gh`, outside a git repo, or on a branch with no PR it posts nothing. A card it posted earlier is removed, for example after you switch back to `main`.
-- An unchanged card isn't posted again, so polling doesn't mark it as changed. Polling stops once the PR is merged or closed, and gh is asked again only when the branch changes or a run ends.
+Open Files, Checks or Conversation. Tap a line to queue a note, then Review. **Bring Back** restores the last review or comment ahead of newer drafts until the next send or page close. Messages over 3,800 characters stay in the form. Actions send chat messages, not GitHub writes. Merge requires a fresh card and confirmation.
 
-The card is section `github-pr`, titled "GitHub". On a wide canvas it sits just above Contents.
+`gh pr view` finds the PR at startup and after turns. Open PRs refresh more often during activity and running checks. GraphQL adds reviews, threads and auto-merge permission. Diffs are cached by head and shortened at file boundaries. A private `canvas-card` entry anchors each PR by host, repository and number.

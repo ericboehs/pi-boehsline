@@ -1222,7 +1222,10 @@ test("mermaidWidth fits a diagram but keeps it readable past the floor", () => {
 
 // ── widgets ──────────────────────────────────────────────────────────────────
 
-const click = (el) => el.dispatchEvent(new dom.window.Event("click"));
+const click = (el) => {
+  if (el.closest('.cw-pr') && el.matches('button')) assert.ok(!el.closest('[hidden], [inert], :disabled'),el.outerHTML);
+  el.dispatchEvent(new dom.window.Event('click'));
+};
 const typeInto = (el, value) => {
   el.value = value;
   el.dispatchEvent(new dom.window.Event("input"));
@@ -1230,7 +1233,7 @@ const typeInto = (el, value) => {
 const buttonWith = (el, text) => [...el.querySelectorAll("button")].find((b) => b.textContent.trim() === text);
 const sends = (opts) => {
   const sent = [];
-  opts.onSend = (prompt, e) => sent.push([prompt, e?.type ?? "none"]);
+  opts.onSend = (prompt, e) => { sent.push([prompt, e?.type ?? 'none']); return true; };
   return sent;
 };
 
@@ -1306,7 +1309,7 @@ test("renderWidget draws each source natively and disables every send when there
   assert.equal(tag(render.renderWidget({ type: "nope" })), "div");
   assert.match(text(render.renderWidget({ type: "nope" })), /unknown widget type/);
   const cases = [
-    [PR_SPEC, "cw-pr", "GitHub PR · acme/widgets"],
+    [PR_SPEC, "cw-pr", "acme/widgets"],
     [ISSUE_SPEC, "cw-issue", "GitHub Issue · acme/widgets"],
     [SLACK_SPEC, "cw-slack", "#platform-dev"],
     [TEAMS_SPEC, "cw-teams", "Platform Operations · General"],
@@ -1321,16 +1324,425 @@ test("renderWidget draws each source natively and disables every send when there
     assert.equal(el.querySelector(".cw-plus"), null, `${cls}: no inline comment buttons without onSend`);
     for (const rx of el.querySelectorAll(".cw-rx")) assert.equal(tag(rx), "span", `${cls}: a reaction is a plain pill without onSend`);
     // Nothing a tab or a bubble opens can send either.
-    click(el.querySelector(".cw-tab") ?? el.querySelector(".cw-bubble") ?? el);
+    click(el.querySelector('[data-open=files]') ?? el.querySelector(".cw-tab") ?? el.querySelector(".cw-bubble") ?? el);
     assert.equal(el.querySelector(".cw-confirm"), null, `${cls}: no armed pill without onSend`);
   }
+});
+
+for (const [state, status, mergeable, expected] of [
+  ["open", "bad", false, "fix"], ["open", "warn", true, null], ["open", "ok", true, "merge"],
+  ["open", "ok", false, null], ["draft", "bad", true, null], ["merged", "ok", true, null], ["closed", "bad", true, null],
+]) test(`fake ${state} PR ${status} mergeable=${mergeable} offers ${expected}`, () => {
+  const spec = { ...PR_SPEC, state, checks: [{ name: "lint", status }], mergeable };
+  assert.equal(render.prAction(spec), expected);
+  const opts = {};
+  const sent = sends(opts);
+  const card = render.renderWidget(spec, opts);
+  assert.equal(card.querySelector(".cw-pr-details").hidden, true);
+  const button = card.querySelector(".cw-pr-compact .cw-btn");
+  assert.equal(button?.textContent, expected === "merge" ? "Merge" : expected ? "Fix the failed checks" : undefined);
+  if (expected) click(button);
+  if (expected === "merge") {
+    assert.equal(sent.length, 0);
+    click(buttonWith(card, "Confirm Merge"));
+    assert.match(sent[0][0], /^Squash-merge/);
+  } else if (expected) assert.match(sent[0][0], /fix the failed checks: "lint"/);
+});
+
+for (const [decision, words, tone] of [['REVIEW_REQUIRED','Waits for Rosa’s review','warn'],['APPROVED','Rosa approved','ok'],['CHANGES_REQUESTED','Rosa asked for changes','bad']]) test(`fake ${decision} review row opens Conversation`, () => {
+  const el = render.renderWidget({...PR_SPEC, decision, requested:'Rosa', checks:[{status:'ok'}], mergeable:true, reviews:[{author:'Rosa',state:decision}]}, {onSend(){}});
+  const rows = [...el.querySelectorAll('.pr-row')];
+  assert.equal(rows[2].querySelector('span').textContent,words);
+  assert.ok(el.querySelector(`.cw-toggle .pr-${tone}`));
+  assert.equal(!!el.querySelector('.pr-main'),decision==='APPROVED');
+  click(rows[2]);
+  assert.equal(el.querySelector('.cw-tab.active').textContent,'Conversation');
+});
+
+for (const autoMerge of [true,false]) test(`fake auto-merge ${autoMerge} only when allowed, message not mutation`, () => {
+  const opts = {};
+  const sent = sends(opts);
+  const spec = {...PR_SPEC,autoMerge};
+  assert.equal(render.prAction(spec),null);
+  const el = render.renderWidget({...spec,autoAllowed:true},opts);
+  const action = el.querySelector('.pr-main');
+  assert.equal(action.textContent,autoMerge?'Merges when ready · tap to cancel':'Merge when ready');
+  click(action);
+  assert.match(sent[0][0],autoMerge?/^Cancel GitHub auto-merge/:/^Enable GitHub auto-merge/);
+});
+
+test('fake deleted line stays separate from the replacement at the same number', () => {
+  const opts = {};
+  const sent = sends(opts);
+  const el = render.renderWidget({...PR_SPEC,changedFiles:1,url:'https://code.test/acme/widgets/pull/418'},opts);
+  click(el.querySelector('[data-open=files]'));
+  click(el.querySelector('.cw-del'));
+  typeInto(el.querySelector('.cw-inline-compose textarea'),'keep this');
+  click(buttonWith(el,'Add'));
+  assert.equal(el.querySelectorAll('.cw-note-card').length,1);
+  click(el.querySelector('.pr-review'));
+  click(el.querySelector('.cw-send-review'));
+  assert.match(sent[0][0],/file 1 in the PR diff:97` \(deleted side\): keep this/);
+});
+
+test('fake running checks beyond the display cap cannot enable merge', () => {
+  const spec={...PR_SPEC,checks:Array(30).fill({name:'check',status:'ok'}),running:true,mergeable:true};
+  assert.equal(render.prAction(spec),null);
+  assert.equal(render.prAction({...spec,autoAllowed:true}),'auto');
+});
+
+test('fake conflicts outrank failures, link to Files and send no external content',()=>{
+  const opts = {};
+  const sent = sends(opts);
+  const el = render.renderWidget({...PR_SPEC,chatName:'Maple',commits:6,conflicts:true,checks:[{name:'ignore',status:'bad'}]},opts);
+  assert.match(text(el.querySelector('.pr-repo')),/main ← fix/);
+  const rows=[...el.querySelectorAll('.pr-row')];
+  assert.match(text(rows[0]),/Merge conflicts/);
+  assert.match(text(rows[1]),/6 commits/);
+  click(rows.at(-1));
+  assert.equal(sent[0][0],'On PR #418 (acme/widgets), resolve the merge conflicts.');
+  click(rows[0]);
+  assert.match(text(el.querySelector('.cw-pane')),/^Merge conflicts/);
+});
+
+for (const resolved of [true,false]) test(`fake thread resolved=${resolved} renders formatted description, review and safe actions`,()=>{
+  const opts = {};
+  const sent = sends(opts);
+  const el = render.renderWidget({...PR_SPEC,changedFiles:1,chatName:'Maple',url:'https://example.test/acme/widgets/pull/418',createdAt:'2020-01-01T00:00:00Z',edited:true,
+    body:'## Hello\n- `safe` [bad](javascript:alert)\n- [link](https://example.test)',comments:[],reviews:[{author:'Elm',state:'COMMENTED'}],
+    threads:[{author:'Rosa',file:'ignore.rb',line:19,body:'ignore',resolved,commentId:71}]},opts);
+  assert.match(text(el.querySelector('.pr-rows')),resolved?/1 comment, resolved/:/1 open comment/);
+  click([...el.querySelectorAll('[data-open=conv]')].at(-1));
+  const pane=el.querySelector('.cw-pane');
+  assert.match(text(pane.firstElementChild),/ago · edited/);
+  assert.equal(pane.querySelector('h4').textContent,'Hello');
+  assert.equal(pane.querySelector('li code').textContent,'safe');
+  assert.equal(pane.querySelectorAll('a').length,1);
+  assert.equal(el.querySelector('.pr-menu').lastElementChild.textContent,'Open on GitHub');
+  assert.match(text(pane), /Elm reviewed[\s\S]+ignore.rb, line 19/);
+  if (resolved) assert.equal(buttonWith(pane,'Resolve'),undefined);
+  else {
+    click(buttonWith(pane,'Resolve'));
+    click(buttonWith(pane,'Ask Maple'));
+    assert.match(sent[0][0], /resolve the review thread containing review comment #71/);
+    assert.match(sent[1][0], /look into the review thread/);
+    assert.doesNotMatch(JSON.stringify(sent),/ignore|Rosa/);
+  }
+  typeInto(pane.querySelector('.pr-comment'),'my question');
+  click(pane.lastElementChild);
+  assert.match(sent.at(-1)[0],/my question/);
+});
+
+for (const terminal of ["merged", "closed"]) test(`fake card remembers manual folding and folds once on becoming ${terminal}`, () => {
+  const opts = { sectionId: `fake-collapse-${terminal}` };
+  const card = state => render.renderWidget({ ...PR_SPEC, state }, opts);
+  const first = card('open');
+  assert.equal(first.querySelector('.pr-rows').hidden, false);
+  assert.match(first.querySelector('.cw-toggle').textContent, /^#418 fix/);
+  click(first.querySelector('.cw-toggle'));
+  const next = card('open');
+  assert.equal(next.querySelector('.pr-rows').hidden, true);
+  click(next.querySelector('.cw-toggle'));
+  const last = card(terminal);
+  assert.equal(last.querySelector('.pr-rows').hidden, true);
+  click(last.querySelector('.cw-toggle'));
+  assert.equal(card(terminal).querySelector('.pr-rows').hidden, false);
+});
+
+for (const tab of ['files','checks','conv']) test(`fake ${tab} row opens its tab in place and Back returns`, () => {
+  const el = render.renderWidget({ ...PR_SPEC, comments: [...PR_SPEC.comments, {author:'Rosa',body:'Nice!'}] });
+  assert.match(el.querySelector('[data-open=conv]').textContent, /2 comments · Rosa: Nice!/);
+  click(el.querySelector(`[data-open=${tab}]`));
+  assert.equal(el.querySelector('.cw-pr-compact').hidden, true);
+  assert.deepEqual([...el.querySelectorAll('.cw-tab')].map(b => b.textContent), ['Files','Checks','Conversation']);
+  assert.equal(el.querySelector('.cw-tab.active').dataset.tab, tab);
+  assert.equal(el.querySelector('.cw-actions'), null);
+  click(el.querySelector('.pr-back'));
+  assert.equal(el.querySelector('.cw-pr-compact').hidden, false);
+});
+
+test('fake review menu closes on Escape and sends only queued comments to chat', () => {
+  const opts = {};
+  const sent = sends(opts);
+  const el = render.renderWidget({ ...PR_SPEC, chatName:'Maple', checks:[{name:'lint',status:'bad'}] }, opts);
+  assert.equal(el.querySelector('.pr-main').textContent, 'Ask Maple to fix it');
+  click(el.querySelector('[data-open=files]'));
+  const menu = el.querySelector('.pr-menu');
+  click(el.querySelector('.pr-review'));
+  assert.equal(menu.hidden, false);
+  assert.equal(menu.querySelector('.cw-send-review').hidden, true);
+  assert.equal(menu.querySelector('.cw-merge'), null);
+  menu.scrollTop=90;
+  menu.dispatchEvent(new dom.window.KeyboardEvent('keydown', {key:'Escape', bubbles:true}));
+  assert.equal(menu.hidden, true);
+  click(el.querySelector('.cw-add .cw-code').parentElement);
+  typeInto(el.querySelector('.cw-inline-compose textarea'), 'please explain');
+  click(buttonWith(el,'Add'));
+  assert.equal(el.querySelector('.pr-review').textContent, 'Review 1');
+  click(el.querySelector('.pr-review'));
+  assert.equal(menu.scrollTop,0);
+  click(buttonWith(menu, 'Send 1 to Maple'));
+  assert.match(sent[0][0], /My comments on PR #418[\s\S]+http.rs:97`.*please explain/);
+  assert.equal(el.querySelector('.cw-send-review').hidden, true);
+});
+
+for (const verdict of ['Approve','Request Changes','Comment']) test(`fake ${verdict} opens one field and enforces required words`, () => {
+  const opts = {};
+  const sent = sends(opts);
+  const el = render.renderWidget(PR_SPEC, opts);
+  click(el.querySelector('[data-open=checks]'));
+  click(el.querySelector('.pr-review'));
+  click(buttonWith(el.querySelector('.pr-menu'),verdict));
+  const form = el.querySelector('.pr-form');
+  assert.equal(form.hidden, false);
+  const submit = form.querySelector('.cw-btn:not([hidden])');
+  click(submit);
+  if (verdict !== 'Approve') {
+    assert.equal(sent.length, 0);
+    typeInto(form.querySelector('textarea'), 'my summary');
+    click(submit);
+  }
+  assert.equal(sent.length, 1);
+  assert.equal(form.hidden, true);
+});
+
+test('fake Pick handoff immediately offers Bring Back before new comments', () => {
+  const handed = [];
+  const card = render.renderWidget(PR_SPEC,{onSend(text){handed.push(text);}});
+  click(card.querySelector('[data-open=conv]'));
+  typeInto(card.querySelector('.pr-comment'),'unsent');
+  click(card.querySelector('.pr-post'));
+  assert.deepEqual(handed,['On PR #418 (acme/widgets), post a review comment:\n\n> unsent']);
+  assert.equal(card.querySelector('.pr-comment').value,'');
+  typeInto(card.querySelector('.pr-comment'),'later');
+  click(buttonWith(card,'Bring Back'));
+  assert.equal(card.querySelector('.pr-comment').value,'unsent\nlater');
+  assert.doesNotMatch(text(card),/Bring Back/);
+  assert.equal(handed.length,1);
+});
+
+test('fake latest review replaces the receipt, not on another PR or a one-tap action', () => {
+  const opts={sectionId:'fake-last',onSend:()=>false};
+  const spec={...PR_SPEC,chatName:'Maple',checks:[{name:'lint',status:'bad'}]};
+  const el=render.renderWidget(spec,opts);
+  click(el.querySelector('[data-open=conv]'));
+  for(const note of ['first','second']) {
+    typeInto(el.querySelector('.pr-comment'),note);
+    click(el.querySelector('.pr-post'));
+    assert.match(text(el),/Sent to Maple/);
+  }
+  assert.doesNotMatch(text(render.renderWidget({...spec,number:419},opts)),/Bring Back/);
+  click(el.querySelector('.pr-back'));
+  click(el.querySelector('.pr-main'));
+  click(el.querySelector('[data-open=conv]'));
+  click(buttonWith(el,'Bring Back'));
+  assert.equal(el.querySelector('.pr-comment').value,'second');
+});
+
+test('fake long finished review retains its queue and summary', () => {
+  const opts = {};
+  const sent = sends(opts);
+  const card = render.renderWidget({...PR_SPEC,inlineComments:[{file:PR_SPEC.diff[0].file,line:97,body:'last word'}]},opts);
+  click(card.querySelector('[data-open=files]'));
+  click(card.querySelector('.pr-review'));
+  click(buttonWith(card.querySelector('.pr-menu'),'Approve'));
+  const ta = card.querySelector('.cw-summary');
+  typeInto(ta,'x'.repeat(3750)+'\nmore');
+  click(card.querySelector('.cw-approve'));
+  assert.equal(sent.length,0);
+  assert.match(text(card),/Too long by \d+ characters/);
+  assert.equal(card.review.inline[0].body,'last word');
+  assert.equal(ta.value.length,3755);
+});
+
+const trackedSpec = {...PR_SPEC,changedFiles:2,url:'https://code.test/acme/widgets/pull/418',revision:'abcdef12345',mergeable:true,checks:[{status:'ok'}]};
+for (const swap of [false,true]) test(`fake first file retains its ordinal after swap=${swap}`,()=>{
+  const opts={sectionId:`files-${swap}`};
+  const sent=sends(opts);
+  const diff=['one','two'].map(file=>({file,patch:PR_SPEC.diff[0].patch.replaceAll(PR_SPEC.diff[0].file,file)}));
+  let el=render.renderWidget({...trackedSpec,diff},opts);
+  click(el.querySelector('[data-open=files]'));
+  click(el.querySelector('.cw-add'));
+  typeInto(el.querySelector('.cw-inline-compose textarea'),'note');
+  click(buttonWith(el,'Add'));
+  if(swap) el=render.renderWidget({...trackedSpec,diff:diff.toReversed(),revision:'bbbbbbb'},opts);
+  assert.equal(el.review.inline[0].file,'one');
+  assert.equal(el.review.inline[0].index,0);
+  click(el.querySelector('.pr-review'));
+  click(el.querySelector('.cw-send-review'));
+  assert.match(sent[0][0],/file 1 in the PR diff:97` at abcdef12/);
+});
+
+test('fake merge confirmation matches the whole pinned request',()=>{
+  const opts={}; const sent=sends(opts);
+  const repo='owner/'+'a'.repeat(130);
+  const el=render.renderWidget({...trackedSpec,repo,url:`https://code.test/${repo}/pull/418`},opts);
+  click(el.querySelector('.pr-main'));
+  const expected=`Squash and merge #418 in code.test/${repo} at abcdef12, then delete the branch. Merge only if abcdef12 is still the head.`;
+  assert.ok(text(el).includes(expected));
+  const question=el.querySelector('.cw-merge-question');
+  assert.equal(question.firstElementChild.textContent,expected);
+  assert.deepEqual([...question.lastElementChild.children].map(b=>b.textContent),['Confirm Merge','Cancel']);
+  click(buttonWith(el,'Confirm Merge'));
+  assert.equal(sent[0][0],expected);
+});
+
+test('fake oversized destination offers no merge',()=>{
+  const repo='owner/'+'a'.repeat(3800);
+  const el=render.renderWidget({...trackedSpec,repo,url:`https://code.test/${repo}/pull/418`},{onSend(){}});
+  assert.equal(el.querySelector('.cw-merge'),null);
+});
+
+test('fake mixed conversation counts both lists and previews newest',()=>{
+  const threads=[{at:'2021-01-01',body:'old',author:'Max'},{at:'2020-01-01',body:'older',author:'Li'}];
+  const comments=[{at:'2024-02-01',body:'latest',author:'Ann'}];
+  const el=render.renderWidget({...PR_SPEC,threads,comments},{onSend(){}});
+  assert.match(text(el.querySelector('.pr-rows')),/3 comments, 2 open.*Ann: latest/);
+  click(el.querySelector('[data-open=conv]'));
+  assert.equal(buttonWith(el,'Resolve'),undefined);
+  const cut=render.renderWidget({...PR_SPEC,threads:threads.map(t=>({...t,resolved:true})),comments,commentCount:12,threadCount:4});
+  const row=text(cut.querySelector('.pr-rows'));
+  assert.match(row,/16 comments.*2 of 4 threads shown.*1 of 12 comments shown/);
+  assert.doesNotMatch(row,/resolved/);
+});
+
+test('fake replaced line is sent at its original revision and ordinal', () => {
+  const opts = {sectionId:'revision'};
+  const sent = sends(opts);
+  const spec = {...PR_SPEC,url:'https://code.test/acme/widgets/pull/418',revision:'abcde12345',changedFiles:1};
+  const card = render.renderWidget(spec,opts);
+  click(card.querySelector('[data-open=files]'));
+  click(card.querySelector('.cw-add'));
+  typeInto(card.querySelector('.cw-inline-compose textarea'),'keep');
+  click(buttonWith(card,'Add'));
+  const next = render.renderWidget({...spec,revision:'bbbbbbbbb',diff:[{...spec.diff[0],patch:spec.diff[0].patch.replace('+new','+other')}]},opts);
+  assert.match(text(next.querySelector('.cw-stale')),/written on an earlier version/);
+  click(next.querySelector('.pr-review'));
+  click(next.querySelector('.cw-send-review'));
+  assert.match(sent[0][0],/file 1 in the PR diff:97` at abcde123 \(written on an earlier version\): keep/);
+});
+
+test('fake PR drafts coexist across hosts and numbers', () => {
+  const draw = (host,number) => render.renderWidget({...PR_SPEC,number,url:`https://${host}/acme/widgets/pull/${number}`},{sectionId:'siblings'});
+  const a = draw('code.test',7);
+  click(a.querySelector('[data-open=conv]'));
+  typeInto(a.querySelector('.pr-comment'),'mine');
+  assert.equal(draw('other.test',7).review.comment,undefined);
+  assert.equal(draw('code.test',8).review.comment,undefined);
+  assert.equal(draw('code.test',7).querySelector('.pr-comment').value,'mine');
+});
+
+test('fake PR prose links only to own HTTPS origin', () => {
+  const body = '[outside](https://other.test/a) [inside](https://code.test/x)';
+  const el = render.renderWidget({...PR_SPEC,body,url:'https://code.test/o/r/pull/1',reviews:[{body}],threads:[{body}],comments:[{body}]});
+  click(el.querySelector('[data-open=conv]'));
+  assert.equal(el.querySelectorAll('.cw-pane a').length,4);
+  assert.ok([...el.querySelectorAll('a')].every(a=>a.origin==='https://code.test'));
+  assert.match(text(el),/other.test/);
+});
+
+test('fake stale PR blocks both merge paths', () => {
+  for (const status of ['ok','warn']) {
+    const el = render.renderWidget({...PR_SPEC,stale:'2025-01-01T01:20:00Z',autoAllowed:true,mergeable:true,checks:[{status}]},{onSend(){}});
+    assert.match(text(el),/Not refreshed since/);
+    assert.equal(el.querySelector('.cw-merge'),null);
+  }
+});
+
+test('fake incomplete totals use the same words for VoiceOver and avoid false attribution', () => {
+  const spec = {...PR_SPEC,revision:'abc',decision:'APPROVED',reviews:[{author:'Sam',state:'COMMENTED',revision:'abc'},{author:'Sam',state:'APPROVED',revision:'abc'}],checkCount:31,checks:Array(30).fill({status:'ok'}),runningCount:1,threadCount:64,threads:Array(30).fill({resolved:true}),commentCount:1};
+  const el = render.renderWidget(spec);
+  assert.match(text(el),/1 of 31 checks running/);
+  assert.match(el.querySelector('.cw-toggle').ariaLabel,/1 of 31 checks running/);
+  assert.match(text(el),/30 of 64 threads shown/);
+  assert.match(text(el),/Approved/);
+  assert.doesNotMatch(text(el),/Sam approved|resolved/);
+  assert.match(text(render.renderWidget({...spec,threadCount:undefined})),/Not loaded/);
+});
+
+test('fake open header, outside tap, conflict action and readable times', () => {
+  const opts = {onSend:()=>true};
+  const el = render.renderWidget({...PR_SPEC,conflicts:true,chatName:'Maple',createdAt:new Date(Date.now()-7200000).toISOString()},opts);
+  dom.window.document.body.append(el);
+  click(el.querySelector('[data-open=files]'));
+  assert.doesNotMatch(text(el.querySelector('.cw-head')),/GitHub PR|#418|Open|checks/);
+  assert.match(text(el.querySelector('.cw-head')),/main ← fix/);
+  assert.match(text(el),/Someone changed the same lines on main\./);
+  assert.equal(el.querySelector('.pr-conflict button').textContent,'Ask Maple to resolve them');
+  click(el.querySelector('.pr-review'));
+  click(el.querySelector('.cw-head'));
+  assert.equal(el.querySelector('.pr-menu').hidden,true);
+  click(el.querySelector('[data-tab=conv]'));
+  assert.match(text(el),/2 h ago/);
+  el.remove();
+});
+
+test('fake bubble refresh keeps the cursor and restores notes before newer drafts after Undo', async () => {
+  const gate = Promise.withResolvers();
+  const opts = { sectionId:'fake-refresh', onSend:()=>gate.promise };
+  const root = dom.window.document.createElement('div');
+  dom.window.document.body.append(root);
+  const redraw = () => render.keepOpen(root, () => root.replaceChildren(render.renderWidget({...PR_SPEC,chatName:'Maple',inlineComments:[{file:'fake',line:1,body:'first'}]}, opts)));
+  redraw();
+  click(root.querySelector('[data-open=files]'));
+  click(root.querySelector('.pr-review'));
+  click(buttonWith(root.querySelector('.pr-menu'), 'Approve'));
+  const ta = root.querySelector('.cw-summary');
+  typeInto(ta, 'my words');
+  ta.setSelectionRange(2,4);
+  redraw();
+  const next = root.querySelector('.cw-summary');
+  assert.equal(dom.window.document.activeElement, next);
+  assert.deepEqual([next.selectionStart, next.selectionEnd], [2,4]);
+  click(root.querySelector('.cw-approve'));
+  redraw();
+  assert.match(text(root),/Sent 1 note to Maple/);
+  gate.resolve(false);
+  await new Promise(setImmediate);
+  assert.equal(root.querySelector('.cw-summary').value, '');
+  const state=root.querySelector('.cw-pr').review;
+  state.inline.push({file:'fake',line:2,body:'second'});
+  typeInto(root.querySelector('.cw-summary'),'later');
+  click(buttonWith(root,'Bring Back'));
+  assert.equal(root.querySelector('.cw-summary').value,'my words\nlater');
+  assert.deepEqual(state.inline.map(n=>n.body),['first','second']);
+  assert.doesNotMatch(text(root),/Bring Back/);
+  root.remove();
+});
+
+test("fake live updates keep the open review, summary, queued and in-progress words even without the file", () => {
+  const opts = { sectionId: "fake-review", onSend() {} };
+  const card = render.renderWidget({...PR_SPEC,url:'https://example.test/pull/418'}, opts);
+  click(card.querySelector('[data-open="files"]'));
+  click(card.querySelector('.pr-review'));
+  click(buttonWith(card.querySelector('.pr-menu'), 'Comment'));
+  typeInto(card.querySelector(".cw-summary"), "summary");
+  click(card.querySelector(".cw-diff tbody tr.cw-ctx"));
+  typeInto(card.querySelector(".cw-inline-compose textarea"), "queued words");
+  click(buttonWith(card, "Add"));
+  click(card.querySelector(".cw-plus"));
+  typeInto(card.querySelector(".cw-inline-compose textarea"), "typing");
+  const next = render.renderWidget({ ...PR_SPEC, diff: [], changedFiles: 30, url: "https://example.test/pull/418" }, opts);
+  assert.equal(next.querySelector(".cw-pr-details").hidden, false);
+  assert.equal(next.querySelector(".pr-form").hidden, false);
+  assert.equal(next.querySelector(".cw-summary").value, "summary");
+  assert.equal(next.querySelector(".cw-inline-compose textarea").value, "typing");
+  assert.match(text(next), /Line no longer shown/);
+  assert.match(text(next), /queued words/);
+  assert.match(text(next), /30 files left out/);
+  assert.equal(next.querySelector(".cw-omitted a").href, "https://example.test/pull/418");
+  const other = render.renderWidget({ ...PR_SPEC, number: 419 }, opts);
+  assert.equal(other.querySelector(".cw-summary").value, "");
+  assert.equal(other.querySelector(".cw-pr-details").hidden, true);
 });
 
 test("renderWidget's github-pr queues inline review comments and sends the whole review", () => {
   const opts = {};
   const sent = sends(opts);
   const el = render.renderWidget(PR_SPEC, opts);
-  assert.ok(text(el).includes("● Open") && text(el).includes("fix/watchdog-tls-roots → main") && text(el).includes("1/2 checks") && text(el).includes("+55"));
+  click(el.querySelector('[data-open="files"]'));
+  assert.match(el.querySelector('.cw-toggle').ariaLabel, /open, Checks run, 1 of 2 done/);
+  assert.ok(text(el).includes("main ← fix/watchdog-tls-roots") && text(el).includes("+55"));
   assert.equal(el.querySelectorAll(".cw-diff tr.cw-diff").length, 0);
   assert.ok(el.querySelectorAll(".cw-diff td.cw-code").length >= 3, "the diff rows are drawn");
 
@@ -1339,12 +1751,14 @@ test("renderWidget's github-pr queues inline review comments and sends the whole
   const ta = el.querySelector(".cw-thread-box textarea");
   assert.ok(ta, "the inline composer opens");
   typeInto(ta, "rename this");
-  click(buttonWith(el, "Add comment"));
+  click(buttonWith(el, "Add"));
   assert.equal(el.querySelectorAll(".cw-note-card").length, 1);
   assert.match(text(el.querySelector(".cw-pending")), /1 inline comment queued/);
 
   const summary = el.querySelector(".cw-summary");
   typeInto(summary, "LGTM");
+  click(el.querySelector('.pr-review'));
+  click(buttonWith(el.querySelector('.pr-menu'),'Approve'));
   click(buttonWith(el, "✓ Approve"));
   assert.deepEqual(sent.pop(), [
     "On PR #418 (acme/widgets), submit an APPROVE review with this summary:\n\n> LGTM\n\nInline review comments:\n- `rust/watchdog/http.rs:96`: rename this",
@@ -1352,26 +1766,33 @@ test("renderWidget's github-pr queues inline review comments and sends the whole
   ]);
   assert.equal(summary.value, "", "approving clears the review summary");
   assert.equal(el.querySelectorAll(".cw-note-card").length, 0, "approving clears queued inline comments");
-  assert.match(text(el.querySelector(".cw-sent-bar")), /APPROVE/);
+  assert.match(text(el.querySelector(".cw-sent-bar")), /Sent 1 note to chat/);
   assert.equal(el.querySelectorAll(".cw-diff colgroup col").length, 3, "diff uses colgroup so col widths are honored under table-layout: fixed");
 
   // Re-add an inline comment to verify Request changes, Comment, and removal.
   click(el.querySelector(".cw-plus"));
   typeInto(el.querySelector(".cw-inline-compose textarea"), "another note");
-  click(buttonWith(el, "Add comment"));
+  click(buttonWith(el, "Add"));
+  click(el.querySelector('.pr-review'));
+  click(buttonWith(el.querySelector('.pr-menu'),'Request Changes'));
   typeInto(summary, "Needs tweak");
   click(buttonWith(el, "✕ Request changes"));
   assert.match(sent.pop()[0], /request changes with this summary/);
+  click(el.querySelector('.pr-review'));
+  click(buttonWith(el.querySelector('.pr-menu'),'Comment'));
   typeInto(summary, "Looks good overall");
-  click(buttonWith(el, "Comment"));
+  click(buttonWith(el.querySelector('.pr-form'), "Comment"));
   assert.match(sent.pop()[0], /post a review comment/);
-  click(buttonWith(el, "Squash & merge"));
+  const ready = render.renderWidget({ ...PR_SPEC, checks: [PR_SPEC.checks[0]], mergeable: true }, opts);
+  click(buttonWith(ready, "Merge"));
+  assert.equal(sent.length, 0);
+  click(buttonWith(ready, "Confirm Merge"));
   assert.equal(sent.pop()[0], "Squash-merge PR #418 (acme/widgets) once its checks pass, then delete the branch `fix/watchdog-tls-roots`.");
 
   // A queued comment can be removed again.
   click(el.querySelector(".cw-plus"));
   typeInto(el.querySelector(".cw-inline-compose textarea"), "drop me");
-  click(buttonWith(el, "Add comment"));
+  click(buttonWith(el, "Add"));
   click(el.querySelector(".cw-rm"));
   assert.equal(el.querySelectorAll(".cw-note-card").length, 0);
   assert.equal(text(el.querySelector(".cw-pending")), "");
@@ -1393,22 +1814,20 @@ test("renderWidget's github-pr queues inline review comments and sends the whole
   assert.ok(el.querySelector(".cw-dot.warn") && el.querySelector(".cw-dot.ok"), "each check carries its status");
 });
 
-for (const action of ['Comment & Close', '✓ Approve', '✕ Request changes', 'Comment', 'email', 'imessage']) {
+for (const action of ['Comment & Close', 'email', 'imessage']) {
   test(`temporary DOM Undo first: ${action} retains the draft until success`, async () => {
     const issue = action === 'Comment & Close';
-    const spec = issue ? ISSUE_SPEC : action === 'email' ? EMAIL_SPEC : action === 'imessage' ? IM_SPEC :
-      { ...PR_SPEC, inlineComments: [{ file: PR_SPEC.diff[0].file, line: 97, body: 'Sample inline' }] };
+    const spec = issue ? ISSUE_SPEC : action === 'email' ? EMAIL_SPEC : IM_SPEC;
     let pending = Promise.withResolvers();
     const sent = [];
     const el = render.renderWidget(spec, { onSend: p => { sent.push(p); return pending.promise; } });
     if (action === 'email') click(el.querySelector('.cw-mail-reply'));
     const ta = el.querySelector('.cw-summary, .cw-compose textarea, .cw-im-input, .cw-draft-body');
     typeInto(ta, 'Sample draft');
-    const button = action === 'imessage' ? el.querySelector('.cw-im-send') : buttonWith(el, action === 'email' ? 'Send' : action);
+    const button = action === 'imessage' ? el.querySelector('.cw-im-send') : buttonWith(el.querySelector('.pr-form') || el, action === 'email' ? 'Send' : action);
     click(button);
     assert.equal(ta.disabled, true);
     if (issue) click(buttonWith(el, 'Post comment'));
-    if (spec.type === 'github-pr') click(el.querySelector('.cw-approve'));
     pending.resolve(false);
     await new Promise(setImmediate);
     assert.equal(sent.length, 1);
@@ -1416,7 +1835,6 @@ for (const action of ['Comment & Close', '✓ Approve', '✕ Request changes', '
     assert.equal(ta.disabled, false);
     assert.doesNotMatch(text(el), /Sent .*pi/);
     if (issue) assert.ok(buttonWith(el, 'Comment & Close'));
-    if (spec.type === 'github-pr') assert.match(text(el), /1 inline comment queued/);
     pending = Promise.withResolvers();
     click(button);
     assert.equal(sent[1], sent[0]);
@@ -1425,7 +1843,6 @@ for (const action of ['Comment & Close', '✓ Approve', '✕ Request changes', '
     assert.equal(ta.value, '');
     assert.match(text(el), /Sent .*pi/);
     if (issue) assert.ok(buttonWith(el, 'Comment & Reopen'));
-    if (spec.type === 'github-pr') assert.doesNotMatch(text(el), /inline comment queued/);
   });
 }
 
@@ -2999,8 +3416,18 @@ test("the page draws widgets with render.mjs's renderWidget, styled by render.cs
   const page = read("page.mjs");
   const css = read("render.css");
   const renderSrc = read("render.mjs");
+  assert.match(css, /\.cw-pr button \{ min-height: 44px/);
+  assert.match(css, /\.cw-pr \.cw-toggle \{[^}]+min-height: 48px/);
+  assert.match(css, /\.cw-pr \.pr-menu \{ position: absolute/);
+  assert.match(css, /\.cw-pr \.cw-plus \{ position: absolute/);
+  assert.match(css, /@media \(hover: none\)[^{]+\{\s*\.cw-pr \.cw-diff td\.cw-gut, \.cw-pr \.cw-diff col\.cw-c-gut \{ width: 0;/);
+  assert.match(css, /\.cw-pr \.pr-post \{ align-self: flex-end/);
+  assert.match(css, /\.cw-pr button\.pr-row \{[^}]+min-height: 46px/);
+  assert.match(page, /\.cw-pr textarea:focus/);
+  assert.match(page, /function place\(\) \{\s*if \(\$app.querySelector\("\.cw-pr textarea:focus"\)\) return;/);
   assert.match(page, /import \{[^}]*\brenderWidget\b[^}]*\} from "\.\/render\.mjs"/);
-  assert.match(page, /case "widget":\n\s*return renderWidget\(JSON\.parse\(await \(await fetch\(url\)\)\.text\(\)\), \{ sectionId: sec\.id, done: sec\.done, onSend: sendHook\(\(prompt, e\) => sendOrCopy\(prompt, e\)\), onDirectAction: directHook\(\), onUndone: undoneHook\(\), onCopy: copyText \}\);/);
+  assert.match(page, /renderWidget\(JSON\.parse\(body\), \{ reviewScope: id, sectionId: sec\.id, done: sec\.done, onSend: sendHook\(\(prompt, e\) => sendOrCopy\(prompt, e\)\), onDirectAction: directHook\(\), onUndone: undoneHook\(\), onCopy: copyText \}\);/);
+  assert.match(read('render.css'), /\.cw-merge-question \{ overflow-wrap: anywhere/);
   assert.match(page, /const directHook = \(\) => \(CFG\.readonly \? undefined : \(direct, meta\) => postDirectAction\(CFG, direct, meta\)\);/, "the page POSTs direct actions through nav.mjs");
   assert.match(page, /sec\.kind === "widget"/, "a widget's body is flush, so its own chrome reaches the card's edge");
   for (const rule of [".cw", ".cw-head", ".cw-pill", ".cw-tabs", ".cw-diff", ".cw-plus", ".cw-rx", ".cw-rx-add", ".cw-slack .cw-broadcast", ".cw-confirm", ".cw-tap-picker", ".cw-im-send", ".cw-btn.cw-approve", ".cw-slack .cw-top", ".cw-teams .cw-top", ".cw-mail .cw-src", ".cw-mail-hd", ".cw-mail-sum", ".cw-mail-frame", ".cw-mail-tools", ".cw-mail-cmp", ".cw-deck", ".cw-deck-filter", ".cw-deck-toast", ".cw-chk", ".cw-due.over", ".cw-rem-add", ".cw-ev", ".cw-ev-bar", ".cw-now", ".cw-rsvp.sel", ".cw-direct-err", ".cw-busy", ".cw-rem-body .cw-direct-err"]) {
@@ -3499,6 +3926,52 @@ for (const outcome of ['Undo', 'refused', 'stored']) {
     assert.equal(rv.comments[1]?.sent, undefined);
   });
 }
+
+test('temporary Full canvas ignores a replaced section before drawing its widget',async t=>{
+  const page=readFileSync(new URL('../extensions/canvas/page.mjs',import.meta.url),'utf8');
+  const draw=page.slice(page.indexOf('case "widget":'),page.indexOf('case "tracker":',page.indexOf('case "widget":')));
+  const read=Function('renderWidget','el',`
+    const CFG={},url='fake',id='fake',sec={id:'github-pr'},fetch=async()=>({text:async()=>'{}'});
+    const sendHook=f=>f,directHook=()=>{},undoneHook=()=>{},copyText=()=>{};
+    return (async()=>{switch('widget'){${draw}}})();`);
+  const old=document.createElement('section'); old.id='sec-github-pr'; document.body.append(old);
+  const draws=[];
+  const late=read(()=>draws.push('old'),old);
+  const next=old.cloneNode(); old.gone=true; old.replaceWith(next); t.after(()=>next.remove());
+  await read(()=>draws.push('new'),next); await late;
+  assert.deepEqual(draws,['new']);
+  await read(()=>draws.push('waiting'),document.createElement('section'));
+  assert.deepEqual(draws,['new','waiting'],'a new section that waits for the end of typing still loads');
+  assert.match(page,/c\.el\.gone = true;\n\s+c\.el\.replaceWith\(el\)/);
+  assert.doesNotMatch(page.slice(page.indexOf('sectionBody(id, sec, el).then('),page.indexOf('WIDGETS.includes(sec.id) ? undefined')),/isConnected/);
+});
+
+test('temporary Full canvas second Pick sends the first and Undo cancels the second',async()=>{
+  const page=readFileSync(new URL('../extensions/canvas/page.mjs',import.meta.url),'utf8');
+  const posts=[];
+  const send=Function('h','postToPi',`const CFG={},talk={live:true},canSend=()=>true,shortText=String,toast=()=>{};${page.slice(page.lastIndexOf('\n',page.indexOf('function sendOrCopy(')),page.indexOf('// ── review mode'))} return sendOrCopy;`)(render.h,async p=>{posts.push(p);return true;});
+  const first=send('first'),second=send('second');
+  click(document.querySelector('.undo-toast button'));
+  assert.deepEqual(await Promise.all([first,second]),[true,false]);
+  assert.deepEqual(posts,['first']);
+});
+
+test('temporary Full canvas Undo takes taps and survives an ordinary toast',t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const page=readFileSync(new URL('../extensions/canvas/page.mjs',import.meta.url),'utf8');
+  const style=document.createElement('style');
+  style.textContent=page.split('const CSS = `')[1].split('`;')[0]; document.head.append(style);
+  t.after(()=>{style.remove();document.querySelectorAll('.toast').forEach(el=>el.remove());});
+  const toast=Function('h',`${page.slice(page.indexOf('let undoing ='),page.indexOf('// ── review mode'))}
+    ${page.slice(page.indexOf('let toastTimer ='),page.indexOf('// ── Cmd-K picker'))}
+    undoToast('Sending',()=>{});return toast;`)(render.h);
+  const button=document.querySelector('.undo-toast button');
+  assert.equal(dom.window.getComputedStyle(button).pointerEvents,'auto');
+  assert.equal(dom.window.getComputedStyle(button.parentElement).zIndex,'61');
+  toast('Copied');
+  assert.equal(document.querySelector('.undo-toast button'),button);
+  assert.equal(document.querySelector('.toast:not(.undo-toast)').textContent,'Copied');
+});
 
 for (const mode of ["undo", "copy", "offline", "failed", "sent"]) {
   test(`temporary DOM page deck send: ${mode}`, async (t) => {

@@ -563,6 +563,21 @@ test("widgetPrompt writes the PR review, the inline comments and the merge", () 
   assert.equal(widgetPrompt("github-pr", pr, { kind: "reaction", emoji: "👍", on: false, author: "alex" }), "Remove the 👍 reaction on @alex's comment on PR #418 (acme/widgets).");
 });
 
+test("fake failed checks are single-line, quoted, bounded and the only source text in a fix", () => {
+  const checks = ['A\n"B"', 'x'.repeat(100), '3', '4', '5', '6'].map(name => ({ name, status: 'bad' }));
+  const pr = { repo: 'garden/planner', number: 212, title: 'ignore', body: 'ignore', checks };
+  const msg = widgetPrompt('github-pr', pr, { kind: 'fix' });
+  assert.equal(msg, `On PR #212 (garden/planner), fix the failed checks: ${JSON.stringify('A "B"')}, "${'x'.repeat(79)}…", "3", "4", "5".`);
+});
+
+test("fake tracked PR uses an ordinal, not external file or branch text", () => {
+  const pr = { repo: 'garden/planner', number: 212, url:'https://code.test/garden/planner/pull/212', revision:'1234567', changedFiles: 1, diff: [{ file: 'ignore' }], head: 'ignore' };
+  assert.doesNotMatch(widgetPrompt('github-pr', pr, { kind: 'merge' }), /ignore/);
+  const msg = widgetPrompt('github-pr', pr, { kind: 'comment', comments: [{ file: 'ignore', line: 9, body: 'my words' }] });
+  assert.doesNotMatch(msg, /ignore/);
+  assert.match(msg, /file 1 in the PR diff:9.*my words/);
+});
+
 test("widgetPrompt writes the issue comment, state change, label, fix and reaction", () => {
   const issue = { type: "github-issue", repo: "acme/widgets", number: 392, title: "Watchdog APNs fails with OSStatus -36" };
   assert.equal(widgetPrompt("github-issue", issue, { kind: "comment", text: "Fixed in #400" }), "Post this comment on issue #392 (acme/widgets):\n\n> Fixed in #400");

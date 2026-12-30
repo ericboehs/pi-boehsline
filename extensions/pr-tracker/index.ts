@@ -1,35 +1,47 @@
-/**
- * A canvas tracker card for the GitHub PR on the current branch.
- *
- * On session start, after every run, and once a minute while the PR is open, it
- * asks `gh pr view` about the branch and posts a `tracker` section (id
- * `github-pr`, titled "GitHub") through canvas's `canvas:put` event. The card
- * shows the PR number, a state word canvas colors (draft, failed, review,
- * approved, open, merged, closed), the PR title linked to the PR, and a note with checks,
- * review and merge status.
- *
- * It stays quiet: no `gh`, no git repo, or a branch with no PR posts nothing, and
- * removes a card it posted earlier (after you switch back to main, say). An
- * unchanged card is not posted again, so it doesn't light up as "changed in the
- * last turn" on every poll. Polling stops once the PR is merged or closed, and
- * gh is only asked again when the branch changes or a run ends.
- *
- * `/pr-tracker` refreshes it now.
- */
-
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { piGit } from "../../lib/safe-git.ts";
 
 const SECTION_ID = "github-pr";
-const SECTION_TITLE = "GitHub";
 const POLL_MS = 60_000;
 const GH_TIMEOUT_MS = 15_000;
 const GIT_TIMEOUT_MS = 3_000;
-const FIELDS = "number,title,url,state,isDraft,reviewDecision,mergeStateStatus,statusCheckRollup";
+const FIELDS = "number,title,url,state,isDraft,reviewDecision,mergeStateStatus,statusCheckRollup,author,headRefName,baseRefName,headRefOid,additions,deletions,body,comments,changedFiles,id,createdAt,mergeable,reviews,reviewRequests,autoMergeRequest";
 
-type Check = { status?: string; conclusion?: string; state?: string };
+const EXTRA = `query($id:ID!) { node(id:$id) { ... on PullRequest {
+  headRefOid lastEditedAt commits { totalCount } repository { autoMergeAllowed }
+  comments { totalCount } reviews { totalCount }
+  reviewThreads(last:30) { totalCount nodes { isResolved path line originalLine comments(last:1) {
+    nodes { databaseId author { login } body createdAt }
+  } } }
+} } }`;
+
+type Reply = { author?: { login: string }; createdAt?: string; body: string; databaseId?: number };
+type Extra = {
+  headRefOid: string; lastEditedAt?: string; commits?: { totalCount: number };
+  repository?: { autoMergeAllowed?: boolean };
+  comments?: { totalCount: number }; reviews?: { totalCount: number };
+  reviewThreads?: { totalCount: number; nodes: { isResolved: boolean; path: string; line?: number; originalLine?: number; comments: { nodes: Reply[] } }[] };
+};
+
+type Check = { name?: string; context?: string; description?: string; status?: string; conclusion?: string; state?: string };
 export type Pr = {
   number: number;
+  headRefOid?: string;
+  headRefName?: string;
+  baseRefName?: string;
+  additions?: number;
+  deletions?: number;
+  changedFiles?: number;
+  author?: { login: string };
+  body?: string;
+  id?: string;
+  createdAt?: string;
+  comments?: Reply[];
+  mergeable?: string;
+  reviews?: (Reply & { state: string; submittedAt?: string; commit?: { oid: string } })[];
+  reviewRequests?: { login?: string; name?: string }[];
+  autoMergeRequest?: unknown;
+  extra?: Extra;
   title: string;
   url: string;
   state: "OPEN" | "MERGED" | "CLOSED" | string;
@@ -60,24 +72,29 @@ export function checksText(checks: Check[] | null | undefined): { text: string; 
   return { text: `${list.length}/${list.length} checks passed`, failed: false };
 }
 
+function reviewFor(pr: Pr) {
+  const requested = pr.reviewRequests?.map(r => r.login || r.name).filter(Boolean).join(", ").slice(0, 120);
+  return { requested, decision: pr.reviewDecision || (requested ? "REVIEW_REQUIRED" : undefined) };
+}
+
 const REVIEW: Record<string, string> = { APPROVED: "approved", CHANGES_REQUESTED: "changes requested", REVIEW_REQUIRED: "review required" };
 const MERGE: Record<string, string> = { CLEAN: "ready to merge", DIRTY: "merge conflicts", BEHIND: "behind base", BLOCKED: "blocked by rules", UNSTABLE: "mergeable, checks unstable" };
 
 /** The tracker card for a PR: a state word canvas colors, and a note that says why. */
-export function trackerFor(pr: Pr): Tracker {
+export function trackerFor(pr: Pr, decision = reviewFor(pr).decision): Tracker {
   const checks = checksText(pr.statusCheckRollup);
   let state: string;
   if (pr.state === "MERGED") state = "merged";
   else if (pr.state === "CLOSED") state = "closed";
   else if (pr.isDraft) state = "draft";
   else if (checks.failed) state = "failed";
-  else if (pr.reviewDecision === "REVIEW_REQUIRED" || pr.reviewDecision === "CHANGES_REQUESTED") state = "review";
-  else if (pr.reviewDecision === "APPROVED") state = "approved";
+  else if (decision === "REVIEW_REQUIRED" || decision === "CHANGES_REQUESTED") state = "review";
+  else if (decision === "APPROVED") state = "approved";
   else state = "open";
   const open = pr.state === "OPEN";
   const note = [
     open ? checks.text : "",
-    open && pr.reviewDecision ? REVIEW[pr.reviewDecision] || "" : "",
+    open && decision ? REVIEW[decision] || "" : "",
     open && !pr.isDraft && pr.mergeStateStatus ? MERGE[pr.mergeStateStatus] || "" : "",
   ]
     .filter(Boolean)
@@ -85,18 +102,93 @@ export function trackerFor(pr: Pr): Tracker {
   return { title: pr.title, id: String(pr.number), state, ...(note ? { note } : {}), href: pr.url };
 }
 
+type Patch = { file: string; patch: string };
+
+export function boundedDiff(raw: string): Patch[] {
+  const files: Patch[] = [];
+  let lines = 0;
+  let bytes = 0;
+  for (const part of raw.replace(/\r\n?/g, "\n").split(/^diff --git /m).slice(1)) {
+    const file = part.match(/^a\/.+? b\/(.+)$/m)?.[1];
+    const patch = `diff --git ${part.replace(/\n$/, "")}`;
+    if (!file || file.length > 300 || !file.trim() || Buffer.byteLength(patch) > 16384) break;
+    lines += patch.split("\n").length;
+    bytes += Buffer.byteLength(JSON.stringify({ file, patch }));
+    if (lines > 400 || files.length >= 20 || bytes > 96 * 1024) break;
+    files.push({ file, patch });
+  }
+  return files;
+}
+
+function clipped(text = "") {
+  return Buffer.from(text.slice(0, 16384)).subarray(0, 16380).toString();
+}
+
+export function widgetFor(pr: Pr, repo: string, diff: Patch[]) {
+  const checks = (pr.statusCheckRollup ?? []).filter(c => outcome(c) !== "skip").map(c => ({
+    name: (c.name || c.context || "Check").trim().slice(0, 140) || "Check",
+    status: ({ fail: "bad", pending: "warn", pass: "ok", skip: "warn" })[outcome(c)],
+    detail: (c.description || c.conclusion || c.state || c.status || "pending").slice(0, 160),
+  }));
+  const comments = (pr.comments ?? []).slice(-50).map(c => ({ author: c.author?.login || "unknown", at: c.createdAt, body: clipped(c.body) }));
+  const reviews = (pr.reviews ?? []).slice(-30).reverse().map(r => ({ author: r.author?.login || "unknown", state: r.state, revision: r.commit?.oid, at: r.submittedAt, body: clipped(r.body) }));
+  const threads = (pr.extra?.reviewThreads?.nodes ?? []).slice(-30).reverse().flatMap(t => {
+    const c = t.comments.nodes.at(-1);
+    return c ? [{ author: c.author?.login || "unknown", file: t.path, line: t.line ?? t.originalLine, resolved: t.isResolved, body: clipped(c.body), at: c.createdAt, commentId: c.databaseId }] : [];
+  });
+  const { requested, decision } = reviewFor(pr);
+  const tracker = trackerFor(pr, decision);
+  const conflicts = pr.mergeable === "CONFLICTING" || pr.mergeStateStatus === "DIRTY";
+  const widget = {
+    type: "github-pr", repo, number: pr.number, url: pr.url, title: pr.title.slice(0, 300),
+    state: pr.state === "OPEN" && pr.isDraft ? "draft" : pr.state.toLowerCase(),
+    statusText: tracker.note, conflicts, decision, requested, reviews, threads, revision: pr.headRefOid,
+    checkCount: pr.statusCheckRollup?.length == null ? undefined : checks.length,
+    failedCount: checks.filter(c => c.status === "bad").length,
+    runningCount: checks.filter(c => c.status === "warn").length,
+    threadCount: pr.extra?.reviewThreads?.totalCount,
+    reviewCount: pr.reviews && (pr.extra?.reviews?.totalCount ?? pr.reviews.length),
+    commentCount: pr.comments && (pr.extra?.comments?.totalCount ?? pr.comments.length),
+    mergeStatus: pr.mergeStateStatus, running: checks.some(c => c.status === "warn"),
+    createdAt: pr.createdAt, edited: Boolean(pr.extra?.lastEditedAt), commits: pr.extra?.commits?.totalCount,
+    autoAllowed: pr.extra?.repository?.autoMergeAllowed === true, autoMerge: Boolean(pr.autoMergeRequest),
+    mergeable: pr.state === "OPEN" && pr.mergeable === "MERGEABLE" && pr.mergeStateStatus === "CLEAN" && !pr.isDraft && (!decision || decision === "APPROVED") && checks.length > 0 && checks.every(c => c.status === "ok"),
+    author: pr.author?.login, head: pr.headRefName, base: pr.baseRefName,
+    additions: pr.additions, deletions: pr.deletions, changedFiles: pr.changedFiles ?? diff.length,
+    body: clipped(pr.body), comments, diff, checks: checks.sort((a, b) => Number(b.status === "bad") - Number(a.status === "bad")).slice(0, 30),
+  };
+  while (Buffer.byteLength(JSON.stringify(widget)) > 230 * 1024) {
+    if (comments.length) comments.shift();
+    else if (reviews.length) reviews.pop();
+    else if (threads.length) threads.pop();
+    else if (widget.diff.length) widget.diff = widget.diff.slice(0, -1);
+    else break;
+  }
+  return widget;
+}
+
 export default function prTracker(pi: ExtensionAPI) {
+  let cached: { head: string; diff: Patch[] } | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
   let lastBranch = "";
-  let lastBody = ""; // the card as last posted; "" when none is up
+  let lastBody: string | undefined;
+  let failures = 0;
+  let retryAt = 0;
+  let activeUntil = 0;
+  let wanted: 'settle' | 'command' | undefined;
+  let refreshed = 0;
   let open = false; // the branch's PR is open: worth polling
   let running: Promise<void> | undefined;
   let ctxRef: ExtensionContext | undefined;
 
   const put = (ctx: ExtensionContext, params: Record<string, unknown>) =>
-    new Promise<void>((resolve) => {
-      const t = setTimeout(resolve, 5_000); // no canvas listening: don't wait forever
-      pi.events?.emit?.("canvas:put", { params, ctx, reply: () => (clearTimeout(t), resolve()) });
+    new Promise<void>((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("No canvas")), 5_000);
+      pi.events?.emit?.("canvas:put", { params, ctx, reply: (error?: unknown) => {
+        clearTimeout(t);
+        if (error) reject(error);
+        else resolve();
+      } });
     });
 
   async function branchOf(cwd: string): Promise<string> {
@@ -104,54 +196,117 @@ export default function prTracker(pi: ExtensionAPI) {
     return r?.code === 0 ? r.stdout.trim() : "";
   }
 
-  async function prOf(cwd: string): Promise<Pr | undefined> {
-    const r = await pi.exec("gh", ["pr", "view", "--json", FIELDS], { cwd, timeout: GH_TIMEOUT_MS }).catch(() => undefined);
-    if (r?.code !== 0) return undefined;
-    try {
-      return JSON.parse(r.stdout) as Pr;
-    } catch {
-      return undefined;
-    }
+  async function read(cwd: string, ...args: string[]) {
+    const result = await pi.exec("gh", args, { cwd, timeout: GH_TIMEOUT_MS });
+    if (result.code !== 0) throw Error("GitHub unavailable");
+    return result.stdout;
   }
 
-  /** Re-read the branch's PR and post, replace or remove the card. `force`: ask gh even when nothing hints at a change. */
-  async function refresh(ctx: ExtensionContext, force: boolean): Promise<void> {
+  async function prOf(ctx: ExtensionContext): Promise<Pr | undefined> {
+    const { cwd } = ctx;
+    const found = await pi.exec("gh", ["pr", "view", "--json", "url"], { cwd, timeout: GH_TIMEOUT_MS });
+    if (found.code !== 0) {
+      if (/^no pull requests found(?: for branch .+)?$/i.test(found.stderr.trim())) return;
+      throw Error("Discovery failed");
+    }
+    const url = new URL(JSON.parse(found.stdout).url);
+    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash || !/^\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(url.pathname)) throw Error("Invalid PR");
+    const pr: Pr = JSON.parse(await read(cwd, "pr", "view", url.href, "--json", FIELDS));
+    if (pr.url !== url.href || !pr.id || !pr.headRefOid) throw Error("Missing head");
+    if (ctxRef === ctx && lastBody && cached?.head !== `${pr.url}:${pr.headRefOid}`) await stale(ctx);
+    const result = JSON.parse(await read(cwd, "api", "graphql", "--hostname", url.host, "-f", `query=${EXTRA}`, "-f", `id=${pr.id}`));
+    if (result.errors?.length || !result.data?.node) throw Error("Incomplete response");
+    if (result.data.node.headRefOid !== pr.headRefOid) throw changed;
+    pr.extra = result.data.node;
+    return pr;
+  }
+  const changed = Error("Head changed");
+
+  async function stale(ctx: ExtensionContext) {
+    if (lastBody === '') return;
+    await put(ctx, { kind: 'widget', id: SECTION_ID, stale: refreshed || true, thread: true });
+    if (ctxRef === ctx) lastBody = undefined;
+  }
+
+  async function refresh(ctx: ExtensionContext, reason: string): Promise<void> {
+    if (reason !== 'command' && Date.now() < retryAt) return;
+    if (reason === 'start') await stale(ctx);
     const branch = await branchOf(ctx.cwd);
-    if (!force && !open && branch === lastBranch) return; // idle poll, nothing open, same branch: skip gh
+    if (ctxRef !== ctx) return;
+    if (reason === 'poll' && branch === lastBranch && !failures) {
+      if (!open) return;
+      if (lastBody && Date.now() > activeUntil && !JSON.parse(lastBody).running && Date.now() - refreshed < 5 * POLL_MS) return;
+    }
+    if (!branch) throw Error("Branch unavailable");
     lastBranch = branch;
-    const pr = branch ? await prOf(ctx.cwd) : undefined;
-    open = pr?.state === "OPEN";
+    const pr = await prOf(ctx);
+    if (ctxRef !== ctx) return;
     if (!pr) {
-      if (lastBody) await put(ctx, { kind: "tracker", id: SECTION_ID, remove: true });
+      if (lastBody !== "") await put(ctx, { kind: "widget", id: SECTION_ID, remove: true });
+      open = false;
+      failures = retryAt = 0;
       lastBody = "";
       return;
     }
-    const body = JSON.stringify(trackerFor(pr));
-    if (body === lastBody) return;
+    const url = new URL(pr.url);
+    const repo = url.pathname.match(/^\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/);
+    if (url.protocol !== "https:" || !repo?.[1] || !Number.isSafeInteger(pr.number) || Number(repo[2]) !== pr.number) throw Error("Invalid number");
+    const head = `${pr.url}:${pr.headRefOid}`;
+    if (cached?.head !== head) {
+      const diff = await read(ctx.cwd, "pr", "diff", pr.url, "--color", "never");
+      const after = JSON.parse(await read(ctx.cwd, "pr", "view", pr.url, "--json", "headRefOid"));
+      if (ctxRef !== ctx) return;
+      if (after.headRefOid !== pr.headRefOid) throw changed;
+      cached = { head, diff: boundedDiff(diff) };
+    }
+    const body = JSON.stringify({ ...widgetFor(pr, repo[1], cached.diff), chatName: pi.getSessionName?.() });
+    const identity = `${url.host}/${repo[1].toLowerCase()}#${pr.number}`;
+    if (body !== lastBody) await put(ctx, { kind: "widget", id: SECTION_ID, title: `GitHub · ${repo[1]} #${pr.number}`, body, thread: true, identity });
+    if (ctxRef !== ctx) return;
+    open = pr.state === "OPEN";
+    failures = retryAt = 0;
+    refreshed = Date.now();
     lastBody = body;
-    await put(ctx, { kind: "tracker", id: SECTION_ID, title: SECTION_TITLE, body });
   }
 
-  const kick = (ctx: ExtensionContext, force: boolean) => {
+  const kick = (ctx: ExtensionContext, reason: 'poll' | 'settle' | 'command' | 'start'): Promise<void> => {
+    if (reason === 'settle') activeUntil = Date.now() + 10 * POLL_MS;
+    if (running) {
+      if (reason === 'command' || (reason === 'settle' && !wanted)) wanted = reason;
+      return running;
+    }
     ctxRef = ctx;
-    if (running) return running;
-    running = refresh(ctx, force)
-      .catch(() => {})
-      .finally(() => (running = undefined));
+    running = refresh(ctx, reason)
+      .catch(async error => {
+        if (ctxRef !== ctx) return;
+        open = true;
+        retryAt = error === changed ? 0 : Date.now() + [1, 2, 5][Math.min(failures++, 2)]! * POLL_MS;
+        await stale(ctx).catch(() => {});
+      }).then(() => {
+        if (ctxRef !== ctx) return;
+        running = undefined;
+        const next = wanted;
+        wanted = undefined;
+        if (next) return kick(ctx, next);
+      });
     return running;
   };
 
   pi.on("session_start", (_e, ctx) => {
     lastBranch = "";
-    lastBody = "";
+    lastBody = undefined;
+    failures = retryAt = refreshed = activeUntil = 0;
+    wanted = undefined;
+    cached = undefined;
+    running = undefined;
     open = false;
-    void kick(ctx, true);
+    void kick(ctx, 'start');
     if (timer) clearInterval(timer);
-    timer = setInterval(() => ctxRef && void kick(ctxRef, false), POLL_MS);
+    timer = setInterval(() => ctxRef && void kick(ctxRef, 'poll'), POLL_MS);
     timer.unref?.();
   });
 
-  pi.on("agent_settled", (_e, ctx) => void kick(ctx, true));
+  pi.on("agent_settled", (_e, ctx) => void kick(ctx, 'settle'));
 
   pi.on("session_shutdown", () => {
     if (timer) clearInterval(timer);
@@ -162,8 +317,8 @@ export default function prTracker(pi: ExtensionAPI) {
   pi.registerCommand("pr-tracker", {
     description: "Refresh the canvas card for this branch's GitHub PR",
     handler: async (_args, ctx) => {
-      await kick(ctx, true);
-      ctx.ui.notify(lastBody ? `PR card: ${JSON.parse(lastBody).state}` : "No PR for this branch", "info");
+      await kick(ctx, 'command');
+      ctx.ui.notify(failures ? "PR card not refreshed" : lastBody ? `PR card: ${JSON.parse(lastBody).state}` : "No PR for this branch", "info");
     },
   });
 }

@@ -1351,7 +1351,19 @@ export function openTodos(text: string): string[] {
 }
 
 /** The page sorts sections by `at`, newest first; `order` is only in old files. */
-export type Section = { id: string; title: string; kind: string; file: string; at: string; by?: "auto"; order?: number; extra?: string[]; done?: { id: string; op?: string }[] };
+export type Section = { id: string; identity?: string; title: string; kind: string; file: string; at: string; by?: "auto"; order?: number; extra?: string[]; done?: { id: string; op?: string }[] };
+
+export function postThreadCard(pi: ExtensionAPI, ctx: ExtensionContext, section: Pick<Section, "id" | "kind" | "title" | "identity">, thread: unknown) {
+  if (thread !== true) return;
+  const { id, kind, title, identity } = section;
+  if (id === "github-pr" && !identity) return;
+  const exists = ctx.sessionManager.getBranch().some(entry => {
+    if (entry.type !== "custom" || entry.customType !== "canvas-card") return false;
+    const data = entry.data as Partial<Section> | undefined;
+    return data?.id === id && data.kind === kind && (id !== "github-pr" || data.identity === identity);
+  });
+  if (!exists) pi.appendEntry("canvas-card", { id, kind, title, ...(identity ? { identity } : {}) });
+}
 
 export function upsertSection(list: Section[], sec: Section): Section[] {
   const out = list.filter((s) => s.id !== sec.id);
@@ -2549,6 +2561,33 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
       ...(issueNumber(s.number, "number") != null ? { number: issueNumber(s.number, "number") } : {}),
       ...(line(s.state, "state", 20) ? { state: oneLine(s.state, 20).toLowerCase() } : {}),
       ...(line(s.author, "author", 80) ? { author: oneLine(s.author, 80) } : {}),
+      ...(s.createdAt ? { createdAt: line(s.createdAt, "createdAt", 60) } : {}),
+      ...(s.commits != null ? { commits: int(s.commits, "commits") } : {}),
+      ...(s.revision ? { revision: line(s.revision, "revision", 64) } : {}),
+      ...(s.stale ? { stale: line(s.stale, "stale", 40) } : {}),
+      ...Object.fromEntries(["checkCount", "failedCount", "runningCount", "threadCount", "reviewCount", "commentCount"].filter(k => s[k] != null).map(k => [k, int(s[k], k)])),
+      ...(s.decision ? { decision: line(s.decision, "decision", 40) } : {}),
+      ...(s.requested ? { requested: line(s.requested, "requested", 120) } : {}),
+      ...(s.edited === true ? { edited: true } : {}),
+      ...(s.conflicts === true ? { conflicts: true } : {}),
+      ...(s.running === true ? { running: true } : {}),
+      ...(s.mergeStatus ? { mergeStatus: line(s.mergeStatus, "mergeStatus", 40) } : {}),
+      ...(s.autoAllowed === true ? { autoAllowed: true } : {}),
+      ...(s.autoMerge === true ? { autoMerge: true } : {}),
+      ...(s.reviews != null ? { reviews: list(s.reviews, "reviews", 30).map((r: any) => ({
+        author: need(r?.author, "review author", 80), state: need(r?.state, "review state", 40),
+        at: line(r.at, "review time", 60), body: body(r.body, "review body"),
+        ...(r.revision ? { revision: line(r.revision, "review revision", 64) } : {}),
+      })) } : {}),
+      ...(s.threads != null ? { threads: list(s.threads, "threads", 30).map((t: any) => ({
+        author: need(t?.author, "thread author", 80), file: need(t.file, "thread file", 300),
+        line: int(t.line, "thread line"), resolved: t.resolved === true, commentId: int(t.commentId, "thread comment"),
+        at: line(t.at, "thread time", 60), body: body(t.body, "thread body"),
+      })) } : {}),
+      ...(line(s.chatName, "chatName", 60) ? { chatName: oneLine(s.chatName, 60) } : {}),
+      ...(typeof s.mergeable === "boolean" ? { mergeable: s.mergeable } : {}),
+      ...(line(s.statusText, "statusText", 180) ? { statusText: oneLine(s.statusText, 180) } : {}),
+      ...(s.changedFiles != null ? { changedFiles: int(s.changedFiles, "changedFiles") } : {}),
       ...(line(s.head, "head", 160) ? { head: oneLine(s.head, 160) } : {}),
       ...(line(s.base, "base", 160) ? { base: oneLine(s.base, 160) } : {}),
       ...(int(s.additions, "additions", 1000000) != null ? { additions: int(s.additions, "additions", 1000000) } : {}),
@@ -2559,7 +2598,7 @@ export function normalizeWidget(s: any, signHtml?: (html: string) => string, sla
         ? {
             comments: list(s.comments, "comments", WIDGET_MAX_COMMENTS).map((c: any, i: number) => {
               const author = need(c?.author, `comments[${i}].author`, 80);
-              const img = avatarData(c?.avatarData ?? c?.avatarUrl, `comments[${i}].avatarData`, () => githubCachedAvatar(c?.login ?? author));
+              const img = avatarData(c?.avatarData ?? c?.avatarUrl, `comments[${i}].avatarData`, () => s.changedFiles == null ? githubCachedAvatar(c?.login ?? author) : undefined);
               return {
                 ...(line(c?.id, `comments[${i}].id`, 40) ? { id: oneLine(c.id, 40) } : {}),
                 author,
@@ -3678,8 +3717,15 @@ export default function canvas(pi: ExtensionAPI) {
     }
   }
 
+  function anchorPR(ctx: ExtensionContext) {
+    const section = readJson<Section[]>(join(dir(), "sections.json"), []).find(s => s.id === "github-pr");
+    if (section?.identity) postThreadCard(pi, ctx, section, true);
+  }
+
+  pi.on("session_tree", (_event, ctx) => anchorPR(ctx));
   pi.on("session_start", (event, ctx) => {
     sessionId = continuityId(ctx.sessionManager);
+    anchorPR(ctx);
     if (existsSync(dir())) {
       ensureDir(ctx);
       // A reload keeps the session and whatever state it was in; any other
@@ -3977,6 +4023,13 @@ export default function canvas(pi: ExtensionAPI) {
         const listPath = join(d, "sections.json");
         let list = readJson<Section[]>(listPath, []);
         const old = list.find((s) => s.id === id);
+        const tracked = _id === "canvas:put" && id === "github-pr" ? params as { identity?: string; stale?: number | true } : undefined;
+        if (tracked?.stale) {
+          const prior = old?.kind === "widget" && old.file === `${id}.${SPEC_EXT.widget}` ? readJson<Record<string, unknown> | null>(join(d, old.file), null) : null;
+          if (!prior || !old || prior.stale) return { content: [], details: { id } };
+          tracked.identity = old.identity;
+          params.body = JSON.stringify({ ...prior, stale: tracked.stale === true ? old.at : new Date(tracked.stale).toISOString() });
+        }
 
         if (params.remove) {
           if (old) for (const f of [old.file, ...(old.extra ?? [])]) rmSync(join(d, f), { force: true });
@@ -4103,9 +4156,10 @@ export default function canvas(pi: ExtensionAPI) {
         }
 
         for (const f of old?.extra ?? []) if (f !== file && !extra.includes(f)) rmSync(join(d, f), { force: true });
-        const sec: Section = { id, title: params.title || old?.title || id, kind: params.kind, file, at: new Date().toISOString(), ...(extra.length ? { extra } : {}) };
+        const sec: Section = { id, ...(tracked?.identity ? { identity: tracked.identity } : {}), title: params.title || old?.title || id, kind: params.kind, file, at: new Date().toISOString(), ...(extra.length ? { extra } : {}) };
         list = upsertSection(list, sec);
         writeAtomic(listPath, JSON.stringify(list, null, 2));
+        if (_id === "canvas:put") postThreadCard(pi, ctx, sec, (params as { thread?: boolean }).thread);
         return {
           content: [{ type: "text" as const, text: `Canvas: ${old ? "replaced" : "added"} "${id}" (${params.kind}). Page: ${url}#sec-${id}${note}` }],
           details: { id, kind: params.kind, url },

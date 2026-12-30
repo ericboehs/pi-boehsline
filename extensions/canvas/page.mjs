@@ -407,7 +407,6 @@ time[data-at] { font-variant-numeric: tabular-nums; }
 .talk-st.ok { color: var(--ok); }
 .talk-st.warn { color: var(--warn); }
 .talk-st.bad { color: var(--bad); }
-.undo-toast { display: flex; align-items: center; gap: 12px; pointer-events: auto; }
 .undo-toast .btn { color: var(--card); border-color: color-mix(in srgb, var(--card) 40%, transparent); }
 .kb-d-acts { display: flex; align-items: center; gap: 2px; }
 .card[data-kind="diff"] [data-rv], .card[data-kind="code"] [data-rv] { position: relative; cursor: pointer; }
@@ -571,6 +570,7 @@ img.shot { display: block; max-width: 100%; height: auto; margin: 0 auto; border
 kbd { padding: 0 4px; border: 1px solid var(--line); border-radius: 4px; background: var(--soft); font: 11px ui-monospace, Menlo, monospace; }
 .toast { position: fixed; bottom: 18px; left: 50%; z-index: 60; transform: translateX(-50%); padding: 8px 14px; border-radius: 8px; background: var(--ink); color: var(--card); font-size: 13px; box-shadow: 0 6px 20px rgba(0, 0, 0, .25); opacity: 0; transition: opacity .15s; pointer-events: none; }
 .toast.show { opacity: 1; }
+.toast.undo-toast { z-index: 61; display: flex; align-items: center; gap: 12px; pointer-events: auto; }
 
 /* vim keys: the current section, a pending key, the ? overlay */
 .card.current, .card.current:focus { outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent); outline-offset: 2px; }
@@ -856,7 +856,7 @@ window.addEventListener("message", (e) => {
   }
 });
 
-async function sectionBody(id, sec) {
+async function sectionBody(id, sec, el) {
   if (sec.kind === "watch") return renderWatch(sec.data || {});
   if (sec.kind === "meeting") return renderMeeting(sec.data || {});
   const url = bodyUrl(id, sec);
@@ -912,8 +912,11 @@ async function sectionBody(id, sec) {
       return sectionTree(JSON.parse(await (await fetch(url)).text()), sec.id);
     case "options":
       return renderOptions(JSON.parse(await (await fetch(url)).text()), { onSend: sendHook((prompt, e) => sendOrCopy(prompt, e)) });
-    case "widget":
-      return renderWidget(JSON.parse(await (await fetch(url)).text()), { sectionId: sec.id, done: sec.done, onSend: sendHook((prompt, e) => sendOrCopy(prompt, e)), onDirectAction: directHook(), onUndone: undoneHook(), onCopy: copyText });
+    case "widget": {
+      const body = await (await fetch(url)).text();
+      if (el.gone) return; // replaced while its body loaded
+      return renderWidget(JSON.parse(body), { reviewScope: id, sectionId: sec.id, done: sec.done, onSend: sendHook((prompt, e) => sendOrCopy(prompt, e)), onDirectAction: directHook(), onUndone: undoneHook(), onCopy: copyText });
+    }
     case "tracker":
       return renderTracker(JSON.parse(await (await fetch(url)).text()));
     case "pdf":
@@ -1872,14 +1875,15 @@ function sectionCard(id, sec, held = 0) {
     el,
     sec.id,
     () =>
-      sectionBody(id, sec).then(
+      sectionBody(id, sec, el).then(
         (body) => {
+          if (el.gone) return;
           bd.replaceChildren(FOLDS[sec.id] ? foldItems(body, sec.id, ...FOLDS[sec.id]) : body);
           if (sec.id === "auto-agents") foldAgents(bd), wireAgents(bd);
           if (REVIEWABLE.has(sec.kind)) for (const box of bd.querySelectorAll("[data-rv-file]")) reviewPaintBox(box);
           holdHeight(el, bd, held);
         },
-        (e) => ((el.style.minHeight = ""), bd.replaceChildren(h("div", { class: "err" }, String(e)))),
+        (e) => !el.gone && ((el.style.minHeight = ""), bd.replaceChildren(h("div", { class: "err" }, String(e)))),
       ),
     WIDGETS.includes(sec.id) ? undefined : sec.at, // widgets never fold by age
   );
@@ -3000,6 +3004,7 @@ async function sessionView(id) {
 
   // ── placement: widgets go to the sidebar when the screen is wide ──
   function place() {
+    if ($app.querySelector(".cw-pr textarea:focus")) return;
     const sections = lastSections;
     const { pinned, rest } = splitPinned(sections, readPins(id));
     const aside = (s) => wide.matches && (WIDGETS.includes(s.id) || s.kind === "tracker");
@@ -3286,13 +3291,23 @@ async function sessionView(id) {
     const sections = sortSections(withMeeting(withWatch(shownSections(state), state.watch), state.meeting));
     sectionById = new Map(sections.map((s) => [s.id, s]));
     const keep = new Set(sections.map((s) => s.id));
-    for (const [sid, c] of cards) if (!keep.has(sid)) (c.el.remove(), cards.delete(sid));
+    for (const [sid, c] of cards) if (!keep.has(sid)) ((c.el.gone = true), c.el.remove(), cards.delete(sid));
     for (const sec of sections) {
       let c = cards.get(sec.id);
       const sig = doneSig(sec);
       if (c && c.sig !== sig && c.at === sec.at && sec.kind === "widget" && updateWidgetDone(sec.id, sec.done)) {
         c.sig = sig;
         c.sec = sec;
+        continue;
+      }
+      if (c && c.el.querySelector(".cw-pr textarea:focus")) {
+        if (!c.waiting) {
+          c.waiting = true;
+          document.activeElement.addEventListener("blur", () => {
+            c.waiting = false;
+            setTimeout(refresh, 0);
+          }, { once: true });
+        }
         continue;
       }
       if (!c || c.sig !== sig) {
@@ -3310,6 +3325,7 @@ async function sessionView(id) {
             el.classList.add("fresh");
             if (el.classList.contains("collapsed")) el.classList.add("unseen");
           }
+          c.el.gone = true;
           c.el.replaceWith(el);
         }
         c = { at: sec.at, sig, el, sec };
@@ -3678,7 +3694,7 @@ function fitWaitbar(bar) {
 
 let toastTimer = 0;
 function toast(text) {
-  let el = document.querySelector(".toast");
+  let el = document.querySelector(".toast:not(.undo-toast)");
   if (!el) document.body.append((el = h("div", { class: "toast", role: "status" })));
   el.textContent = text;
   el.classList.add("show");
