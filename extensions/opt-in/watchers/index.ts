@@ -183,7 +183,7 @@ interface Runtime {
 
 type Outgoing =
 	| { w: Runtime; delivered: Delivered[]; guardianFailed: boolean; state?: PendingState; batch?: Batch }
-	| { w: Runtime; note: string; seenIds?: string[]; state?: PendingState; batch?: Batch };
+	| { w: Runtime; note: string; after?: number; seenIds?: string[]; state?: PendingState; batch?: Batch };
 
 /** An exception's text, normalized (no control or escape characters) and capped: it reaches notes and /watchers. */
 export const errText = (e: unknown): string => {
@@ -323,7 +323,9 @@ export function createWatchers(opts: HostOptions = {}) {
 		/** sendMessage, whether it returns or throws or rejects. `then` runs once pi has the message. */
 		function post(item: Outgoing, message: Parameters<ExtensionAPI["sendMessage"]>[0], options: Parameters<ExtensionAPI["sendMessage"]>[1], then: () => void) {
 			const { w } = item;
+			const stale = () => item.batch && !w.batches.has(item.batch);
 			const fail = (e: unknown) => {
+				if (stale()) return;
 				release(item);
 				w.lastError = `send failed: ${errText(e)}`;
 			};
@@ -334,6 +336,8 @@ export function createWatchers(opts: HostOptions = {}) {
 				return fail(e);
 			}
 			const after = () => {
+				if (stale()) return;
+				if (!holdsLock(w.dir, instance)) return release(item);
 				try {
 					then();
 				} catch (e) {
@@ -346,7 +350,7 @@ export function createWatchers(opts: HostOptions = {}) {
 
 		function send(item: Outgoing) {
 			if (runtimes.get(item.w.cfg.id) !== item.w) return drop(item.w, item.batch);
-			if (compacting) {
+			if (compacting || ("seenIds" in item && !ctxRef?.isIdle())) {
 				outbox.push(item);
 				return;
 			}
@@ -359,11 +363,19 @@ export function createWatchers(opts: HostOptions = {}) {
 			}
 			if ("note" in item) {
 				const { note, seenIds = [], state, batch } = item;
-				post(item, { customType: MSG_TYPE, display: true, content: note, details: { watcher: w.cfg.id, events: [] } }, { triggerTurn: false }, () => {
+				const confirm = () => {
+					if (batch && !ctxRef?.sessionManager.getEntries().slice(item.after).some(entry =>
+						entry.type === "custom_message" && entry.customType === MSG_TYPE && entry.content === note)) {
+						outbox.push(item);
+						return;
+					}
 					for (const id of seenIds) w.pendingIds.delete(id);
 					markDelivered(w, seenIds, state, batch);
 					if (batch && !w.batches.size && !w.dirty && holdsLock(w.dir, instance)) writeHost(w.dir, { lastPollAt: w.lastOkAt });
-				});
+				};
+				if (item.after !== undefined) return confirm();
+				if (batch) item.after = ctxRef!.sessionManager.getEntries().length;
+				post(item, { customType: MSG_TYPE, display: true, content: note, details: { watcher: w.cfg.id, events: [] } }, { triggerTurn: false }, confirm);
 				return;
 			}
 			const { delivered, guardianFailed } = item;
@@ -425,6 +437,7 @@ export function createWatchers(opts: HostOptions = {}) {
 					? await guardian.check(w.cfg.id, items.map((i) => i.text), call?.complete, config?.guardian.callsPerHour ?? 200, call?.judge)
 					: [];
 				if (!started || runtimes.get(w.cfg.id) !== w) return;
+				if (owner && !w.batches.has(owner)) return;
 				const delivered = applyVerdicts(batch, verdicts, !!w.cfg.repos);
 				guardian.statsFor(w.cfg.id).withheld += delivered.filter((d) => d.withheld).length;
 				if (!w.secretNotified && verdicts.some((v) => v === "secret" || v === "sensitive")) {
@@ -438,7 +451,7 @@ export function createWatchers(opts: HostOptions = {}) {
 			} finally {
 				w.flushing--;
 				// Not handed to send: let a later run queue these ids again.
-				if (!handed) {
+				if (!handed && owner && w.batches.has(owner)) {
 					for (const ev of batch) w.pendingIds.delete(ev.id);
 					drop(w, owner);
 				}
@@ -494,7 +507,17 @@ export function createWatchers(opts: HostOptions = {}) {
 		function ensureHolder(w: Runtime, force = false): boolean {
 			if (w.holder && holdsLock(w.dir, instance)) return true;
 			const r = acquireLock(w.dir, lockInfo(), { force, alive });
-			if (r.ok) w.seen.load(now());
+			if (r.ok) {
+				if (w.batchTimer) clearTimeout(w.batchTimer);
+				w.batchTimer = undefined;
+				w.pending.length = 0;
+				w.pendingBatch = w.pendingState = w.deferred = undefined;
+				w.pendingIds.clear();
+				w.batches.clear();
+				outbox = outbox.filter(item => item.w !== w);
+				if (w.running) w.runSeq++;
+				w.seen.load(now());
+			}
 			w.holder = r.ok;
 			w.heldBy = r.ok ? undefined : r.holder;
 			return r.ok;
@@ -535,6 +558,7 @@ export function createWatchers(opts: HostOptions = {}) {
 				releaseRunLock(w.dir, instance);
 			}
 			if (!started || runtimes.get(w.cfg.id) !== w) return;
+			if (seq !== w.runSeq) return schedule(w, 0);
 			w.lastRunAt = started_;
 			w.stderrTail = r.stderrTail;
 			if (r.error || r.code !== 0) return failure(w, r.error ?? `exit ${r.code}`);
@@ -751,6 +775,7 @@ export function createWatchers(opts: HostOptions = {}) {
 			compacting = false;
 			flushOutbox();
 		};
+		pi.on("agent_settled", flushOutbox);
 		pi.on("session_compact", endCompaction);
 		pi.on("session_compact_failed", endCompaction);
 
@@ -760,6 +785,7 @@ export function createWatchers(opts: HostOptions = {}) {
 
 		function statusLine(w: Runtime): string {
 			const t = now();
+			if (!holdsLock(w.dir, instance)) w.seen.load(t, false);
 			const g = guardian.statsFor(w.cfg.id);
 			const role = w.problem ? `disabled (${w.problem})` : w.paused ? "paused" : w.holder ? "polling" : w.heldBy ? `held by pid ${w.heldBy.pid}` : "waiting for the lock";
 			const judge = resolveJudge();
@@ -797,6 +823,7 @@ export function createWatchers(opts: HostOptions = {}) {
 				if (r.error || r.code !== 0) return `${w.cfg.id} test: ${r.error ?? `exit ${r.code}`}${r.stderrTail ? ` · stderr: ${r.stderrTail}` : ""}`;
 				const out = parseOutput(r.stdout, w.cfg.urlHosts, w.cfg.repos);
 				if (out.fatal) return `${w.cfg.id} test: ${out.fatal}`;
+				if (!holdsLock(w.dir, instance)) w.seen.load(now(), false);
 				const lines = out.events.map((e0) => {
 					const e = forceInfo(e0, w.cfg.me);
 					const seen = w.seen.has(e.id) ? " (seen)" : "";

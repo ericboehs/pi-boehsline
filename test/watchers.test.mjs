@@ -892,12 +892,18 @@ function setup({ guardian = 'by_provider = { acme = "acme/judge-1" }\napproved =
 		writeFileSync(join(stateRoot, "widgets", "host.json"), JSON.stringify({ lastPollAt: Date.now() }));
 	}
 	const notes = [];
-	const ctx = { mode: "tui", hasUI: true, cwd: work, model: { provider: "acme", id: "big" }, ui: { notify: (m, l) => notes.push([l, m]) }, sessionManager: { getEntries: () => [] } };
+	const entries = [];
+	const ctx = { mode: "tui", isIdle: () => true, hasUI: true, cwd: work, model: { provider: "acme", id: "big" }, ui: { notify: (m, l) => notes.push([l, m]) }, sessionManager: { getEntries: () => entries } };
 	return { dir, scriptDir, work, stateRoot, config, ctx, notes, stateDir: join(stateRoot, "widgets") };
 }
 
 function host(s, over = {}) {
 	const st = stub();
+	const post = st.pi.sendMessage;
+	st.pi.sendMessage = (message, options) => {
+		post(message, options);
+		s.ctx.sessionManager.getEntries().push({ type: "custom_message", ...message });
+	};
 	const peek = createWatchers({ configPath: s.config, stateRoot: s.stateRoot, batchMs: 20, env: { PATH: process.env.PATH, HOME: process.env.HOME }, registry: {}, ...over })(st.pi);
 	// session_start isn't awaited by pi (git runs async); wait for the runtimes to be up.
 	const fire = async (event, payload, ctx) => {
@@ -1354,6 +1360,79 @@ test("dedupe in the host: an id seen before a restart isn't posted again", async
 	await sleep(80);
 	assert.equal(h2.sent.length, 0);
 	await shutdown(h2, s.ctx);
+});
+
+test("temporary returning holder drops the previous batch and polls again", async t => {
+	const s = setup({ events: [ev({ id: "repeat", kind: "act" })] });
+	const a = host(s);
+	const b = host(s);
+	t.after(() => shutdown(a, s.ctx));
+	t.after(() => shutdown(b, s.ctx));
+	await a.fire("session_start", {}, s.ctx);
+	await a.fire("session_before_compact", {}, s.ctx);
+	await waitFor(() => a.peek.outbox.length === 1);
+	a.peek.outbox[0].state.data = Buffer.from('{"stale":true}');
+	await b.fire("session_start", {}, s.ctx);
+	await b.commands.get("watchers").handler("takeover widgets", s.ctx);
+	await waitFor(() => b.sent.length === 1);
+	const w = a.peek.runtimes.get("widgets");
+	await a.commands.get("watchers").handler("takeover widgets", s.ctx);
+	assert.equal(w.pendingIds.size, 0);
+	assert.equal(w.batches.size, 0);
+	await a.fire("session_compact", {}, s.ctx);
+	assert.equal(a.sent.length, 0);
+	assert.equal(JSON.parse(readFileSync(join(s.stateDir, "state.json"))).stale, undefined);
+	await waitFor(() => w.runSeq === 2 && !w.running);
+	assert.equal(w.pendingIds.size, 0);
+	assert.equal(a.sent.length, 0);
+});
+
+for (const event of ["turn", "session_compact", "session_compact_failed"]) {
+	test(`temporary backlog waits for idle after ${event} and for its session entry`, async t => {
+		const s = setup({ hostState: false, events: [ev({ id: "old" })] });
+		const h = host(s);
+		t.after(() => shutdown(h, s.ctx));
+		s.ctx.isIdle = () => false;
+		h.pi.sendMessage = (message, options) => { h.sent.push({ message, options }); };
+		await h.fire("session_start", {}, s.ctx);
+		if (event !== "turn") await h.fire("session_before_compact", {}, s.ctx);
+		const w = h.peek.runtimes.get("widgets");
+		await waitFor(() => w.lastOkAt);
+		if (event !== "turn") await h.fire(event, {}, s.ctx);
+		assert.equal(h.sent.length, 0);
+		s.ctx.isIdle = () => true;
+		await h.fire("agent_settled", {}, s.ctx);
+		assert.equal(h.sent.length, 1);
+		assert.equal(h.sent[0].options.triggerTurn, false);
+		assert.ok(!w.seen.has("old"));
+		for (const file of ["host.json", "state.json"]) assert.ok(!existsSync(join(s.stateDir, file)));
+		s.ctx.sessionManager.getEntries().push({ type: "custom_message", ...h.sent[0].message });
+		await h.fire("agent_settled", {}, s.ctx);
+		assert.equal(h.sent.length, 1);
+		assert.ok(w.seen.has("old"));
+		assert.equal(JSON.parse(readFileSync(join(s.stateDir, "host.json"))).lastPollAt, w.lastOkAt);
+		assert.ok(existsSync(join(s.stateDir, "state.json")));
+	});
+}
+
+test("temporary passive status and dry run read seen ids without rewriting them", async t => {
+	const s = setup({ events: [ev({ id: "known" })] });
+	const a = host(s);
+	const b = host(s);
+	t.after(() => shutdown(a, s.ctx));
+	t.after(() => shutdown(b, s.ctx));
+	await a.fire("session_start", {}, s.ctx);
+	await waitFor(() => a.sent.length === 1);
+	const file = join(s.stateDir, "seen.jsonl");
+	const text = readFileSync(file, "utf8") + '{"id":"stale","at":1}\n';
+	writeFileSync(file, text);
+	await b.fire("session_start", {}, s.ctx);
+	const cmd = b.commands.get("watchers").handler;
+	await cmd("", s.ctx);
+	assert.match(s.notes.at(-1)[1], /held by pid[\s\S]+seen 1 ·/);
+	await cmd("test widgets", s.ctx);
+	assert.match(s.notes.at(-1)[1], /\(seen\)/);
+	assert.equal(readFileSync(file, "utf8"), text);
 });
 
 test("temporary held backlog reserves repeated events until its count arrives", async () => {

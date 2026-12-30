@@ -76,7 +76,7 @@ export class SeenStore {
 	}
 
 	/** Load and drop entries older than the TTL, rewriting the file when any went. */
-	load(now = Date.now()): this {
+	load(now = Date.now(), prune = true): this {
 		this.ids.clear();
 		let text = "";
 		try {
@@ -96,7 +96,7 @@ export class SeenStore {
 				dropped++;
 			}
 		}
-		if (dropped) writeAtomic(this.file, [...this.ids].map(([id, at]) => `${JSON.stringify({ id, at })}\n`).join(""));
+		if (prune && dropped) writeAtomic(this.file, [...this.ids].map(([id, at]) => `${JSON.stringify({ id, at })}\n`).join(""));
 		return this;
 	}
 
