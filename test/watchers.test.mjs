@@ -1262,7 +1262,7 @@ test("never lose: a state that waited on a lower-seq batch is committed once tha
 });
 
 test("throw paths: a poll that throws backs off and reschedules; a batch that throws releases its ids", async () => {
-	const s = setup({ hostState: false, events: [ev({ id: "p" })] });
+	const s = setup({ hostState: false, events: [] });
 	mkdirSync(join(s.stateDir, "host.json"), { recursive: true }); // writeHost can't rename over a folder
 	const h = host(s, { complete: async () => okReply() });
 	await h.fire("session_start", { reason: "startup" }, s.ctx);
@@ -1374,6 +1374,47 @@ test("temporary held backlog reserves repeated events until its count arrives", 
 	assert.match(h.sent[0].message.content, /1 event since the first check/);
 	assert.equal(w.pendingIds.size, 0);
 	await shutdown(h, s.ctx);
+});
+
+test("temporary backlog still counts after another poll and a close before delivery", async () => {
+	const s = setup({ events: [ev({ id: "old", kind: "act" })] });
+	const file = join(s.stateDir, "host.json");
+	const lastPollAt = Date.now() - 7_200_000;
+	writeFileSync(file, JSON.stringify({ lastPollAt }));
+	const a = host(s);
+	await a.fire("session_start", { reason: "startup" }, s.ctx);
+	await a.fire("session_before_compact", {}, s.ctx);
+	await waitFor(() => a.peek.outbox.length === 1);
+	const w = a.peek.runtimes.get("widgets");
+	await a.commands.get("watchers").handler("resume widgets", s.ctx);
+	await waitFor(() => w.runSeq === 2 && !w.running);
+	await shutdown(a, s.ctx);
+	assert.equal(JSON.parse(readFileSync(file)).lastPollAt, lastPollAt);
+	const b = host(s);
+	await b.fire("session_start", { reason: "startup" }, s.ctx);
+	await waitFor(() => b.sent.length === 1);
+	assert.match(b.sent[0].message.content, /1 event since the last check over an hour ago/);
+	assert.equal(b.sent[0].options.triggerTurn, false);
+	assert.ok(JSON.parse(readFileSync(file)).lastPollAt > lastPollAt);
+	await shutdown(b, s.ctx);
+});
+
+test("temporary takeover reloads a repeated act id counted by the previous holder", async () => {
+	const s = setup({ hostState: false, events: [ev({ id: "repeat", kind: "act" })] });
+	const a = host(s);
+	const b = host(s);
+	await a.fire("session_start", { reason: "startup" }, s.ctx);
+	await b.fire("session_start", { reason: "startup" }, s.ctx);
+	await waitFor(() => a.sent.length === 1);
+	assert.equal(a.sent[0].options.triggerTurn, false);
+	await b.commands.get("watchers").handler("takeover widgets", s.ctx);
+	const w = b.peek.runtimes.get("widgets");
+	await waitFor(() => w.lastOkAt);
+	assert.ok(w.seen.has("repeat"));
+	assert.equal(w.pendingIds.size, 0);
+	assert.equal(b.sent.length, 0);
+	await shutdown(a, s.ctx);
+	await shutdown(b, s.ctx);
 });
 
 test("backlog: the first run posts one count, not a flood", async () => {

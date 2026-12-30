@@ -362,6 +362,7 @@ export function createWatchers(opts: HostOptions = {}) {
 				post(item, { customType: MSG_TYPE, display: true, content: note, details: { watcher: w.cfg.id, events: [] } }, { triggerTurn: false }, () => {
 					for (const id of seenIds) w.pendingIds.delete(id);
 					markDelivered(w, seenIds, state, batch);
+					if (batch && !w.batches.size && !w.dirty && holdsLock(w.dir, instance)) writeHost(w.dir, { lastPollAt: w.lastOkAt });
 				});
 				return;
 			}
@@ -493,6 +494,7 @@ export function createWatchers(opts: HostOptions = {}) {
 		function ensureHolder(w: Runtime, force = false): boolean {
 			if (w.holder && holdsLock(w.dir, instance)) return true;
 			const r = acquireLock(w.dir, lockInfo(), { force, alive });
+			if (r.ok) w.seen.load(now());
 			w.holder = r.ok;
 			w.heldBy = r.ok ? undefined : r.holder;
 			return r.ok;
@@ -554,7 +556,7 @@ export function createWatchers(opts: HostOptions = {}) {
 			const fresh = out.events.map((e) => forceInfo(e, w.cfg.me)).filter((e) => !w.seen.has(e.id) && !w.pendingIds.has(e.id));
 			const host = readHost(w.dir);
 			const backlog = host.lastPollAt === undefined || started_ - host.lastPollAt > BACKLOG_AFTER_MS;
-			writeHost(w.dir, { lastPollAt: started_ });
+			if (!backlog || (!fresh.length && idle(w))) writeHost(w.dir, { lastPollAt: started_ });
 			if (backlog && fresh.length) {
 				// First run, or away a long while: one count, not a flood.
 				const ids = [...new Set(fresh.map((e) => e.id))];
@@ -696,7 +698,7 @@ export function createWatchers(opts: HostOptions = {}) {
 					dir,
 					session: { cwd, ...(pin ? { repo: pin.repo, host: pin.host } : {}) },
 					...(cfg.scope === "repo" ? { repoKey } : {}),
-					seen: new SeenStore(dir).load(now()),
+					seen: new SeenStore(dir),
 					problem: commandProblem(cfg.command[0] as string),
 					paused: false,
 					holder: false,
