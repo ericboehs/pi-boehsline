@@ -1844,6 +1844,12 @@ test("slash commands from the phone run instead of reaching the model", async ()
 	assert.equal((await say("/reload")).error, "/reload only works at the keyboard");
 	const words = [];
 	m.pi.events.on("botsun:owner-message", event => words.push(event));
+	const marks = [];
+	m.pi.events.on("quiet:mine", event => marks.push(event));
+	m.pi.getCommands = () => ["review", "once"].map(name => ({ name, source: "extension" }));
+	assert.deepEqual(await say("/once list"), { ok: true, delivered: "command" });
+	assert.ok(globalThis[Symbol.for("botsun-owner.v1")].close({ idleOnly: true }));
+	assert.deepEqual(marks, []);
 	assert.deepEqual(await say("/review src/a.ts"), { ok: true, delivered: "command" });
 	assert.deepEqual(words, []);
 	assert.deepEqual(m.sent.at(-1), { content: "/review src/a.ts", options: { expandPromptTemplates: true } });

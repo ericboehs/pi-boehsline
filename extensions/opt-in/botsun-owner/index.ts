@@ -3478,10 +3478,10 @@ function runIsQuiet(): boolean {
 }
 
 function sendUser(pi: ExtensionAPI, content: string | UserContent[], options?: Parameters<ExtensionAPI["sendUserMessage"]>[1], prompt = true): void {
+	if (!prompt) return pi.sendUserMessage(content, options);
 	inputAt = Date.now();
 	try { pi.events?.emit?.(QUIET_MINE_EVENT, {}); } catch {}
 	pi.sendUserMessage(content, options);
-	if (!prompt) return;
 	const text = typeof content === "string" ? content : content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n");
 	try { pi.events?.emit?.(OWNER_MESSAGE_EVENT, { sessionId: store[STORE]?.sessionId ?? null, text }); } catch {}
 }
