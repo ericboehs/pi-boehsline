@@ -1471,12 +1471,24 @@ for (const body of ['<div><img src="unfinished', '<p>\n<a href="unfinished', '<d
 
 test('fake PR leaves comments, dropped content, rules and breaks alone', t => {
   prTestHost(t);
-  const mixed = '<!-- hidden --><div><img src="unfinished';
+  const mixed = '<!-- hidden --><div><img src="unfinished', cut = '<!-- hidden --><img src="unfinished';
+  assert.equal(fakeConversation(cut).querySelector('.pr-body').textContent.trim(), cut);
   for (const body of ['<!-- hidden -->', '<button>hidden</button>', '<img src="/unknown">', '<hr>', '<br>', mixed]) {
     const block = fakeConversation(body).querySelector('.pr-body');
     assert.equal(block.textContent.trim(), body === mixed ? body : '');
     if (body === '<hr>' || body === '<br>') assert.ok(block.querySelector('hr,br'));
   }
+});
+
+test('fake PR code keeps its links and pictures, plain code is coloured', t => {
+  prTestHost(t);
+  const seen = [], old = window.hljs;
+  window.hljs = { getLanguage: () => undefined, highlightAuto: code => (seen.push(code), { value: code }) };
+  t.after(() => { window.hljs = old; });
+  const block = fakeConversation(`<pre>${fakeImg}</pre><pre><a href="https://github.com/file">file</a></pre><pre>let a</pre>`, {}, { images: { [fakePicture]: fakePath } }).querySelector('.pr-body');
+  assert.equal(block.querySelector('pre img')?.getAttribute('src'), fakePath);
+  assert.equal(block.querySelector('pre a')?.getAttribute('href'), 'https://github.com/file');
+  assert.deepEqual(seen, ['let a']);
 });
 
 test('fake PR shows a percent-encoded foreign address once without conflating reserved delimiters', t => {

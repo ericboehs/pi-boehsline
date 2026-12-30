@@ -682,7 +682,7 @@ export function renderMarkdown(text, opts = {}) {
     cleanPrAttributes(tpl.content, opts.prOrigin, paths);
     if (text.trim() && !tpl.content.textContent.trim() && !tpl.content.querySelector("img,hr,br")) {
       tpl.innerHTML = html;
-      if (!prDroppedOnly(tpl.content)) el.append(h("pre", {}, text));
+      if (text.lastIndexOf("<") > text.lastIndexOf(">") || !prDroppedOnly(tpl.content)) el.append(h("pre", {}, text));
       return el;
     }
   }
@@ -717,7 +717,9 @@ export function renderMarkdown(text, opts = {}) {
   for (const pre of el.querySelectorAll("pre")) {
     const code = pre.querySelector("code") || pre;
     const lang = [...code.classList].find((c) => c.startsWith("language-"))?.slice(9);
-    if (typeof opts.highlight === "function") opts.highlight(code, lang);
+    if (opts.prOrigin !== undefined && code.firstElementChild) {
+      // colouring works on the text alone and would drop a stranger's links and pictures in here
+    } else if (typeof opts.highlight === "function") opts.highlight(code, lang);
     else if (lang) highlightInto(code, lang);
     else highlightGuess(code);
     if (typeof opts.wrapCode === "function") {
