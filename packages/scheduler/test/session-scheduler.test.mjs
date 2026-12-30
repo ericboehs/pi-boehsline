@@ -450,7 +450,7 @@ test("a due task waits for agent_settled when the session is busy", async (t) =>
 
   ui.setIdle(true);
   await ui.handlers.agent_settled({}, ui.ctx);
-  assert.deepEqual(ui.sent, ["[Scheduled task deadbeef]\nwake up"]);
+  assert.deepEqual(ui.sent, ["wake up"]);
 });
 
 test("an overdue one-shot is delivered once on resume, with a late prefix", async (t) => {
@@ -544,6 +544,18 @@ test("temporary delayed entry confirms only its own reminder even across a crash
   const reopened = await mount({ branch });
   t.after(reopened.shutdown);
   assert.deepEqual(reopened.sent, []);
+});
+
+test("a reminder set by the user is recognized by its words, but only from its due time on", async t => {
+  const now = Date.now();
+  const task = { id: "words", kind: "once", prompt: "check the oven", createdAt: now - 60_000, nextRunAt: now - 30_000 };
+  const said = at => ({ type: "message", timestamp: new Date(at).toISOString(), message: { role: "user", content: "check the oven" } });
+  const early = await mount({ branch: [snapshot("session-a", [task]), said(now - 45_000)] });
+  t.after(early.shutdown);
+  assert.equal(early.sent.length, 1, "his own earlier words are not the reminder");
+  const arrived = await mount({ branch: [snapshot("session-a", [task]), said(now - 29_000)] });
+  t.after(arrived.shutdown);
+  assert.deepEqual(arrived.sent, []);
 });
 
 test("a missed fire past its cap is dropped with a notice, not delivered", async (t) => {
@@ -1205,7 +1217,7 @@ test("an agent's timer fires labelled as its own; a user's one-shot carries its 
   assert.match(ui.sent[0], /^\[Scheduled task [0-9a-f]{8} \(one-shot\) that you set with the schedule tool fired\]\nlook at CI$/);
 
   const user = { id: "u", kind: "once", prompt: "verbatim", createdAt: 0, nextRunAt: 0 };
-  assert.equal(deliveryText(user), "[Scheduled task u]\nverbatim");
+  assert.equal(deliveryText(user), "verbatim");
 });
 
 test("the tool quotes prompts, so trailing punctuation never doubles up", async (t) => {

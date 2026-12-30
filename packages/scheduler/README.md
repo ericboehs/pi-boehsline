@@ -91,8 +91,9 @@ next resume the session, rather than being dropped:
 - A one-shot stays in the list, snapshot and index until its own user message
   appears in the chat. If pi refuses it, the list says `not sent`. Other fires
   can still run. It retries after the next turn or when you reopen the chat,
-  subject to the catch-up limits. A matching message after the snapshot also
-  prevents a repeat if pi exited before it could save the removal.
+  subject to the catch-up limits. Its message found after the snapshot (for a
+  timer you set: the same words, from the due time on) also prevents a repeat if
+  pi exited before it could save the removal.
   A recurring catch-up is re-armed before it is queued, so a
   queued recurring fire that never gets sent is the one thing catch-up can lose.
 - Nothing is armed or caught up in print mode (`pi -p --session`), or when
@@ -164,7 +165,7 @@ see a notice whenever the agent adds, cancels, pauses or resumes a timer.
 When an agent-set timer fires, its prompt arrives labelled
 `[Scheduled task <id> (...) that you set with the schedule tool fired]`, so
 the model reads it as its own reminder rather than a new request from you.
-Your one-shots carry their timer ID above the prompt so pi can recognize delivery.
+Timers you set fire verbatim, as before.
 
 The tool is `deferred`: it is not in the prompt until the agent finds it with
 `tool_search`, so enabling it costs nothing in sessions that never schedule.

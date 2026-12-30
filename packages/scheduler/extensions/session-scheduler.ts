@@ -561,8 +561,9 @@ function readSnapshot(ctx: ExtensionContext): ScheduledTask[] {
       warn(`Dropped ${snapshot.tasks.length - valid.length} malformed session timer(s) while restoring`);
     }
     const messages = userTexts(ctx, index + 1);
-    return valid.filter(task => task.kind !== "once" || !messages.some(text =>
-      text === deliveryText(task) || (
+    // A prompt sent as written carries no id: the same words count only from its due time on.
+    return valid.filter(task => task.kind !== "once" || !(
+      userTexts(ctx, index + 1, task.nextRunAt).includes(deliveryText(task)) || messages.some(text =>
         text.startsWith(`[Scheduled task ${task.id} ${task.source === "agent" ? "(one-shot)" : "was due at "}`)
         && text.endsWith(`]\n${task.prompt}`)
       )
@@ -572,9 +573,10 @@ function readSnapshot(ctx: ExtensionContext): ScheduledTask[] {
   return [];
 }
 
-function userTexts(ctx: ExtensionContext, after: number): string[] {
+function userTexts(ctx: ExtensionContext, after: number, since?: number): string[] {
   return ctx.sessionManager.getBranch().slice(after).flatMap(entry => {
     if (entry.type !== "message" || entry.message.role !== "user") return [];
+    if (since !== undefined && !(Date.parse(entry.timestamp) >= since)) return [];
     const { content } = entry.message;
     return typeof content === "string" ? [content] : content.flatMap(part => part.type === "text" ? [part.text] : []);
   });
@@ -641,7 +643,7 @@ export function deliveryText(task: ScheduledTask, late?: LateFire): string {
   if (task.source !== "agent") {
     return late
       ? `[Scheduled task ${task.id} was due at ${when}, ${lateText(late)}${because}]\n${task.prompt}`
-      : task.kind === "once" ? `[Scheduled task ${task.id}]\n${task.prompt}` : task.prompt;
+      : task.prompt;
   }
   const kind = task.kind === "once" ? "one-shot" : `recurring, ${describeSchedule(task)}`;
   const lateNote = late ? `; it was due at ${when} and is ${lateText(late)}${because}` : "";

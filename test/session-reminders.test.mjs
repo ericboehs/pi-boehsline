@@ -126,7 +126,7 @@ test('a live timer fires normally and --no-wake removes the reminder row', async
   assert.equal('since' in pi.entry(), false);
   assert.equal(pi.emitted.includes('approval-guardian:status'), false);
   t.mock.timers.tick(HOUR);
-  assert.deepEqual(pi.delivered, ['[Scheduled task mine]\nsay mine']);
+  assert.deepEqual(pi.delivered, ['say mine']);
   assert.deepEqual(pi.saved(), []);
   assert.equal(pi.entry(), undefined);
   await pi.run('2h mine');
