@@ -55,7 +55,7 @@ const SNAPSHOT_TYPE = "session-scheduler:snapshot";
 const SNAPSHOT_VERSION = 1;
 const MAX_TASKS = 50;
 
-/** Most missed timers a single restore will deliver, oldest first. */
+/** Most missed timers a single restore will deliver. */
 export const MAX_CATCHUPS = 5;
 
 /** Default staleness cap for a fire missed while pi was not running. */
@@ -269,7 +269,7 @@ export interface SkippedFire {
 
 export interface RestorePlan {
   tasks: ScheduledTask[];
-  /** Missed fires to deliver, oldest first. */
+  /** Missed fires to deliver, notice candidates first. */
   catchUps: Array<{ task: ScheduledTask; late: LateFire }>;
   skipped: SkippedFire[];
   /** Whether the snapshot no longer matches the task list. */
@@ -391,7 +391,7 @@ export function lateFire(
  * a one-shot is left for the caller to keep (unarmed) until it is delivered, and
  * a recurring task is re-armed to its next future slot so its phase survives.
  * Fires older than the window, and everything past `MAX_CATCHUPS`, are skipped
- * with a visible reason — the overflow oldest-first, because five model turns
+ * with a visible reason, because five model turns
  * is already a lot to come back to.
  */
 export function planRestore(
@@ -443,7 +443,9 @@ export function planRestore(
     due.push({ task, late });
   }
 
-  due.sort((left, right) => left.late.dueAt - right.late.dueAt);
+  const priority = new Set(wakeableTimers(tasks).map(({ id }) => id));
+  due.sort((left, right) => Number(priority.has(right.task.id)) - Number(priority.has(left.task.id))
+    || left.late.dueAt - right.late.dueAt);
   const catchUps = due.slice(0, MAX_CATCHUPS);
   for (const extra of due.slice(MAX_CATCHUPS)) {
     const keptTask = kept.find((candidate) => candidate.id === extra.task.id);
@@ -852,6 +854,8 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
   let sessionId: string | undefined;
   let generation = 0;
   let deliveryInFlight = false;
+  let holder: number | undefined;
+  const heldMessage = () => `Timers are held by pi pid ${holder}; change them in that chat.`;
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Fires waiting for the agent to be idle, in the order they should be delivered. */
   const pending = new Map<string, QueuedFire>();
@@ -936,7 +940,7 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     ctx: ExtensionContext | undefined,
     { closed = false, owner }: { closed?: boolean; owner?: IndexOwner } = {},
   ) => {
-    if (!sessionId) return;
+    if (!sessionId || holder !== undefined) return;
     const target = ctx ?? activeCtx;
     const file = sessionFilePath(target);
     // pi writes a session file only once the session holds a reply, and
@@ -1314,6 +1318,7 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     sessionId = ctx.sessionManager.getSessionId();
     if (opened) liveSince = Date.now();
     const raw = readSnapshot(ctx);
+    holder = sessionId === undefined ? undefined : sessionHolder(sessionId);
 
     // Print mode (`pi -p --session`): a fire would inject a message into an
     // unattended answer, and there is nobody to see a notice. Leave the
@@ -1332,15 +1337,9 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
     // whether another live one holds it; if it does, leave the session to that
     // one: restore the list, but arm nothing, catch nothing up and persist
     // nothing, so this pi cannot advance or drop the holder's timers either.
-    const holder = sessionId === undefined ? undefined : sessionHolder(sessionId);
     if (holder !== undefined) {
       tasks = raw;
-      notice(
-        ctx,
-        `Timers are held by pi pid ${holder}; this session will not fire or catch them up here.`,
-        "warning",
-      );
-      writeIndex(ctx, { owner: "passive" });
+      notice(ctx, heldMessage(), "warning");
       updateStatus(ctx);
       return;
     }
@@ -1355,8 +1354,8 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
       .map((fire) => fire.task);
     tasks = [...plan.tasks, ...catchUpOneShots];
     for (const { task, late } of plan.catchUps) pending.set(task.id, { task, late });
-    for (const task of tasks) {
-      if (!task.paused && !pending.has(task.id)) armTask(task, ctx, runtimeGeneration);
+    for (const task of plan.tasks) {
+      if (!task.paused) armTask(task, ctx, runtimeGeneration);
     }
     // A recurring catch-up is re-armed here, so its snapshot has to say so.
     // A one-shot's removal is persisted by drainPending, just before the send.
@@ -1657,6 +1656,11 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
       return true;
     }
 
+    if (holder !== undefined) {
+      notice(ctx, heldMessage(), "warning");
+      return true;
+    }
+
     const cancel = input.match(/^(?:cancel|delete|remove|stop)\s+(\S+)$/i);
     if (cancel?.[1]) {
       try {
@@ -1946,6 +1950,7 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
         if (!ctx.hasUI && params.action !== "list") {
           throw new Error("Session timers need an interactive session; this one ends when the run does, so a timer would never fire.");
         }
+        if (holder !== undefined && params.action !== "list") throw new Error(heldMessage());
         const action = params.action as ToolAction;
         const result = runTool(action, params, ctx);
         return { content: [{ type: "text", text: result.text }], details: { action, tasks: result.tasks } };
@@ -1979,6 +1984,17 @@ export default function sessionScheduler(pi: ExtensionAPI): void {
       start(false);
     }
   });
+  const afterCompact = () => {
+    const current = generation;
+    const check = () => {
+      if (current !== generation || !pending.size || !activeCtx) return;
+      if (activeCtx.isIdle()) drainPending();
+      else setTimeout(check, 50).unref?.();
+    };
+    setTimeout(check, 0).unref?.();
+  };
+  pi.on("session_compact", afterCompact);
+  pi.on("session_compact_failed", afterCompact);
   pi.on("session_tree", (_event, ctx) => restoreRuntime(ctx));
   pi.on("agent_settled", (_event, ctx) => {
     deliveryInFlight = false;

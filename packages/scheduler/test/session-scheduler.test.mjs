@@ -523,6 +523,8 @@ test("PI_SCHEDULER_SESSION_MISFIRE sets the default window", () => {
 
 test("a recurring task with missed slots fires once and re-arms", async (t) => {
   const now = Date.now();
+  const fake = captureTimers();
+  t.after(fake.undo);
   const task = { id: "l00p1111", kind: "interval", prompt: "check CI", createdAt: now - 600_000, nextRunAt: now - 250_000, intervalMs: 60_000 };
   const ui = await mount({ branch: [snapshot("session-a", [task])] });
   t.after(ui.shutdown);
@@ -535,6 +537,11 @@ test("a recurring task with missed slots fires once and re-arms", async (t) => {
   assert.equal(restored.id, "l00p1111");
   assert.ok(restored.nextRunAt > Date.now(), "re-armed into the future");
   assert.equal(restored.nextRunAt % 60_000, task.nextRunAt % 60_000, "and still on its original phase");
+  ui.setIdle(true);
+  await ui.settle();
+  fake.jump(51_000);
+  fake.scheduled.at(-1)?.fn();
+  assert.equal(ui.sent[1], "check CI");
 });
 
 test("recurring lateness is measured from the latest missed slot", () => {
@@ -578,6 +585,33 @@ test("a re-arm less than a quarter interval away is skipped, intervals only", ()
     "unchanged for daily",
   );
 });
+
+test("temporary restore reserves five slots for notice candidates then older agent timers", () => {
+  const tasks = Array.from({ length: 7 }, (_, i) => ({
+    id: String(i), kind: "once", createdAt: 1, nextRunAt: 100 + i, prompt: "check",
+    ...(i < 5 ? { source: "agent" } : {}),
+  }));
+  const plan = planRestore(tasks.reverse(), 200, { catchUp: true });
+  assert.deepEqual(plan.catchUps.map(fire => fire.task.id), ["5", "6", "0", "1", "2"]);
+});
+
+for (const event of ["session_compact", "session_compact_failed"]) {
+  test(`temporary queue drains after ${event} once idle without a turn`, async t => {
+    const ui = await mount({ idle: false });
+    t.after(ui.shutdown);
+    const fake = captureTimers();
+    t.after(fake.undo);
+    await ui.run("once", "1m check");
+    fake.jump(60_100);
+    fake.scheduled.at(-1).fn();
+    await ui.handlers[event]({}, ui.ctx);
+    await new Promise(resolve => setTimeout(resolve, 15));
+    assert.equal(ui.sent.length, 0);
+    ui.setIdle(true);
+    await new Promise(resolve => setTimeout(resolve, 90));
+    assert.equal(ui.sent.length, 1);
+  });
+}
 
 test("only MAX_CATCHUPS missed timers are delivered, oldest first", async (t) => {
   const now = Date.now();
@@ -1407,6 +1441,20 @@ test("a session held by another live pi is not caught up here", async (t) => {
   other.kill();
   await new Promise((resolve) => other.once("close", resolve));
   assert.equal(sessionHeldElsewhere(sessionId), false, "a dead holder does not count");
+  updateSessionIndex(sessionId, { sessionFile, cwd: "/tmp", host: hostname(), liveSince: now, count: 2, updatedAt: now, nextDueAt: now + 30_000 });
+  const replacement = readSessionIndex().index.sessions[sessionId];
+  await ui.run("once", "list");
+  assert.match(ui.notices.at(-1).message, /held0000/);
+  for (const args of ["clear yes", "pause all", "cancel held0000", "1h new"]) {
+    await ui.run("loop", args);
+    assert.match(ui.notices.at(-1).message, new RegExp(`held by pi pid ${other.pid}`));
+  }
+  await ui.shutdown();
+  assert.deepEqual(readSessionIndex().index.sessions[sessionId], replacement);
+  ui.entries.push(snapshot(sessionId, []));
+  await ui.start();
+  await ui.run("once", "1h fresh");
+  assert.equal(readSessionIndex().index.sessions[sessionId].pid, process.pid);
 });
 
 test("a corrupt index is moved aside and rebuilt", () => {
@@ -1466,6 +1514,7 @@ test("a print-mode run leaves the live holder's pid alone, and so does its exit"
 
   await ui.shutdown();
   const after = readSessionIndex().index.sessions[sessionId];
+  assert.equal(after.nextDueAt, now - 300_000);
   assert.equal(after.pid, other.pid, "and an exit does not unseat it");
   assert.equal(after.closedAt, undefined, "nor call a live session closed");
 });

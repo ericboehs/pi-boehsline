@@ -76,8 +76,10 @@ next resume the session, rather than being dropped:
 
 - A recurring timer fires **once** for a miss, however many slots went by, then
   re-arms to the next future slot from its interval — one catch-up, never a
-  replay.
-- Missed fires are delivered oldest first, one at a time, waiting for the agent
+  replay. After compaction succeeds or fails, queued fires resume as soon as
+  pi is idle.
+- Missed fires eligible for a phone notice go first, then the others, oldest
+  first within each group. They run one at a time, waiting for the agent
   to settle between them, and at most `5` per restore. The rest are skipped
   with a notice (a recurring timer among them still re-arms).
 - Anything older than the **misfire window is skipped** with a notice: `24h` by
@@ -212,9 +214,10 @@ every session with timers also publishes a one-line entry to
 - `pid` plus `pidStart` (ps `lstart`) and `host` identify the live pi holding
   the session; both are cleared with `closedAt` on shutdown for any reason, so
   after `/resume` or `/fork` the old entry no longer claims a live process. A
-  print-mode run, or a restore that found another holder, updates the timing
-  fields only and leaves that pid alone on the way out, so `pi -p --session X`
-  cannot mark a live `X` closed.
+  print-mode run can refresh timing fields when there is no other holder.
+  If another pi holds the timers, this window only lists them and never writes
+  the index, even on exit. Change timers in the holding chat, or restore again
+  after it closes.
 - Written under a lock, atomically, mode 0600 (directory 0700), and left alone
   when nothing changed. A session is indexed once its file exists (pi writes
   the file with the first reply); an entry is pruned only when its file is gone
