@@ -997,13 +997,21 @@ test("renderPipeline picks the route under 560 px and the map from 560, by the c
   assert.ok(el.classList.contains("mode-route"), "shrunk: route");
   setW(560);
   assert.ok(el.classList.contains("mode-map"));
-  // The old wrap.relayout entry still works from the wrap element.
-  const wrap = el.querySelector(".pipe-wrap");
-  Object.defineProperty(wrap, "clientWidth", { value: 559, configurable: true });
-  Object.defineProperty(el, "clientWidth", { value: 0, configurable: true });
-  wrap.relayout();
-  assert.ok(el.classList.contains("mode-route"), "wrap width 559: route");
   assert.equal(el.querySelector(".pipe-detail"), null, "the narrow detail line is gone");
+});
+
+test("renderPipeline still wraps the map into rows in a card from 560 px that is too narrow for one", () => {
+  const spec = { stages: Array.from({ length: 9 }, (_, i) => ({ label: `Stage ${i + 1}`, status: i ? "todo" : "done", lanes: [{ steps: [{ label: "One", status: "todo" }, { label: "Two", status: "todo" }] }] })) };
+  const el = render.renderPipeline(spec);
+  const wrap = el.querySelector(".pipe-wrap");
+  const before = el.querySelector("svg.pipe-svg");
+  Object.defineProperty(wrap, "clientWidth", { value: 700 });
+  wrap.relayout();
+  const after = el.querySelector("svg.pipe-svg");
+  assert.notEqual(after, before, "redrawn");
+  assert.match(after.getAttribute("style"), /width:700px/);
+  const height = (s) => Number(s.getAttribute("viewBox").split(" ")[3]);
+  assert.ok(height(after) > height(before), "taller: more than one row");
 });
 
 test("renderPipeline draws every route case from cases.json", () => {
