@@ -110,7 +110,7 @@ export function registerSelfCompact(pi: ExtensionAPI, estimate?: EstimateTokens)
 	pi.registerTool(lean.register({
 		name: "compact_context",
 		label: "Compact Context",
-		description: "Compact after this response; pi then waits for the user. Call last.",
+		description: "Compact after this response; pi then waits for the user. Call it last, at a natural break.",
 		parameters: Type.Object({
 			instructions: Type.Optional(Type.String({ description: "What the summary must keep" })),
 		}),

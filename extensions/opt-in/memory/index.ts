@@ -152,7 +152,7 @@ export function memory(pi: ExtensionAPI): void {
 		label: "Remember",
 		description:
 			"Save one durable fact for future sessions (preference, decision, person/role, project detail, how-to) when worth knowing next week or asked to 'remember'. " +
-			"Never save secrets, passwords, tokens, personal identifiers, one-off task details, or things already in memory. One fact per call; " +
+			"Never save secrets, passwords, tokens, personal identifiers, one-off task details, or things already in memory. One self-contained fact per call; " +
 			"for a limited-time fact ('this weekend', 'until the release', 'today only') set expires to its last day. " +
 			`scope global (default) or project (this repo only); expires YYYY-MM-DD (local time); tags lowercase topic words; text <=${store.MAX_TEXT} chars.`,
 		promptSnippet: "Save a fact",

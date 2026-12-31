@@ -681,9 +681,6 @@ async function handleWebCommand(args: string, ctx: ExtensionContext): Promise<vo
 
 export default function web(pi: ExtensionAPI): void {
   const lean = leanTools(pi);
-  const webRules = [
-    "web_search footer names the backend that answered; /web configures the backend order. web_fetch escalates on failure/bot-challenges: plain → curl → Obscura (off by default) → headless Chrome → TinyFish → Firecrawl → Safari.",
-  ];
   // toolCallId → backend currently being tried, then the one that answered.
   // renderCall reads this so the header can show it; execute cannot touch the
   // TUI row's renderer state, and defining renderResult would replace the
@@ -817,7 +814,7 @@ export default function web(pi: ExtensionAPI): void {
         },
       };
     },
-  }, webRules, { shared: true }));
+  }));
 
   pi.registerTool(lean.register({
     name: "web_fetch",
@@ -901,5 +898,5 @@ export default function web(pi: ExtensionAPI): void {
       });
       return { content: [{ type: "text" as const, text: result.content }], details: { url: params.url, tier: result.tier } };
     },
-  }, webRules, { shared: true }));
+  }));
 }
