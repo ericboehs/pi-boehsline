@@ -15,7 +15,10 @@ async function tempShell(t, project = false) {
   const previous = new Map(Object.keys(env).map((key) => [key, process.env[key]]));
   Object.assign(process.env, env);
   let shutdown;
+  // A background job is unref'd: without this, Node 22 leaves before the job reports its end.
+  const open = setInterval(() => {}, 1000);
   t.after(async () => {
+    clearInterval(open);
     await shutdown?.();
     for (const [key, value] of previous) {
       if (value === undefined) delete process.env[key];
