@@ -2980,8 +2980,7 @@ function cwPillAction(label, cls, prompt, opts, onSent) {
     disarm();
     const p = prompt();
     if (!p) return;
-    opts.onSend(p, e);
-    onSent?.(e);
+    void cwSend(opts, p, e, () => {}, () => onSent?.(e));
   };
   btn.addEventListener("click", (e) => {
     e.preventDefault();
@@ -3202,9 +3201,10 @@ function cwDirectBtn(label, cls, { opts, direct = null, prompt = null, itemId = 
     if (!canDirect) {
       const p = typeof prompt === "function" ? prompt() : "";
       if (!p) return;
-      opts.onSend(p, e);
-      onDone?.(e);
-      return;
+      return cwSend(opts, p, e, (busy) => {
+        btn.disabled = busy;
+        btn.classList.toggle("cw-busy", busy);
+      }, () => onDone?.(e));
     }
     cwClearErr(btn);
     btn.classList.add("cw-busy");
@@ -3531,8 +3531,6 @@ function prIcon(name, tone = "dim", size = 18) {
 function cwGithubPr(spec, opts) {
   const destination = prPrompt(spec, {kind:'approve'});
   if (!destination || destination.length > WIDGET_PROMPT_MAX) opts = {...opts, onSend:undefined};
-  const { onSend } = opts;
-  if (onSend) opts = { ...opts, onSend: (prompt, event) => void onSend(prompt, event) };
   const comments = Array.isArray(spec.comments) ? spec.comments : [];
   const checks = Array.isArray(spec.checks) ? spec.checks : [];
   const files = Array.isArray(spec.diff) ? spec.diff : [];
@@ -7115,13 +7113,19 @@ function cwReminders(spec, opts) {
       if (chk.disabled) return;
       const before = it.done;
       const direct = canDirect && !before ? it.direct : null;
+      if (!direct) {
+        if (!hasPrompt) return;
+        return cwSend(opts, it.prompt, e, (busy) => {
+          chk.disabled = busy;
+        }, () => {
+          it.done = !before;
+          paint();
+          countUp();
+        });
+      }
       it.done = !before;
       paint();
       countUp();
-      if (!direct) {
-        if (hasPrompt) opts.onSend(it.prompt, e);
-        return;
-      }
       err.clear();
       chk.classList.add("cw-busy");
       chk.disabled = true;
@@ -7185,8 +7189,11 @@ function cwReminders(spec, opts) {
         e.stopPropagation();
         const text = input.value.trim();
         if (!text || !cwSendable(opts)) return;
-        opts.onSend(`Add a reminder: "${text}"${spec.list ? ` (list: ${cwLine(spec.list, 60)})` : ""}`, e);
-        input.value = "";
+        void cwSend(opts, `Add a reminder: "${text}"${spec.list ? ` (list: ${cwLine(spec.list, 60)})` : ""}`, e, (busy) => {
+          input.disabled = add.disabled = busy;
+        }, () => {
+          if (input.value.trim() === text) input.value = "";
+        });
       };
       add.addEventListener("click", commit);
       input.addEventListener("keydown", (e) => {

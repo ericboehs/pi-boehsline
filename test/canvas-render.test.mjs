@@ -1885,7 +1885,7 @@ test('fake Pick handoff immediately offers Bring Back before new comments', () =
 });
 
 test('fake latest review replaces the receipt, not on another PR or a one-tap action', () => {
-  const opts={sectionId:'fake-last',onSend:()=>false};
+  const opts={sectionId:'fake-last',onSend:()=>true};
   const spec={...PR_SPEC,chatName:'Maple',checks:[{name:'lint',status:'bad'}]};
   const el=render.renderWidget(spec,opts);
   click(el.querySelector('[data-open=conv]'));
@@ -2041,8 +2041,18 @@ test('fake open header, outside tap, conflict action and readable times', () => 
   el.remove();
 });
 
-test('fake bubble refresh keeps the cursor and restores notes before newer drafts after Undo', async () => {
-  const gate = Promise.withResolvers();
+test('fake PR card clears drafts and says Sent only after handoff; copy and Undo keep them', async () => {
+  const copied = render.renderWidget({...PR_SPEC,chatName:'Maple',inlineComments:[{file:'fake',line:1,body:'first'}]},{sectionId:'fake-copy',onSend:()=>false});
+  click(copied.querySelector('[data-open=files]'));
+  click(copied.querySelector('.pr-review'));
+  click(buttonWith(copied.querySelector('.pr-menu'), 'Approve'));
+  typeInto(copied.querySelector('.cw-summary'), 'copied words');
+  click(copied.querySelector('.cw-approve'));
+  assert.equal(copied.querySelector('.cw-summary').value, 'copied words');
+  assert.match(text(copied.querySelector('.cw-pending')), /1 inline comment queued/);
+  assert.doesNotMatch(text(copied), /Sent 1 note|Bring Back/);
+
+  let gate = Promise.withResolvers();
   const opts = { sectionId:'fake-refresh', onSend:()=>gate.promise };
   const root = dom.window.document.createElement('div');
   dom.window.document.body.append(root);
@@ -2059,10 +2069,16 @@ test('fake bubble refresh keeps the cursor and restores notes before newer draft
   assert.equal(dom.window.document.activeElement, next);
   assert.deepEqual([next.selectionStart, next.selectionEnd], [2,4]);
   click(root.querySelector('.cw-approve'));
-  redraw();
-  assert.match(text(root),/Sent 1 note to Maple/);
   gate.resolve(false);
   await new Promise(setImmediate);
+  assert.equal(root.querySelector('.cw-summary').value, 'my words');
+  assert.match(text(root.querySelector('.cw-pending')), /1 inline comment queued/);
+  assert.doesNotMatch(text(root),/Sent 1 note to Maple|Bring Back/);
+  gate = Promise.withResolvers();
+  click(root.querySelector('.cw-approve'));
+  gate.resolve(true);
+  await new Promise(setImmediate);
+  assert.match(text(root),/Sent 1 note to Maple/);
   assert.equal(root.querySelector('.cw-summary').value, '');
   const state=root.querySelector('.cw-pr').review;
   state.inline.push({file:'fake',line:2,body:'second'});
