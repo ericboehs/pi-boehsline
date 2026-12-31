@@ -717,9 +717,11 @@ test("canvas prompt is lean, names every kind, and keeps the safety and event ru
   await canvasExtension(pi);
   assert.match(tool.promptSnippet, /checklists, command output, timelines/);
   const chars = tool.description.length + JSON.stringify(tool.parameters).length + tool.promptGuidelines.join("").length + (tool.promptSnippet?.length ?? 0);
-  assert.ok(chars <= 2850, `canvas schema + description + rules is ${chars} chars (~${Math.round(chars / 2.8)} tokens)`);
+  assert.ok(chars <= 3500, `canvas schema + description + rules is ${chars} chars (~${Math.round(chars / 2.8)} tokens)`);
   const rules = tool.promptGuidelines.join("\n");
-  assert.match(rules, /proactively, unasked/);
+  assert.match(rules, /as you work, unasked: tables, .*plans \(steps\).*via other agents \(pipeline\)/);
+  assert.match(rules, /blockquote, > on every line, not a code fence/);
+  assert.match(tool.description, /notes, not approvals/);
   assert.match(rules, /\[event\].*widget.*canvas.*never codemode/s);
   assert.match(rules, /canvas help/);
   assert.match(rules, /external:true/);
@@ -839,7 +841,6 @@ test("canvas help makes no section, and first-use rules come once, again after c
     // The first successful answer (here help) carries the how-to rules; the next does not.
     assert.match(help.content[0].text, /lightest canvas kind that fits/);
     assert.match(help.content[0].text, /stable id; replace it as the topic changes/);
-    assert.match(help.content[0].text, /blockquote, > on every line, not a code fence/);
     assert.match(help.content[0].text, /post a pipeline section/);
     const second = await exec({ id: "note", kind: "markdown", body: "hello again" });
     assert.doesNotMatch(second.content[0].text, /Canvas rules:/);

@@ -3314,11 +3314,11 @@ const KIND_WHEN: Record<string, string> = {
 const KIND_SHAPE: Record<string, string> = {
   markdown: "body/path",
   table: ".csv/.tsv path or {columns,rows,sort?,caption?}",
-  stats: "[{label,value,delta?,good?,spark?,note?}]",
-  chart: "{type,labels,series:[{name,data}]}; null=gap; scatter [x,y]",
+  stats: "[{label,value,unit?,delta?,good?:up|down|none,note?}]",
+  chart: "{type:bar|line|area|scatter|pie|donut,labels,series:[{name,data}]}; null=gap; scatter [x,y]",
   terminal: "raw or {command,output,exit,duration,cwd}",
-  steps: "[{label,status,note?,detail?}]; string=todo",
-  options: "{question?,options:[{label,...}]}, 2-6",
+  steps: "[{label,status:done|active|todo|failed|skipped|blocked,note?,detail?}]; string=todo",
+  options: "{question?,options:[{label,summary?,pros?,cons?,cost?,recommended?:true,pick?:'text its button sends'}]}, 2-6",
   code: 'path+body? {lines,highlight,notes}',
   diff: "body/path or ref/paths/repo",
   image: "path png/jpg/gif/webp/svg",
@@ -3375,7 +3375,7 @@ const WIDGET_COMMON_SPEC =
 
 const WIDGET_SPECS: Record<string, string> = {
   "github-pr":
-    "Fields: repo?, number? (int or '#N'), state?, author?, createdAt?, commits?, revision?, stale?, checkCount?, failedCount?, runningCount?, threadCount?, reviewCount?, commentCount?, decision?, requested?, edited?, conflicts?, running?, mergeStatus?, autoAllowed?, autoMerge?, reviews?: [{author, state, at?, body?, revision?}] (max 30), threads?: [{author, file, line?, resolved?, commentId?, at?, body?}] (max 30), chatName?, mergeable?, statusText?, changedFiles?, head?, base?, additions?, deletions?, body?, checks?: [{name, status?: ok|bad|warn, detail?}] (max 30), comments?: [{id?, author, login?, avatarData?|avatarUrl?, at?, body, reactions?}] (max 50), diff?: string|{file|path, patch} (max 20 files, 400 lines), inlineComments?: [{file, line?, body}] (max 50), draft?. Counts ints; url http/https.",
+    "Fields: repo?, number? (int or '#N'), state?, author?, createdAt?, commits?, revision?, stale?, checkCount?, failedCount?, runningCount?, threadCount?, reviewCount?, commentCount?, decision?, requested?: string, edited?, conflicts?, running?, mergeStatus?, autoAllowed?, autoMerge?, reviews?: [{author, state, at?, body?, revision?}] (max 30), threads?: [{author, file, line?, resolved?, commentId?, at?, body?}] (max 30), chatName?, mergeable?, statusText?, changedFiles?, head?, base?, additions?, deletions?, body?, checks?: [{name, status?: ok|bad|warn, detail?}] (max 30), comments?: [{id?, author, login?, avatarData?|avatarUrl?, at?, body, reactions?}] (max 50), diff?: string|{file|path, patch} (max 20 files, 400 lines), inlineComments?: [{file, line?, body}] (max 50), draft?. Counts ints; url http/https.",
   "github-issue":
     "Fields: title (required), repo?, number? (int or '#N'), state?: open|closed, author?, assignees?: [string] (max 10), labels?: [string|{name, color?, on?}] (max 12), messages?: [{id?, author, login?, avatarData?|avatarUrl?, role?, at?, body, reactions?}] (max 50), draft?.",
   "slack-thread":
@@ -3408,12 +3408,12 @@ export function helpText(topic: string): string | undefined {
   if (topic.startsWith("widget ")) {
     const type = topic.slice(7).trim();
     if ((WIDGET_TYPES as readonly string[]).includes(type)) {
-      return `widget type: ${type}\n${WIDGET_SPECS[type]}\n${WIDGET_COMMON_SPEC}`;
+      return `widget type: ${type}. Call: {kind:"widget", id, title, body: JSON {"type":"${type}", ...fields}}\n${WIDGET_SPECS[type]}\n${WIDGET_COMMON_SPEC}`;
     }
   }
   if (KINDS.includes(topic as (typeof KINDS)[number])) return `kind: ${topic}\n${KIND_WHEN[topic]}\n${KIND_SPECS[topic]}`;
   if ((WIDGET_TYPES as readonly string[]).includes(topic)) {
-    return `widget type: ${topic}\n${WIDGET_SPECS[topic]}\n${WIDGET_COMMON_SPEC}`;
+    return helpText(`widget ${topic}`);
   }
   return undefined;
 }
@@ -3457,21 +3457,18 @@ export function specForError(kind: unknown, body?: unknown): string {
 }
 
 const CANVAS_DESCRIPTION = [
-  'Live page beside terminal→URL. 1 section/call; same id replaces; remove:true deletes. Args: id,title,kind,body,path(rel cwd),ref/paths/repo(diff),remove,answered(options 1-300 chars; closes+records),decided(last 50). Help: kind:"help", body:"widget email" (several ok; no section); wrong call shows its fields.',
+  'Live page beside terminal→URL. 1 section/call; same id replaces; remove:true deletes. Args: id(slug a-z 0-9 -),title,kind,body,path(rel cwd),ref/paths/repo(diff),remove,answered(for an options card: the answer in their own words, 1-300 chars; marks it answered and records it),decided(true: last 50 decisions of this chat; notes, not approvals). Help: kind:"help", body:"widget email" (several ok; no section); wrong call shows its fields.',
   ...KINDS.map((k) => `- ${k}: ${KIND_WHEN[k]}${KIND_SHAPE[k] ? `; ${KIND_SHAPE[k]}` : ""}`),
   "Safety: no secrets/tokens/passwords on canvas. Leave auto-* sections alone. direct acts immediately (no prompt/turn; pi gets one line next turn). Confirm: reply only own address/channel/workspace; mail archive/read/trash 409 on reused messageId; mail.reply one reply.to (email default from.addr, deck required).",
 ].join("\n");
 
 const CANVAS_RULES = [
-  "The user keeps the canvas open and expects it to grow as you work: use it proactively, unasked.",
-  "A table, option or state matrix, diagram, plan (as steps) or command list goes on the canvas as its own section; keep chat short.",
   "Pick the lightest canvas kind that fits (the tool says when each fits).",
   "Work via other agents (subagents, agent-link handoffs, a pstack run): post a pipeline section when it starts, a step per agent or role, and replace that id as each starts, finishes or sends work back.",
   "Pipeline stages run in order; independent work items moving at once (PRs, packages, repos) are labelled parallel lanes of one stage; for many, a kanban may fit better.",
   "One section per topic, stable id; replace it as the topic changes, never stack versions.",
   "After verifying UI work with screenshots, post the result as an image section, or a compare section when there is a clear before and after.",
   "Body over ~2 KB: write a file and pass path, keeping it out of your context.",
-  "Drafts (Slack post, email, PR or issue comment, reply) go in a markdown blockquote, > on every line, not a code fence.",
 ].join("\n");
 
 const CANVAS_EVENT_RULE =
@@ -3490,8 +3487,11 @@ export default function canvas(pi: ExtensionAPI) {
   let warned = false;
   let queue: Promise<unknown> = Promise.resolve();
   let rulesGiven = false;
+  // Widget help already given with an [event]: many can arrive in one session.
+  const eventHelpGiven = new Set<string>();
   const forgetRules = () => {
     rulesGiven = false;
+    eventHelpGiven.clear();
   };
   const withRules = <T extends { content?: unknown }>(result: T): T => {
     if (rulesGiven || !result || !Array.isArray(result.content)) return result;
@@ -4047,6 +4047,8 @@ export default function canvas(pi: ExtensionAPI) {
         const m = /^\[event\] (github|slack|teams|outlook):/i.exec(text);
         if (m) {
           const source = m[1]!.toLowerCase();
+          if (eventHelpGiven.has(source)) return;
+          eventHelpGiven.add(source);
           const topics = source === "github" ? ["widget github-pr", "widget github-issue"] : source === "slack" ? ["widget slack-thread"] : source === "teams" ? ["widget teams-thread"] : ["widget email"];
           const help = topics.map((t) => helpText(t)!).join("\n\n");
           const external = source === "outlook" ? " An email from outside the organization: pass external: true." : "";
@@ -4307,7 +4309,8 @@ export default function canvas(pi: ExtensionAPI) {
     description: CANVAS_DESCRIPTION,
     promptSnippet: "canvas: put tables, charts, checklists, command output, timelines, diagrams and screenshots on this session's live web page",
     promptGuidelines: [
-      "The user keeps the canvas open: use it proactively, unasked.",
+      "The user keeps the canvas open and expects it to grow as you work, unasked: tables, option or state matrices, diagrams, plans (steps), command lists and work via other agents (pipeline) go there as sections of their own; keep chat short.",
+      "Drafts (Slack post, email, PR or issue comment, reply) go in a markdown blockquote, > on every line, not a code fence.",
       CANVAS_EVENT_RULE,
     ],
     parameters: Type.Object({
