@@ -2418,7 +2418,60 @@ export function renderTree(spec, opts = {}) {
 // button whose prompt (`optionPrompt`) goes to the host: the page sends it to pi
 // (⌥-click copies), a bubble posts it back to the app.
 
+const NEEDS_STYLE = {
+  decision: { word: "Your decision", color: "orange" },
+  blocked: { word: "Waiting for you", color: "orange" },
+  deadline: { word: "Deadline", color: "orange" },
+  ready: { word: "Ready for you", color: "green" },
+  asked: { word: "You asked for this", color: "green" },
+  failed: { word: "Something failed", color: "red" },
+};
+
+function renderNeedsOptions(spec, opts, kind, answered) {
+  const info = NEEDS_STYLE[kind];
+  const words = answered && typeof answered.text === "string" ? answered.text : answered && typeof answered.label === "string" ? answered.label : "";
+  const question = String(spec.question ?? "");
+  if (opts.over === true || answered || opts.archived === true) {
+    return h("div", { class: `nc-closed nc-${info.color}` }, h("span", { class: "nc-tick", "aria-hidden": "true" }, "✓"), h("span", {}, `${question}${words ? ` You answered: ${words}` : ""}`));
+  }
+  const replies = Array.isArray(spec.options) ? spec.options : [];
+  const ico = kind === "ready" || kind === "asked" ? "✓" : kind === "failed" ? "!" : "?";
+  const actions = replies.length
+    ? h(
+        "div",
+        { class: "nc-actions" },
+        replies.map((o, i) =>
+          h(
+            "button",
+            {
+              class: `nc-btn${i === 0 ? " go" : ""}`,
+              type: "button",
+              onclick: (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (opts.onSend) opts.onSend(o.pick || o.label, e);
+              },
+            },
+            String(o.label ?? ""),
+          ),
+        ),
+      )
+    : h("div", { class: "nc-actions single" }, h("button", { class: "nc-btn go", type: "button", onclick: (e) => (e.preventDefault(), e.stopPropagation(), opts.onGotIt?.(e)) }, "Got it"));
+  return h(
+    "div",
+    { class: `nc nc-${info.color} nc-${kind}` },
+    h("div", { class: "nc-tag" }, h("span", { class: "nc-ico", "aria-hidden": "true" }, ico), info.word),
+    h("div", { class: "nc-q" }, question),
+    spec.caption ? h("div", { class: "nc-d" }, String(spec.caption)) : null,
+    actions,
+    h("button", { class: "nc-own", type: "button", onclick: (e) => (e.preventDefault(), e.stopPropagation(), opts.onOwn?.(e)) }, "Answer in my own words"),
+  );
+}
+
 export function renderOptions(spec, opts = {}) {
+  const needsKind = typeof opts.needs === "string" && Object.hasOwn(NEEDS_STYLE, opts.needs) ? opts.needs : null;
+  const answered = opts.answered && typeof opts.answered === "object" ? opts.answered : null;
+  if (needsKind) return renderNeedsOptions(spec, opts, needsKind, answered);
   const pick = (prompt) => (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -2426,11 +2479,12 @@ export function renderOptions(spec, opts = {}) {
     return copyText(prompt, opts).catch(() => {});
   };
   const title = opts.onSend ? "Send this choice to pi (⌥-click: copy the prompt)" : "Copy this choice";
-  const cards = (spec.options || []).map((o, i) =>
-    h(
+  const cards = (spec.options || []).map((o, i) => {
+    const chosen = Boolean(answered && Number.isInteger(answered.picked) && answered.picked === i);
+    return h(
       "div",
-      { class: `opt${o.recommended ? " rec" : ""}` },
-      h("div", { class: "opt-hd" }, h("span", { class: "letter" }, optionLetter(i)), h("b", {}, inline(o.label)), o.recommended ? h("span", { class: "opt-badge" }, "Recommended") : null),
+      { class: `opt${o.recommended ? " rec" : ""}${chosen ? " chosen" : ""}`, ...(chosen ? { "aria-pressed": "true" } : {}) },
+      h("div", { class: "opt-hd" }, h("span", { class: "letter" }, optionLetter(i)), h("b", {}, inline(o.label)), chosen ? h("span", { class: "opt-badge" }, "Chosen") : o.recommended ? h("span", { class: "opt-badge" }, "Recommended") : null),
       o.cost ? h("div", { class: "opt-cost" }, o.cost) : null,
       o.summary ? h("div", {}, inline(o.summary)) : null,
       o.pros ? h("ul", { class: "pros" }, o.pros.map((p) => h("li", {}, h("span", {}, inline(p))))) : null,
@@ -2442,9 +2496,9 @@ export function renderOptions(spec, opts = {}) {
             Object.entries(o.scores).flatMap(([k, v]) => [h("span", {}, k), h("span", { class: "cbar", title: `${k}: ${v}/5` }, h("i", { style: `width:${(v / 5) * 100}%` })), h("span", {}, String(v))]),
           )
         : null,
-      h("div", { class: "opt-ft" }, h("button", { class: "btn", type: "button", title, onclick: pick(optionPrompt(spec, i)) }, "Pick")),
-    ),
-  );
+      answered ? null : h("div", { class: "opt-ft" }, h("button", { class: "btn", type: "button", title, onclick: pick(optionPrompt(spec, i)) }, "Pick")),
+    );
+  });
   return h("div", {}, spec.question ? h("div", { class: "opts-q" }, inline(spec.question)) : null, h("div", { class: "opts" }, cards), spec.caption ? h("div", { class: "opt-cap" }, inline(spec.caption)) : null);
 }
 

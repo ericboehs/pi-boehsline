@@ -18,7 +18,7 @@
 // as anyone logged into this machine. No CORS headers anywhere, and every POST
 // needs the page's own header and Origin (fromPage). See "Access" in the README.
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { chmodSync, closeSync, constants, copyFileSync, createReadStream, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, watch, writeFileSync, renameSync } from "node:fs";
 import { createServer } from "node:http";
@@ -33,6 +33,7 @@ import { BODY_HTML_MAX } from "./nav.mjs";
 import { announcementsEnabled } from "../provider-usage/codex-reset.ts";
 import { scheduledResetNote } from "../../lib/scheduled-reset.ts";
 import { prepareGit, safeGitEnv } from "../../lib/safe-git.ts";
+import { cardsCall, cardsUnsupported } from "../../lib/botsun-cards.ts";
 
 import { MEETING_STATE_DIR, MeetingFeed, notesDirPath, notesFilePath } from "./meeting-feed.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -430,6 +431,15 @@ export function sessionState(root, id) {
     waiting = readdirSync(join(dir, "inbox")).some((name) => name.endsWith(".json"));
   } catch {}
   return { meta: { ...pageMeta(meta), id }, live, tmux: live && Boolean(tmuxOf(meta)), activity, activityMessage, activityAt, turn, status, reply: readReply(dir), waiting, acks: readAcks(dir), sections: sectionSizes(dir, pageSections(sections)), ...(hiddenSections().has("auto-jobs") ? {} : { showJobs: true }), watch: readWatch(root), updated: newestMtime(dir) };
+}
+
+async function sessionWithRecord(res, id) {
+  seenSections.set(id, visibleSections(ROOT, id));
+  const base = { ...sessionState(ROOT, id), meeting: meeting.summary() };
+  const result = await cardsCall({ do: "state", session: id }, { timeoutMs: 300 });
+  const reply = result.reply;
+  const record = reply && typeof reply.error !== "string" ? reply : null;
+  return json(res, record ? { ...base, record } : base);
 }
 
 /**
@@ -1079,12 +1089,105 @@ export function readBody(req, max = 1024) {
   });
 }
 
-/** POST /s/<id>/send { text, mode } from the page: queue a message for that session's pi (see queueMessage). */
+const CARD_MARK_KEYS = new Set(["session", "section", "version", "read", "archived", "fold"]);
+const SECTION_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+function cleanCardMarks(id, body) {
+  const raw = Array.isArray(body?.marks) ? body.marks : body && typeof body === "object" && typeof body.section === "string" ? [body] : null;
+  if (!raw || raw.length < 1 || raw.length > 100) return null;
+  const out = [];
+  for (const row of raw) {
+    if (!row || typeof row !== "object" || Array.isArray(row)) return null;
+    if (Object.keys(row).some((k) => !CARD_MARK_KEYS.has(k))) return null;
+    if (row.session !== undefined && row.session !== id) return null;
+    if (typeof row.section !== "string" || !SECTION_ID.test(row.section)) return null;
+    const mark = { session: id, section: row.section };
+    if (row.version !== undefined) {
+      if (!Number.isInteger(row.version) || row.version <= 0) return null;
+      mark.version = row.version;
+    }
+    if (row.read !== undefined) {
+      if (row.read !== true) return null;
+      mark.read = true;
+    }
+    if (row.archived !== undefined) {
+      if (typeof row.archived !== "boolean") return null;
+      mark.archived = row.archived;
+    }
+    if (row.fold !== undefined) {
+      if (row.fold !== "open" && row.fold !== "shut") return null;
+      mark.fold = row.fold;
+    }
+    if ((mark.read || mark.archived === true) && mark.version === undefined) return null;
+    out.push(mark);
+  }
+  return out;
+}
+
+/** POST /s/<id>/card { marks }: pass card marks on to the host socket. */
+async function cardMarks(req, res, id) {
+  const body = await readBody(req, 64 * 1024);
+  if (!body) return;
+  const marks = cleanCardMarks(id, body);
+  if (!marks) return send(res, 400, "expected 1 to 100 valid card marks");
+  const result = await cardsCall({ do: "mark", marks }, { timeoutMs: 1000 });
+  if (!result.reply) return send(res, 503, "cards unavailable");
+  if (typeof result.reply.error === "string") return send(res, 503, result.reply.error);
+  return json(res, result.reply);
+}
+
+function parsePick(body) {
+  if (body?.pick === undefined) return { present: false };
+  const p = body.pick;
+  if (!p || typeof p !== "object" || Array.isArray(p)) return { error: "pick must be {section, ask}" };
+  const section = typeof p.section === "string" ? p.section : "";
+  const ask = typeof p.ask === "string" ? p.ask : "";
+  if (!SECTION_ID.test(section) || !/^[0-9a-f]{8,64}$/i.test(ask)) return { error: "pick must be {section, ask}" };
+  return { present: true, section, ask };
+}
+
 async function sendToPi(req, res, id) {
   const body = await readBody(req, 96 * 1024);
   if (!body) return;
+  const pick = parsePick(body);
+  if (pick.error) return send(res, 400, pick.error);
+  if (!pick.present) {
+    const r = queueMessage(ROOT, id, body);
+    if (r.error) return send(res, r.status, r.error);
+    return json(res, { id: r.id });
+  }
+  const text = typeof body.text === "string" ? body.text.trim() : "";
+  if (!text) return send(res, 400, "text is empty");
+  if (text.length > SEND_MAX) return send(res, 413, `text is over ${SEND_MAX} characters`);
+  const client = randomUUID();
+  const claimMsg = { do: "claim", session: id, section: pick.section, ask: pick.ask, text, client };
+  let claim = await cardsCall(claimMsg, { timeoutMs: 1000 });
+  if (!claim.reply && (claim.reason === "timeout" || claim.reason === "bad" || claim.reason === "socket")) claim = await cardsCall(claimMsg, { timeoutMs: 1000 });
+  if (!claim.reply) {
+    if (claim.reason === "nosocket") {
+      const r = queueMessage(ROOT, id, body);
+      if (r.error) return send(res, r.status, r.error);
+      return json(res, { id: r.id });
+    }
+    return send(res, 503, "cards unavailable");
+  }
+  const reply = claim.reply;
+  if (typeof reply.error === "string") {
+    if (cardsUnsupported(reply) || reply.error === "cards unavailable") {
+      const r = queueMessage(ROOT, id, body);
+      if (r.error) return send(res, r.status, r.error);
+      return json(res, { id: r.id });
+    }
+    if (reply.error === "already answered") return send(res, 409, JSON.stringify({ error: "already answered", ...(reply.decided ? { decided: reply.decided } : {}) }), { "Content-Type": "application/json; charset=utf-8" });
+    if (reply.error === "the question changed") return send(res, 409, JSON.stringify({ error: "the question changed" }), { "Content-Type": "application/json; charset=utf-8" });
+    return send(res, 503, reply.error);
+  }
+  if (reply.ok !== true || !Number.isInteger(reply.id)) return send(res, 503, "cards failed");
   const r = queueMessage(ROOT, id, body);
-  if (r.error) return send(res, r.status, r.error);
+  if (r.error) {
+    await cardsCall({ do: "release", id: reply.id }, { timeoutMs: 500 });
+    return send(res, r.status, r.error);
+  }
   json(res, { id: r.id });
 }
 
@@ -1507,6 +1610,7 @@ function postRoute(name, fn, header = "x-canvas") {
 postRoute("follow", follow);
 postRoute("s/focus", focus);
 postRoute("s/send", sendToPi);
+postRoute("s/card", cardMarks);
 postRoute("s/action", directAction);
 // Only this page may ask: a cross-site form or fetch can't send this header
 // without a preflight the daemon never answers, and its Origin won't match.
@@ -1620,7 +1724,7 @@ export function handler(req, res) {
   if (parts[0] === "api" && parts[1] === "s" && SESSION_ID.test(parts[2] || "")) {
     const id = parts[2];
     // What the page now has is the baseline its next sections.json change is judged against.
-    if (parts.length === 3) return seenSections.set(id, visibleSections(ROOT, id)), json(res, { ...sessionState(ROOT, id), meeting: meeting.summary() });
+    if (parts.length === 3) return sessionWithRecord(res, id);
     if (parts.length === 4 && parts[3] === "events") return seenSections.set(id, visibleSections(ROOT, id)), subscribe(id, req, res);
     if (parts.length === 4 && parts[3] === "info") return void sessionInfoOf(ROOT, id).then((d) => json(res, d), () => send(res, 500, "info failed"));
   }

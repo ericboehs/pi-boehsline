@@ -45,7 +45,17 @@ the review prompt — so a renderer never reaches for a page global.
   - The page posts `/s/<id>/send` (`X-Canvas: 1` and a matching Origin, like
     `/clip`). The daemon refuses sessions that aren't running and writes
     `inbox/<ms><seq>-<hex>.json` (mode 600, folder 700), at most 20 waiting.
-    The counter keeps two writes in the same millisecond oldest first.
+    The counter keeps two writes in the same millisecond oldest first. A card
+    reply also sends `pick { section, ask }`: the daemon claims it on Botsun's
+    host socket with one fresh `client` id (retrying the same claim on a lost
+    reply), queues the message once, and releases the claim if queueing
+    fails. "Already answered" and "the question changed" come back as 409 and
+    queue nothing; without the socket or an older server the message takes
+    today's path without `pick`.
+  - The daemon reads the chat's card record from the host socket's `cards`
+    `state` and returns it as `record` from `/api/s/<id>`; `POST /s/<id>/card`
+    passes fold/read/archive marks on. Card folds come from the record (or last
+    for the visit without one); the embedded read-only page writes no marks.
   - Once stored, the draft clears. The page shows when messages are waiting
     for pi, even if you need to reopen the chat for them to go through.
     The watcher leaves files in `inbox/` during compaction and takes them
@@ -208,7 +218,20 @@ the review prompt — so a renderer never reaches for a page global.
   other `needs` entry in the same write, and removing one emits `quiet:done`
   `{ card }`. Each card's **Pick**
   sends pi a prompt that picks it (its `pick` text, or "Go with option B:
-  ..."), or copies it on ⌥-click or once the session has ended; the section copies as markdown. `pdf` and `video` (mp4, m4v, webm,
+  ..."), or copies it on ⌥-click or once the session has ended; the section copies as markdown.
+  On the page a Needs you card looks like variant A (word and colour per kind,
+  question, detail, reply buttons with their plain words, "Got it" without
+  replies, "Answer in my own words"); once answered or closed it is one line
+  with "You answered: …". A card archived in the record is one line with
+  "Move back". The page's `canvas` tool takes `answered: "his words"` (1–300
+  characters) on an `options` card: it settles the answer on Botsun's host
+  socket, sets `over: true`, emits `quiet:done`, and says when the inbox has no
+  record of it. `decided: true` lists this chat's last 50 decisions as short
+  lines, marked notes, not approvals. Posting an `options` card whose question
+  is already answered names the answer and its date. At the start of his own
+  run, `before_agent_start` adds one hidden message listing up to three open
+  questions of the chat (at most 100 characters each) and how to answer them;
+  the system prompt is unchanged. `pdf` and `video` (mp4, m4v, webm,
   mov) copy a file in by `path` (up to 50 and 200 MB) and show it in the
   browser's own PDF viewer or a `<video>` player with controls, opened on
   its first frame. The daemon streams both from disk and answers byte

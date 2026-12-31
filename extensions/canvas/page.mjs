@@ -72,6 +72,8 @@ header.top .tools .back { margin-left: 8px; }
 .state.working { color: var(--ok); } .state.done { color: var(--warn); } .state.blocked { color: var(--accent); } .state.error { color: var(--bad); } .state.idle, .state.ended { color: var(--dim); font-weight: 400; }
 .state .msg { font-weight: 400; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 14px; overflow: hidden; scroll-margin-top: 14px; }
+.card.archived-line > h2 { margin: 0; padding: 9px 12px; border-bottom: 0; cursor: default; }
+.card.archived-line .meta { margin-left: auto; }
 /* No overflow-anchor: none anywhere: the browser's scroll anchoring is what keeps
    the page still while a lazily loaded image fills the box reserved for it. */
 @media (min-width: 1200px) {
@@ -912,8 +914,25 @@ async function sectionBody(id, sec, el) {
       return renderCode(JSON.parse(await (await fetch(url)).text()), { loadHighlight });
     case "tree":
       return sectionTree(JSON.parse(await (await fetch(url)).text()), sec.id);
-    case "options":
-      return renderOptions(JSON.parse(await (await fetch(url)).text()), { onSend: sendHook((prompt, e) => sendOrCopy(prompt, e)) });
+    case "options": {
+      const spec = JSON.parse(await (await fetch(url)).text());
+      const row = recordRow(sec.id);
+      const question = recordQuestion(sec.id);
+      const needs = typeof sec.needs === "string" ? sec.needs : null;
+      const pick = needs && question && typeof question.ask === "string" ? { section: sec.id, ask: question.ask } : null;
+      const opts = { onSend: sendHook((prompt, e) => sendOrCopy(prompt, e, pick)) };
+      if (needs) {
+        opts.needs = needs;
+        opts.answered = row?.answered;
+        opts.over = row?.over === true || sec.over === true;
+        opts.onOwn = () => pageHooks.compose?.();
+        opts.onGotIt = async () => {
+          if (CFG.readonly) return;
+          if (row && typeof row.version === "number" && (await postCardMark({ section: sec.id, version: row.version, archived: true }))) pageHooks.refresh?.();
+        };
+      } else if (row?.answered) opts.answered = row.answered;
+      return renderOptions(spec, opts);
+    }
     case "widget": {
       const body = await (await fetch(url)).text();
       if (el.gone) return; // replaced while its body loaded
@@ -1007,40 +1026,48 @@ function withTip(el, lines) {
 }
 
 // ── collapsing ───────────────────────────────────────────────────────────────
-// Opening or collapsing a card is a choice remembered per session in
-// localStorage. Without one, a section last changed over an hour ago starts
-// collapsed. That is decided when the card renders, so nothing folds up while
-// it is being read. A collapsed section's body is not rendered until it is
-// opened, so mermaid and frames lay out at their real size.
+// Opening or collapsing a card is a choice from the record; without one it
+// lasts for the visit. Without either, a section last changed over an hour
+// ago starts collapsed. That is decided when the card renders, so nothing
+// folds up while it is being read. A collapsed section's body is not rendered
+// until it is opened, so mermaid and frames lay out at their real size.
 
 const FOLD_AFTER_MS = 60 * 60 * 1000;
-let choices = {}; // card key → "open" | "shut"
-let choicesKey = "";
+const visitFolds = new Map(); // card key → "open" | "shut", this visit only
+let record = null;
+const recordRow = (id) => {
+  if (!record || !Array.isArray(record.cards)) return null;
+  const row = record.cards.find((r) => r && r.id === id);
+  if (!row) return null;
+  const sec = sectionById.get(id);
+  const at = sec && typeof sec.at === "string" ? Date.parse(sec.at) : NaN;
+  if (Number.isFinite(at) && typeof row.version === "number" && row.version < at) return null;
+  return row;
+};
+const recordQuestion = (id) => (record && Array.isArray(record.questions) ? record.questions.find((q) => q && q.section === id) : null);
 
-function loadChoices(sid) {
-  choicesKey = `canvas:fold:${sid}`;
+async function postCardMark(mark) {
+  if (CFG.readonly || !currentSession) return false;
   try {
-    const saved = JSON.parse(localStorage.getItem(choicesKey) || "null");
-    // Before choices there was only a list of collapsed keys.
-    const legacy = JSON.parse(localStorage.getItem(`canvas:collapsed:${sid}`) || "[]");
-    choices = saved && typeof saved === "object" ? saved : Object.fromEntries(legacy.map((k) => [k, "shut"]));
+    const res = await fetch(apiUrl(`/s/${encodeURIComponent(currentSession)}/card`), { method: "POST", headers: { "x-canvas": "1", "content-type": "application/json" }, body: JSON.stringify({ marks: [mark] }) });
+    return res.ok;
   } catch {
-    choices = {};
+    return false;
   }
 }
 
-function saveChoices() {
-  try {
-    localStorage.setItem(choicesKey, JSON.stringify(choices));
-  } catch {}
+function loadChoices() {
+  visitFolds.clear();
 }
 
 /** Runs after the reader opens or collapses a card (the Contents list). */
 let onFold = null;
 
-/** Shut by the reader's choice, else by age when the card has one. */
+/** Shut by the record's fold, else this visit's, else by age when the card has one. */
 function startsShut(key, at) {
-  if (choices[key]) return choices[key] === "shut";
+  const row = recordRow(key);
+  const fold = row && (row.fold === "open" || row.fold === "shut") ? row.fold : visitFolds.get(key);
+  if (fold) return fold === "shut";
   const t = Date.parse(at || "");
   return Number.isFinite(t) && Date.now() - t > FOLD_AFTER_MS;
 }
@@ -1059,8 +1086,8 @@ function collapsible(card, key, onOpen, at) {
     chev.setAttribute("aria-label", shut ? "Expand" : "Collapse");
     chev.title = shut ? "Expand" : "Collapse";
     if (remember) {
-      choices[key] = shut ? "shut" : "open";
-      saveChoices();
+      visitFolds.set(key, shut ? "shut" : "open");
+      if (recordRow(key)) postCardMark({ section: key, fold: shut ? "shut" : "open" });
       queueMicrotask(() => onFold?.()); // after the classes below settle
     }
     if (shut) return;
@@ -1319,7 +1346,7 @@ function talkSay(text, tone = "") {
 }
 
 /** Queue a message for this session's pi; true once the daemon stores it (or a successful host handoff). `loud`: also toast how it went (sent from a button, maybe far from the box). */
-async function postToPi(text, mode = "steer", loud = false) {
+async function postToPi(text, mode = "steer", loud = false, pick = null) {
   const short = shortText(text);
   if (CFG.readonly) {
     // Never a POST: the host's bridge sends it (signed, its own way), or nothing does.
@@ -1335,8 +1362,22 @@ async function postToPi(text, mode = "steer", loud = false) {
     }
   }
   try {
-    const res = await fetch(apiUrl(`/s/${encodeURIComponent(currentSession)}/send`), { method: "POST", headers: { "x-canvas": "1", "content-type": "application/json" }, body: JSON.stringify({ text, mode }) });
-    if (!res.ok) throw new Error((await res.text()) || res.statusText);
+    const res = await fetch(apiUrl(`/s/${encodeURIComponent(currentSession)}/send`), { method: "POST", headers: { "x-canvas": "1", "content-type": "application/json" }, body: JSON.stringify({ text, mode, ...(pick ? { pick } : {}) }) });
+    if (!res.ok) {
+      const raw = (await res.text()) || res.statusText;
+      let said = null;
+      try {
+        said = JSON.parse(raw);
+      } catch {}
+      if (said?.error === "already answered") {
+        const d = said.decided || {};
+        const who = typeof d.device === "string" && d.device ? ` on ${d.device}` : "";
+        const answer = typeof d.label === "string" && d.label ? d.label : typeof d.note === "string" ? d.note : typeof d.text === "string" ? d.text : "";
+        throw new Error(`Already answered${who}${answer ? `: ${answer}` : ""}`);
+      }
+      if (said?.error === "the question changed") throw new Error("The question changed. Nothing was sent.");
+      throw new Error(raw);
+    }
     const { id } = await res.json();
     if (!id) return false;
     talk.sent.set(id, { text, loud });
@@ -1379,7 +1420,7 @@ function talkUpdate(state) {
  * with 3 s to undo before it goes; while a turn runs it waits for the turn to
  * end. Copied instead on ⌥-click or when the session isn't running.
  */
-async function sendOrCopy(text, e) {
+async function sendOrCopy(text, e, pick = null) {
   if (!canSend()) return false;
   if (!CFG.readonly && (!talk.live || e?.altKey)) {
     copyText(text).then(
@@ -1390,7 +1431,7 @@ async function sendOrCopy(text, e) {
   }
   return new Promise((resolve) => {
     undoToast(`Sending to pi: “${shortText(text, 50)}”`, async () => {
-      const ok = await postToPi(text, !CFG.readonly && talk.busy ? "followUp" : "steer", true);
+      const ok = await postToPi(text, !CFG.readonly && talk.busy ? "followUp" : "steer", true, pick);
       resolve(ok);
     }, () => resolve(false));
   });
@@ -1855,6 +1896,40 @@ function holdHeight(el, body, px) {
 /** What the page draws a section from: its stamp, plus the ids the daemon has marked done (a widget leaves those out). */
 const doneSig = (sec) => `${sec.at || ""}|${(Array.isArray(sec.done) ? sec.done : []).map((d) => (typeof d === "string" ? d : (d?.id ?? ""))).join(",")}`;
 function sectionCard(id, sec, held = 0) {
+  const row = recordRow(sec.id);
+  if (row?.archived === true) {
+    const title = sec.title || sec.id;
+    const line = h(
+      "section",
+      { class: "card archived-line", id: `sec-${sec.id}`, "data-kind": sec.kind, "data-at": sec.at || "" },
+      h(
+        "h2",
+        {},
+        h("span", { class: "title", title }, title),
+        h(
+          "span",
+          { class: "meta" },
+          CFG.readonly
+            ? null
+            : h(
+                "button",
+                {
+                  class: "btn nc-move",
+                  type: "button",
+                  onclick: async (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (await postCardMark({ section: sec.id, version: row.version, archived: false })) pageHooks.refresh?.();
+                  },
+                },
+                "Move back",
+              ),
+        ),
+      ),
+    );
+    line.dataset.key = sec.id;
+    return line;
+  }
   const meta = h("span", { class: "meta" });
   if (["markdown", "mermaid", "diff", "chart", "stats", "table", "steps", "pipeline", "kanban", "timeline", "code", "tree", "options"].includes(sec.kind)) {
     // code, tree and options copy what they show (the lines, the tree as text, the choices as markdown), not their JSON.
@@ -2980,6 +3055,7 @@ document.addEventListener("click", (e) => {
 
 async function sessionView(id) {
   currentSession = id;
+  record = null;
   const waitbar = h("div", { class: "waitbar" });
   const header = h("header", { class: "top" });
   const statusSlot = h("div");
@@ -3252,6 +3328,7 @@ async function sessionView(id) {
     } catch {
       return;
     }
+    record = state.record && typeof state.record === "object" ? state.record : null;
     const name = state.meta.name || id.slice(0, 8);
     liveTmux = Boolean(state.tmux);
     talkUpdate(state);
@@ -3296,7 +3373,7 @@ async function sessionView(id) {
     for (const [sid, c] of cards) if (!keep.has(sid)) ((c.el.gone = true), c.el.remove(), cards.delete(sid));
     for (const sec of sections) {
       let c = cards.get(sec.id);
-      const sig = doneSig(sec);
+      const sig = `${doneSig(sec)}|${JSON.stringify(recordRow(sec.id) ?? null)}`;
       if (c && c.sig !== sig && c.at === sec.at && sec.kind === "widget" && updateWidgetDone(sec.id, sec.done)) {
         c.sig = sig;
         c.sec = sec;

@@ -206,6 +206,27 @@ td.barc .num { min-width: 4em; }
 .opt-scores { display: grid; grid-template-columns: auto 1fr auto; gap: 3px 8px; align-items: center; font-size: 12px; color: var(--dim); }
 .opt-scores .cbar { height: 6px; min-width: 40px; } .opt-scores .cbar i { background: var(--c1); }
 .opt-ft { margin-top: auto; padding-top: 4px; display: flex; justify-content: flex-end; }
+.opt.chosen { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.opt.chosen .letter { background: var(--accent); color: var(--card); }
+/* Needs you cards */
+.nc { --nc: #c2620a; --nct: #c2620a; border: 1.5px solid var(--nc); border-radius: 18px; padding: 13px 14px; background: color-mix(in srgb, var(--nc) 9%, var(--card)); }
+.nc-green { --nc: #16803f; --nct: #16803f; }
+.nc-red { --nc: #cf2b2b; --nct: #cf2b2b; }
+@media (prefers-color-scheme: dark) { .nc { --nct: #f59e42; } .nc-green { --nct: #4cc27c; } .nc-red { --nct: #ff7b72; } }
+.nc-tag { display: flex; align-items: center; gap: 7px; color: var(--nct); font-size: 13.5px; font-weight: 650; }
+.nc-ico { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid currentColor; font-size: 11px; font-weight: 700; }
+.nc-q { font-size: 17px; font-weight: 650; line-height: 1.28; margin: 7px 0 4px; }
+.nc-d { color: var(--dim); margin: 0 0 11px; font-size: 14.5px; }
+.nc-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+.nc-actions.single { grid-template-columns: 1fr; }
+.nc-btn { min-height: 46px; border-radius: 13px; border: 1px solid var(--line); background: var(--card); color: var(--ink); font: inherit; padding: 5px 9px; line-height: 1.2; cursor: pointer; }
+.nc-btn.go { background: var(--nc); border-color: var(--nc); color: #fff; font-weight: 600; }
+.nc-own { display: block; width: 100%; min-height: 44px; border: 0; background: none; color: var(--dim); font: inherit; font-size: 14px; margin-top: 3px; cursor: pointer; }
+.nc-closed { display: flex; gap: 7px; align-items: center; color: var(--dim); font-size: 13.5px; margin: 4px 0; }
+.nc-closed.nc-orange { --nc: #c2620a; } .nc-closed.nc-green { --nc: #16803f; } .nc-closed.nc-red { --nc: #cf2b2b; }
+.nc-tick { color: var(--nct, var(--dim)); flex: none; }
+.nc-closed .nc-tick { color: var(--nc); }
+@media (max-width: 430px) { .nc-actions { grid-template-columns: 1fr; } }
 /* kanban: columns side by side; stacked when the card is narrow (side panel, phone) */
 .kanban { container-type: inline-size; display: flex; flex-direction: column; gap: 8px; }
 .kb-head { font-size: 13px; }

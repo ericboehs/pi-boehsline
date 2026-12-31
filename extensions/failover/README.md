@@ -109,6 +109,7 @@ extension retries after 30 minutes.
 It stops, once, and asks for Eric through quiet's `notify_user` path (a Needs you
 `options` card posted through `canvas:put` with `needs` set to `blocked` or `failed`, the
 shared `quiet:attention` state plus the `Needs you (…): …` line, level `info` with a card
+(close it with `canvas` `answered` or `remove: true`)
 and `warning` without one; `ctx.ui.notify` when quiet is not loaded):
 
 - the whole chain is exhausted or has no usable model left,

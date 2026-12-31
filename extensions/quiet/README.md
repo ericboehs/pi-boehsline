@@ -66,9 +66,12 @@ It posts a Needs you card (`options` with `needs`, thread entry and body
 `{ question, caption?, options }`) through `canvas:put`, then sets the attention
 (emitting `quiet:attention`, with `card: <id>` when a card was made) and shows
 `Needs you (<kind>): <text>` in the TUI: level `info` with a card, `warning`
-without one. The card is only a note, not an approval. Refused calls post no
-card and raise nothing. The classifier's own attention stays as before, without
-a card.
+without one. The answer to the agent names the card id and tells it to call
+`canvas` with `answered: "his words"` (or `remove: true` when it no longer
+matters). The card is only a note, not an approval. Refused calls post no card
+and raise nothing. The classifier's own attention stays as before, without a
+card. Answering or removing a card emits `quiet:done { card }`, which clears a
+matching attention.
 
 ## Classifier safety net
 
