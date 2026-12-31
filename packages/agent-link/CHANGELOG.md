@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Changed
+- A script on the same computer can give its name through `pi-agent-link-relay` (`from: "disk-check@buildbox"` on buildbox). Over ssh the relay still refuses the receiver's own host name.
 - `model` lets a parent switch its own local pi children at their next turn without restarting. Use a title or `*children` and `provider/id[:thinking]`. Lists now include the current subagent model.
 
 ### Fixed

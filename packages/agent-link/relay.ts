@@ -63,12 +63,23 @@ function configuredSelf(): string {
   try { return loadHosts().self; } catch { return defaultSelfName(); }
 }
 
+/**
+ * Whether sshd started this relay. Any of its variables counts, an empty one too,
+ * so a doubt (a tmux server first started over ssh) reads as ssh. A caller with a
+ * shell here could unset them, but it could also write to the sockets directly:
+ * the name is a label, not proof.
+ */
+export function startedOverSsh(env: NodeJS.ProcessEnv = process.env): boolean {
+  return ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"].some((name) => env[name] !== undefined);
+}
+
+/** Only a relay started on this host may carry this host's name; over ssh it is a false claim. */
 export function validateFrom(raw?: string): string | undefined {
   if (raw === undefined || raw.trim() === "") return undefined;
   const from = raw.trim();
   if (!FROM_NAME.test(from)) return '"from" must be a sender name and a host, like name@host';
   const host = from.slice(from.lastIndexOf("@") + 1);
-  if (host === defaultSelfName() || host === configuredSelf()) {
+  if (startedOverSsh() && (host === defaultSelfName() || host === configuredSelf())) {
     return `"from" cannot claim this host ("${host}")`;
   }
   return undefined;

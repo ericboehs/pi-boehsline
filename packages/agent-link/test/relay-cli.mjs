@@ -15,6 +15,8 @@ process.env.HOME = home;
 process.env.XDG_RUNTIME_DIR = runtime;
 process.env.XDG_CACHE_HOME = path.join(home, ".cache");
 delete process.env.PI_SUBAGENT_CHILD;
+const SSH_MARKS = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"];
+for (const name of SSH_MARKS) delete process.env[name];
 const REG = path.join(home, ".claude", "sessions");
 mkdirSync(REG, { recursive: true });
 
@@ -156,7 +158,66 @@ test("send reports the receipt, and the receiver sees where it came from", async
   assert.equal(env.fromName, "worker@alpha");
 });
 
-test("a send's from must be name@host, and this host is the one name it cannot claim", async () => {
+/** Run fn the way sshd starts a relay: with its variables set. */
+async function overSsh(fn, env = { SSH_CONNECTION: "203.0.113.7 51234 198.51.100.9 22" }) {
+  Object.assign(process.env, env);
+  try { return await fn(); } finally { for (const name of SSH_MARKS) delete process.env[name]; }
+}
+
+test("a relay started here may carry this host's name, by either of its names", async () => {
+  const last = () => P.stripEnvelope(triage.frames.filter((f) => f.type === "user").at(-1).message.content);
+  const own = `sys-watchdog@${H.defaultSelfName()}`;
+  const sent = await R.runRelay("send", { to: "triage", message: "disk is full", from: own });
+  assert.equal(sent.ok, true, sent.error);
+  assert.equal(last().fromName, own);
+  assert.equal(last().via, undefined, "nothing says it came over ssh");
+
+  const cfg = path.join(home, "hosts-local.json");
+  writeFileSync(cfg, JSON.stringify({ self: "beta", hosts: {} }));
+  process.env.PI_AGENT_LINK_HOSTS = cfg;
+  try {
+    const asked = await R.runRelay("ask", { to: "triage", message: "hi", from: "script@beta" });
+    assert.equal(asked.reply, "PONG-42", asked.error);
+    assert.equal(last().fromName, "script@beta");
+  } finally {
+    delete process.env.PI_AGENT_LINK_HOSTS;
+  }
+});
+
+test("any trace of ssh, even an empty one, refuses this host's name and sends nothing", async () => {
+  const from = `worker@${H.defaultSelfName()}`;
+  const before = triage.frames.length;
+  for (const env of [
+    { SSH_CONNECTION: "203.0.113.7 51234 198.51.100.9 22" }, { SSH_CONNECTION: "" },
+    { SSH_CLIENT: "203.0.113.7 51234 22" }, { SSH_TTY: "/dev/ttys001" },
+  ]) {
+    for (const verb of ["send", "send-exact", "ask"]) {
+      const res = await overSsh(() => R.runRelay(verb, { to: "triage", message: "hi", from }), env);
+      assert.match(res.error ?? "", /"from" cannot claim this host/, `${verb} ${JSON.stringify(env)}`);
+    }
+  }
+  assert.equal(triage.frames.length, before);
+});
+
+test("the relay's own program: this host's name works here and is refused over ssh", async () => {
+  const { spawn } = await import("node:child_process");
+  const bin = path.join(import.meta.dirname, "..", "bin", "pi-agent-link-relay");
+  const from = `sys-watchdog@${H.defaultSelfName()}`;
+  const call = (env) => new Promise((resolve) => {
+    const child = spawn(process.execPath, [bin, "send"], { env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "inherit"] });
+    let out = "";
+    child.stdout.on("data", (chunk) => { out += chunk; });
+    child.on("close", () => resolve(JSON.parse(out)));
+    child.stdin.write(`${JSON.stringify({ to: "triage", message: "disk is full", from })}\n`);
+  });
+  const here = await call({});
+  assert.equal(here.ok, true, here.error);
+  const remote = await call({ SSH_CONNECTION: "203.0.113.7 51234 198.51.100.9 22" });
+  assert.equal(remote.ok, false);
+  assert.match(remote.error, /cannot claim this host/);
+});
+
+test("a send's from must be name@host, and over ssh this host is the one name it cannot claim", async () => {
   for (const from of ["triage", "triage@", "@devbox", "triage@Devbox", "tri\nage@devbox", "triage@dev_box"]) {
     const res = await R.runRelay("send", { to: "triage", message: "hi", from });
     assert.equal(res.ok, false, JSON.stringify(from));
@@ -164,14 +225,14 @@ test("a send's from must be name@host, and this host is the one name it cannot c
   assert.match((await R.runRelay("send", { to: "triage", message: "hi", from: "triage" })).error, /name@host/);
 
   const self = H.defaultSelfName();
-  const claims = await R.runRelay("ask", { to: "triage", message: "hi", from: `worker@${self}` });
+  const claims = await overSsh(() => R.runRelay("ask", { to: "triage", message: "hi", from: `worker@${self}` }));
   assert.match(claims.error, /cannot claim this host/);
 
   const cfg = path.join(home, "hosts-self.json");
   writeFileSync(cfg, JSON.stringify({ self: "beta", hosts: {} }));
   process.env.PI_AGENT_LINK_HOSTS = cfg;
   try {
-    const configured = await R.runRelay("send", { to: "triage", message: "hi", from: "worker@beta" });
+    const configured = await overSsh(() => R.runRelay("send", { to: "triage", message: "hi", from: "worker@beta" }));
     assert.match(configured.error, /cannot claim this host/);
   } finally {
     delete process.env.PI_AGENT_LINK_HOSTS;

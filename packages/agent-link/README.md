@@ -323,8 +323,11 @@ What a cross-host action does:
   the `pi` value through your login shell, so treat `pi` as trusted config: the
   verb is a fixed word and the payload is on stdin, but `pi` itself is a shell
   fragment.
-- The relay only accepts a `from` of the form `name@host`, and refuses one that
-  claims the receiver's own host. The receiving envelope also records
+- The relay only accepts a `from` of the form `name@host`. Started over ssh, it
+  refuses one that claims the receiver's own host; a script on that host may use
+  the host's name when it runs the relay itself (`disk-check@buildbox`). The relay
+  tells the two apart by sshd's variables (`SSH_CONNECTION`, `SSH_CLIENT`,
+  `SSH_TTY`), and any of them counts as ssh. The receiving envelope also records
   `via="<peer address>"` from the ssh connection, for the audit trail.
 
 ### Security across hosts
