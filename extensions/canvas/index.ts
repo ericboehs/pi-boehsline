@@ -1787,9 +1787,7 @@ export function normalizeTree(s: any): string {
  * "Go with option B: <label>"), or copies it.
  */
 export function normalizeOptions(s: any, needs?: string): string {
-  const kind = typeof needs === "string" && needs ? needs : !Array.isArray(s) && typeof s?.needs === "string" ? s.needs : "";
-  if (kind && !(NEEDS_KINDS as readonly string[]).includes(kind)) throw new Error(`needs must be one of ${NEEDS_KINDS.join(", ")}`);
-  const withNeeds = Boolean(kind);
+  const withNeeds = Boolean(needs);
   const opts = Array.isArray(s) ? s : (s?.options ?? (withNeeds ? [] : undefined));
   if (!Array.isArray(opts) || (!withNeeds && opts.length < 2)) throw new Error('options needs at least two: { "options": [{ "label", "summary"?, "pros"?, "cons"?, "scores"?, "recommended"? }] }');
   if (opts.length > (withNeeds ? 3 : 6)) throw new Error(withNeeds ? "options takes at most 3 choices" : "options takes at most 6 choices");

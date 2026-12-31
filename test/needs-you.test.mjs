@@ -249,9 +249,9 @@ test("two calls with the same words make two cards, and the first is over", asyn
 
 test("the canvas tool cannot set needs or over; normalizeOptions allows 0 to 3 with needs", async () => {
   assert.equal(JSON.parse(canvas.normalizeOptions({ question: "Q", options: [] }, "decision")).options.length, 0);
-  assert.equal(JSON.parse(canvas.normalizeOptions({ needs: "ready", question: "Q", options: [] })).options.length, 0);
-  assert.equal(JSON.parse(canvas.normalizeOptions({ needs: "ready", options: ["A", "B", "C"] })).options.length, 3);
-  assert.throws(() => canvas.normalizeOptions({ needs: "ready", options: ["A", "B", "C", "D"] }), /at most 3/);
+  assert.throws(() => canvas.normalizeOptions({ needs: "ready", question: "Q", options: [] }), /at least two/, "a body can't set the kind");
+  assert.equal(JSON.parse(canvas.normalizeOptions({ options: ["A", "B", "C"] }, "ready")).options.length, 3);
+  assert.throws(() => canvas.normalizeOptions({ options: ["A", "B", "C", "D"] }, "ready"), /at most 3/);
   assert.throws(() => canvas.normalizeOptions({ options: ["only"] }), /at least two/);
 
   const h = await mount();
