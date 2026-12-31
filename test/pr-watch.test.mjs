@@ -71,6 +71,25 @@ test('fake 30s join, immutable cursor and cooldown',()=>{
   assert.deepEqual(read(failed({...fail,id:'b'}),329999).lines,[]);
   assert.equal(read(failed({...fail,id:'b'}),330000).lines.length,3);
 });
+test('fake failures report only what fails now, once per check attempt',()=>{
+  const a1={...fail,id:'a1',name:'lint',completedAt:'today'};
+  const a2={...a1,id:'a2',completedAt:'later'};
+  const b={...fail,id:'b',name:'test',completedAt:'today'};
+  const passed={name:'lint',id:'a1',status:'COMPLETED',conclusion:'SUCCESS'};
+  let read=compare();
+  read(pr({statusCheckRollup:[a1,b]}),0);
+  read(pr({statusCheckRollup:[passed,b]}),10000);
+  const lines=read(pr({statusCheckRollup:[passed,b]}),30000).lines;
+  assert.deepEqual(lines.filter(s=>s.startsWith('failed:')),[`failed: "test" ${url}/checks`]);
+  read=compare();
+  read(pr({statusCheckRollup:[a1,b]}),0);
+  read(pr({statusCheckRollup:[a2,b]}),10000);
+  const dup=read(pr({statusCheckRollup:[a2,b]}),30000);
+  assert.deepEqual(dup.lines.filter(s=>s.startsWith('failed:')),[`failed: "lint" ${url}/checks`,`failed: "test" ${url}/checks`]);
+  assert.equal(dup.told.told.length,2);
+  assert.equal(read(pr({statusCheckRollup:[a2,b]}),400000).saved.due,undefined);
+});
+
 test('fake pending waits ten minutes through a comment then collects',()=>{
   const read = compare(), data = failed({state:'PENDING'});
   read(data,0);
@@ -327,8 +346,9 @@ test('fake deadline and outstanding replies survive displacement and reload',asy
 test('fake acknowledgement retains later observations and check attempts',async t=>{
   const w=fakeWorld(t,failed()), h=await boot(w);
   w.pr.comments=[item('Alice')]; await w.tick(30000);
-  w.idle=false; w.pr.comments=[item('Bob')]; w.pr.statusCheckRollup.push({...fail,id:'next',name:'next'}); await h.refresh();
-  assert.equal(w.sent.length,1); h.deliver(w.sent[0]); w.idle=true; w.pr.comments=[]; w.pr.statusCheckRollup=[fail];
+  const next={...fail,id:'next',name:'next'};
+  w.idle=false; w.pr.comments=[item('Bob')]; w.pr.statusCheckRollup.push(next); await h.refresh();
+  assert.equal(w.sent.length,1); h.deliver(w.sent[0]); w.idle=true; w.pr.comments=[]; w.pr.statusCheckRollup=[fail,next];
   await h.refresh(); await w.tick(300000);
   assert.match(w.sent[1].content,/Bob/); assert.match(w.sent[1].content,/next/); assert.doesNotMatch(w.sent[1].content,/Alice|unit/);
 });

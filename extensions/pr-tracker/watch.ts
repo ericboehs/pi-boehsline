@@ -63,8 +63,7 @@ export function news(previous: Saved, pr: Pr, now: number, user = 0): {lines:str
   }
   if (user > (saved.user ?? 0)) { saved.user = user; saved.count = 0; }
   const told = new Set(saved.told);
-  saved.failures = new Map(failed.length && previous.head === saved.head ? previous.failures : undefined);
-  for (const c of failed) saved.failures.set(attempt(c),c);
+  saved.failures = new Map(failed.map(c => [attempt(c), c]));
   for (const id of told) saved.failures.delete(id);
   const fresh = [...saved.failures.values()];
   const report = fresh.length && (saved.count ?? 0) < 3 && (!running || now >= saved.first! + 10 * minute);
