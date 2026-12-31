@@ -25,6 +25,7 @@
 ### Added
 
 - canvas: a pipeline card narrower than 560 px shows a route from top to bottom (stages on one line, lanes as cards with where each stands and a step bar; tap a card for its steps, kept open across updates) instead of the chips-only view; wider cards keep the map. New step status `ask` (waits for you): yellow in the map with a pulse and in the legend only when used, accepted by the tool, drawn as to do by older pages. Tests: `test/canvas-render.test.mjs`, `test/canvas-nav.test.mjs`.
+- quiet, canvas, failover: `notify_user` posts a Needs you `options` card (`needs` kind, `detail`, up to 3 `replies`) through `canvas:put`, then raises attention with `card: <id>` and shows the line at `info` level (`warning` without a card). Replies refuse `/`, `!`, and permission-like wording; refused calls post nothing. The canvas tool ignores `needs` and `over`, a newer `needs` card marks older ones `over`, and removing one emits `quiet:done`. Failover stops post the same card. Tests: `test/needs-you.test.mjs`.
 
 - provider-usage: `/codex-window` and the `provider_usage` tool say when the Codex account has saved resets ("1 saved reset, expires Jan 14"), and nothing at 0. Read only: pi never uses one. Tests: `test/codex-saved.test.mjs`.
 

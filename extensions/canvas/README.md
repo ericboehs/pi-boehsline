@@ -201,7 +201,12 @@ the review prompt — so a renderer never reaches for a page global.
   level open) and show "3 changed · 1 added" while folded. It copies as
   `tree`-command text. `options` puts 2–6 choices side by side as cards
   (A, B, C): a summary, ✓ pros, ✗ cons, a cost, 0–5 score bars per
-  criterion, and at most one Recommended card, outlined. Each card's **Pick**
+  criterion, and at most one Recommended card, outlined. With `needs` (one of
+  `decision`, `blocked`, `deadline`, `ready`, `asked`, `failed`) it takes 0–3
+  choices and is a Needs you card: only `canvas:put` can set `needs` (the tool
+  ignores it and `over`), a new card with `needs` sets `over: true` on every
+  other `needs` entry in the same write, and removing one emits `quiet:done`
+  `{ card }`. Each card's **Pick**
   sends pi a prompt that picks it (its `pick` text, or "Go with option B:
   ..."), or copies it on ⌥-click or once the session has ended; the section copies as markdown. `pdf` and `video` (mp4, m4v, webm,
   mov) copy a file in by `path` (up to 50 and 200 MB) and show it in the

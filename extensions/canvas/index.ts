@@ -37,6 +37,7 @@ import { Type } from "typebox";
 import { describeSchedule, taskLabel, TASK_LABEL_MAX } from "../../packages/scheduler/extensions/lib/schedule-core.ts";
 import { isClaimStale, isDurableTask, registryPath } from "../../packages/scheduler/extensions/lib/task-registry.ts";
 import { continuityId } from "../../lib/fresh.ts";
+import { NEEDS_KINDS } from "../../lib/needs-card.ts";
 import { ActivityTracker } from "../../lib/program-status.ts";
 import { writeAtomic } from "../../lib/fs-util.ts";
 import { LIST_CONFIG, needsConfig, safeGitArgs, safeGitEnv } from "../../lib/safe-git.ts";
@@ -1357,18 +1358,18 @@ export function openTodos(text: string): string[] {
 }
 
 /** The page sorts sections by `at`, newest first; `order` is only in old files. */
-export type Section = { id: string; identity?: string; title: string; kind: string; file: string; at: string; by?: "auto"; order?: number; extra?: string[]; done?: { id: string; op?: string }[] };
+export type Section = { id: string; identity?: string; title: string; kind: string; file: string; at: string; by?: "auto"; order?: number; extra?: string[]; done?: { id: string; op?: string }[]; needs?: string; over?: boolean };
 
-export function postThreadCard(pi: ExtensionAPI, ctx: ExtensionContext, section: Pick<Section, "id" | "kind" | "title" | "identity">, thread: unknown) {
+export function postThreadCard(pi: ExtensionAPI, ctx: ExtensionContext, section: Pick<Section, "id" | "kind" | "title" | "identity" | "needs">, thread: unknown) {
   if (thread !== true) return;
-  const { id, kind, title, identity } = section;
+  const { id, kind, title, identity, needs } = section;
   if (id === "github-pr" && !identity) return;
   const exists = ctx.sessionManager.getBranch().some(entry => {
     if (entry.type !== "custom" || entry.customType !== "canvas-card") return false;
     const data = entry.data as Partial<Section> | undefined;
     return data?.id === id && data.kind === kind && (id !== "github-pr" || data.identity === identity);
   });
-  if (!exists) pi.appendEntry("canvas-card", { id, kind, title, ...(identity ? { identity } : {}) });
+  if (!exists) pi.appendEntry("canvas-card", { id, kind, title, ...(identity ? { identity } : {}), ...(needs ? { needs } : {}) });
 }
 
 export function upsertSection(list: Section[], sec: Section): Section[] {
@@ -1785,10 +1786,13 @@ export function normalizeTree(s: any): string {
  * options array alone. 2 to 6 options; Pick sends pi `pick` (default
  * "Go with option B: <label>"), or copies it.
  */
-export function normalizeOptions(s: any): string {
-  const opts = Array.isArray(s) ? s : s?.options;
-  if (!Array.isArray(opts) || opts.length < 2) throw new Error('options needs at least two: { "options": [{ "label", "summary"?, "pros"?, "cons"?, "scores"?, "recommended"? }] }');
-  if (opts.length > 6) throw new Error("options takes at most 6 choices");
+export function normalizeOptions(s: any, needs?: string): string {
+  const kind = typeof needs === "string" && needs ? needs : !Array.isArray(s) && typeof s?.needs === "string" ? s.needs : "";
+  if (kind && !(NEEDS_KINDS as readonly string[]).includes(kind)) throw new Error(`needs must be one of ${NEEDS_KINDS.join(", ")}`);
+  const withNeeds = Boolean(kind);
+  const opts = Array.isArray(s) ? s : (s?.options ?? (withNeeds ? [] : undefined));
+  if (!Array.isArray(opts) || (!withNeeds && opts.length < 2)) throw new Error('options needs at least two: { "options": [{ "label", "summary"?, "pros"?, "cons"?, "scores"?, "recommended"? }] }');
+  if (opts.length > (withNeeds ? 3 : 6)) throw new Error(withNeeds ? "options takes at most 3 choices" : "options takes at most 6 choices");
   const list = (v: unknown, where: string) => {
     if (v == null) return undefined;
     if (!Array.isArray(v) || v.some((x) => typeof x !== "string")) throw new Error(`${where} must be an array of strings`);
@@ -3057,7 +3061,7 @@ export function normalizeWidget(s: any, signHtml?: ImageSigner, slackCacheDir?: 
  * draws. Throws with a message that says what to fix. `ext` is the source
  * file's extension when the body came from a path (.csv/.tsv for tables).
  */
-export function normalizeSpec(kind: string, text: string, ext = "", signHtml?: ImageSigner): string {
+export function normalizeSpec(kind: string, text: string, ext = "", signHtml?: ImageSigner, needs?: string): string {
   if (kind === "terminal") {
     let s: any;
     try {
@@ -3129,7 +3133,7 @@ export function normalizeSpec(kind: string, text: string, ext = "", signHtml?: I
   if (kind === "pipeline") return normalizePipeline(parseJson(text, "pipeline"));
   if (kind === "kanban") return normalizeKanban(parseJson(text, "kanban"));
   if (kind === "tree") return normalizeTree(parseJson(text, "tree"));
-  if (kind === "options") return normalizeOptions(parseJson(text, "options"));
+  if (kind === "options") return normalizeOptions(parseJson(text, "options"), needs);
   if (kind === "widget") return normalizeWidget(parseJson(text, "widget"), signHtml);
   if (kind === "timeline") {
     const s = parseJson(text, "timeline");
@@ -4039,7 +4043,15 @@ export default function canvas(pi: ExtensionAPI) {
         const listPath = join(d, "sections.json");
         let list = readJson<Section[]>(listPath, []);
         const old = list.find((s) => s.id === id);
-        const tracked = _id === "canvas:put" && id === "github-pr" ? params as { identity?: string; stale?: number | true } : undefined;
+        const fromEvent = _id === "canvas:put";
+        const tracked = fromEvent && id === "github-pr" ? params as { identity?: string; stale?: number | true } : undefined;
+        const extraParams = params as typeof params & { needs?: unknown; over?: unknown };
+        let needs: string | undefined;
+        if (fromEvent && extraParams.needs !== undefined) {
+          if (typeof extraParams.needs !== "string" || !(NEEDS_KINDS as readonly string[]).includes(extraParams.needs)) throw new Error(`needs must be one of ${NEEDS_KINDS.join(", ")}`);
+          needs = extraParams.needs;
+        }
+        const over = fromEvent && extraParams.over === true ? true : undefined;
         if (tracked?.stale) {
           const prior = old?.kind === "widget" && old.file === `${id}.${SPEC_EXT.widget}` ? readJson<Record<string, unknown> | null>(join(d, old.file), null) : null;
           if (!prior || !old || prior.stale) return { content: [], details: { id } };
@@ -4050,6 +4062,11 @@ export default function canvas(pi: ExtensionAPI) {
         if (params.remove) {
           if (old) for (const f of [old.file, ...(old.extra ?? [])]) rmSync(join(d, f), { force: true });
           writeAtomic(listPath, JSON.stringify(list.filter((s) => s.id !== id), null, 2));
+          if (old?.needs) {
+            try {
+              pi.events?.emit?.("quiet:done", { card: id });
+            } catch {}
+          }
           return { content: [{ type: "text" as const, text: `Canvas: removed "${id}". Page: ${url}` }], details: { id, removed: true, url } };
         }
 
@@ -4103,7 +4120,7 @@ export default function canvas(pi: ExtensionAPI) {
           if (!text.trim() && params.kind !== "terminal") throw new Error("body is empty");
           if (Buffer.byteLength(text) > MAX_BODY) throw new Error("body is over 2 MB; write a file and pass path");
           file = `${id}.${SPEC_EXT[params.kind]}`;
-          const spec = normalizeSpec(params.kind, text, ext, imageSigner(sessionId));
+          const spec = normalizeSpec(params.kind, text, ext, imageSigner(sessionId), needs);
           if (old && old.file !== file) rmSync(join(d, old.file), { force: true });
           writeAtomic(join(d, file), spec);
         } else if (params.kind === "diff") {
@@ -4172,13 +4189,21 @@ export default function canvas(pi: ExtensionAPI) {
         }
 
         for (const f of old?.extra ?? []) if (f !== file && !extra.includes(f)) rmSync(join(d, f), { force: true });
-        const sec: Section = { id, ...(tracked?.identity ? { identity: tracked.identity } : {}), title: params.title || old?.title || id, kind: params.kind, file, at: new Date().toISOString(), ...(extra.length ? { extra } : {}) };
+        const sec: Section = { id, ...(tracked?.identity ? { identity: tracked.identity } : {}), title: params.title || old?.title || id, kind: params.kind, file, at: new Date().toISOString(), ...(extra.length ? { extra } : {}), ...(needs ? { needs } : {}), ...(over ? { over } : {}) };
+        const replaced: string[] = [];
+        if (needs) {
+          for (const s of list) {
+            if (s.id === id || !s.needs) continue;
+            if (!s.over) replaced.push(s.title);
+            s.over = true;
+          }
+        }
         list = upsertSection(list, sec);
         writeAtomic(listPath, JSON.stringify(list, null, 2));
-        if (_id === "canvas:put") postThreadCard(pi, ctx, sec, (params as { thread?: boolean }).thread);
+        if (fromEvent) postThreadCard(pi, ctx, sec, (params as { thread?: boolean }).thread);
         return {
           content: [{ type: "text" as const, text: `Canvas: ${old ? "replaced" : "added"} "${id}" (${params.kind}). Page: ${url}#sec-${id}${note}` }],
-          details: { id, kind: params.kind, url },
+          details: { id, kind: params.kind, url, ...(replaced.length ? { replaced } : {}) },
         };
       });
     },

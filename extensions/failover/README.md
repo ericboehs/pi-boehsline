@@ -106,9 +106,10 @@ extension retries after 30 minutes.
 
 ## When it stops
 
-It stops, once, and asks for Eric through quiet's `notify_user` path (the shared
-`quiet:attention` state plus the `Needs you (…): …` line; `ctx.ui.notify` when quiet is not
-loaded):
+It stops, once, and asks for Eric through quiet's `notify_user` path (a Needs you
+`options` card posted through `canvas:put` with `needs` set to `blocked` or `failed`, the
+shared `quiet:attention` state plus the `Needs you (…): …` line, level `info` with a card
+and `warning` without one; `ctx.ui.notify` when quiet is not loaded):
 
 - the whole chain is exhausted or has no usable model left,
 - the switch budget (`maxSwitches`) is spent,
@@ -118,7 +119,7 @@ It never loops: each failed or skipped model leaves the chain, and the budget is
 task, not per agent run. A wake does not reset it (a `continue` buys no extra switches), and a
 message Eric types starts a new task with a fresh budget and clears the stopped-work state. If
 the chain runs out on the model it started from, there is no switch to come back from and so no
-timer: the one line is the whole signal.
+timer: the card and its line are the whole signal.
 
 ## Tests
 

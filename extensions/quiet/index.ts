@@ -24,8 +24,9 @@
  * globalThis[Symbol.for("pi-boehsline.quiet")], so tmux-attention and
  * botsun-owner need no import:
  *   - "quiet:run"      { quiet: boolean }                       on agent_start, and on a flip
- *   - "quiet:attention" { kind, text, at, source? } | null     set, and null when cleared
+ *   - "quiet:attention" { kind, text, at, source?, card? } | null  set, and null when cleared
  *   - "quiet:mine"     {}                                       another extension marks Eric's next input
+ *   - "quiet:done"     { card }                                 a needs card was removed
  *   - "quiet:split"    { quiet: true }                          a background message joined his run
  *
  * A split: a background message (a bg job's result, a subagent's: pi.sendMessage, role
@@ -39,6 +40,7 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { agentDir } from "../../lib/agent-dir.ts";
+import { postNeedsCard } from "../../lib/needs-card.ts";
 import { ownerName } from "../../lib/owner-name.ts";
 import { oneLine, textOf } from "../../lib/text.ts";
 
@@ -50,6 +52,7 @@ export const RUN_EVENT = "quiet:run";
 export const SPLIT_EVENT = "quiet:split";
 export const ATTENTION_EVENT = "quiet:attention";
 export const MINE_EVENT = "quiet:mine";
+export const DONE_EVENT = "quiet:done";
 export const STATE_KEY = Symbol.for("pi-boehsline.quiet");
 
 export const KINDS = ["ready", "decision", "blocked", "failed", "deadline", "asked"] as const;
@@ -60,6 +63,7 @@ export interface Attention {
   text: string;
   at: number;
   source?: "tool" | "classifier";
+  card?: string;
 }
 
 export interface QuietSnapshot {
@@ -255,8 +259,8 @@ export default function quiet(pi: ExtensionAPI): void {
     emit(ATTENTION_EVENT, attention ? { ...attention } : null);
   };
 
-  const setAttention = (kind: Kind, text: string, source: Attention["source"]) => {
-    const attention: Attention = { kind, text, at: Date.now(), ...(source ? { source } : {}) };
+  const setAttention = (kind: Kind, text: string, source: Attention["source"], card?: string) => {
+    const attention: Attention = { kind, text, at: Date.now(), ...(source ? { source } : {}), ...(card ? { card } : {}) };
     publishAttention(attention);
     return attention;
   };
@@ -310,6 +314,11 @@ export default function quiet(pi: ExtensionAPI): void {
   // within MARK_TTL_MS consumes it.
   pi.events.on(MINE_EVENT, () => {
     mineMarkAt = Date.now();
+  });
+
+  pi.events.on(DONE_EVENT, (event: unknown) => {
+    const card = (event as { card?: unknown } | null)?.card;
+    if (typeof card === "string" && snapshot.attention?.card === card) clearAttention();
   });
 
   pi.on("input", (event) => {
@@ -441,7 +450,7 @@ export default function quiet(pi: ExtensionAPI): void {
     name: "notify_user",
     label: "Notify user",
     description:
-      `Ask for ${ownerName()}'s attention only when they are needed: something ready to test, a decision, a blocker, a failure, a deadline, or something they asked to hear about. Never use it for progress or a summary. In a run ${ownerName()} started, the reply itself reaches them, so it is rarely needed there.`,
+      `Ask for ${ownerName()}'s attention only when they are needed: something ready to test, a decision, a blocker, a failure, a deadline, or something they asked to hear about. Never use it for progress or a summary. In a run ${ownerName()} started, the reply itself reaches them, so it is rarely needed there. For a decision give 2 or 3 replies that make sense alone ("Yes, install the relay", not "Yes"); a tapped reply arrives as the user's message with exactly those words.`,
     promptSnippet: `notify_user: quietly ask for ${ownerName()} when a background run needs them`,
     parameters: Type.Object({
       kind: StringEnum(KINDS, { description: `Why ${ownerName()} is needed` }),
@@ -450,29 +459,68 @@ export default function quiet(pi: ExtensionAPI): void {
         maxLength: 140,
         description: "One line, 1-140 characters, saying what they need to know",
       }),
+      detail: Type.Optional(Type.String({
+        maxLength: 200,
+        description: "Optional detail: one or two sentences, up to 200 characters; line breaks become spaces",
+      })),
+      replies: Type.Optional(Type.Array(Type.String({ maxLength: 40 }), {
+        maxItems: 3,
+        description: "Optional 0-3 replies, one line, up to 40 characters each, all different; a reply cannot start with / or ! or with allow, approve, deny or always allow",
+      })),
     }),
     async execute(_toolCallId, params, _signal, _update, ctx) {
-      if (!isKind(params.kind)) {
-        return { content: [{ type: "text" as const, text: `notify_user: kind must be one of ${KINDS.join(", ")}` }], details: undefined };
-      }
-      if (typeof params.text !== "string" || /[\r\n]/.test(params.text)) {
-        return { content: [{ type: "text" as const, text: "notify_user: text must be one line" }], details: undefined };
-      }
+      const refused = (why: string) => ({ content: [{ type: "text" as const, text: `notify_user: ${why}` }], details: undefined });
+      if (!isKind(params.kind)) return refused(`kind must be one of ${KINDS.join(", ")}`);
+      if (typeof params.text !== "string" || /[\r\n]/.test(params.text)) return refused("text must be one line");
       const text = params.text.trim();
-      if (!text || text.length > 140) {
-        return { content: [{ type: "text" as const, text: "notify_user: text must be 1-140 characters" }], details: undefined };
+      if (!text || text.length > 140) return refused("text must be 1-140 characters");
+
+      let detail: string | undefined;
+      if (params.detail !== undefined && params.detail !== null) {
+        if (typeof params.detail !== "string") return refused("detail must be text");
+        detail = params.detail.replace(/\r\n|\r|\n/g, " ").trim();
+        if (detail.length > 200) return refused("detail must be at most 200 characters");
+        if (!detail) detail = undefined;
       }
-      setAttention(params.kind, text, undefined);
+
+      const replies: string[] = [];
+      if (params.replies !== undefined && params.replies !== null) {
+        if (!Array.isArray(params.replies)) return refused("replies must be a list of up to 3 strings");
+        if (params.replies.length > 3) return refused("replies takes at most 3 strings");
+        const seen = new Set<string>();
+        for (const raw of params.replies) {
+          if (typeof raw !== "string") return refused("replies must be strings");
+          if (/[\r\n]/.test(raw)) return refused("each reply must be one line");
+          const reply = raw.trim();
+          if (!reply || reply.length > 40) return refused("each reply must be 1-40 characters");
+          if (reply.startsWith("/") || reply.startsWith("!")) return refused("a reply cannot start with / or !");
+          if (/^(?:always\s+allow|allow|approve|deny)\b/i.test(reply)) return refused("a reply cannot sound like a permission prompt");
+          const key = reply.toLowerCase();
+          if (seen.has(key)) return refused("replies must all be different");
+          seen.add(key);
+          replies.push(reply);
+        }
+      }
+
+      const card = await postNeedsCard(pi, ctx, { kind: params.kind, text, detail, replies });
+      const cardId = card?.id;
+      setAttention(params.kind, text, undefined, cardId);
       notifiedThisRun = true;
       notifiedLine = { kind: params.kind, text };
       try {
-        ctx?.ui?.notify(`Needs you (${params.kind}): ${text}`, "warning");
+        ctx?.ui?.notify(`Needs you (${params.kind}): ${text}`, cardId ? "info" : "warning");
       } catch {
         // The attention event still carries it.
       }
+      let answer = `Notified ${ownerName()} (${params.kind}): ${text}`;
+      if (cardId) {
+        answer += ` Card: ${cardId}.`;
+        for (const title of card?.replaced ?? []) answer += ` It replaced your earlier question "${title}". If you still need that answer too, ask both in one card.`;
+        answer += " If it no longer matters, remove: true. This card is a note, not an approval.";
+      }
       return {
-        content: [{ type: "text" as const, text: `Notified ${ownerName()} (${params.kind}): ${text}` }],
-        details: { kind: params.kind, text },
+        content: [{ type: "text" as const, text: answer }],
+        details: { kind: params.kind, text, ...(cardId ? { card: cardId } : {}) },
       };
     },
   });

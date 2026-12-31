@@ -1,0 +1,963 @@
+{
+  "about": "Made-up cards. The same file in Botsun and pi-boehsline: change it in ~/tmp/lanes/needs-you, never in one repo.",
+  "kinds": {
+    "decision": {
+      "word": "Your decision",
+      "color": "orange",
+      "push": "needs a decision"
+    },
+    "blocked": {
+      "word": "Waiting for you",
+      "color": "orange",
+      "push": "blocked"
+    },
+    "deadline": {
+      "word": "Deadline",
+      "color": "orange",
+      "push": "deadline"
+    },
+    "ready": {
+      "word": "Ready for you",
+      "color": "green",
+      "push": "ready to test"
+    },
+    "asked": {
+      "word": "You asked for this",
+      "color": "green",
+      "push": "update"
+    },
+    "failed": {
+      "word": "Something failed",
+      "color": "red",
+      "push": "failed"
+    }
+  },
+  "notify": [
+    {
+      "name": "a decision with two replies",
+      "call": {
+        "kind": "decision",
+        "text": "Install the relay on Home Assistant?",
+        "detail": "I back it up first, then install the add-on. It isn't connected to anything yet.",
+        "replies": [
+          "Yes, install the relay",
+          "Not now"
+        ]
+      },
+      "section": {
+        "id": "needs-m3k7q2x1",
+        "title": "Install the relay on Home Assistant?",
+        "kind": "options",
+        "file": "needs-m3k7q2x1.options",
+        "needs": "decision"
+      },
+      "body": {
+        "question": "Install the relay on Home Assistant?",
+        "caption": "I back it up first, then install the add-on. It isn't connected to anything yet.",
+        "options": [
+          {
+            "label": "Yes, install the relay",
+            "pick": "Yes, install the relay"
+          },
+          {
+            "label": "Not now",
+            "pick": "Not now"
+          }
+        ]
+      },
+      "question": {
+        "session": "s-1",
+        "section": "needs-m3k7q2x1",
+        "version": 1767112000000,
+        "needs": "decision",
+        "ask": "beaac436eeca26f2",
+        "question": "Install the relay on Home Assistant?",
+        "why": "I back it up first, then install the add-on. It isn't connected to anything yet.",
+        "options": [
+          {
+            "label": "Yes, install the relay",
+            "prompt": "Yes, install the relay"
+          },
+          {
+            "label": "Not now",
+            "prompt": "Not now"
+          }
+        ]
+      },
+      "card": {
+        "word": "Your decision",
+        "color": "orange",
+        "question": "Install the relay on Home Assistant?",
+        "detail": "I back it up first, then install the add-on. It isn't connected to anything yet.",
+        "buttons": [
+          "Yes, install the relay",
+          "Not now"
+        ],
+        "own": "Answer in my own words"
+      },
+      "slim": {
+        "text": "Install the relay on Home Assistant?",
+        "action": "Answer"
+      },
+      "push": "Sol relay: needs a decision: Install the relay on Home Assistant?"
+    },
+    {
+      "name": "ready, with replies",
+      "call": {
+        "kind": "ready",
+        "text": "Pixel build 85 is ready",
+        "detail": "Connect the Pixel to the Mac and close Botsun there. It then installs by itself.",
+        "replies": [
+          "It's connected",
+          "Later"
+        ]
+      },
+      "section": {
+        "id": "needs-m3k7q2x1",
+        "title": "Pixel build 85 is ready",
+        "kind": "options",
+        "file": "needs-m3k7q2x1.options",
+        "needs": "ready"
+      },
+      "body": {
+        "question": "Pixel build 85 is ready",
+        "caption": "Connect the Pixel to the Mac and close Botsun there. It then installs by itself.",
+        "options": [
+          {
+            "label": "It's connected",
+            "pick": "It's connected"
+          },
+          {
+            "label": "Later",
+            "pick": "Later"
+          }
+        ]
+      },
+      "question": {
+        "session": "s-1",
+        "section": "needs-m3k7q2x1",
+        "version": 1767112000000,
+        "needs": "ready",
+        "ask": "3071a0eadc706cea",
+        "question": "Pixel build 85 is ready",
+        "why": "Connect the Pixel to the Mac and close Botsun there. It then installs by itself.",
+        "options": [
+          {
+            "label": "It's connected",
+            "prompt": "It's connected"
+          },
+          {
+            "label": "Later",
+            "prompt": "Later"
+          }
+        ]
+      },
+      "card": {
+        "word": "Ready for you",
+        "color": "green",
+        "question": "Pixel build 85 is ready",
+        "detail": "Connect the Pixel to the Mac and close Botsun there. It then installs by itself.",
+        "buttons": [
+          "It's connected",
+          "Later"
+        ],
+        "own": "Answer in my own words"
+      },
+      "slim": {
+        "text": "Pixel build 85 is ready",
+        "action": "Answer"
+      },
+      "push": "Sol relay: ready to test: Pixel build 85 is ready"
+    },
+    {
+      "name": "failed, with replies",
+      "call": {
+        "kind": "failed",
+        "text": "The upload to the App Store failed",
+        "detail": "Apple says the certificate has expired. I can't renew it without you.",
+        "replies": [
+          "Try again",
+          "Leave it for now"
+        ]
+      },
+      "section": {
+        "id": "needs-m3k7q2x1",
+        "title": "The upload to the App Store failed",
+        "kind": "options",
+        "file": "needs-m3k7q2x1.options",
+        "needs": "failed"
+      },
+      "body": {
+        "question": "The upload to the App Store failed",
+        "caption": "Apple says the certificate has expired. I can't renew it without you.",
+        "options": [
+          {
+            "label": "Try again",
+            "pick": "Try again"
+          },
+          {
+            "label": "Leave it for now",
+            "pick": "Leave it for now"
+          }
+        ]
+      },
+      "question": {
+        "session": "s-1",
+        "section": "needs-m3k7q2x1",
+        "version": 1767112000000,
+        "needs": "failed",
+        "ask": "cda3acb41a718bd5",
+        "question": "The upload to the App Store failed",
+        "why": "Apple says the certificate has expired. I can't renew it without you.",
+        "options": [
+          {
+            "label": "Try again",
+            "prompt": "Try again"
+          },
+          {
+            "label": "Leave it for now",
+            "prompt": "Leave it for now"
+          }
+        ]
+      },
+      "card": {
+        "word": "Something failed",
+        "color": "red",
+        "question": "The upload to the App Store failed",
+        "detail": "Apple says the certificate has expired. I can't renew it without you.",
+        "buttons": [
+          "Try again",
+          "Leave it for now"
+        ],
+        "own": "Answer in my own words"
+      },
+      "slim": {
+        "text": "The upload to the App Store failed",
+        "action": "Answer"
+      },
+      "push": "Sol relay: failed: The upload to the App Store failed"
+    },
+    {
+      "name": "three replies",
+      "call": {
+        "kind": "blocked",
+        "text": "Which computer should run the tests tonight?",
+        "replies": [
+          "gfew",
+          "coop",
+          "Neither"
+        ]
+      },
+      "section": {
+        "id": "needs-m3k7q2x1",
+        "title": "Which computer should run the tests tonight?",
+        "kind": "options",
+        "file": "needs-m3k7q2x1.options",
+        "needs": "blocked"
+      },
+      "body": {
+        "question": "Which computer should run the tests tonight?",
+        "options": [
+          {
+            "label": "gfew",
+            "pick": "gfew"
+          },
+          {
+            "label": "coop",
+            "pick": "coop"
+          },
+          {
+            "label": "Neither",
+            "pick": "Neither"
+          }
+        ]
+      },
+      "question": {
+        "session": "s-1",
+        "section": "needs-m3k7q2x1",
+        "version": 1767112000000,
+        "needs": "blocked",
+        "ask": "74fc9dfc1dca1206",
+        "question": "Which computer should run the tests tonight?",
+        "why": "",
+        "options": [
+          {
+            "label": "gfew",
+            "prompt": "gfew"
+          },
+          {
+            "label": "coop",
+            "prompt": "coop"
+          },
+          {
+            "label": "Neither",
+            "prompt": "Neither"
+          }
+        ]
+      },
+      "card": {
+        "word": "Waiting for you",
+        "color": "orange",
+        "question": "Which computer should run the tests tonight?",
+        "detail": null,
+        "buttons": [
+          "gfew",
+          "coop",
+          "Neither"
+        ],
+        "own": "Answer in my own words"
+      },
+      "slim": {
+        "text": "Which computer should run the tests tonight?",
+        "action": "Answer"
+      },
+      "push": "Sol relay: blocked: Which computer should run the tests tonight?"
+    },
+    {
+      "name": "one reply",
+      "call": {
+        "kind": "deadline",
+        "text": "The form is due at 5 PM",
+        "replies": [
+          "I sent it"
+        ]
+      },
+      "section": {
+        "id": "needs-m3k7q2x1",
+        "title": "The form is due at 5 PM",
+        "kind": "options",
+        "file": "needs-m3k7q2x1.options",
+        "needs": "deadline"
+      },
+      "body": {
+        "question": "The form is due at 5 PM",
+        "options": [
+          {
+            "label": "I sent it",
+            "pick": "I sent it"
+          }
+        ]
+      },
+      "question": {
+        "session": "s-1",
+        "section": "needs-m3k7q2x1",
+        "version": 1767112000000,
+        "needs": "deadline",
+        "ask": "377086f35bc9cb40",
+        "question": "The form is due at 5 PM",
+        "why": "",
+        "options": [
+          {
+            "label": "I sent it",
+            "prompt": "I sent it"
+          }
+        ]
+      },
+      "card": {
+        "word": "Deadline",
+        "color": "orange",
+        "question": "The form is due at 5 PM",
+        "detail": null,
+        "buttons": [
+          "I sent it"
+        ],
+        "own": "Answer in my own words"
+      },
+      "slim": {
+        "text": "The form is due at 5 PM",
+        "action": "Answer"
+      },
+      "push": "Sol relay: deadline: The form is due at 5 PM"
+    },
+    {
+      "name": "an old call with only text",
+      "call": {
+        "kind": "failed",
+        "text": "Upload to the App Store failed: certificate expired."
+      },
+      "section": {
+        "id": "needs-m3k7q2x1",
+        "title": "Upload to the App Store failed: certificate expired.",
+        "kind": "options",
+        "file": "needs-m3k7q2x1.options",
+        "needs": "failed"
+      },
+      "body": {
+        "question": "Upload to the App Store failed: certificate expired.",
+        "options": []
+      },
+      "question": {
+        "session": "s-1",
+        "section": "needs-m3k7q2x1",
+        "version": 1767112000000,
+        "needs": "failed",
+        "ask": "35273638942f5aa6",
+        "question": "Upload to the App Store failed: certificate expired.",
+        "why": "",
+        "options": []
+      },
+      "card": {
+        "word": "Something failed",
+        "color": "red",
+        "question": "Upload to the App Store failed: certificate expired.",
+        "detail": null,
+        "buttons": [
+          "Got it"
+        ],
+        "own": "Answer in my own words"
+      },
+      "slim": {
+        "text": "Upload to the App Store failed: certificate expired.",
+        "action": "Show"
+      },
+      "push": "Sol relay: failed: Upload to the App Store failed: certificate expired."
+    },
+    {
+      "name": "an old question with only text",
+      "call": {
+        "kind": "decision",
+        "text": "OK for me to back up HA and install the add-on? Reply \"yes, install the relay\""
+      },
+      "section": {
+        "id": "needs-m3k7q2x1",
+        "title": "OK for me to back up HA and install the add-on? Reply \"yes, install the relay\"",
+        "kind": "options",
+        "file": "needs-m3k7q2x1.options",
+        "needs": "decision"
+      },
+      "body": {
+        "question": "OK for me to back up HA and install the add-on? Reply \"yes, install the relay\"",
+        "options": []
+      },
+      "question": {
+        "session": "s-1",
+        "section": "needs-m3k7q2x1",
+        "version": 1767112000000,
+        "needs": "decision",
+        "ask": "deec3bf543cb232c",
+        "question": "OK for me to back up HA and install the add-on? Reply \"yes, install the relay\"",
+        "why": "",
+        "options": []
+      },
+      "card": {
+        "word": "Your decision",
+        "color": "orange",
+        "question": "OK for me to back up HA and install the add-on? Reply \"yes, install the relay\"",
+        "detail": null,
+        "buttons": [
+          "Got it"
+        ],
+        "own": "Answer in my own words"
+      },
+      "slim": {
+        "text": "OK for me to back up HA and install the add-on? Reply \"yes, install the relay\"",
+        "action": "Show"
+      },
+      "push": "Sol relay: needs a decision: OK for me to back up HA and install the add-on? Reply \"yes, install the relay\""
+    },
+    {
+      "name": "accents, quotes and markup stay plain text",
+      "call": {
+        "kind": "asked",
+        "text": "Café \"Blå\" <b>opens</b> at 7 & closes at 9",
+        "replies": [
+          "Danke, süß"
+        ]
+      },
+      "section": {
+        "id": "needs-m3k7q2x1",
+        "title": "Café \"Blå\" <b>opens</b> at 7 & closes at 9",
+        "kind": "options",
+        "file": "needs-m3k7q2x1.options",
+        "needs": "asked"
+      },
+      "body": {
+        "question": "Café \"Blå\" <b>opens</b> at 7 & closes at 9",
+        "options": [
+          {
+            "label": "Danke, süß",
+            "pick": "Danke, süß"
+          }
+        ]
+      },
+      "question": {
+        "session": "s-1",
+        "section": "needs-m3k7q2x1",
+        "version": 1767112000000,
+        "needs": "asked",
+        "ask": "1bc2549ccb2ac162",
+        "question": "Café \"Blå\" <b>opens</b> at 7 & closes at 9",
+        "why": "",
+        "options": [
+          {
+            "label": "Danke, süß",
+            "prompt": "Danke, süß"
+          }
+        ]
+      },
+      "card": {
+        "word": "You asked for this",
+        "color": "green",
+        "question": "Café \"Blå\" <b>opens</b> at 7 & closes at 9",
+        "detail": null,
+        "buttons": [
+          "Danke, süß"
+        ],
+        "own": "Answer in my own words"
+      },
+      "slim": {
+        "text": "Café \"Blå\" <b>opens</b> at 7 & closes at 9",
+        "action": "Answer"
+      },
+      "push": "Sol relay: update: Café \"Blå\" <b>opens</b> at 7 & closes at 9"
+    }
+  ],
+  "refused": [
+    {
+      "name": "blank text",
+      "call": {
+        "kind": "ready",
+        "text": "  "
+      }
+    },
+    {
+      "name": "text of two lines",
+      "call": {
+        "kind": "ready",
+        "text": "one\ntwo"
+      }
+    },
+    {
+      "name": "text over 140 characters",
+      "call": {
+        "kind": "ready",
+        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "name": "detail over 200 characters",
+      "call": {
+        "kind": "ready",
+        "text": "Done",
+        "detail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "name": "four replies",
+      "call": {
+        "kind": "decision",
+        "text": "Install the relay on Home Assistant?",
+        "detail": "I back it up first, then install the add-on. It isn't connected to anything yet.",
+        "replies": [
+          "A",
+          "B",
+          "C",
+          "D"
+        ]
+      }
+    },
+    {
+      "name": "a blank reply",
+      "call": {
+        "kind": "decision",
+        "text": "Install the relay on Home Assistant?",
+        "detail": "I back it up first, then install the add-on. It isn't connected to anything yet.",
+        "replies": [
+          "Yes",
+          " "
+        ]
+      }
+    },
+    {
+      "name": "a reply of two lines",
+      "call": {
+        "kind": "decision",
+        "text": "Install the relay on Home Assistant?",
+        "detail": "I back it up first, then install the add-on. It isn't connected to anything yet.",
+        "replies": [
+          "Yes\nand more"
+        ]
+      }
+    },
+    {
+      "name": "a reply over 40 characters",
+      "call": {
+        "kind": "decision",
+        "text": "Install the relay on Home Assistant?",
+        "detail": "I back it up first, then install the add-on. It isn't connected to anything yet.",
+        "replies": [
+          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        ]
+      }
+    },
+    {
+      "name": "the same reply twice",
+      "call": {
+        "kind": "decision",
+        "text": "Install the relay on Home Assistant?",
+        "detail": "I back it up first, then install the add-on. It isn't connected to anything yet.",
+        "replies": [
+          "Yes",
+          "yes "
+        ]
+      }
+    },
+    {
+      "name": "a reply that would be a command",
+      "call": {
+        "kind": "decision",
+        "text": "Install the relay on Home Assistant?",
+        "detail": "I back it up first, then install the add-on. It isn't connected to anything yet.",
+        "replies": [
+          "/reload",
+          "No"
+        ]
+      }
+    },
+    {
+      "name": "a reply that would run in the shell",
+      "call": {
+        "kind": "decision",
+        "text": "Install the relay on Home Assistant?",
+        "detail": "I back it up first, then install the add-on. It isn't connected to anything yet.",
+        "replies": [
+          "!ls",
+          "No"
+        ]
+      }
+    },
+    {
+      "name": "a reply that sounds like a permission prompt",
+      "call": {
+        "kind": "decision",
+        "text": "Install the relay on Home Assistant?",
+        "detail": "I back it up first, then install the add-on. It isn't connected to anything yet.",
+        "replies": [
+          "Allow",
+          "Deny"
+        ]
+      }
+    },
+    {
+      "name": "the same with more words",
+      "call": {
+        "kind": "decision",
+        "text": "Install the relay on Home Assistant?",
+        "detail": "I back it up first, then install the add-on. It isn't connected to anything yet.",
+        "replies": [
+          "Approve once",
+          "No"
+        ]
+      }
+    }
+  ],
+  "states": [
+    {
+      "name": "open",
+      "question": true,
+      "row": null,
+      "expect": {
+        "draw": "card",
+        "slim": true
+      }
+    },
+    {
+      "name": "the list hasn't come yet",
+      "question": false,
+      "row": null,
+      "expect": {
+        "draw": "title",
+        "slim": false
+      }
+    },
+    {
+      "name": "answered with a button",
+      "question": false,
+      "row": {
+        "session": "s-1",
+        "id": "needs-m3k7q2x1",
+        "title": "Install the relay on Home Assistant?",
+        "kind": "options",
+        "version": 1767112000000,
+        "answered": {
+          "picked": 0,
+          "text": "Yes, install the relay"
+        }
+      },
+      "expect": {
+        "draw": "line",
+        "words": "You answered: Yes, install the relay",
+        "slim": false
+      }
+    },
+    {
+      "name": "answered in his own words",
+      "question": false,
+      "row": {
+        "session": "s-1",
+        "id": "needs-m3k7q2x1",
+        "title": "Install the relay on Home Assistant?",
+        "kind": "options",
+        "version": 1767112000000,
+        "answered": {
+          "text": "yes but only after the backup"
+        }
+      },
+      "expect": {
+        "draw": "line",
+        "words": "You answered: yes but only after the backup",
+        "slim": false
+      }
+    },
+    {
+      "name": "Got it, or swiped away",
+      "question": false,
+      "row": {
+        "session": "s-1",
+        "id": "needs-m3k7q2x1",
+        "title": "Install the relay on Home Assistant?",
+        "kind": "options",
+        "version": 1767112000000,
+        "archived": true
+      },
+      "expect": {
+        "draw": "line",
+        "words": null,
+        "slim": false
+      }
+    },
+    {
+      "name": "a newer one took its place, or the agent closed it",
+      "question": false,
+      "row": {
+        "session": "s-1",
+        "id": "needs-m3k7q2x1",
+        "title": "Install the relay on Home Assistant?",
+        "kind": "options",
+        "version": 1767112000000,
+        "over": true
+      },
+      "expect": {
+        "draw": "line",
+        "words": null,
+        "slim": false
+      }
+    },
+    {
+      "name": "a row about an older version closes nothing",
+      "question": false,
+      "row": {
+        "session": "s-1",
+        "id": "needs-m3k7q2x1",
+        "title": "Install the relay on Home Assistant?",
+        "version": 1767111999999,
+        "archived": true
+      },
+      "expect": {
+        "draw": "title",
+        "slim": false
+      }
+    }
+  ],
+  "taps": [
+    {
+      "name": "a reply",
+      "card": "a decision with two replies",
+      "button": "Not now",
+      "message": "Not now",
+      "pick": {
+        "section": "needs-m3k7q2x1",
+        "ask": "beaac436eeca26f2"
+      },
+      "mark": null
+    },
+    {
+      "name": "Got it",
+      "card": "an old call with only text",
+      "button": "Got it",
+      "message": null,
+      "pick": null,
+      "mark": {
+        "session": "s-1",
+        "section": "needs-m3k7q2x1",
+        "version": 1767112000000,
+        "archived": true
+      }
+    },
+    {
+      "name": "his own words",
+      "card": "a decision with two replies",
+      "button": "Answer in my own words",
+      "message": null,
+      "pick": null,
+      "mark": null,
+      "opens": "chat with the keyboard"
+    }
+  ],
+  "home": [
+    {
+      "name": "nothing waits",
+      "questions": [],
+      "asking": 0,
+      "cards": 0,
+      "more": false,
+      "expect": {
+        "top": null,
+        "line": null
+      }
+    },
+    {
+      "name": "one question",
+      "questions": [
+        {
+          "session": "house",
+          "section": "porch",
+          "version": 1767112000001,
+          "ask": "446c57684c6b1a6e",
+          "question": "How deep should the south porch be?",
+          "why": "",
+          "options": [
+            {
+              "label": "8 feet",
+              "prompt": "8 feet"
+            },
+            {
+              "label": "10 feet",
+              "prompt": "10 feet"
+            }
+          ]
+        }
+      ],
+      "asking": 0,
+      "cards": 0,
+      "more": false,
+      "expect": {
+        "top": "porch",
+        "line": null
+      }
+    },
+    {
+      "name": "a Needs you goes before an older ordinary question, the oldest of each first",
+      "questions": [
+        {
+          "session": "house",
+          "section": "porch",
+          "version": 1767112000001,
+          "ask": "446c57684c6b1a6e",
+          "question": "How deep should the south porch be?",
+          "why": "",
+          "options": [
+            {
+              "label": "8 feet",
+              "prompt": "8 feet"
+            },
+            {
+              "label": "10 feet",
+              "prompt": "10 feet"
+            }
+          ]
+        },
+        {
+          "session": "botsun",
+          "section": "needs-a",
+          "version": 1767112000009,
+          "needs": "ready",
+          "ask": "188df75de269e57a",
+          "question": "Pixel build 85 is ready",
+          "why": "",
+          "options": []
+        },
+        {
+          "session": "sol",
+          "section": "needs-b",
+          "version": 1767112000005,
+          "needs": "decision",
+          "ask": "beaac436eeca26f2",
+          "question": "Install the relay on Home Assistant?",
+          "why": "",
+          "options": [
+            {
+              "label": "Yes, install the relay",
+              "prompt": "Yes, install the relay"
+            },
+            {
+              "label": "Not now",
+              "prompt": "Not now"
+            }
+          ]
+        }
+      ],
+      "asking": 0,
+      "cards": 7,
+      "more": false,
+      "expect": {
+        "top": "needs-b",
+        "line": "2 more waiting, 7 new cards"
+      }
+    },
+    {
+      "name": "one new card",
+      "questions": [],
+      "asking": 0,
+      "cards": 1,
+      "more": false,
+      "expect": {
+        "top": null,
+        "line": "1 new card"
+      }
+    },
+    {
+      "name": "only a chat that is asking",
+      "questions": [],
+      "asking": 1,
+      "cards": 0,
+      "more": false,
+      "expect": {
+        "top": null,
+        "line": "1 waiting"
+      }
+    },
+    {
+      "name": "a question and a chat that is asking",
+      "questions": [
+        {
+          "session": "sol",
+          "section": "needs-b",
+          "version": 1767112000005,
+          "needs": "decision",
+          "ask": "beaac436eeca26f2",
+          "question": "Install the relay on Home Assistant?",
+          "why": "",
+          "options": [
+            {
+              "label": "Yes, install the relay",
+              "prompt": "Yes, install the relay"
+            },
+            {
+              "label": "Not now",
+              "prompt": "Not now"
+            }
+          ]
+        }
+      ],
+      "asking": 1,
+      "cards": 0,
+      "more": false,
+      "expect": {
+        "top": "needs-b",
+        "line": "1 more waiting"
+      }
+    },
+    {
+      "name": "a cut list",
+      "questions": [],
+      "asking": 0,
+      "cards": 480,
+      "more": true,
+      "expect": {
+        "top": null,
+        "line": "480+ new cards"
+      }
+    }
+  ]
+}

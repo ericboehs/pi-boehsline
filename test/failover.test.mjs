@@ -283,7 +283,7 @@ function mount({
 		fireTimers: async () => {
 			const pending = timers.filter((timer) => !timer.cleared);
 			timers.length = 0;
-			for (const timer of pending) timer.handler();
+			for (const timer of pending) await timer.handler();
 			await flush();
 			return pending;
 		},

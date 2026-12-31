@@ -33,10 +33,13 @@ No imports between extensions. Subscribe on `pi.events`:
 
 - `quiet:run` — `{ quiet: boolean }` on `agent_start`, and again if the run
   flips to Eric's.
-- `quiet:attention` — `{ kind, text, at }` when attention is raised, `null`
-  when Eric's next input clears it. A classifier result also carries
-  `source: "classifier"`.
+- `quiet:attention` — `{ kind, text, at, card? }` when attention is raised,
+  `null` when Eric's next input clears it. A classifier result also carries
+  `source: "classifier"`. `card` is the id of the Needs you card when one was
+  posted.
 - `quiet:mine` — emitted by another extension to mark its next input as Eric's.
+- `quiet:done` — `{ card }` when a Needs you card is removed; quiet clears its
+  attention if it carries that id.
 
 A late subscriber can read `globalThis[Symbol.for("pi-boehsline.quiet")]`, which
 is `{ quiet, attention }`. `quiet` reflects the most recent run (it is not
@@ -49,14 +52,23 @@ the right answer); `attention` is the current attention or `null`.
 | --- | --- |
 | `kind` | `ready`, `decision`, `blocked`, `failed`, `deadline`, `asked` |
 | `text` | one line, 1–140 characters |
+| `detail` | optional, up to 200 characters; line breaks become spaces |
+| `replies` | optional, 0–3 one-line strings up to 40 characters, all different (case and outer spaces ignored); no reply may start with `/`, `!`, `allow`, `approve`, `deny` or `always allow` |
 
 Use it only when Eric is needed: something ready to test, a decision, a blocker,
 a failure, a deadline, or something he asked to hear about. Never for progress.
 In a run Eric started, the reply itself reaches him, so it is rarely needed
-there.
+there. For a decision give 2 or 3 replies that make sense alone ("Yes, install
+the relay", not "Yes"); a tapped reply arrives as Eric's message with exactly
+those words.
 
-It sets the attention, emits `quiet:attention`, and shows a warning line in the
-TUI: `Needs you (<kind>): <text>`.
+It posts a Needs you card (`options` with `needs`, thread entry and body
+`{ question, caption?, options }`) through `canvas:put`, then sets the attention
+(emitting `quiet:attention`, with `card: <id>` when a card was made) and shows
+`Needs you (<kind>): <text>` in the TUI: level `info` with a card, `warning`
+without one. The card is only a note, not an approval. Refused calls post no
+card and raise nothing. The classifier's own attention stays as before, without
+a card.
 
 ## Classifier safety net
 

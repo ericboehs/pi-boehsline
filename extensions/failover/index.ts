@@ -38,6 +38,7 @@ import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import { loadConfig, userConfigPath, type ConfigObject } from "../../lib/config.ts";
+import { postNeedsCard } from "../../lib/needs-card.ts";
 import { oneLine } from "../../lib/text.ts";
 import { readUsageCacheFile, type UsageCache, type UsageCacheEntry } from "../../lib/usage-cache.ts";
 export type { UsageCache, UsageCacheEntry } from "../../lib/usage-cache.ts";
@@ -515,11 +516,13 @@ export default function failover(pi: ExtensionAPI, overrides: Partial<FailoverDe
 	 * `quiet:attention` (tmux-attention, botsun-owner), and show the line
 	 * notify_user shows. Without quiet, the line alone.
 	 */
-	const raiseAttention = (ctx: ExtensionContext, kind: "blocked" | "failed", text: string): void => {
+	const raiseAttention = async (ctx: ExtensionContext, kind: "blocked" | "failed", text: string): Promise<void> => {
 		const line = oneLine(text, 140);
+		const card = await postNeedsCard(pi, ctx, { kind, text: line });
+		const cardId = card?.id;
 		const snapshot = (globalThis as Record<symbol, unknown>)[QUIET_STATE] as { attention?: unknown } | undefined;
 		if (snapshot) {
-			const attention = { kind, text: line, at: deps.now() };
+			const attention = { kind, text: line, at: deps.now(), ...(cardId ? { card: cardId } : {}) };
 			snapshot.attention = attention;
 			try {
 				pi.events.emit(QUIET_ATTENTION_EVENT, attention);
@@ -527,7 +530,7 @@ export default function failover(pi: ExtensionAPI, overrides: Partial<FailoverDe
 				// A broken subscriber must not break the settle.
 			}
 		}
-		notify(ctx, `Needs you (${kind}): ${line}`, "warning");
+		notify(ctx, `Needs you (${kind}): ${line}`, cardId ? "info" : "warning");
 	};
 
 	const branchOf = (ctx: ExtensionContext): unknown[] => {
@@ -588,7 +591,7 @@ export default function failover(pi: ExtensionAPI, overrides: Partial<FailoverDe
 		if (entry.timer !== undefined) deps.clearTimeout(entry.timer);
 		entry.timer = deps.setTimeout(() => {
 			entry.timer = undefined; // this wake is spent
-			settleQuietly(() => onWake(spec));
+			return onWake(spec).catch(() => {});
 		}, delayMs);
 	};
 
@@ -663,7 +666,7 @@ export default function failover(pi: ExtensionAPI, overrides: Partial<FailoverDe
 		// Eric is driving: a queued message or a draft in the editor is not ours to interrupt.
 		if (hasPendingMessages(ctx) || editorHasText(ctx)) return false;
 		if (wakeContinues >= MAX_WAKE_CONTINUES) {
-			raiseAttention(
+			await raiseAttention(
 				ctx,
 				"blocked",
 				`${preferred.spec} hit its limit again after a wake already resumed this work; not continuing`,
@@ -700,7 +703,7 @@ export default function failover(pi: ExtensionAPI, overrides: Partial<FailoverDe
 		await backToPreferred(ctx, settings, stoppedUnfinished);
 	};
 
-	const stop = (ctx: ExtensionContext, settings: FailoverSettings, reason: "switch-failed" | "chain-exhausted" | "max-switches"): void => {
+	const stop = async (ctx: ExtensionContext, settings: FailoverSettings, reason: "switch-failed" | "chain-exhausted" | "max-switches"): Promise<void> => {
 		stoppedUnfinished = true;
 		const chain = settings.chain.join(", ");
 		const text =
@@ -709,7 +712,7 @@ export default function failover(pi: ExtensionAPI, overrides: Partial<FailoverDe
 				: reason === "max-switches"
 					? `hit a usage limit after ${settings.maxSwitches} switch${settings.maxSwitches === 1 ? "" : "es"}; the work is unfinished`
 					: "couldn't switch models after a usage limit; the work is unfinished";
-		raiseAttention(ctx, reason === "switch-failed" ? "failed" : "blocked", text);
+		await raiseAttention(ctx, reason === "switch-failed" ? "failed" : "blocked", text);
 	};
 
 	const handleLimit = async (ctx: ExtensionContext, settings: FailoverSettings, verdict: UsageLimitVerdict): Promise<void> => {
@@ -773,7 +776,7 @@ export default function failover(pi: ExtensionAPI, overrides: Partial<FailoverDe
 			tried.add(target.spec);
 			plan = planFailover(progress, settings.maxSwitches, pick());
 		}
-		stop(ctx, settings, plan.reason);
+		await stop(ctx, settings, plan.reason);
 	};
 
 	pi.on("input", (event) => {
