@@ -195,7 +195,7 @@ async function boot(w,session='garden',hasUI=true) {
   const ctx = {cwd:w.root,hasUI,isIdle:()=>w.idle,hasPendingMessages:()=>w.queued,ui:{notify:text=>notices.push(text)},sessionManager:{getSessionId:()=>session,getEntries:()=>w.entries}};
   const pi = {on:(k,f)=>on[k]=f,registerCommand:(_,c)=>on.command=c.handler,
     events:{on:(k,f)=>bus[k]=f,emit(k,v){
-      if(k==='canvas:put'&&!w.noCanvas) v.reply();
+      if(k==='canvas:put'&&!w.noCanvas) { (w.cards??=[]).push(v.params); v.reply(); }
       if(k==='bg:watch') w.rows.push(v);
       if(k==='bg:unwatch') w.rows=w.rows.filter(row=>row.id!==v.id);
     }},
@@ -435,15 +435,17 @@ test('fake watch on restarts the event stream; a failed stream still never retri
 test('fake no canvas still starts and polls the watch without repeating card errors',async t=>{
   const w=fakeWorld(t); w.noCanvas=true;
   const h=await boot(w);
-  await w.tick(5000);
-  for(let i=0;i<4;i++) await flush();
+  const wait=async()=>{ for(let i=0;i<3;i++){ await w.tick(5000); for(let j=0;j<4;j++) await flush(); } };
+  await wait();
   assert.equal(w.rows.length,1); assert.equal(w.children.length,1);
   assert.deepEqual(h.notices,[]);
   const calls=w.calls.length;
-  await h.refresh(); for(let i=0;i<4;i++) await flush();
-  await h.refresh(); for(let i=0;i<4;i++) await flush();
+  const again=h.refresh(); await wait(); await again;
   assert.equal(w.rows.length,1); assert.equal(w.children.length,1);
-  assert.ok(w.calls.length>calls); assert.ok(h.notices.every((n)=>n==='PR card: open'));
+  assert.ok(w.calls.length>calls); assert.deepEqual(h.notices,['No canvas for the PR card']);
+  w.noCanvas=false;
+  const slow=h.refresh(); await wait(); await slow;
+  assert.ok(w.cards?.some(c=>c.body),'a canvas that was only slow gets the card at the next look');
 });
 
 test('fake absent sqlite disables watching without affecting card',async t=>{

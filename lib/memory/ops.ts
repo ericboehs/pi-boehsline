@@ -105,7 +105,7 @@ export function update(mem: Memories, id: string, text: string | undefined, tags
 	}
 	if (clean !== undefined) {
 		const excluded = new Set(replaceIds);
-		const others = loaded.memories.filter((m) => m.state === "active" && m.id !== id && !excluded.has(m.id) && !store.expired(m));
+		const others = loaded.memories.filter((m) => m.state !== "archived" && m.id !== id && !excluded.has(m.id) && !store.expired(m));
 		const same = duplicate(clean, current.scope, others);
 		if (same) throw new MemoryError(`that would duplicate ${same.id}; forget one of them instead`);
 	}

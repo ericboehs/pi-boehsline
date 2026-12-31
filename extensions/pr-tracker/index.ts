@@ -197,22 +197,17 @@ export default function prTracker(pi: ExtensionAPI) {
   let open = false; // the branch's PR is open: worth polling
   let running: Promise<void> | undefined;
   let ctxRef: ExtensionContext | undefined;
-  let canvas = true;
 
-  const put = (ctx: ExtensionContext, params: Record<string, unknown>) => {
-    if (!canvas) return Promise.resolve(false);
-    return new Promise<boolean>((resolve, reject) => {
-      const t = setTimeout(() => {
-        canvas = false;
-        resolve(false);
-      }, 5_000);
+  // No answer means no canvas, or a slow one: false, and the next card tries again.
+  const put = (ctx: ExtensionContext, params: Record<string, unknown>) =>
+    new Promise<boolean>((resolve, reject) => {
+      const t = setTimeout(() => resolve(false), 5_000);
       pi.events?.emit?.("canvas:put", { params, ctx, reply: (error?: unknown) => {
         clearTimeout(t);
         if (error) reject(error);
         else resolve(true);
       } });
     });
-  };
 
   async function branchOf(cwd: string): Promise<string> {
     const r = await piGit(pi, ["symbolic-ref", "--quiet", "--short", "HEAD"], { cwd, timeout: GIT_TIMEOUT_MS }).catch(() => undefined);
@@ -302,7 +297,7 @@ export default function prTracker(pi: ExtensionAPI) {
     }
     const body = JSON.stringify({ ...widgetFor(pr, repo[1], cached.diff), chatName: pi.getSessionName?.() });
     const identity = `${url.host}/${repo[1].toLowerCase()}#${pr.number}`;
-    if (body !== lastBody) await put(ctx, { kind: "widget", id: SECTION_ID, title: `GitHub · ${repo[1]} #${pr.number}`, body, thread: true, identity });
+    const drawn = body === lastBody || await put(ctx, { kind: "widget", id: SECTION_ID, title: `GitHub · ${repo[1]} #${pr.number}`, body, thread: true, identity });
     if (ctxRef !== ctx) return;
     const after = await branchOf(ctx.cwd);
     if (ctxRef !== ctx) return;
@@ -310,7 +305,7 @@ export default function prTracker(pi: ExtensionAPI) {
     open = pr.state === "OPEN";
     failures = retryAt = 0;
     refreshed = Date.now();
-    lastBody = body;
+    if (drawn) lastBody = body;
     watcher.sync(pr, repo[1], ctx, settled + 5000);
     if (watcher.active()) schedule(lastLook + 5 * POLL_MS);
   }
@@ -350,7 +345,6 @@ export default function prTracker(pi: ExtensionAPI) {
     cached = undefined;
     running = undefined;
     open = false;
-    canvas = true;
     void kick(ctx, 'start');
     if (timer) clearInterval(timer);
     timer = setInterval(() => ctxRef && void kick(ctxRef, 'poll'), POLL_MS);
@@ -377,7 +371,7 @@ export default function prTracker(pi: ExtensionAPI) {
         return ctx.ui.notify(ok ? `PR watch ${match[1]}` : 'No open PR for this chat', 'info');
       }
       await kick(ctx, 'command');
-      ctx.ui.notify(failures ? "PR card not refreshed" : lastBody ? `PR card: ${JSON.parse(lastBody).state}` : "No PR for this branch", "info");
+      ctx.ui.notify(failures ? "PR card not refreshed" : lastBody ? `PR card: ${JSON.parse(lastBody).state}` : lastBody === "" ? "No PR for this branch" : "No canvas for the PR card", "info");
     },
   });
 }
