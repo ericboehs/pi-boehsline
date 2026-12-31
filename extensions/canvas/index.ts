@@ -4070,7 +4070,7 @@ export default function canvas(pi: ExtensionAPI) {
       paths: Type.Optional(Type.Array(Type.String(), { description: "diff: these files only; compare: [before, after]" })),
       repo: Type.Optional(Type.String({ description: "diff: repo dir (cwd)" })),
       remove: Type.Optional(Type.Boolean()),
-      answered: Type.Optional(Type.String({ description: "For an options card: his answer in his own words, 1-300 characters. Marks the card answered and records it in the inbox." })),
+      answered: Type.Optional(Type.String({ description: "For an options card: the answer in their own words, 1-300 characters. Marks the card answered and records it in the inbox." })),
       decided: Type.Optional(Type.Boolean({ description: "List this chat's last 50 decisions as short lines. They are notes, not approvals." })),
     }),
     executionMode: "sequential",
@@ -4115,13 +4115,13 @@ export default function canvas(pi: ExtensionAPI) {
             pi.events?.emit?.("quiet:done", { card: id });
           } catch {}
           let text: string;
-          if (recorded) text = `Canvas: recorded his answer to "${id}" in the inbox and marked it closed.`;
+          if (recorded) text = `Canvas: recorded the answer to "${id}" in the inbox and marked it closed.`;
           else if (already) {
             const said = typeof already.label === "string" && already.label ? already.label : typeof already.note === "string" ? already.note : typeof already.text === "string" ? already.text : "";
             const at = typeof already.at === "string" ? already.at : "";
-            text = `Canvas: "${id}" was already answered${said ? `: "${oneLine(said, 300)}"` : ""}${at ? ` (${at})` : ""}. Marked closed; his words were not changed.`;
-          } else if (changed) text = `Canvas: the question changed; his answer to "${id}" was not recorded and the inbox has no record of it. Marked closed.`;
-          else text = `Canvas: marked "${id}" closed with his answer, but the inbox has no record of it.`;
+            text = `Canvas: "${id}" was already answered${said ? `: "${oneLine(said, 300)}"` : ""}${at ? ` (${at})` : ""}. Marked closed; the recorded words were not changed.`;
+          } else if (changed) text = `Canvas: the question changed; the answer to "${id}" was not recorded and the inbox has no record of it. Marked closed.`;
+          else text = `Canvas: marked "${id}" closed with the answer, but the inbox has no record of it.`;
           return { content: [{ type: "text" as const, text }], details: { id, answered: true, over: true, ...(recorded ? { recorded: true } : {}), ...(already ? { already: true } : {}), ...(changed ? { changed: true } : {}) } };
         }
 

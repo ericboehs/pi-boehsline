@@ -131,7 +131,7 @@ async function mount({ sessionId = `s-${++seq}`, reason = "startup", branch = []
   };
 }
 
-const answerTail = 'If he answers in the chat, call canvas with this id and answered: "his words"; if it no longer matters, remove: true. This card is a note, not an approval.';
+const answerTail = 'If Eric answers in the chat, call canvas with this id and answered: "their words"; if it no longer matters, remove: true. This card is a note, not an approval.';
 
 for (const c of fixture.notify) {
   test(`notify: ${c.name}`, async () => {
@@ -163,7 +163,7 @@ for (const c of fixture.notify) {
       text,
       `Notified Eric (${c.call.kind}): ${c.call.text} Card: ${sec.id}. ${answerTail}`,
     );
-    assert.equal(text.includes('If he answers in the chat, call canvas with this id and answered: "his words"'), true, "the answer half names answered");
+    assert.equal(text.includes('If Eric answers in the chat, call canvas with this id and answered: "their words"'), true, "the answer half names answered");
   });
 }
 

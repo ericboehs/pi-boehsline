@@ -235,7 +235,7 @@ test("answered settles first, then sets over, then quiet:done; 300 characters ac
     const res = await h.canvasTool.execute("tc", { id, answered: words }, undefined, undefined, h.ctx);
     assert.equal(overDuringSettle, false, "sections.json not yet over while settle runs");
     assert.equal(wordsSeen, words);
-    assert.match(res.content[0].text, /recorded his answer/);
+    assert.match(res.content[0].text, /recorded the answer/);
     assert.equal(h.sections().find((s) => s.id === id).over, true);
     assert.deepEqual(h.eventsOf("quiet:done"), [{ card: id }]);
     assert.equal(sock.requests[0].op, "cards");
