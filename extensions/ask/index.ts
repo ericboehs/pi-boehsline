@@ -131,13 +131,13 @@ const OptionSchema = Type.Object({
 
 const BatchQuestionSchema = Type.Object({
 	question: Type.String(),
-	options: Type.Array(OptionSchema),
+	options: Type.Array(OptionSchema, { description: "2-4 options" }),
 	multiSelect: Type.Optional(Type.Boolean()),
 });
 
 const AskParams = Type.Object({
 	question: Type.Optional(Type.String()),
-	options: Type.Optional(Type.Array(OptionSchema)),
+	options: Type.Optional(Type.Array(OptionSchema, { description: "2-4 options" })),
 	multiSelect: Type.Optional(Type.Boolean()),
 	questions: Type.Optional(Type.Array(BatchQuestionSchema)),
 });
