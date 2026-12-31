@@ -60,7 +60,7 @@ test("off unless enabled: registers nothing", async () => {
 
 test("enabled: five tools, /memory, and the session hooks", async () => {
 	const { stub } = await boot();
-	assert.deepEqual(stub.names(), ["command:memory", "on:before_agent_start", "on:session_shutdown", "on:session_start", "tool:forget", "tool:memory_search", "tool:memory_update", "tool:memory_verify", "tool:remember"]);
+	assert.deepEqual(stub.names(), ["command:memory", "on:before_agent_start", "on:session_compact", "on:session_shutdown", "on:session_start", "on:session_tree", "tool:forget", "tool:memory_search", "tool:memory_update", "tool:memory_verify", "tool:remember"]);
 });
 
 test("the memory section is set on the first run and frozen for the session", async () => {
@@ -74,7 +74,7 @@ test("the memory section is set on the first run and frozen for the session", as
 
 	const saved = await s.call("remember", { text: "The cat is named Miso" });
 	assert.equal(saved.isError, false);
-	assert.match(saved.text, /^Saved as m-\d{8}-[a-z0-9]+ \(global\)\.$/);
+	assert.match(saved.text, /^Saved as m-\d{8}-[a-z0-9]+ \(global\)\.(?:\n|$)/);
 	const second = (await s.turn()).memory;
 	assert.equal(second, first, "a write mid-session must not change the system prompt");
 	assert.equal(await s.command("context"), first);
@@ -238,7 +238,7 @@ test("remember takes expires; memory_verify records the check; /memory counts bo
 	};
 
 	const saved = await s.call("remember", { text: "The widget freeze runs this weekend", expires: day(3) });
-	assert.match(saved.text, new RegExp(`^Saved as (m-\\S+) \\(global\\), expires ${day(3)}\\.$`));
+	assert.match(saved.text, new RegExp(`^Saved as (m-\\S+) \\(global\\), expires ${day(3)}\\.(?:\\n|$)`));
 	const id = /Saved as (\S+) /.exec(saved.text)[1];
 	assert.equal(store.find(s.root, id).expires, day(3));
 	assert.match((await s.call("remember", { text: "Another fact about widgets", expires: day(-1) })).text, /already past/);

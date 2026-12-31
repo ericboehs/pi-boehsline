@@ -450,23 +450,13 @@ export default function quiet(pi: ExtensionAPI): void {
     name: "notify_user",
     label: "Notify user",
     description:
-      `Ask for ${ownerName()}'s attention only when they are needed: something ready to test, a decision, a blocker, a failure, a deadline, or something they asked to hear about. Never use it for progress or a summary. In a run ${ownerName()} started, the reply itself reaches them, so it is rarely needed there. For a decision give 2 or 3 replies that make sense alone ("Yes, install the relay", not "Yes"); a tapped reply arrives as the user's message with exactly those words.`,
-    promptSnippet: `notify_user: quietly ask for ${ownerName()} when a background run needs them`,
+      `Ask for ${ownerName()}'s attention only when needed: ready to test, decision, blocker, failure, deadline, or asked. Never for progress or a summary; in a run ${ownerName()} started the reply itself reaches them. For a decision give 2-3 self-contained replies ("Yes, install the relay", not "Yes"); a tapped reply arrives as the user's message with exactly those words. text 1-140 chars; detail <=200 chars (newlines become spaces); replies 0-3 <=40 chars each, all different, no leading / or ! or allow/approve/deny/always allow.`,
+    promptSnippet: `ask for ${ownerName()} when a background run needs them`,
     parameters: Type.Object({
-      kind: StringEnum(KINDS, { description: `Why ${ownerName()} is needed` }),
-      text: Type.String({
-        minLength: 1,
-        maxLength: 140,
-        description: "One line, 1-140 characters, saying what they need to know",
-      }),
-      detail: Type.Optional(Type.String({
-        maxLength: 200,
-        description: "Optional detail: one or two sentences, up to 200 characters; line breaks become spaces",
-      })),
-      replies: Type.Optional(Type.Array(Type.String({ maxLength: 40 }), {
-        maxItems: 3,
-        description: "Optional 0-3 replies, one line, up to 40 characters each, all different; a reply cannot start with / or ! or with allow, approve, deny or always allow",
-      })),
+      kind: StringEnum(KINDS),
+      text: Type.String({ minLength: 1, maxLength: 140 }),
+      detail: Type.Optional(Type.String({ maxLength: 200 })),
+      replies: Type.Optional(Type.Array(Type.String({ maxLength: 40 }), { maxItems: 3 })),
     }),
     async execute(_toolCallId, params, _signal, _update, ctx) {
       const refused = (why: string) => ({ content: [{ type: "text" as const, text: `notify_user: ${why}` }], details: undefined });

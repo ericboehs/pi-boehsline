@@ -18,6 +18,7 @@ import { Type } from "typebox";
 import { userInfo } from "node:os";
 import { relative, resolve } from "node:path";
 import { continuityId } from "../../lib/fresh.ts";
+import { leanTools } from "../../lib/lean.ts";
 import { publishTodo } from "../../lib/todo-snapshot.ts";
 import { applyOp, fmt, isOpen, type Item, items, type Op, TodoStore } from "./store.ts";
 
@@ -54,6 +55,7 @@ function widgetLines(all: Item[], me: string, th: Theme, width: number): string[
 }
 
 export default function (pi: ExtensionAPI) {
+	const lean = leanTools(pi);
 	let store: TodoStore | undefined;
 	let agent = "pi";
 	let hidden = false;
@@ -106,18 +108,20 @@ export default function (pi: ExtensionAPI) {
 		publishTodo([]);
 	});
 
-	pi.registerTool({
+	pi.registerTool(lean.register({
 		name: "todo",
 		label: "Todo",
+		exposure: lean.exposure("todo"),
 		description:
 			"Shared task list for this project (.pi/TODO.md), used by the user and other pi agents. " +
 			"Claim a task before working on it, mark it done when finished. " +
-			"Tasks owned by someone else are locked; use force only if the user asks.",
+			"Tasks owned by someone else are locked; use force only if the user asks. " +
+			"op is one of list/add/claim/release/done/block/drop/edit; id is the task number from list; text is task text for add/edit or the reason for block; all includes done/dropped in list.",
 		parameters: Type.Object({
 			op: StringEnum(TOOL_OPS),
 			id: Type.Optional(Type.Number()),
-			text: Type.Optional(Type.String({ description: "add/edit: task text; block: reason" })),
-			all: Type.Optional(Type.Boolean({ description: "list: include done/dropped" })),
+			text: Type.Optional(Type.String()),
+			all: Type.Optional(Type.Boolean()),
 			force: Type.Optional(Type.Boolean()),
 		}),
 		async execute(_toolCallId, p) {
@@ -141,7 +145,9 @@ export default function (pi: ExtensionAPI) {
 			if (args.force) t += theme.fg("warning", " (force)");
 			return new Text(t, 0, 0);
 		},
-	});
+	}, [
+		"Call list first to see task numbers and ownership. Claim a task before working on it; mark it done when finished. Use force only if the user asks.",
+	]));
 
 	async function showList(ctx: ExtensionContext) {
 		const s = need();
