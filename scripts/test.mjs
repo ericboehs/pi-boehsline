@@ -67,7 +67,7 @@ log.write(
 );
 
 // Without pi's PI_* variables, and with a canvas root and port of the run's own.
-const { env, madeRoot } = await testEnv(process.env);
+const { env, madeRoot, madeState } = await testEnv(process.env);
 const child = spawn(process.execPath, ["--test", ...(args.length ? args : SUITE)], {
   stdio: ["inherit", "pipe", "pipe"],
   env,
@@ -88,6 +88,7 @@ child.on("close", (code, signal) => {
     const logs = readdirSync(dir).filter((name) => name.endsWith(".log")).sort();
     for (const name of logs.slice(0, Math.max(0, logs.length - KEEP))) rmSync(join(dir, name), { force: true });
     if (madeRoot) rmSync(madeRoot, { recursive: true, force: true });
+    if (madeState) rmSync(madeState, { recursive: true, force: true });
     process.stderr.write(`\ntest log (${status}): ${logPath}\n`);
     process.exit(code ?? 1);
   });

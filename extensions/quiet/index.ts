@@ -516,7 +516,7 @@ export default function quiet(pi: ExtensionAPI): void {
       if (cardId) {
         answer += ` Card: ${cardId}.`;
         for (const title of card?.replaced ?? []) answer += ` It replaced your earlier question "${title}". If you still need that answer too, ask both in one card.`;
-        answer += " If it no longer matters, remove: true. This card is a note, not an approval.";
+        answer += ' If he answers in the chat, call canvas with this id and answered: "his words"; if it no longer matters, remove: true. This card is a note, not an approval.';
       }
       return {
         content: [{ type: "text" as const, text: answer }],

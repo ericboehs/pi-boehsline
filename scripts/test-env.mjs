@@ -63,5 +63,7 @@ export async function testEnv(env) {
   // The caller's port only if it's valid, not the live one, and nothing (a daemon) listens on it.
   const ok = Number.isInteger(port) && port > 0 && port < 65536 && String(port) !== REAL_CANVAS_PORT && (await freePort(port)) !== null;
   out.PI_CANVAS_PORT = ok ? String(port) : String(await freePort());
-  return { env: out, madeRoot };
+  const madeState = mkdtempSync(join(tmpdir(), "pi-test-botsun-"));
+  out.BOTSUN_STATE_DIR = madeState;
+  return { env: out, madeRoot, madeState };
 }

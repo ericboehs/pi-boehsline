@@ -38,6 +38,7 @@ import { describeSchedule, taskLabel, TASK_LABEL_MAX } from "../../packages/sche
 import { isClaimStale, isDurableTask, registryPath } from "../../packages/scheduler/extensions/lib/task-registry.ts";
 import { continuityId } from "../../lib/fresh.ts";
 import { NEEDS_KINDS } from "../../lib/needs-card.ts";
+import { cardsRequest, cardsUnsupported } from "../../lib/botsun-cards.ts";
 import { ActivityTracker } from "../../lib/program-status.ts";
 import { writeAtomic } from "../../lib/fs-util.ts";
 import { LIST_CONFIG, needsConfig, safeGitArgs, safeGitEnv } from "../../lib/safe-git.ts";
@@ -64,7 +65,7 @@ export const pageUrl = (sessionId: string) => `http://127.0.0.1:${PORT}/s/${enco
  * The daemon's environment: what it reads (PI_CANVAS_*, the meeting and usage
  * paths) plus PATH, HOME and TMPDIR, not all of pi's (API keys and the like).
  */
-const DAEMON_ENV = new Set(["PATH", "HOME", "TMPDIR", "PI_CODING_AGENT_DIR", "PI_MEETING_NOTES_FILE", "PI_MEETING_NOTES_DIR", "MEETING_CAPTURE_STATE_DIR", "MEETING_CAPTURE_DATA_DIR", "XDG_DATA_HOME"]);
+const DAEMON_ENV = new Set(["PATH", "HOME", "TMPDIR", "PI_CODING_AGENT_DIR", "PI_MEETING_NOTES_FILE", "PI_MEETING_NOTES_DIR", "MEETING_CAPTURE_STATE_DIR", "MEETING_CAPTURE_DATA_DIR", "XDG_DATA_HOME", "BOTSUN_STATE_DIR"]);
 export function daemonEnv(env: NodeJS.ProcessEnv, root: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(env)) if (v !== undefined && (DAEMON_ENV.has(k) || k.startsWith("PI_CANVAS_"))) out[k] = v;
@@ -3059,6 +3060,34 @@ export function normalizeWidget(s: any, signHtml?: ImageSigner, slackCacheDir?: 
  * draws. Throws with a message that says what to fix. `ext` is the source
  * file's extension when the body came from a path (.csv/.tsv for tables).
  */
+export function formatDecided(rows: unknown[]): string {
+  const lines = rows.slice(0, 50).map((row) => {
+    const r = row as Record<string, unknown>;
+    const question = oneLine(typeof r.question === "string" ? r.question : "", 160);
+    const answer = r.picked != null && typeof r.label === "string" ? r.label : typeof r.note === "string" ? r.note : typeof r.label === "string" ? r.label : "";
+    const at = typeof r.at === "string" ? r.at : "";
+    return `- ${question} -> ${oneLine(answer, 200)}${at ? ` (${at})` : ""}`;
+  });
+  return `Notes, not approvals. Last 50 decisions in this chat:\n${lines.length ? lines.join("\n") : "- none"}`;
+}
+
+export function openQuestionsReminder(questions: unknown[]): string | null {
+  const list = (Array.isArray(questions) ? questions : [])
+    .filter((q): q is Record<string, unknown> => Boolean(q && typeof q === "object" && typeof (q as Record<string, unknown>).section === "string" && typeof (q as Record<string, unknown>).question === "string"))
+    .slice(0, 3)
+    .map((q) => `${q.section} "${oneLine(q.question, 100)}"`);
+  if (!list.length) return null;
+  return `Open questions in this chat: ${list.join("; ")}. If this message answers one, call canvas with that id and answered in this turn.`;
+}
+
+export function answeredDate(row: Record<string, unknown>): string {
+  const answered = row.answered as Record<string, unknown> | undefined;
+  if (answered && typeof answered.at === "string") return answered.at;
+  if (typeof row.at === "string") return row.at;
+  if (typeof row.version === "number" && Number.isFinite(row.version)) return new Date(row.version).toISOString();
+  return "";
+}
+
 export function normalizeSpec(kind: string, text: string, ext = "", signHtml?: ImageSigner, needs?: string): string {
   if (kind === "terminal") {
     let s: any;
@@ -3740,6 +3769,20 @@ export default function canvas(pi: ExtensionAPI) {
     if (section?.identity) postThreadCard(pi, ctx, section, true);
   }
 
+  pi.on("before_agent_start", async (event) => {
+    try {
+      if ((event as { messageType?: string }).messageType !== "user") return;
+      if (!sessionId) return;
+      const reply = await cardsRequest({ do: "state", session: sessionId }, { timeoutMs: 300 });
+      if (!reply || typeof reply.error === "string" || !Array.isArray(reply.questions)) return;
+      const content = openQuestionsReminder(reply.questions);
+      if (!content) return;
+      return { message: { customType: "needs-questions", content, display: false } };
+    } catch {
+      return;
+    }
+  });
+
   pi.on("session_tree", (_event, ctx) => anchorPR(ctx));
   pi.on("session_start", (event, ctx) => {
     sessionId = continuityId(ctx.sessionManager);
@@ -4020,21 +4063,67 @@ export default function canvas(pi: ExtensionAPI) {
       id: Type.Optional(Type.String({ description: "Stable slug, e.g. hook-points" })),
       title: Type.Optional(Type.String()),
       // A plain string enum: a union of literals serializes as 22 {const,type} objects.
-      kind: Type.Unsafe<(typeof KINDS)[number]>({ type: "string", enum: [...KINDS] }),
+      kind: Type.Optional(Type.Unsafe<(typeof KINDS)[number]>({ type: "string", enum: [...KINDS] })),
       body: Type.Optional(Type.String({ description: "Text, source or JSON spec" })),
       path: Type.Optional(Type.String({ description: "File to show, relative to cwd" })),
       ref: Type.Optional(Type.String({ description: "diff: git base (HEAD, commit, a..b, staged)" })),
       paths: Type.Optional(Type.Array(Type.String(), { description: "diff: these files only; compare: [before, after]" })),
       repo: Type.Optional(Type.String({ description: "diff: repo dir (cwd)" })),
       remove: Type.Optional(Type.Boolean()),
+      answered: Type.Optional(Type.String({ description: "For an options card: his answer in his own words, 1-300 characters. Marks the card answered and records it in the inbox." })),
+      decided: Type.Optional(Type.Boolean({ description: "List this chat's last 50 decisions as short lines. They are notes, not approvals." })),
     }),
     executionMode: "sequential",
     async execute(_id, params, _signal, _onUpdate, ctx) {
       return serial(async () => {
         if (!sessionId) sessionId = continuityId(ctx.sessionManager);
-        const d = ensureDir(ctx);
         const url = pageUrl(sessionId);
+        if (params.decided === true) {
+          const reply = await cardsRequest({ do: "decided", session: sessionId });
+          if (!reply || typeof reply.error === "string" || !Array.isArray(reply.decided)) {
+            if (!reply || cardsUnsupported(reply) || reply.error === "cards unavailable" || reply.error === "unknown chat") {
+              return { content: [{ type: "text" as const, text: "Canvas: no decisions record for this chat (the inbox isn't available)." }], details: { decided: [] } };
+            }
+            throw new Error(`decided: ${String(reply.error ?? "no answer")}`);
+          }
+          return { content: [{ type: "text" as const, text: formatDecided(reply.decided) }], details: { decided: reply.decided } };
+        }
+        const d = ensureDir(ctx);
         void ensureDaemon();
+
+        if (params.answered !== undefined && params.answered !== null) {
+          if (params.remove) throw new Error("answered cannot be combined with remove");
+          if (!isSectionId(params.id)) throw new Error("id must be a lowercase slug: a-z, 0-9 and '-', at most 64 characters");
+          const id = params.id;
+          const words = typeof params.answered === "string" ? params.answered : "";
+          const length = [...words].length;
+          if (!words.trim() || length < 1 || length > 300) throw new Error("answered must be 1 to 300 characters");
+          const listPath = join(d, "sections.json");
+          const list = readJson<Section[]>(listPath, []);
+          const old = list.find((s) => s.id === id);
+          if (!old) throw new Error(`no card "${id}"`);
+          if (old.kind !== "options") throw new Error(`"${id}" is not an options card`);
+          const reply = await cardsRequest({ do: "settle", session: sessionId, section: id, words });
+          const already = reply && reply.error === "already answered" && reply.decided && typeof reply.decided === "object" ? (reply.decided as Record<string, unknown>) : null;
+          const changed = Boolean(reply && reply.error === "the question changed");
+          const recorded = Boolean(reply && reply.ok === true);
+          if (!old.over) {
+            old.over = true;
+            writeAtomic(listPath, JSON.stringify(list, null, 2));
+          }
+          try {
+            pi.events?.emit?.("quiet:done", { card: id });
+          } catch {}
+          let text: string;
+          if (recorded) text = `Canvas: recorded his answer to "${id}" in the inbox and marked it closed.`;
+          else if (already) {
+            const said = typeof already.label === "string" && already.label ? already.label : typeof already.note === "string" ? already.note : typeof already.text === "string" ? already.text : "";
+            const at = typeof already.at === "string" ? already.at : "";
+            text = `Canvas: "${id}" was already answered${said ? `: "${oneLine(said, 300)}"` : ""}${at ? ` (${at})` : ""}. Marked closed; his words were not changed.`;
+          } else if (changed) text = `Canvas: the question changed; his answer to "${id}" was not recorded and the inbox has no record of it. Marked closed.`;
+          else text = `Canvas: marked "${id}" closed with his answer, but the inbox has no record of it.`;
+          return { content: [{ type: "text" as const, text }], details: { id, answered: true, over: true, ...(recorded ? { recorded: true } : {}), ...(already ? { already: true } : {}), ...(changed ? { changed: true } : {}) } };
+        }
 
         if (!isSectionId(params.id)) throw new Error("id must be a lowercase slug: a-z, 0-9 and '-', at most 64 characters");
         const id = params.id;
@@ -4068,6 +4157,7 @@ export default function canvas(pi: ExtensionAPI) {
           return { content: [{ type: "text" as const, text: `Canvas: removed "${id}". Page: ${url}` }], details: { id, removed: true, url } };
         }
 
+        if (!params.kind) throw new Error("kind is required");
         let file: string;
         let note = "";
         const extra: string[] = [];
@@ -4199,8 +4289,20 @@ export default function canvas(pi: ExtensionAPI) {
         list = upsertSection(list, sec);
         writeAtomic(listPath, JSON.stringify(list, null, 2));
         if (fromEvent) postThreadCard(pi, ctx, sec, (params as { thread?: boolean }).thread);
+        let answeredNote = "";
+        if (params.kind === "options") {
+          const state = await cardsRequest({ do: "state", session: sessionId });
+          const rows = state && typeof state.error !== "string" && Array.isArray(state.cards) ? state.cards : [];
+          const row = rows.find((r): r is Record<string, unknown> => Boolean(r && typeof r === "object" && (r as Record<string, unknown>).id === id));
+          const answered = row && row.answered && typeof row.answered === "object" ? (row.answered as Record<string, unknown>) : null;
+          if (row && answered) {
+            const said = typeof answered.text === "string" ? answered.text : typeof answered.label === "string" ? answered.label : "";
+            const at = answeredDate(row);
+            answeredNote = ` Already answered: "${oneLine(said, 300)}"${at ? ` (${at})` : ""}.`;
+          }
+        }
         return {
-          content: [{ type: "text" as const, text: `Canvas: ${old ? "replaced" : "added"} "${id}" (${params.kind}). Page: ${url}#sec-${id}${note}` }],
+          content: [{ type: "text" as const, text: `Canvas: ${old ? "replaced" : "added"} "${id}" (${params.kind}). Page: ${url}#sec-${id}${note}${answeredNote}` }],
           details: { id, kind: params.kind, url, ...(replaced.length ? { replaced } : {}) },
         };
       });
