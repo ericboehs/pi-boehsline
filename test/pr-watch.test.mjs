@@ -412,6 +412,26 @@ test('fake quit waits for both replaced and current streams',async t=>{
   assert.equal(done,false); await w.tick(2000); await closing;
   assert.deepEqual(w.children[0].signals,['SIGTERM','SIGKILL']);
 });
+test('fake watch on restarts the event stream; a failed stream still never retries itself',async t=>{
+  const w=fakeWorld(t); let h=await boot(w);
+  assert.equal(w.children.length,1);
+  h.close('reload'); await flush();
+  h=await boot(w); await flush();
+  assert.equal(w.children.length,2);
+  const second=w.children[1];
+  second.stderr.write('HTTP 403 forbidden\n'); await flush();
+  assert.deepEqual(second.signals,['SIGTERM']);
+  second.emit('close'); await flush();
+  await w.tick(60000); await flush();
+  h.close('reload'); await flush();
+  h=await boot(w); await flush();
+  await w.tick(30000); await flush();
+  assert.equal(w.children.length,2);
+  await h.command('watch off'); await w.tick(1000); await flush();
+  await h.command('watch on'); await w.tick(30000); await flush();
+  assert.equal(w.children.length,3);
+});
+
 test('fake no canvas still starts and polls the watch without repeating card errors',async t=>{
   const w=fakeWorld(t); w.noCanvas=true;
   const h=await boot(w);

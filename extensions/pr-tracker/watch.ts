@@ -125,6 +125,10 @@ export function watch(pi: ExtensionAPI, look: (at?: number) => void, cancel: () 
   }
   function end(next = '') {
     if (next === url) return;
+    if (child && url) {
+      const m = memory.get(key(url));
+      if (m) delete m.attempted;
+    }
     cancel(); stopStream();
     db?.close(); db = sent = undefined;
     if (id) pi.events.emit('bg:unwatch',{id});
@@ -154,7 +158,12 @@ export function watch(pi: ExtensionAPI, look: (at?: number) => void, cancel: () 
     const k = key(url), address = url;
     if (disabled.has(k) !== on) return true;
     pi.appendEntry(kind,{session,url,on});
-    if (on) { disabled.delete(k); look(0); }
+    if (on) {
+      const m = memory.get(k);
+      if (m) delete m.attempted;
+      disabled.delete(k);
+      look(0);
+    }
     else { disabled.add(k); end(); url = address; }
     return true;
   }
