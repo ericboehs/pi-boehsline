@@ -161,6 +161,35 @@ test("forget, memory_update and memory_search through the tools", async () => {
 	assert.ok(Object.keys(store.readStats()).includes(id), "search hits count as used");
 });
 
+test("memory_update replaces same-scope duplicates only after writing the update", async () => {
+	const s = await boot();
+	await s.start();
+	const keep = store.write(s.root, { scope: "global", text: "Deploys need two approvals", source: { kind: "cli" } });
+	const old = store.write(s.root, { scope: "global", text: "Deploys need two approvals in the release channel", source: { kind: "cli" } });
+	const foreign = store.write(s.root, { scope: "projects/github.com/acme/widgets", text: "Widgets deploy on Fridays", source: { kind: "cli" } });
+	const archived = store.write(s.root, { scope: "global", text: "Old archived deploy note", source: { kind: "cli" } });
+	store.archive(s.root, archived.id);
+	const snapshot = () => JSON.stringify(store.load(s.root).memories.map((m) => [m.id, m.text, m.state]).sort());
+	const before = snapshot();
+	const merged = "Deploys need two approvals in the release channel today";
+	for (const [bad, msg] of [["m-20261107-none", /no memory/], [foreign.id, /another scope/], [archived.id, /not active/]]) {
+		const r = await s.call("memory_update", { id: keep.id, text: merged, replaces: [bad] });
+		assert.equal(r.isError, true);
+		assert.match(r.text, msg);
+		assert.equal(snapshot(), before, `${bad} changes nothing`);
+	}
+	const r = await s.call("memory_update", { id: keep.id, text: merged, replaces: [old.id] });
+	assert.equal(r.isError, false);
+	assert.match(r.text, new RegExp(`Updated ${keep.id}; archived ${old.id}\\.`));
+	assert.equal(store.find(s.root, keep.id).text, merged);
+	assert.equal(store.find(s.root, old.id).state, "archived");
+	assert.equal(store.find(s.root, foreign.id).state, "active");
+	const another = store.write(s.root, { scope: "global", text: "A second old deploy note", source: { kind: "cli" } });
+	const only = await s.call("memory_update", { id: keep.id, replaces: [another.id] });
+	assert.equal(only.isError, false);
+	assert.equal(store.find(s.root, another.id).state, "archived");
+});
+
 test("subagent children: memory_search only, no section, no command", async () => {
 	const s = await boot({ child: true });
 	assert.deepEqual(s.stub.names(), ["on:session_shutdown", "on:session_start", "tool:memory_search"]);

@@ -83,15 +83,29 @@ export function remember(mem: Memories, input: { text: string; tags?: readonly s
  * the text as it is (so a review can add an expiry to a time-bound fact without
  * retyping it); `expires: null` clears it.
  */
-export function update(mem: Memories, id: string, text: string | undefined, tags?: readonly string[], change: { expires?: string | null } = {}): Written {
-	if (text === undefined && tags === undefined && change.expires === undefined) throw new MemoryError("nothing to change");
+export function update(mem: Memories, id: string, text: string | undefined, tags?: readonly string[], change: { expires?: string | null; replaces?: readonly string[] } = {}): Written {
+	const replaces = change.replaces ?? [];
+	if (text === undefined && tags === undefined && change.expires === undefined && !replaces.length) throw new MemoryError("nothing to change");
 	const clean = text === undefined ? undefined : store.cleanText(text);
 	const normTags = tags === undefined ? undefined : store.normalizeTags(tags);
 	check(mem, ...(clean !== undefined ? [clean] : []), ...(normTags !== undefined ? [normTags.join(" ")] : []));
-	const current = store.find(mem.root, id);
+	const loaded = store.load(mem.root);
+	const current = loaded.memories.find((m) => m.id === id);
 	if (!current || current.state === "archived") throw new MemoryError(`no memory ${id}${current ? " (it is archived; restore it first)" : ""}`);
+	const replaceIds = [...new Set(replaces)];
+	if (replaceIds.length !== replaces.length) throw new MemoryError("replaces lists the same id twice");
+	const replaced: Memory[] = [];
+	for (const rid of replaceIds) {
+		if (rid === id) throw new MemoryError(`cannot replace ${id} itself`);
+		const r = loaded.memories.find((m) => m.id === rid);
+		if (!r) throw new MemoryError(`no memory ${rid} to replace`);
+		if (r.state !== "active") throw new MemoryError(`${rid} is not active${r.state === "archived" ? " (it is archived)" : ""}; only active memories can be replaced`);
+		if (r.scope !== current.scope) throw new MemoryError(`${rid} is in another scope (${r.scope}); only ${current.scope} memories can be replaced`);
+		replaced.push(r);
+	}
 	if (clean !== undefined) {
-		const others = store.load(mem.root).memories.filter((m) => m.state !== "archived" && m.id !== id && !store.expired(m));
+		const excluded = new Set(replaceIds);
+		const others = loaded.memories.filter((m) => m.state === "active" && m.id !== id && !excluded.has(m.id) && !store.expired(m));
 		const same = duplicate(clean, current.scope, others);
 		if (same) throw new MemoryError(`that would duplicate ${same.id}; forget one of them instead`);
 	}
@@ -100,7 +114,8 @@ export function update(mem: Memories, id: string, text: string | undefined, tags
 		...(normTags !== undefined ? { tags: normTags } : {}),
 		...(change.expires !== undefined ? { expires: change.expires === null ? null : store.cleanExpires(change.expires) } : {}),
 	});
-	return { memory, committed: after(mem, `update ${id}`) };
+	for (const r of replaced) store.archive(mem.root, r.id);
+	return { memory, committed: after(mem, replaceIds.length ? `update ${id} replacing ${replaceIds.join(" ")}` : `update ${id}`) };
 }
 
 /**

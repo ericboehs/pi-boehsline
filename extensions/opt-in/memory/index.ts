@@ -198,19 +198,22 @@ export function memory(pi: ExtensionAPI): void {
 		label: "Memory update",
 		description:
 			"Replace the text of a saved memory (by its id, m-…) when the fact changed or was wrong. Same rules as remember. " +
-			"expires sets (or moves) the last day the fact is in force; it is required for a fact that came with an end in sight.",
+			"expires sets (or moves) the last day the fact is in force; it is required for a fact that came with an end in sight. " +
+			"replaces names active same-scope memory ids this update merges or supersedes; they are archived only after the update is written.",
 		parameters: Type.Object({
 			id: Type.String({ description: "The memory id, e.g. m-20261107-k3f9." }),
 			text: Type.Optional(Type.String({ description: `The corrected fact, at most ${store.MAX_TEXT} characters. Omit to change only expires.` })),
 			expires: Type.Optional(Type.String({ description: "YYYY-MM-DD, the last day the fact is in force. Use '' to clear it." })),
+			replaces: Type.Optional(Type.Array(Type.String(), { description: "Active memory ids in the same scope that this update replaces; archived after the update is written." })),
 		}),
 		executionMode: "sequential",
 		async execute(_id, params) {
 			try {
 				const id = params.id.trim();
 				const expires = params.expires === undefined ? undefined : params.expires.trim() === "" ? null : params.expires;
-				const w = ops.update(need(), id, params.text, undefined, expires !== undefined ? { expires } : {});
-				return result(`Updated ${w.memory.id}${w.memory.expires ? `, expires ${w.memory.expires}` : ""}.`);
+				const replaces = params.replaces === undefined ? undefined : params.replaces.map((r: string) => String(r).trim());
+				const w = ops.update(need(), id, params.text, undefined, { ...(expires !== undefined ? { expires } : {}), ...(replaces !== undefined ? { replaces } : {}) });
+				return result(`Updated ${w.memory.id}${w.memory.expires ? `, expires ${w.memory.expires}` : ""}${replaces?.length ? `; archived ${replaces.join(", ")}` : ""}.`);
 			} catch (err) {
 				return result(`memory_update failed: ${message(err)}`, true);
 			}

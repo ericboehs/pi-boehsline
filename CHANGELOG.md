@@ -5,7 +5,7 @@
 ### Changed
 
 - A background job can end with one line `say: Build 212 is ready.`; Botsun's apps show it as the job's answer in the chat. The bash tool asks the agent for it. Needs `/reload` in pi.
-- The nightly memory review also merges duplicate facts and archives facts a newer one replaced (same scope only, at most 10 a night, restorable for 30 days). The example uses an Anthropic model.
+- The nightly memory review also merges duplicate facts and archives facts a newer one replaced (same scope only, at most 10 a night, restorable for 30 days). `memory_update` takes an optional `replaces` list of active same-scope ids; they don't count as duplicates and are archived only after the update is written, and an unknown, inactive or other-scope id changes nothing. The example uses an Anthropic model.
 
 ### Fixed
 

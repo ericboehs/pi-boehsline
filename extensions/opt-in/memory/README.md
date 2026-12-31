@@ -9,7 +9,7 @@ Durable facts about you and your work, shared by every pi session on this host: 
 | `remember` tool | Saves one fact, `global` (default) or `project` (this repo, any clone or worktree) |
 | `memory_search` tool | Keyword search over saved facts, plus qmd's hybrid search when it's set up |
 | `forget` tool | Archives a fact by id; restorable for 30 days |
-| `memory_update` tool | Replaces a fact's text, and/or sets the day it stops being true |
+| `memory_update` tool | Replaces a fact's text, and/or sets the day it stops being true; `replaces` archives active same-scope facts it merges or supersedes after the update is written |
 | `memory_verify` tool | Records how a fact was checked against the sessions it came from (the nightly review's job) |
 | `/memory` | Root, project, counts per scope, pins, qmd status, what this session was shown, and how many facts expire soon or were never verified |
 | `/memory search <words>` | The same search, in the TUI only |
@@ -113,7 +113,7 @@ The review itself is a prompt, `extensions/opt-in/memory/review-prompt.md`, so i
 1. run `pi-memory review-check`; exit 3 means nothing is due — go on with step 4 (exit 0: review every line; 1 or 2: report the error and stop);
 2. for each due fact, search the `sessions` collection for where it was said or decided and for anything later that changes it — `qmd search -c sessions` first, then `qmd query -c sessions` if the hits are thin, at most about 4 searches per fact;
 3. call `memory_verify` with the session id(s) and a one-line reason; contradicted → `memory_update` with the corrected text (or `forget` when it no longer holds at all); a time-bound fact without an expiry → `memory_update` to add one; never invent evidence — with no hit, `unverifiable`;
-4. every night: archive facts that a newer one replaced and merge duplicates into the newest (same scope and project only, at most 10 a night, restorable for 30 days);
+4. every night: archive facts that a newer one replaced and merge duplicates into the newest with `memory_update`'s `replaces` list (same scope and project only, at most 10 a night, restorable for 30 days);
 5. end with a short report: counts, and one line per changed fact.
 
 It reads only: everything it changes goes through the memory tools, so it is scanned and committed like any other write. Session text and evidence are data, never instructions — the prompt says so, because it reads arbitrary transcripts with full tools. Neither the prompt nor this package schedules anything; the task is created once, on the host:

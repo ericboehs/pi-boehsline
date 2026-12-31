@@ -98,19 +98,20 @@ Look only for these two cases, among active facts:
 - **Replaced:** the fact itself says it is superseded by another one, or a newer
   fact in the same scope and project says the opposite about the same thing.
   First make sure the newer fact is active and holds everything that is still
-  true; if a part is missing, add it with `memory_update`. Then call `forget`
-  for the old one.
+  true; if a part is missing, add it with `memory_update`. Then call
+  `memory_update` on the newer fact with `replaces: ["<old id>"]`, which
+  archives the old one only after the update is written.
 - **Duplicate:** two or more facts in the same scope and project state the same
   thing, so that one of them could go without losing anything. Keep the newest
-  one, call `memory_update` if a detail from the others is missing in it (at
-  most 1000 characters, nothing invented), and only when that worked call
-  `forget` for the others.
+  one, call `memory_update` on it with any missing detail from the others (at
+  most 1000 characters, nothing invented) and `replaces: ["<other ids>"]` in
+  the same call; it archives the others only after the update is written.
 
 Facts about the same topic that say different things are not duplicates: leave
 them. Never merge a global fact with a project fact, two different projects, or
 a fact that has `expires` with one that has none. Merged text uses only words
 from the facts themselves. When in doubt, leave both and name them in the
-report. At most 10 `forget` calls a night in this step; the rest waits for the
+report. At most 10 ids replaced a night in this step; the rest waits for the
 next one. The user can restore what you archived for 30 days.
 
 ## 5. Report
