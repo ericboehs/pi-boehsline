@@ -16,7 +16,7 @@ import { JSDOM } from "jsdom";
 
 import * as render from "../extensions/canvas/render.mjs";
 import * as nav from "../extensions/canvas/nav.mjs";
-import { normalizeWidget } from "../extensions/canvas/index.ts";
+import { normalizeSpec, normalizeWidget, PIPE_STATUS } from "../extensions/canvas/index.ts";
 
 const dom = new JSDOM("<!doctype html><body></body>");
 globalThis.window = dom.window;
@@ -954,7 +954,7 @@ const PIPE_SPEC = {
 
 test("renderPipeline draws stages, lanes, statuses and a loop, with spec text as text", () => {
   const el = render.renderPipeline(PIPE_SPEC);
-  assert.equal(el.className, "pipe");
+  assert.ok(el.classList.contains("pipe"));
   const map = el.querySelector("svg.pipe-svg");
   assert.ok(map, "the map");
   assert.equal(map.getAttribute("aria-label"), "Ship <b>it</b>");
@@ -973,25 +973,185 @@ test("renderPipeline draws stages, lanes, statuses and a loop, with spec text as
   assert.ok(el.querySelector(".loop-pill"));
   assert.ok(el.querySelector(".pipe-edges path.on"), "reached stretches of line are lit");
   // DOM-safe: spec strings never become markup.
-  assert.equal(el.querySelector("i:not(.pipe-legend i), b:not(.pipe-head > b)"), null);
+  assert.equal(el.querySelector("i:not(.pipe-legend i):not(.pr-bar i), b:not(.pipe-head > b):not(.pr-head > b)"), null);
   assert.ok([...el.querySelectorAll(".pn")].some((n) => text(n).startsWith("<i>")), "the note shows as text");
   assert.equal(text(el.querySelector(".pipe-head > b")), "Ship <b>it</b>");
-  // A chip spells out its stage (narrow screens).
-  el.querySelector(".pipe-chip").dispatchEvent(new window.Event("click"));
-  assert.equal(text(el.querySelector(".pipe-detail")), "Intake: approved · T-1");
 });
 
-test("renderPipeline wraps into rows when its card is narrow", () => {
+test("renderPipeline picks the route under 560 px and the map from 560, by the card's width", () => {
   const el = render.renderPipeline(PIPE_SPEC);
+  const setW = (w) => {
+    Object.defineProperty(el, "clientWidth", { value: w, configurable: true });
+    el.relayout();
+  };
+  setW(559);
+  assert.ok(el.classList.contains("mode-route"), "559 px: route");
+  assert.ok(!el.classList.contains("mode-map"));
+  setW(560);
+  assert.ok(el.classList.contains("mode-map"), "560 px: map");
+  assert.ok(!el.classList.contains("mode-route"));
+  // The card growing and shrinking again flips the mode both ways.
+  setW(900);
+  assert.ok(el.classList.contains("mode-map"), "grown: map");
+  setW(320);
+  assert.ok(el.classList.contains("mode-route"), "shrunk: route");
+  setW(560);
+  assert.ok(el.classList.contains("mode-map"));
+  // The old wrap.relayout entry still works from the wrap element.
   const wrap = el.querySelector(".pipe-wrap");
-  const before = el.querySelector("svg.pipe-svg");
-  Object.defineProperty(wrap, "clientWidth", { value: 360 });
+  Object.defineProperty(wrap, "clientWidth", { value: 559, configurable: true });
+  Object.defineProperty(el, "clientWidth", { value: 0, configurable: true });
   wrap.relayout();
-  const after = el.querySelector("svg.pipe-svg");
-  assert.notEqual(after, before, "redrawn");
-  assert.match(after.getAttribute("style"), /width:360px/);
-  const height = (s) => Number(s.getAttribute("viewBox").split(" ")[3]);
-  assert.ok(height(after) > height(before), "taller: more than one row");
+  assert.ok(el.classList.contains("mode-route"), "wrap width 559: route");
+  assert.equal(el.querySelector(".pipe-detail"), null, "the narrow detail line is gone");
+});
+
+test("renderPipeline draws every route case from cases.json", () => {
+  const cases = JSON.parse(readFileSync(new URL("./fixtures/pipeline-route.json", import.meta.url), "utf8"));
+  assert.ok(cases.length >= 4);
+  const statusOf = (el) => [...el.classList].find((c) => /^p-[a-z]+$/.test(c))?.slice(2);
+  for (const c of cases) {
+    const el = render.renderPipeline(c.spec);
+    const route = el.querySelector(".pipe-route");
+    assert.ok(route, `${c.name}: a route`);
+    const head = route.querySelector(".pr-head");
+    assert.ok(head, `${c.name}: a head`);
+    if (c.spec.title) assert.equal(text(head.querySelector("b")), c.spec.title, `${c.name}: title`);
+    assert.equal(text(head.querySelector(".pr-step")), c.head, `${c.name}: head step`);
+    const stages = [...route.querySelectorAll(".pr-stage")];
+    assert.equal(stages.length, c.spec.stages.length, `${c.name}: a stage per stage`);
+    assert.deepEqual(stages.map(statusOf), c.stages, `${c.name}: stage statuses`);
+    assert.deepEqual(stages.map((s) => statusOf(s.querySelector(".pr-mark"))), c.stages, `${c.name}: stage marks`);
+    const stands = [...route.querySelectorAll(".pr-lane .pr-now")].map(text);
+    assert.deepEqual(stands, c.stands, `${c.name}: where each lane stands`);
+    if (c.under_stage_2) assert.equal(text(route.querySelector(".pr-stage:nth-child(2) .pr-note")), c.under_stage_2, `${c.name}: lanes at once note`);
+    if (c.loop) assert.equal(text(route.querySelector(".pr-loop")), c.loop, `${c.name}: loop line`);
+    if (c.opens) {
+      const lanes = [...route.querySelectorAll(".pr-lane")];
+      c.opens.forEach((open, i) => {
+        if (open) return;
+        assert.notEqual(lanes[i].tagName, "BUTTON", `${c.name}: lane ${i} is not a button`);
+        assert.equal(lanes[i].querySelector(".pr-chev"), null, `${c.name}: lane ${i} has no chevron`);
+      });
+    }
+    const wantLanes = c.spec.stages.flatMap((s) => s.lanes || (s.steps ? [{ steps: s.steps }] : []));
+    const cards = [...route.querySelectorAll(".pr-lane")];
+    assert.equal(cards.length, wantLanes.length, `${c.name}: a card per lane`);
+    wantLanes.forEach((ln, i) => {
+      assert.equal(cards[i].querySelectorAll(".pr-bar i").length, ln.steps.length, `${c.name}: lane ${i} bar pieces`);
+      if (ln.label) assert.equal(text(cards[i].querySelector(".pr-name")), ln.label, `${c.name}: lane ${i} name`);
+    });
+  }
+});
+
+test("renderPipeline keeps open lane cards across a section update", () => {
+  const title = "Update cards test";
+  const spec = {
+    title,
+    stages: [
+      {
+        label: "Build",
+        lanes: [
+          { label: "First", steps: [{ label: "Coder", status: "active", note: "fast" }, { label: "Review", status: "todo" }] },
+          { label: "Second", steps: [{ label: "Coder", status: "done" }, { label: "Review", status: "active", note: "slow" }] },
+        ],
+      },
+    ],
+  };
+  const el = render.renderPipeline(spec);
+  const card = el.querySelectorAll(".pr-lane")[0];
+  assert.equal(card.tagName, "BUTTON", "a card with two steps is a button");
+  assert.equal(card.getAttribute("aria-expanded"), "false", "shut by default");
+  assert.ok(card.querySelector(".pr-bar"), "the bar is shown while shut");
+  assert.equal(card.querySelector(".pr-steps"), null);
+  card.dispatchEvent(new window.Event("click"));
+  assert.equal(card.getAttribute("aria-expanded"), "true");
+  assert.ok(card.querySelector(".pr-steps"), "the steps open in place");
+  assert.equal(card.querySelector(".pr-bar"), null, "instead of the bar");
+  assert.deepEqual([...card.querySelectorAll(".pr-steps .pr-s")].map((r) => text(r.querySelector(".pr-slabel"))), ["Coder", "Review"]);
+  assert.equal(text(card.querySelector(".pr-steps small")), "fast");
+  // Several may be open.
+  const second = el.querySelectorAll(".pr-lane")[1];
+  second.dispatchEvent(new window.Event("click"));
+  assert.equal(second.getAttribute("aria-expanded"), "true");
+  assert.equal(card.getAttribute("aria-expanded"), "true");
+  // The section is drawn again with a change; the open cards stay open.
+  const updated = { ...spec, stages: [{ ...spec.stages[0], lanes: [{ ...spec.stages[0].lanes[0], steps: [{ label: "Coder", status: "done", note: "fast" }, { label: "Review", status: "active" }] }, spec.stages[0].lanes[1]] }] };
+  const again = render.renderPipeline(updated);
+  const cards = [...again.querySelectorAll(".pr-lane")];
+  assert.equal(cards[0].getAttribute("aria-expanded"), "true", "first stays open");
+  assert.equal(cards[1].getAttribute("aria-expanded"), "true", "second stays open");
+  assert.ok(cards[0].querySelector(".pr-steps"));
+  assert.equal(text(cards[0].querySelector(".pr-now")), "In progress: Review", "the updated state shows");
+  // A second tap closes it, and a later update keeps it shut.
+  cards[0].dispatchEvent(new window.Event("click"));
+  assert.equal(cards[0].getAttribute("aria-expanded"), "false");
+  assert.ok(cards[0].querySelector(".pr-bar"));
+  const third = render.renderPipeline(updated);
+  assert.equal(third.querySelectorAll(".pr-lane")[0].getAttribute("aria-expanded"), "false");
+});
+
+test("ask: waits for you in the map, the legend, stage status and the tool", () => {
+  assert.equal(render.PIPE_LABEL.ask, "waits for you");
+  assert.ok(PIPE_STATUS.includes("ask"), "normalizePipeline accepts ask");
+  const parsed = JSON.parse(normalizeSpec("pipeline", JSON.stringify({ stages: [{ label: "A", steps: [{ label: "Go", status: "ask" }] }] })));
+  assert.equal(parsed.stages[0].lanes[0].steps[0].status, "ask");
+  const askSpec = { title: "Ask", stages: [{ label: "Ask stage", steps: [{ label: "Your yes", status: "ask" }] }, { label: "Later", status: "todo" }] };
+  assert.equal(render.stageStatus(askSpec.stages[0]), "ask", "a stage with ask is ask");
+  assert.equal(render.stageStatus({ lanes: [{ steps: [{ status: "ask" }, { status: "active" }] }] }), "ask", "ask beats active");
+  assert.equal(render.stageStatus({ lanes: [{ steps: [{ status: "ask" }, { status: "back" }] }] }), "ask", "ask beats back");
+  assert.equal(render.stageStatus({ lanes: [{ steps: [{ status: "ask" }, { status: "failed" }] }] }), "failed", "failed beats ask");
+  assert.equal(render.pipelineNow(askSpec).status, "ask");
+  assert.match(render.pipelineNow(askSpec).text, /waits for you/);
+  const el = render.renderPipeline(askSpec);
+  const node = el.querySelector(".pipe-svg .pnode.p-ask");
+  assert.ok(node, "a yellow ask node in the map");
+  assert.ok(node.querySelector(".pulse-ring"), "ask pulses");
+  assert.ok(node.querySelectorAll("circle").length >= 2, "ring and dot");
+  const legend = [...el.querySelectorAll(".pipe-legend span")].map(text);
+  assert.ok(legend.includes("waits for you"), "legend names ask when used");
+  const plain = render.renderPipeline({ title: "No ask", stages: [{ label: "A", status: "done" }] });
+  assert.ok(![...plain.querySelectorAll(".pipe-legend span")].map(text).includes("waits for you"), "no ask legend entry when unused");
+  assert.ok(el.querySelector(".pipe-chip.p-ask"), "a stage chip takes ask");
+  const src = readFileSync(new URL("../extensions/canvas/index.ts", import.meta.url), "utf8");
+  const line = src.split("\n").find((l) => l.includes("- pipeline:"));
+  assert.match(line, /ask/, "the tool description names ask");
+  assert.match(line, /waits for the user/, "the tool description says ask waits for the user");
+});
+
+test("renderPipeline keeps markup in labels as text and draws 8 lanes of 8 steps", () => {
+  const evil = {
+    title: "<b>Title</b>",
+    stages: [
+      {
+        label: "<i>Stage</i>",
+        note: "<img src=x onerror=1>",
+        lanes: Array.from({ length: 8 }, (_, i) => ({
+          label: `<script>L${i}</script>`,
+          steps: Array.from({ length: 8 }, (_, j) => ({ label: `<u>S${i}.${j}</u>`, status: ["todo", "active", "done", "back", "ask", "failed", "skipped"][j % 7], note: j === 0 ? "<b>note</b>" : undefined })),
+        })),
+      },
+    ],
+  };
+  const el = render.renderPipeline(evil);
+  const route = el.querySelector(".pipe-route");
+  assert.equal(route.querySelector("img, script, u"), null, "no spec markup became an element");
+  assert.equal(text(route.querySelector(".pr-head b")), "<b>Title</b>");
+  assert.equal(text(route.querySelector(".pr-label")), "<i>Stage</i>");
+  assert.equal(text(route.querySelector(".pr-note")), "<img src=x onerror=1>");
+  const lanes = [...route.querySelectorAll(".pr-lane")];
+  assert.equal(lanes.length, 8, "8 lanes");
+  assert.equal(text(lanes[0].querySelector(".pr-name")), "<script>L0</script>");
+  for (const ln of lanes) assert.equal(ln.querySelectorAll(".pr-bar i").length, 8, "8 steps per lane");
+  assert.ok(el.querySelector(".pipe-svg"), "the map still draws");
+});
+
+test("a status an older page does not know is drawn as to do and never breaks", () => {
+  const el = render.renderPipeline({ title: "Unknown", stages: [{ label: "A", steps: [{ label: "New", status: "someday" }] }] });
+  assert.equal(render.stageStatus({ lanes: [{ steps: [{ status: "someday" }] }] }), "todo");
+  assert.equal(text(el.querySelector(".pr-lane .pr-now")), "To do");
+  assert.ok(el.querySelector(".pr-lane .pr-bar i.p-todo"));
+  assert.ok(el.querySelector(".pipe-svg .pnode.p-todo"));
 });
 
 test("pipeline status helpers: stageStatus, pipelineNow, pipelineRunning", () => {

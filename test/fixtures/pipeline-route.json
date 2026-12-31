@@ -1,0 +1,203 @@
+[
+ {
+  "name": "four at once",
+  "spec": {
+   "title": "Garden app",
+   "stages": [
+    {
+     "label": "Groundwork",
+     "note": "empty app, design",
+     "status": "done"
+    },
+    {
+     "label": "First version",
+     "lanes": [
+      {
+       "label": "Plant list",
+       "steps": [
+        {
+         "label": "Coder",
+         "status": "active",
+         "note": "fast model"
+        },
+        {
+         "label": "Review",
+         "status": "todo"
+        }
+       ]
+      },
+      {
+       "label": "Watering plan",
+       "steps": [
+        {
+         "label": "Coder",
+         "status": "done",
+         "note": "25 tests pass"
+        },
+        {
+         "label": "Review",
+         "status": "active"
+        }
+       ]
+      },
+      {
+       "label": "Photos",
+       "steps": [
+        {
+         "label": "Coder",
+         "status": "back",
+         "note": "two points"
+        },
+        {
+         "label": "Review",
+         "status": "todo"
+        }
+       ]
+      },
+      {
+       "label": "Backup on the home server",
+       "steps": [
+        {
+         "label": "Ports checked",
+         "status": "done",
+         "note": "all free"
+        },
+        {
+         "label": "Your yes to the backup",
+         "status": "ask",
+         "note": "it asked you directly"
+        },
+        {
+         "label": "Install",
+         "status": "todo"
+        },
+        {
+         "label": "Move old data",
+         "status": "todo"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "label": "Put together"
+    },
+    {
+     "label": "On your phone"
+    }
+   ]
+  },
+  "head": "Step 2 of 4",
+  "stages": [
+   "done",
+   "ask",
+   "todo",
+   "todo"
+  ],
+  "stands": [
+   "In progress: Coder",
+   "In progress: Review",
+   "Sent back: Coder",
+   "Waits for you: Your yes to the backup"
+  ],
+  "under_stage_2": "4 at the same time"
+ },
+ {
+  "name": "failed",
+  "spec": {
+   "title": "Upload",
+   "stages": [
+    {
+     "label": "Build",
+     "steps": [
+      {
+       "label": "Compile",
+       "status": "done"
+      },
+      {
+       "label": "Sign",
+       "status": "failed",
+       "note": "key is missing"
+      }
+     ]
+    },
+    {
+     "label": "Publish",
+     "status": "todo"
+    }
+   ]
+  },
+  "head": "Step 1 of 2",
+  "stages": [
+   "failed",
+   "todo"
+  ],
+  "stands": [
+   "Failed: Sign"
+  ]
+ },
+ {
+  "name": "all done with a loop",
+  "spec": {
+   "stages": [
+    {
+     "label": "Write",
+     "steps": [
+      {
+       "label": "Draft",
+       "status": "done"
+      },
+      {
+       "label": "Critic",
+       "status": "done"
+      }
+     ],
+     "loop": {
+      "label": "revise",
+      "note": "2 rounds left"
+     }
+    },
+    {
+     "label": "Send",
+     "status": "done"
+    }
+   ]
+  },
+  "head": "Done",
+  "stages": [
+   "done",
+   "done"
+  ],
+  "stands": [
+   "Done"
+  ],
+  "loop": "Repeats: revise, 2 rounds left"
+ },
+ {
+  "name": "one step, nothing to open",
+  "spec": {
+   "title": "One thing",
+   "stages": [
+    {
+     "label": "Look at it",
+     "steps": [
+      {
+       "label": "Read",
+       "status": "active"
+      }
+     ]
+    }
+   ]
+  },
+  "head": "Step 1 of 1",
+  "stages": [
+   "active"
+  ],
+  "stands": [
+   "In progress: Read"
+  ],
+  "opens": [
+   false
+  ]
+ }
+]

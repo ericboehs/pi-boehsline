@@ -314,10 +314,6 @@ dialog.modal.job-log .mbody { display: flex; flex-direction: column; overflow: h
 .cmp-side figcaption { font-size: 12px; font-weight: 600; color: var(--dim); margin-bottom: 4px; }
 .cmp-side img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 8px; }
 .pipe-strip .pipe-now { display: block; margin: 0 0 2px; text-decoration: none; }
-@media (max-width: 699px) {
-  .pipe .pipe-wrap, .pipe .pipe-legend { display: none; }
-  .pipe-detail:not(:empty) { display: block; margin-top: 8px; font-size: 12.5px; color: var(--dim); line-height: 1.45; }
-}
 .pipe-strip .pipe-now:hover { text-decoration: underline; }
 .pipe-strip .pipe-chips { margin-top: 6px; gap: 4px; }
 .pipe-strip .pipe-chip { font-size: 11.5px; padding: 2px 8px 2px 3px; }

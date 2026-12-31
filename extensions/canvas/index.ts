@@ -1589,7 +1589,7 @@ const VIDEO_EXT = new Set([".mp4", ".m4v", ".webm", ".mov"]);
 const VIDEO_MAX = 200 * 1024 * 1024;
 const PDF_MAX = 50 * 1024 * 1024;
 
-export const PIPE_STATUS = ["todo", "active", "done", "back", "failed", "skipped"] as const;
+export const PIPE_STATUS = ["todo", "active", "done", "back", "ask", "failed", "skipped"] as const;
 
 /**
  * A pipeline: stages left to right, each a single node, one row of steps, or
@@ -3977,7 +3977,7 @@ export default function canvas(pi: ExtensionAPI) {
       "- compare: screenshot paths [before,after], body? {labels,mode:slider|side|onion}",
       "- image: path png/jpg/gif/webp/svg",
       "- steps: live plan [{label,status:done|active|todo|failed|skipped|blocked,note?,detail?}]|{title,steps}; string=todo",
-      "- pipeline: stages/agents {title?,stages:[{label,note?,status?,steps?:[{label,note?,badge?,status:todo|active|done|back|failed|skipped}]|lanes?:[{label?,steps}],loop?:{label,note?}}]}; lanes parallel, loop revision arc last→first, no steps=node, back=sent back",
+      "- pipeline: stages/agents {title?,stages:[{label,note?,status?,steps?:[{label,note?,badge?,status:todo|active|done|back|ask|failed|skipped}]|lanes?:[{label?,steps}],loop?:{label,note?}}]}; lanes parallel, loop revision arc last→first, no steps=node, back=sent back, ask=waits for the user",
       "- kanban: queue by state {title?,progress?(count bar),columns:[{label,tone?,limit?(WIP),more?(omitted count),compact?(one line),cards:[text|{title,id?,note?,tag?,owner?,tone?,href?}]}],caption?}; ≤8 columns",
       "- tracker: card/issue {title,id?,state?,note?,href?}; section title names it; wide: above Contents; unique id each",
       "- json: API reply/config: body or .json path",

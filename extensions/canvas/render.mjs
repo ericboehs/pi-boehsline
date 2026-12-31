@@ -33,7 +33,7 @@
 //   .stats, .steps, .tlw, .jsonv, .code, .tree, .opts, .kanban, .tracker,
 //   .term, .pipe, .jobs, .diffview, .mmd   the rest; their rules are in render.css
 
-import { buildTree, cardKey, cardPrompt, codeFromText, codeLayout, inlineTokens, lineLabel, mentionTokens, optionLetter, optionPrompt, pipeRows, reactionNameOk, teamsChatKind, trackerTone, widgetPrompt, prPrompt, WIDGET_PROMPT_MAX, wrapLabel } from "./nav.mjs";
+import { buildTree, cardKey, cardPrompt, codeFromText, codeLayout, inlineTokens, lineLabel, mentionTokens, optionLetter, optionPrompt, pipeMode, reactionNameOk, teamsChatKind, trackerTone, widgetPrompt, prPrompt, WIDGET_PROMPT_MAX, wrapLabel } from "./nav.mjs";
 
 export const h = (tag, attrs = {}, ...kids) => {
   const el = document.createElement(tag);
@@ -1279,25 +1279,26 @@ export function renderSteps(spec) {
 // A live metro map of a multi-stage workflow: stages left to right, each a
 // single node, a row of steps, or parallel lanes, with an optional loop arc
 // ("revise"). Lines are blue where work has reached, nodes coloured by status.
-// Text is drawn at its real size, so a wide pipeline scrolls sideways; a card
-// too narrow for one row wraps it into snaking rows. The page adds its own
-// wide-screen strip (pipelineNow/pipelineChips) and narrow-screen rules.
+// Text is drawn at its real size, so a wide pipeline scrolls sideways. Under
+// 560 px the card shows the route instead, decided here by its own width.
+// The page adds its own wide-screen strip (pipelineNow/pipelineChips).
 
-export const PIPE_LABEL = { todo: "to do", active: "in progress", done: "approved", back: "sent back", failed: "failed", skipped: "skipped" };
+export const PIPE_LABEL = { todo: "to do", active: "in progress", done: "approved", back: "sent back", ask: "waits for you", failed: "failed", skipped: "skipped" };
 const PIPE_DONE = new Set(["done", "skipped"]);
+const PIPE_KNOWN = new Set(["todo", "active", "done", "back", "ask", "failed", "skipped"]);
+const pipeStatus = (st) => (PIPE_KNOWN.has(st) ? st : "todo");
+const pipeLanes = (g) => g.lanes ?? (g.steps ? [{ steps: g.steps }] : []);
 
 /** A stage's status: its own, else what its steps add up to. */
 export function stageStatus(g) {
-  if (g.status) return g.status;
-  const all = (g.lanes || []).flatMap((l) => l.steps.map((s) => s.status));
+  if (g.status) return pipeStatus(g.status);
+  const all = pipeLanes(g).flatMap((l) => (l.steps || []).map((s) => pipeStatus(s.status)));
   if (!all.length) return "todo";
-  for (const s of ["failed", "back", "active"]) if (all.includes(s)) return s;
+  for (const s of ["failed", "ask", "back", "active"]) if (all.includes(s)) return s;
   if (all.every((s) => PIPE_DONE.has(s))) return all.every((s) => s === "skipped") ? "skipped" : "done";
   return all.some((s) => s === "done") ? "active" : "todo";
 }
 export const pipelineRunning = (spec) => !(spec.stages || []).every((g) => PIPE_DONE.has(stageStatus(g)));
-
-const PIPE_MARK = { todo: "○", active: "●", done: "✓", back: "↩", failed: "✗", skipped: "–" };
 
 /** Text width in px for a CSS font, from an offscreen canvas (a rough guess without one). */
 let measureCtx;
@@ -1320,26 +1321,17 @@ function fitText(text, max, font) {
   }
   return text.slice(0, lo).trimEnd() + "…";
 }
-/** One line per stage for narrow screens: "Build: Package 1 › Implementer ✓ · critic ✓ · …". */
-function stageSummary(g) {
-  const lanes = g.lanes || [];
-  const st = stageStatus(g);
-  if (!lanes.length) return `${g.label}: ${PIPE_LABEL[st]}${g.note ? ` · ${g.note}` : ""}`;
-  const steps = lanes.flatMap((ln, i) => ln.steps.map((s, j) => `${j === 0 && ln.label && lanes[i - 1]?.label !== ln.label ? `${ln.label} › ` : ""}${s.label} ${PIPE_MARK[s.status]}`));
-  return `${g.label}: ${steps.join(" · ")}${g.loop ? ` (${g.loop.label}${g.loop.note ? `, ${g.loop.note}` : ""})` : ""}`;
-}
-
 /** Where the work is: the stage index and a line like "Build › Package 2 › critic: sent back". */
 export function pipelineNow(spec) {
   const stages = spec.stages || [];
-  for (const want of ["failed", "back", "active"]) {
+  for (const want of ["failed", "ask", "back", "active"]) {
     for (let i = 0; i < stages.length; i++) {
       const g = stages[i];
-      for (const ln of g.lanes || []) {
-        const st = ln.steps.find((s) => s.status === want);
+      for (const ln of pipeLanes(g)) {
+        const st = (ln.steps || []).find((s) => pipeStatus(s.status) === want);
         if (st) return { stage: i, status: want, text: [g.label, ln.label, st.label].filter(Boolean).join(" › ") + (want === "active" ? "" : `: ${PIPE_LABEL[want]}`) };
       }
-      if (!(g.lanes || []).length && stageStatus(g) === want) return { stage: i, status: want, text: g.label + (want === "active" ? "" : `: ${PIPE_LABEL[want]}`) };
+      if (!pipeLanes(g).length && stageStatus(g) === want) return { stage: i, status: want, text: g.label + (want === "active" ? "" : `: ${PIPE_LABEL[want]}`) };
     }
   }
   const next = stages.findIndex((g) => !PIPE_DONE.has(stageStatus(g)));
@@ -1361,8 +1353,9 @@ export function pipelineChips(spec, onPick, current = -1) {
   );
 }
 
-/** Wrapped pipelines lay out again when their card changes width; one observer serves them all. */
+/** Pipelines switch between route and map when their card changes width; one observer serves them all. */
 const pipeWraps = new Set();
+const pipeOpen = new Map();
 const pipeRO = typeof ResizeObserver === "function" ? new ResizeObserver((es) => es.forEach((e) => e.target.relayout?.())) : null;
 function pipeObserve(wrap) {
   for (const w of pipeWraps) if (w.seen && !w.isConnected) (pipeRO?.unobserve(w), pipeWraps.delete(w));
@@ -1373,11 +1366,8 @@ function pipeObserve(wrap) {
 export function renderPipeline(spec) {
   const stages = spec.stages || [];
   const GAP = 64;
-  const labelledLanes = stages.some((g) => (g.lanes || []).some((l) => l.label));
+  const labelledLanes = stages.some((g) => pipeLanes(g).some((l) => l.label));
   const PAD = 40;
-  // Wrapped rows: the line U-turns TURN px in from the card's edge.
-  const WPAD = 52;
-  const TURN = WPAD - GAP / 2;
   const LH = 15; // a label's second line
   // Each stage's columns are as wide as its widest text (within limits); longer text is cut with … and shown whole on hover.
   const FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
@@ -1385,14 +1375,14 @@ export function renderPipeline(spec) {
   const COL_MIN = 128;
   const COL_MAX = 210;
   const colOf = (g) => {
-    const items = g.lanes?.length ? g.lanes.flatMap((l) => l.steps.flatMap((s) => [[s.label, F.pl], [s.note, F.pn]])) : [[g.label, F.pl], [g.note, F.pn]];
+    const lanes = pipeLanes(g);
+    const items = lanes.length ? lanes.flatMap((l) => l.steps.flatMap((s) => [[s.label, F.pl], [s.note, F.pn]])) : [[g.label, F.pl], [g.note, F.pn]];
     return Math.min(COL_MAX, Math.max(COL_MIN, ...items.filter(([t]) => t).map(([t, f]) => textWidth(t, f) + 18)));
   };
-  // split: one lane and no loop, so a row may break between its steps.
-  const sizes = stages.map((g) => ({ cols: Math.max(1, ...(g.lanes || []).map((l) => l.steps.length)), lanes: Math.max(1, (g.lanes || []).length), col: colOf(g), split: (g.lanes || []).length === 1 && !g.loop }));
+  const sizes = stages.map((g) => ({ cols: Math.max(1, ...pipeLanes(g).map((l) => l.steps.length)), lanes: Math.max(1, pipeLanes(g).length), col: colOf(g) }));
   // Step and stage labels take up to two lines; a row with any makes room for it.
   const plWidth = (t) => textWidth(t, F.pl);
-  const twoOf = stages.map((g, k) => (g.lanes?.length ? g.lanes.flatMap((l) => l.steps.map((s) => s.label)) : [g.label]).some((t) => wrapLabel(t, sizes[k].col - 12, plWidth).length > 1));
+  const twoOf = stages.map((g, k) => (pipeLanes(g).length ? pipeLanes(g).flatMap((l) => l.steps.map((s) => s.label)) : [g.label]).some((t) => wrapLabel(t, sizes[k].col - 12, plWidth).length > 1));
   const n = stages.length;
   // Lane spacing: labelled lanes each get a box, which grows with two-line step labels; keep a gap between boxes.
   const LANE = labelledLanes ? 100 + (twoOf.some(Boolean) ? LH : 0) : 86;
@@ -1400,8 +1390,8 @@ export function renderPipeline(spec) {
   const geomOf = (units) => {
     const two = units.some((u) => twoOf[u.k]) ? LH : 0;
     const maxLanes = Math.max(...units.map((u) => sizes[u.k].lanes));
-    const steps = units.flatMap(({ k, a, b }) => (stages[k].lanes || []).flatMap((l, i) => l.steps.slice(a, b).map((s) => ({ s, looped: stages[k].loop && i === 0 }))));
-    const single = units.filter((u) => !stages[u.k].lanes?.length);
+    const steps = units.flatMap(({ k, a, b }) => pipeLanes(stages[k]).flatMap((l, i) => l.steps.slice(a, b).map((s) => ({ s, looped: stages[k].loop && i === 0 }))));
+    const single = units.filter((u) => !pipeLanes(stages[u.k]).length);
     const ends = single.filter((u) => u.k === 0 || u.k === n - 1).map((u) => stages[u.k]);
     const mids = single.filter((u) => u.k > 0 && u.k < n - 1).map((u) => stages[u.k]);
     const above = two + Math.max(36, steps.length || mids.length ? 40 : 0, steps.some(({ s, looped }) => s.badge && !looped) ? 52 : 0);
@@ -1413,46 +1403,35 @@ export function renderPipeline(spec) {
       steps.some(({ looped }) => looped) ? 38 : 0,
       steps.some(({ s, looped }) => s.note && looped) ? 52 : 0,
     );
-    const labelled = units.some((u) => (stages[u.k].lanes || []).some((l) => l.label));
+    const labelled = units.some((u) => pipeLanes(stages[u.k]).some((l) => l.label));
     const top = Math.max(above + (units.some((u) => stages[u.k].loop) ? 58 : 0), labelled ? 64 + two : 0);
     const mainY = top + ((maxLanes - 1) * LANE) / 2;
     return { two, mainY, H: mainY + ((maxLanes - 1) * LANE) / 2 + below };
   };
-  const color = (st) => ({ done: "var(--ok)", active: "var(--c1)", back: "var(--warn)", failed: "var(--bad)" })[st] || "var(--dim)";
+  const color = (st) => ({ done: "var(--ok)", active: "var(--c1)", back: "var(--warn)", ask: "var(--warn)", failed: "var(--bad)" })[st] || "var(--dim)";
   const reached = (st) => st !== "todo" && st !== "skipped";
   const unitW = (u) => (u.b - u.a) * sizes[u.k].col;
   const rowW = (row) => row.reduce((s, u, i) => s + unitW(u) + (i ? GAP : 0), 0);
   const whole = sizes.map((s, k) => ({ k, a: 0, b: s.cols }));
   const naturalW = rowW(whole) + 2 * PAD;
-  const firstStatus = ({ k, a }) => ((stages[k].lanes || []).length === 1 ? (stages[k].lanes[0].steps[a]?.status ?? stageStatus(stages[k])) : stageStatus(stages[k]));
+  const firstStatus = ({ k, a }) => (pipeLanes(stages[k]).length === 1 ? (pipeStatus(pipeLanes(stages[k])[0].steps[a]?.status) ?? stageStatus(stages[k])) : stageStatus(stages[k]));
 
-  /**
-   * The map for a card A px wide (0: not known yet). It stays one row while it
-   * fits at 85% scale; past that it wraps into rows that snake: odd rows run
-   * right to left (every x mirrored), joined by a U-turn at the edge.
-   */
-  function build(A) {
-    const wrapped = A > 0 && naturalW * 0.85 > A;
-    const pad = wrapped ? WPAD : PAD;
-    const rows = wrapped ? pipeRows(sizes, A - 2 * pad, GAP) : [whole];
-    const W = wrapped ? Math.max(A, ...rows.map((r) => rowW(r) + 2 * pad)) : naturalW;
-    const geoms = rows.map(geomOf);
-    const offs = geoms.map((_, r) => geoms.slice(0, r).reduce((s, g) => s + g.H, 0));
+  /** The wide map: one row at its natural width, scrolling sideways when the card is narrower. */
+  function buildMap() {
+    const W = naturalW;
+    const { two, mainY, H } = geomOf(whole);
     const bands = svg("g", { class: "pipe-bands" });
     const edges = svg("g", { class: "pipe-edges" });
     const loops = svg("g", { class: "pipe-loops" });
     const nodes = svg("g", { class: "pipe-nodes" });
     const edge = (d, on) => edges.append(svg("path", { d, class: on ? "on" : "" }));
-
-    rows.forEach((row, r) => {
-      const dir = r % 2 ? -1 : 1;
-      const { two, mainY, H } = geoms[r];
+    {
       const laneY = (i, m) => mainY + (i - (m - 1) / 2) * LANE;
-      const X = (x) => (dir > 0 ? x : W - x);
-      const Y = (y) => offs[r] + y;
+      const X = (x) => x;
+      const Y = (y) => y;
       const P = (x, y) => `${X(x)},${Y(y)}`;
-      const rect = (x, y, w, hh, attrs) => svg("rect", { x: dir > 0 ? x : W - x - w, y: Y(y), width: w, height: hh, ...attrs });
-      const anc = (a) => (dir > 0 || a === "middle" ? a : a === "end" ? "start" : "end");
+      const rect = (x, y, w, hh, attrs) => svg("rect", { x, y, width: w, height: hh, ...attrs });
+      const anc = (a) => a;
       // stack: 0 one line; -1 two lines growing up (above a node); 1 growing down. .extra is the px it grew.
       const label = (cx, y, text, cls, anchor = "middle", max = Infinity, stack = 0) => {
         const ls = stack ? wrapLabel(text, max, (t) => textWidth(t, F[cls])) : [fitText(text, max, F[cls])];
@@ -1464,13 +1443,13 @@ export function renderPipeline(spec) {
       };
       const node = (cx, cy, st, title) => {
         const g = svg("g", { class: `pnode p-${st}` }, tip(`${title}: ${PIPE_LABEL[st]}`));
-        if (st === "active") g.append(svg("circle", { cx: X(cx), cy: Y(cy), r: 9, class: "pulse-ring", style: `stroke:${color(st)}` }));
+        if (st === "active" || st === "ask") g.append(svg("circle", { cx: X(cx), cy: Y(cy), r: 9, class: "pulse-ring", style: `stroke:${color(st)}` }));
         g.append(svg("circle", { cx: X(cx), cy: Y(cy), r: 8.5, class: "ring", style: `stroke:${color(st)}` }));
         if (reached(st)) g.append(svg("circle", { cx: X(cx), cy: Y(cy), r: 3.8, style: `fill:${color(st)}` }));
         return g;
       };
 
-      // One stage, or the steps a..b-1 of one split across rows; gIn/gOut: the gaps either side.
+      // One stage of the row; gIn/gOut: the gaps either side.
       const drawUnit = ({ k, a, b }, x0, gIn, gOut) => {
         const g = stages[k];
         const st = stageStatus(g);
@@ -1479,12 +1458,11 @@ export function renderPipeline(spec) {
         const w = (b - a) * COL;
         const jIn = x0 - gIn / 2;
         const jOut = x0 + w + gOut / 2;
-        const lanes = g.lanes || [];
-        const more = lanes.length === 1 && b < lanes[0].steps.length; // the stage goes on in the next row
-        const hasIn = k > 0 || a > 0;
-        const hasOut = k + 1 < n || more;
+        const lanes = pipeLanes(g);
+        const hasIn = k > 0;
+        const hasOut = k + 1 < n;
         // A stretch of line is blue when the node it leads to has been reached (the next stage's first step, not its status).
-        const nextOn = more ? reached(lanes[0].steps[b].status) : k + 1 < n && reached(firstStatus({ k: k + 1, a: 0 }));
+        const nextOn = k + 1 < n && reached(firstStatus({ k: k + 1, a: 0 }));
         bands.append(rect(x0 - GAP / 4, 4, w + GAP / 2, H - 8, { rx: 10, class: "band", "data-stage": k }));
         if (!lanes.length) {
           // A single node: a bar at either end of the line, a pill in between.
@@ -1493,7 +1471,7 @@ export function renderPipeline(spec) {
           const box = svg("g", { class: `pnode p-${st}` }, tip(`${g.label}: ${PIPE_LABEL[st]}`));
           if (end) box.append(rect(cx - 3.5, mainY - 18, 7, 36, { rx: 2, style: `fill:${reached(st) ? color(st) : "var(--dim)"}` }));
           else {
-            if (st === "active") box.append(rect(cx - 30, mainY - 14, 60, 28, { rx: 14, class: "pulse-ring", style: `stroke:${color(st)}` }));
+            if (st === "active" || st === "ask") box.append(rect(cx - 30, mainY - 14, 60, 28, { rx: 14, class: "pulse-ring", style: `stroke:${color(st)}` }));
             box.append(rect(cx - 30, mainY - 14, 60, 28, { rx: 14, class: "ring", style: `stroke:${color(st)}` }));
             if (reached(st)) [-10, 0, 10].forEach((d) => box.append(svg("circle", { cx: X(cx + d), cy: Y(mainY), r: 2.6, style: `fill:${color(st)}` })));
           }
@@ -1508,7 +1486,7 @@ export function renderPipeline(spec) {
         }
         lanes.forEach((ln, i) => {
           const y = laneY(i, lanes.length);
-          const part = ln.steps.slice(a, b);
+          const part = ln.steps.slice(a, b).map((s) => ({ ...s, status: pipeStatus(s.status) }));
           if (!part.length) return;
           const cxs = part.map((_, j) => x0 + j * COL + COL / 2);
           // Lanes in a row with the same label share one box (a package of work).
@@ -1566,53 +1544,140 @@ export function renderPipeline(spec) {
         }
       };
 
-      // Every row but the last spreads its stages over the full width.
-      const spare = W - 2 * pad - rowW(row);
-      const gap = r < rows.length - 1 && row.length > 1 ? GAP + Math.min(spare / (row.length - 1), GAP * 2) : GAP;
-      let x = pad;
-      // Into and out of a turn, the line meets the curve (TURN + 18 from the edge) rather than running under it.
-      const EDGE = 2 * (pad - TURN - 18);
-      row.forEach((u, i) => {
-        drawUnit(u, x, i ? gap : wrapped ? EDGE : GAP, i < row.length - 1 ? gap : wrapped ? EDGE : GAP);
-        x += unitW(u) + gap;
+      let x = PAD;
+      whole.forEach((u, i) => {
+        drawUnit(u, x, GAP, GAP);
+        x += unitW(u) + GAP;
       });
-      if (r < rows.length - 1) {
-        // Out to the edge, down, and into the next row going the other way.
-        const xt = X(W - TURN);
-        const y1 = Y(mainY);
-        const y2 = offs[r + 1] + geoms[r + 1].mainY;
-        const c = 18 * dir;
-        edge(`M${X(x - gap + EDGE / 2)},${y1}L${xt - c},${y1}Q${xt},${y1} ${xt},${y1 + 18}L${xt},${y2 - 18}Q${xt},${y2} ${xt - c},${y2}`, reached(firstStatus(rows[r + 1][0])));
-      }
-    });
-
-    // One row may draw up to 15% narrower before it scrolls; wrapped rows are drawn at the card's width.
-    const style = wrapped ? `width:${W}px;max-width:none;height:auto` : `width:100%;max-width:${W}px;min-width:${Math.round(W * 0.85)}px;height:auto`;
-    const map = svg("svg", { class: "pipe-svg", viewBox: `0 0 ${W} ${offs[rows.length - 1] + geoms[rows.length - 1].H}`, style, role: "img", "aria-label": spec.title || "Pipeline" }, bands, edges, loops, nodes);
-    return { map, W, key: wrapped ? `w${W}` : "one" };
+    }
+    // The map may draw up to 15% narrower before it scrolls.
+    const style = `width:100%;max-width:${W}px;min-width:${Math.round(W * 0.85)}px;height:auto`;
+    const map = svg("svg", { class: "pipe-svg", viewBox: `0 0 ${W} ${H}`, style, role: "img", "aria-label": spec.title || "Pipeline" }, bands, edges, loops, nodes);
+    return { map, W };
   }
 
-  let built = build(0);
-  const wrap = h("div", { class: "pipe-wrap" }, built.map);
-  wrap.relayout = () => {
-    wrap.seen = true;
-    const A = Math.floor(wrap.clientWidth);
-    if (A < 160) return; // hidden (narrow screens show the chips alone)
-    const next = build(A);
-    if (next.key === built.key) return;
-    built.map.replaceWith(next.map);
-    built = next;
+  const title = spec.title || "";
+  const NOW_WORD = { failed: "Failed", ask: "Waits for you", back: "Sent back", active: "In progress" };
+  const stepMark = (st, cls = "pr-mark") => {
+    const m = h("span", { class: `${cls} p-${st}`, "aria-hidden": "true" });
+    if (st === "done") m.append(svg("svg", { width: 11, height: 11, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 4, "stroke-linecap": "round", "stroke-linejoin": "round" }, svg("path", { d: "m5 12.5 5 5 9-11" })));
+    else if (st === "back") m.append(svg("svg", { width: 11, height: 11, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 3.2, "stroke-linecap": "round", "stroke-linejoin": "round" }, svg("path", { d: "M9 7 4 12l5 5M5 12h9a5 5 0 0 1 5 5" })));
+    else if (st === "failed") m.append(svg("svg", { width: 11, height: 11, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 4, "stroke-linecap": "round" }, svg("path", { d: "M6 6l12 12M18 6 6 18" })));
+    else if (st === "active" || st === "ask") m.append(h("span", { class: "pr-dot" }));
+    else if (st === "skipped") m.append(h("span", { class: "pr-dash" }));
+    return m;
   };
-  pipeObserve(wrap);
-  // Narrow screens hide the map; a chip then spells out its stage here instead.
-  const detail = h("div", { class: "pipe-detail", "aria-live": "polite" });
+  const chev = () => svg("svg", { class: "pr-chev", width: 15, height: 15, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 2.4, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" }, svg("path", { d: "m9 5 7 7-7 7" }));
+  const currentStep = (steps) => {
+    for (const st of ["failed", "ask", "back", "active"]) {
+      const s = steps.find((x) => pipeStatus(x.status) === st);
+      if (s) return s;
+    }
+    if (steps.length && steps.every((s) => PIPE_DONE.has(pipeStatus(s.status)))) return steps[steps.length - 1];
+    return steps.find((s) => !PIPE_DONE.has(pipeStatus(s.status))) || steps[0];
+  };
+  const laneNow = (steps) => {
+    for (const st of ["failed", "ask", "back", "active"]) {
+      const s = steps.find((x) => pipeStatus(x.status) === st);
+      if (s) return { state: st, text: `${NOW_WORD[st]}: ${s.label}` };
+    }
+    if (steps.length && steps.every((s) => PIPE_DONE.has(pipeStatus(s.status)))) return { state: "done", text: "Done" };
+    if (!steps.some((s) => pipeStatus(s.status) !== "todo")) return { state: "todo", text: "To do" };
+    const next = steps.find((s) => !PIPE_DONE.has(pipeStatus(s.status)));
+    return { state: "active", text: `In progress: ${next ? next.label : steps[steps.length - 1].label}` };
+  };
+  const stepsEl = (steps) =>
+    h(
+      "div",
+      { class: "pr-steps" },
+      steps.map((s) => {
+        const st = pipeStatus(s.status);
+        return h(
+          "div",
+          { class: "pr-s" },
+          stepMark(st),
+          h("span", { class: "pr-sbody" }, h("span", { class: "pr-slabel" }, s.label), s.badge ? h("span", { class: "pr-badge" }, s.badge) : null, s.note ? h("small", {}, s.note) : null),
+        );
+      }),
+    );
+  const bar = (steps) =>
+    h(
+      "div",
+      { class: "pr-bar", role: "img", "aria-label": steps.map((s) => `${s.label} ${PIPE_LABEL[pipeStatus(s.status)]}`).join(", ") },
+      steps.map((s) => h("i", { class: `p-${pipeStatus(s.status)}` })),
+    );
+  const laneCard = (lane, stageLabel) => {
+    const steps = lane.steps || [];
+    const name = lane.label || (currentStep(steps)?.label ?? "");
+    const key = `${title}\u0000${stageLabel}\u0000${name}`;
+    const openable = !(steps.length === 1 && !steps[0].note);
+    const now = laneNow(steps);
+    const card = h(openable ? "button" : "div", openable ? { class: "pr-lane", type: "button" } : { class: "pr-lane" });
+    const paint = () => {
+      const open = openable && pipeOpen.has(key);
+      if (openable) card.setAttribute("aria-expanded", String(open));
+      card.replaceChildren(h("div", { class: "pr-top" }, h("span", { class: "pr-name" }, name), openable ? chev() : null), h("div", { class: `pr-now p-${now.state}` }, now.text), open ? stepsEl(steps) : bar(steps));
+    };
+    if (openable)
+      card.addEventListener("click", () => {
+        if (pipeOpen.has(key)) pipeOpen.delete(key);
+        else pipeOpen.set(key, true);
+        paint();
+      });
+    paint();
+    return card;
+  };
+  const routeNow = pipelineNow(spec);
+  const route = h(
+    "div",
+    { class: "pipe-route" },
+    h("div", { class: "pr-head" }, spec.title ? h("b", {}, spec.title) : null, h("span", { class: "pr-step" }, routeNow.status === "done" ? "Done" : `Step ${routeNow.stage + 1} of ${stages.length}`)),
+    h(
+      "div",
+      { class: "pr-stages" },
+      stages.map((g, i) => {
+        const st = stageStatus(g);
+        const lanes = pipeLanes(g);
+        const note = g.note || (lanes.length > 1 && !PIPE_DONE.has(st) && st !== "todo" ? `${lanes.length} at the same time` : "");
+        const loop = g.loop ? `Repeats: ${g.loop.label}${g.loop.note ? `, ${g.loop.note}` : ""}` : null;
+        return h(
+          "div",
+          { class: `pr-stage p-${st}`, "data-stage": i },
+          stepMark(st),
+          h(
+            "div",
+            { class: "pr-body" },
+            h("div", { class: "pr-label" }, g.label),
+            note ? h("div", { class: "pr-note" }, note) : null,
+            lanes.length ? h("div", { class: "pr-lanes" }, lanes.map((ln) => laneCard(ln, g.label))) : null,
+            loop ? h("div", { class: "pr-loop" }, loop) : null,
+          ),
+        );
+      }),
+    ),
+  );
+  const { map, W } = buildMap();
+  const wrap = h("div", { class: "pipe-wrap" }, map);
+  const used = new Set(stages.flatMap((g) => [stageStatus(g), ...pipeLanes(g).flatMap((l) => (l.steps || []).map((s) => pipeStatus(s.status)))]));
+  const legend = h(
+    "span",
+    { class: "pipe-legend" },
+    ["active", "ask", "back", "done", "failed"].filter((s) => (s === "ask" || s === "failed" ? used.has(s) : true)).map((s) => h("span", { class: `p-${s}` }, h("i"), PIPE_LABEL[s])),
+  );
   const now = pipelineNow(spec);
+  let el;
   const flash = (i) => {
-    detail.textContent = stageSummary(stages[i]);
-    const all = [...built.map.querySelectorAll(`.band[data-stage="${i}"]`)]; // a split stage has one per row
+    if (el.classList.contains("mode-route")) {
+      const stage = route.querySelector(`.pr-stage[data-stage="${i}"]`);
+      if (!stage) return;
+      stage.classList.add("on");
+      setTimeout(() => stage.classList.remove("on"), 1600);
+      return;
+    }
+    const all = [...map.querySelectorAll(`.band[data-stage="${i}"]`)];
     if (!all.length) return;
     const bx = Number(all[0].getAttribute("x"));
-    wrap.scrollTo?.({ left: Math.max(0, bx * (built.map.getBoundingClientRect().width / built.W) - 24), behavior: "smooth" }); // the map may be drawn smaller
+    wrap.scrollTo?.({ left: Math.max(0, bx * (map.getBoundingClientRect().width / W) - 24), behavior: "smooth" });
     for (const band of all) {
       band.classList.remove("on");
       void band.getBoundingClientRect();
@@ -1620,20 +1685,19 @@ export function renderPipeline(spec) {
       setTimeout(() => band.classList.remove("on"), 1600);
     }
   };
-  const used = new Set(stages.flatMap((g) => [stageStatus(g), ...(g.lanes || []).flatMap((l) => l.steps.map((s) => s.status))]));
-  const legend = h(
-    "span",
-    { class: "pipe-legend" },
-    ["active", "back", "done", "failed"].filter((s) => s !== "failed" || used.has(s)).map((s) => h("span", { class: `p-${s}` }, h("i"), PIPE_LABEL[s])),
-  );
-  const el = h(
-    "div",
-    { class: "pipe" },
-    h("div", { class: "pipe-head" }, spec.title ? h("b", {}, spec.title) : null, h("span", { class: `pipe-now p-${now.status}` }, now.text), legend),
-    wrap,
-    pipelineChips(spec, flash, now.status === "done" ? -1 : now.stage),
-    detail,
-  );
+  el = h("div", { class: "pipe" }, route, h("div", { class: "pipe-head" }, spec.title ? h("b", {}, spec.title) : null, h("span", { class: `pipe-now p-${now.status}` }, now.text), legend), wrap, pipelineChips(spec, flash, now.status === "done" ? -1 : now.stage));
+  const relayout = () => {
+    el.seen = true;
+    const A = Math.floor(el.clientWidth || wrap.clientWidth || 0);
+    const mode = pipeMode(A);
+    el.classList.toggle("mode-route", mode === "route");
+    el.classList.toggle("mode-map", mode === "map");
+    return mode;
+  };
+  wrap.relayout = relayout;
+  el.relayout = relayout;
+  pipeObserve(el);
+  relayout();
   el.flashStage = flash;
   return el;
 }

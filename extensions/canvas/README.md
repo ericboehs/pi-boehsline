@@ -122,18 +122,18 @@ the review prompt — so a renderer never reaches for a page global.
   one node (a bar at the ends, a pill between), a row of steps, or parallel
   lanes (lanes in a row with the same label share a box, like a package of
   work), with an optional `loop` arc such as "revise". Steps are todo, active,
-  done, back (sent back), failed or skipped, with an optional note and badge
-  ("9/10"); lines turn blue where work has reached, and the active node pulses.
+  done, back (sent back), ask (waits for you), failed or skipped, with an
+  optional note and badge ("9/10"); lines turn blue where work has reached,
+  and active and ask nodes pulse (ask yellow, legend entry only when used).
   A numbered chip per stage runs along the bottom and highlights its stage.
-  A map too wide for its card (past 15% smaller) wraps into rows that snake:
-  the second row runs right to left, joined by a U-turn at the edge, and so
-  on. Rows break between stages; a stage too wide for a row on its own spreads
-  over rows in even chunks of steps (one with lanes or a loop stays whole and
-  scrolls). Each row is as tall as what it holds, step labels take up to two
-  lines, and the map lays out again as the card changes width.
-  Under 700px the map and legend drop out, leaving the current step and the
-  chips; a tapped chip spells out its stage in one line ("Build: Package 1 ›
-  Implementer ✓ · critic ↩").
+  A map too wide for its card (past 15% smaller) scrolls sideways; step
+  labels take up to two lines.
+  Under 560px of the card's own width the map is replaced by the route: stages
+  top to bottom on one line, each with a round mark and its note, and its
+  lanes as cards (name, where it stands, a bar with a piece per step). A tap
+  opens a card's steps in place and keeps them open across updates; a stage's
+  loop reads "Repeats: revise, 2 rounds left". The switch follows the card's
+  width through a ResizeObserver, in the canvas page and in chat bubbles.
   While the newest pipeline still runs, the side panel carries a compact copy:
   the current step ("Build › Package 2 › critic: sent back") and the chips,
   which jump to the section. Its × hides that pipeline from the panel (per
