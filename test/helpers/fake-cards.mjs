@@ -66,6 +66,7 @@ export async function fakeCards({ root, old = false, state = tempDir("needs-made
   const rows = [];
   const marks = new Map();
   let nextId = 1;
+  let listed = true; // whether the owner lists the made-up chat
   let rule = null; // (msg, answer) => what to do instead of answering: "hang", "close", a reply, or undefined
 
   const version = (dir, s) => Math.trunc(Math.max(Date.parse(s.at) || 0, statSync(join(dir, s.file)).mtimeMs));
@@ -104,12 +105,12 @@ export async function fakeCards({ root, old = false, state = tempDir("needs-made
   const chosen = (q, text) => {
     const i = q.options.findIndex((o) => text === o.prompt || text.startsWith(`${o.prompt}\n\n`));
     if (i < 0) return null;
-    const note = text.slice(q.options[i].prompt.length + 2);
-    return { picked: i, note: note || null };
+    return { picked: i, note: text.slice(q.options[i].prompt.length + 2) || null };
   };
 
   const answer = (msg) => {
     if (old || msg.op !== "cards") return { error: "unknown relay op" };
+    if (["state", "claim", "decided"].includes(msg.do) && !(listed && msg.session === "s1")) return { error: "unknown chat" };
     if (msg.do === "state") {
       const all = cards().filter((c) => !c.auto);
       const seen = all.flatMap((c) => {
@@ -137,14 +138,16 @@ export async function fakeCards({ root, old = false, state = tempDir("needs-made
       if (mine) return { ok: true, id: mine.id };
       const c = questionOf(msg.section);
       const pick = c && c.q.ask === msg.ask ? chosen(c.q, msg.text) : null;
-      if (!pick || (!c.open && !c.s.over)) return { error: "the question changed" };
+      if (!pick) return { error: "the question changed" };
       const prior = answerTo(msg.section, msg.ask);
       if (prior) return already(prior);
-      if (c.s.over) return { error: "the question changed" };
+      if (!c.open) return { error: "the question changed" };
       return { ok: true, id: insert(c.q, { ...pick, via: "web", client: msg.client }).id };
     }
     if (msg.do === "release") {
-      const at = rows.findIndex((r) => r.id === msg.id && r.via === "web" && Date.now() - r.at < 60_000);
+      const { op: _op, do: _do, ...own } = msg;
+      if (Object.keys(own).sort().join() !== "ask,client,section,session") return { error: "invalid cards request" };
+      const at = rows.findIndex((r) => r.via === "web" && msg.session === "s1" && ["section", "ask", "client"].every((k) => r[k] === msg[k]));
       if (at >= 0) rows.splice(at, 1);
       return { ok: true };
     }
@@ -183,7 +186,9 @@ export async function fakeCards({ root, old = false, state = tempDir("needs-made
     rows,
     marks,
     asked: (what) => requests.filter((r) => r.do === what),
+    answer,
     rule: (fn) => (rule = fn),
+    unlist: () => (listed = false),
     /** The phone's answer to an open question of the chat. */
     phoneAnswer: (section, label, device = "iPad", note = null) => {
       const { q } = questionOf(section);

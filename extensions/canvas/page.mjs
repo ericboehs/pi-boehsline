@@ -976,24 +976,32 @@ async function archiveCard(id, archived) {
   pageHooks.refresh?.();
 }
 
-/** An ordinary card that isn't closed, yet a record fetched well after it doesn't list it: from before Botsun kept one. */
-const neverListed = (sec) => !sec.needs && !sec.over && !recordRow(sec.id) && recordAt - Date.parse(sec.at || "") > 5000;
+/** The record was fetched well after the card, so it could have listed it. */
+const knowsOf = (sec) => recordAt - Date.parse(sec.at || "") > 5000;
+/** An ordinary card that isn't closed, yet such a record doesn't list it: from before Botsun kept one. */
+const neverListed = (sec) => !sec.needs && !sec.over && !recordRow(sec.id) && knowsOf(sec);
 
 async function answerCard(sec, spec, prompt, e) {
   if (CFG.readonly || !talk.live || e?.altKey) return sendOrCopy(prompt, e);
   if (answerNow(sec)) return false;
-  const ask = recordQuestion(sec.id)?.ask;
-  if (record && typeof ask !== "string" && !neverListed(sec)) {
-    toast(QUESTION_CHANGED);
-    pageHooks.refresh?.();
-    return false;
-  }
-  const pick = typeof ask === "string" ? { section: sec.id, ask } : null;
   const picked = (spec.options || []).findIndex((o, i) => optionPrompt(spec, i) === prompt);
   const mine = { at: sec.at, answered: picked < 0 ? { text: prompt } : { picked, text: spec.options[picked].label }, sent: 0 };
   answering.set(sec.id, mine);
   optionDraws.get(sec.id)?.();
-  const ok = await sendOrCopy(prompt, e, pick);
+  let ask = recordQuestion(sec.id)?.ask;
+  let changed = false;
+  if (record && typeof ask !== "string" && !neverListed(sec)) {
+    const last = record;
+    await pageHooks.refresh?.();
+    const now = sectionById.get(sec.id);
+    ask = recordQuestion(sec.id)?.ask;
+    // Still no record, and the last one is older than the card: as if there had never been one.
+    const unknown = record === last && !now?.over && !recordRow(sec.id) && !knowsOf(sec);
+    changed = now?.at !== sec.at || (typeof ask !== "string" && !unknown && !neverListed(now));
+  }
+  const pick = typeof ask === "string" ? { section: sec.id, ask } : null;
+  if (changed) toast(QUESTION_CHANGED);
+  const ok = !changed && (await sendOrCopy(prompt, e, pick));
   if (ok && (pick || sec.needs)) mine.sent = statesAsked;
   else if (answering.get(sec.id) === mine) {
     answering.delete(sec.id);
@@ -1445,7 +1453,6 @@ async function postToPi(text, mode = "steer", loud = false, pick = null) {
         throw new Error(`Already answered${who}${answer ? `: ${answer}` : ""}`);
       }
       if (said?.error === "the question changed") throw Object.assign(new Error(QUESTION_CHANGED), { whole: true });
-      if (said?.error === "kept") throw new Error(`the inbox still holds your earlier answer “${shortText(String(said.text), 80)}”, which was never sent. Tap that one again, or write to pi.`);
       if (said?.error === "unconfirmed") throw Object.assign(new Error(UNCONFIRMED), { whole: true });
       throw new Error(raw);
     }

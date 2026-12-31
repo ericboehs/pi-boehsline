@@ -442,12 +442,12 @@ async function sessionWithRecord(res, id) {
   return json(res, record ? { ...base, record } : base);
 }
 
-/** The record without answers whose message never went (a `.kept` file): to the page those questions are open. */
+/** The record without answers whose message never went (an `.undo` file not taken back yet): to the page those questions are open. */
 function withoutUnsent(record, picks) {
   const cards = Array.isArray(record.cards) ? record.cards : [];
   const unsent = new Map();
   for (const p of picks) {
-    const row = p.state === "kept" && cards.find((c) => c?.id === p.section && c.answered);
+    const row = p.state === "undo" && !takenBack.has(p.name) && cards.find((c) => c?.id === p.section && c.answered);
     if (row && !(row.version > Date.parse(p.at))) unsent.set(row, p);
   }
   if (!unsent.size) return record;
@@ -1173,7 +1173,7 @@ async function sendToPi(req, res, id) {
     return json(res, { id: r.id });
   }
   const said = await inTurn(id, pick.section, () => sendPick(ROOT, id, pick, body));
-  if (readPicks(ROOT, id).some((p) => p.state !== "kept")) settleLeftovers(ROOT, id);
+  if (readPicks(ROOT, id).length) settleLeftovers(ROOT, id);
   if (said.id) return json(res, { id: said.id });
   if (typeof said.error === "string") return send(res, said.status, said.error);
   return send(res, said.status, JSON.stringify(said.error), { "Content-Type": "application/json; charset=utf-8" });
@@ -1183,19 +1183,20 @@ async function sendToPi(req, res, id) {
 // One file per tap in <root>/<id>/inbox. Its state is its name, so every step
 // is one rename, and pi reads only the last form:
 //   .<name>.pick  staged; goes to pi once Botsun holds the claim (or has no record at all)
-//   .<name>.undo  the page said "Not sent": it never goes, and its claim is taken back
-//   .<name>.kept  taken back too late: the record still holds the claim, the message never went
+//   .<name>.undo  it never goes, and its claim is taken back
 //   <name>.json   queued
-// settlePick is the only way out of the first three.
+// settlePick is the only way out of the first two.
 
-const PICK_FILE = /^\.(\d+-[a-f0-9]+)\.(pick|undo|kept)$/;
-/** A tap nobody could settle for this long isn't sent late; it is taken back. */
+const PICK_FILE = /^\.(\d+-[a-f0-9]+)\.(pick|undo)$/;
+/** A tap left behind for this long isn't sent late; it is taken back. */
 const PICK_LATE_MS = 60_000;
-const PICK_GIVE_UP_MS = 24 * 3_600_000;
+/** A claim whose reply was lost may still land after its release, so it is released again this much later. */
+const PICK_AGAIN_MS = 10_000;
+const takenBack = new Map(); // file name → when the server first said its claim is gone
 const pickPath = (root, id, p, state = p.state) => join(root, id, "inbox", state === "json" ? `${p.name}.json` : `.${p.name}.${state}`);
 
 /** The chat's staged answers, oldest first. */
-export function readPicks(root, id) {
+function readPicks(root, id) {
   let names = [];
   try {
     names = readdirSync(join(root, id, "inbox")).filter((n) => PICK_FILE.test(n)).sort();
@@ -1221,19 +1222,31 @@ function dropPick(root, id, p) {
   try {
     rmSync(pickPath(root, id, p), { force: true });
     p.state = "gone";
+    takenBack.delete(p.name);
   } catch {}
+}
+
+/** Release the claim of an `.undo` file; the file goes with the second ok. */
+async function takeBack(root, id, p) {
+  const { reply } = await cardsCall({ do: "release", session: id, section: p.section, ask: p.ask, client: p.client }, { timeoutMs: 1000 });
+  if (reply?.ok !== true) return { how: "waiting" };
+  if (!takenBack.has(p.name)) takenBack.set(p.name, Date.now());
+  else if (Date.now() - takenBack.get(p.name) >= PICK_AGAIN_MS) dropPick(root, id, p);
+  return { how: "released" };
 }
 
 /**
  * Settle one staged answer: claim it (again, with its own client, which the
  * server answers with the same id), then queue it, or take the claim back when
- * it may not go. `tapped`: the page is waiting, so a lost reply is asked for
- * once more and then ends in "Not sent". `fresh`: this client was never
- * claimed with before. Returns { how: "sent" | "refused" | "released" | "kept" | "waiting", reply? }.
+ * it may not go. `tapped`: a new tap with the page waiting, so a lost reply is
+ * asked for once more and then ends in "Not sent".
+ * Returns { how: "sent" | "refused" | "released" | "waiting", reply? }.
  */
-export async function settlePick(root, id, p, { tapped = false, fresh = false } = {}) {
+async function settlePick(root, id, p, tapped = false) {
+  if (p.state === "pick" && !tapped && !(Date.now() - Date.parse(p.at) <= PICK_LATE_MS) && !movePick(root, id, p, "undo")) return { how: "waiting" };
+  if (p.state === "undo") return takeBack(root, id, p);
   const msg = { do: "claim", session: id, section: p.section, ask: p.ask, text: p.text, client: p.client };
-  let maybeStored = !fresh;
+  let maybeStored = !tapped;
   let reply = null;
   for (let tries = tapped ? 2 : 1; tries > 0 && !reply; tries--) {
     const got = await cardsCall(msg, { timeoutMs: 1000 });
@@ -1246,25 +1259,15 @@ export async function settlePick(root, id, p, { tapped = false, fresh = false } 
   const error = typeof reply?.error === "string" ? reply.error : "";
   const claimed = reply?.ok === true && Number.isInteger(reply.id);
   const noRecord = cardsUnsupported(reply) || (error === "cards unavailable" && !maybeStored);
-  if (p.state === "pick" && (claimed || noRecord) && movePick(root, id, p, "json")) return { how: "sent" };
-  if (!claimed) {
-    // These two come after the server looked for this client, so nothing of ours is stored.
-    if (noRecord || error === "already answered" || error === "the question changed" || (error && !maybeStored)) {
-      dropPick(root, id, p);
-      return noRecord ? { how: "released" } : { how: "refused", reply };
-    }
-    if (p.state === "pick" && (tapped || Date.now() - Date.parse(p.at) > PICK_LATE_MS)) movePick(root, id, p, "undo");
-    return { how: "waiting" };
+  if ((claimed || noRecord) && movePick(root, id, p, "json")) return { how: "sent" };
+  if (claimed) return movePick(root, id, p, "undo") ? takeBack(root, id, p) : { how: "waiting" };
+  // These two come after the server looked for this client, so nothing of ours is stored.
+  if (noRecord || error === "already answered" || error === "the question changed" || (error && !maybeStored)) {
+    dropPick(root, id, p);
+    return noRecord ? { how: "released" } : { how: "refused", reply };
   }
-  if (p.state === "pick") movePick(root, id, p, "undo");
-  const released = await cardsCall({ do: "release", id: reply.id }, { timeoutMs: 1000 });
-  if (released.reply?.ok !== true) return { how: "waiting" };
-  // The server only removes a claim younger than a minute, and says ok either way.
-  const left = await cardsCall({ do: "decided", session: id }, { timeoutMs: 1000 });
-  if (!Array.isArray(left.reply?.decided)) return { how: "waiting" };
-  if (left.reply.decided.some((d) => d?.id === reply.id)) return movePick(root, id, p, "kept") ? { how: "kept" } : { how: "waiting" };
-  dropPick(root, id, p);
-  return { how: "released" };
+  if (tapped) movePick(root, id, p, "undo");
+  return { how: "waiting" };
 }
 
 const pickTurns = new Map(); // "<chat>/<card>" → the last job: taps and leftovers of one card never overlap
@@ -1276,57 +1279,40 @@ function inTurn(id, section, fn) {
   return run;
 }
 
-const answeredAs = (text) => ({ status: 409, error: { error: "already answered", decided: { label: text } } });
-const keptAs = (text) => ({ status: 409, error: { error: "kept", text } });
+const UNCONFIRMED = { status: 503, error: { error: "unconfirmed" } };
+const NO_ANSWER = { status: 503, error: "the inbox didn't answer; tap again" };
 
-/** One tap on a card: leftovers of the same question first, then staged, claimed, queued. { id } or { status, error }. */
+/**
+ * One tap on a card: leftovers of the same question first, then staged, claimed,
+ * queued. Every tap has a claim of its own: a late release of an older one can't
+ * take a sent answer back. { id } or { status, error }.
+ */
 async function sendPick(root, id, pick, body) {
   const msg = cleanMessage(body);
   if (msg.error) return msg;
-  let mine = null;
-  let unsent = ""; // an earlier answer the record may still hold
   for (const p of readPicks(root, id).filter((x) => x.section === pick.section && x.ask === pick.ask)) {
-    if (!mine && p.text === msg.text) {
-      mine = p;
-      continue;
-    }
     const { how } = await settlePick(root, id, p);
-    if (how === "sent") return answeredAs(p.text);
-    if (how === "kept") return keptAs(p.text);
-    if (how === "waiting") {
-      if (p.state === "pick" && !movePick(root, id, p, "undo")) return { status: 503, error: { error: "unconfirmed" } };
-      unsent = p.text;
-    }
+    if (how === "sent") return p.text === msg.text ? { id: p.name } : { status: 409, error: { error: "already answered", decided: { label: p.text } } };
+    if (p.state === "pick" && !movePick(root, id, p, "undo")) return UNCONFIRMED;
+    if (how === "waiting") return NO_ANSWER;
   }
-  const fresh = !mine;
-  if (mine) {
-    const no = inboxClosed(root, id);
-    if (no) return mine.state === "pick" && !movePick(root, id, mine, "undo") ? { status: 503, error: { error: "unconfirmed" } } : no;
-    if (mine.state !== "pick") {
-      const { name, state, ...kept } = mine;
-      const tmp = join(root, id, "inbox", `.${name}.tmp`);
-      writeFileSync(tmp, JSON.stringify({ ...kept, mode: msg.mode, at: new Date().toISOString() }), { mode: 0o600 });
-      renameSync(tmp, pickPath(root, id, mine));
-      if (!movePick(root, id, mine, "pick")) return { status: 503, error: "the answer couldn't be queued; tap again" };
-    }
-  } else {
-    const made = enqueue(root, id, { ...msg, section: pick.section, ask: pick.ask, client: randomUUID() }, Date.now, true);
-    if (made.error) return made;
-    mine = readPicks(root, id).find((p) => p.name === made.id);
-  }
-  const { how, reply } = await settlePick(root, id, mine, { tapped: true, fresh });
+  const made = enqueue(root, id, { ...msg, section: pick.section, ask: pick.ask, client: randomUUID() }, Date.now, true);
+  if (made.error) return made;
+  const mine = readPicks(root, id).find((p) => p.name === made.id);
+  const { how, reply } = await settlePick(root, id, mine, true);
   if (how === "sent") return { id: mine.name };
   // Still staged as going: the next start would send it, so "Not sent" would be a promise nobody keeps.
-  if (mine.state === "pick") return { status: 503, error: { error: "unconfirmed" } };
-  if (how === "waiting") return { status: 503, error: "the inbox didn't answer; tap again" };
+  if (mine.state === "pick") return UNCONFIRMED;
+  if (how === "waiting") return NO_ANSWER;
   if (how !== "refused") return { status: 503, error: "the answer couldn't be queued; tap again" };
-  if (reply.error === "already answered") return unsent ? keptAs(unsent) : { status: 409, error: { error: "already answered", ...(reply.decided ? { decided: reply.decided } : {}) } };
-  return reply.error === "the question changed" ? { status: 409, error: { error: reply.error } } : { status: 503, error: reply.error };
+  if (reply.error === "already answered") return { status: 409, error: { error: reply.error, ...(reply.decided ? { decided: reply.decided } : {}) } };
+  if (reply.error === "the question changed") return { status: 409, error: { error: reply.error } };
+  return { status: 503, error: reply.error === "unknown chat" ? "the inbox doesn't know this chat; write to pi instead" : reply.error };
 }
 
 const settling = new Set();
-/** Settle what taps left behind in a chat, again and again until the server answers. Never in the way of anything else. */
-export function settleLeftovers(root, id, delay = 1000) {
+/** Settle what taps left behind in a chat, again and again until nothing is left. Never in the way of anything else. */
+function settleLeftovers(root, id, delay = 1000) {
   if (settling.has(id)) return;
   settling.add(id);
   setTimeout(async () => {
@@ -1334,13 +1320,15 @@ export function settleLeftovers(root, id, delay = 1000) {
     for (const { name, section } of readPicks(root, id)) {
       const how = await inTurn(id, section, async () => {
         const p = readPicks(root, id).find((x) => x.name === name);
-        if (!p || p.state === "kept" || Date.now() - Date.parse(p.at) > PICK_GIVE_UP_MS) return "";
-        return (await settlePick(root, id, p)).how;
+        if (!p) return "";
+        const { how } = await settlePick(root, id, p);
+        if (p.state === "json" || p.state === "gone") publish(id, { id });
+        return how;
       }).catch(() => "waiting");
       if (how === "waiting") waiting = true;
     }
     settling.delete(id);
-    if (waiting) settleLeftovers(root, id, Math.min(Math.max(delay, 500) * 2, 30_000));
+    if (readPicks(root, id).length) settleLeftovers(root, id, waiting ? Math.min(Math.max(delay, 500) * 2, 30_000) : PICK_AGAIN_MS + 100);
   }, delay).unref();
 }
 

@@ -51,13 +51,14 @@ the review prompt — so a renderer never reaches for a page global.
     stages it as `inbox/.<name>.pick`, claims it on Botsun's host socket with
     one fresh `client` id, and only then renames it to `<name>.json`, the one
     form pi reads. A lost reply repeats the same claim once; after that the
-    page says "Not sent", the file becomes `.undo`, and the daemon takes the
-    claim back as soon as the server answers. Botsun only removes a claim
-    younger than a minute: an older one leaves a `.kept` file, the page shows
-    that question as open, and the same reply goes out with the stored claim.
-    `settlePick` settles all of these, also at the daemon's start: a tap cut
-    off before it was answered goes in once, or is taken back if nobody could
-    settle it for a minute. "Already answered" and "the question changed" come
+    page says "Not sent", the file becomes `.undo`, and the daemon releases
+    the claim, at any age, until the server says ok, then once more about
+    10 s later (a claim may land late) before the file goes. Until the first
+    ok the page shows that question as open. A new tap releases the old claim
+    first and gets a `client` of its own. `settlePick` settles all of these,
+    also at the daemon's start: a tap cut off before it was answered goes in
+    once within a minute, and is only taken back after that. A tap on a card
+    newer than the last record asks for the state once more. "Already answered" and "the question changed" come
     back as 409 and queue nothing; without the socket, or with an older
     server, the message goes out as before, without a record.
   - While an answer waits in Undo or is on its way the card shows it instead

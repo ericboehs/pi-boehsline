@@ -2,6 +2,7 @@
 // temporary folders, the host socket faked in a temporary home.
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { request } from "node:http";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
@@ -37,7 +38,32 @@ const lost = (what, store = true) => (msg, answer) => {
   if (store) answer(msg);
   return "hang";
 };
-const settledFiles = (root) => until(() => staged(root).length === 0, "the staged file to go");
+const states = (root) => staged(root).map((n) => n.split(".").pop());
+/** The chat's own event stream, counting its "changed" events. */
+async function changes(t, d) {
+  const got = { n: 0 };
+  const req = request({ host: "127.0.0.1", port: d.port, path: "/api/s/s1/events", headers: { host: `127.0.0.1:${d.port}` } });
+  await new Promise((ok, fail) => {
+    req.on("error", fail);
+    req.on("response", (res) => {
+      res.setEncoding("utf8");
+      res.on("error", () => {});
+      res.on("data", (c) => {
+        got.n += c.split("event: changed").length - 1;
+        ok();
+      });
+    });
+    req.end();
+  });
+  t.after(() => req.destroy());
+  return got;
+}
+/** A tap an ended service left behind `age` ms ago. */
+function leftBehind(root, age) {
+  const dir = join(root, "s1", "inbox");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, ".1767112000000000000-abcdef12.pick"), JSON.stringify({ text: "Not now", mode: "steer", section: QUESTION, ask: ASK, client: "11111111-1111-4111-8111-111111111111", at: new Date(Date.now() - age).toISOString() }));
+}
 
 // ── the daemon: staged, claimed, renamed ──
 
@@ -60,9 +86,12 @@ test("both replies lost: not sent, the claim goes again, and the next tap sends 
   assert.equal(host.rows.length, 1, "the server did store it");
   const [a, b] = host.asked("claim");
   assert.equal(a.client, b.client);
+  const now = await record(d);
+  assert.deepEqual(now.questions.map((q) => q.ask), [ASK], "open at once, before the claim is taken back");
+  assert.equal(now.cards.some((c) => c.answered), false);
   host.rule(null);
   await until(() => host.rows.length === 0, "the claim to be released");
-  await settledFiles(root);
+  assert.deepEqual(host.asked("release")[0], { op: "cards", do: "release", session: "s1", section: QUESTION, ask: ASK, client: a.client });
   assert.deepEqual(queued(root), [], "never sent after Not sent");
   assert.equal((await record(d)).questions.length, 1, "the question is open again");
   const second = await tap(d);
@@ -77,12 +106,12 @@ test("both replies lost, then another reply at once: only the second goes, and i
   assert.equal((await tap(d)).status, 503);
   host.rule(null);
   assert.equal((await tap(d, pickBody("Yes, install the relay"))).status, 200);
-  await settledFiles(root);
+  await sleep(1500);
   assert.deepEqual(queued(root), ["Yes, install the relay"]);
   assert.deepEqual(host.rows.map((r) => r.options[r.picked]), ["Yes, install the relay"]);
 });
 
-test("both replies lost, then the same reply at once: the stored client is used again", async (t) => {
+test("both replies lost, then the same reply at once: a claim of its own, one message", async (t) => {
   const { root, host, d } = await setup(t);
   host.rule(lost("claim"));
   assert.equal((await tap(d)).status, 503);
@@ -90,10 +119,57 @@ test("both replies lost, then the same reply at once: the stored client is used 
   assert.equal((await tap(d)).status, 200);
   await sleep(1500);
   assert.deepEqual(queued(root), ["Not now"]);
-  assert.equal(host.rows.length, 1, "the sent answer stays recorded");
+  const clients = host.asked("claim").map((r) => r.client);
+  assert.equal(new Set(clients).size, 2);
+  assert.deepEqual(host.rows.map((r) => r.client), [clients.at(-1)], "a late release can't take the sent answer back");
+  assert.ok(host.asked("release").length > 1 && host.asked("release").every((r) => r.client === clients[0]));
+});
+
+test("a new tap while the old claim can't be taken back: not sent, and no second claim", async (t) => {
+  const { root, host, d } = await setup(t);
+  host.rule(lost("claim"));
+  assert.equal((await tap(d)).status, 503);
+  host.rule((msg) => (msg.do === "release" ? { error: "cards failed" } : undefined));
+  const again = await tap(d, pickBody("Yes, install the relay"));
+  assert.equal(again.status, 503);
+  assert.match(again.body, /didn't answer; tap again/);
+  assert.deepEqual(queued(root), []);
   assert.equal(new Set(host.asked("claim").map((r) => r.client)).size, 1);
-  assert.equal(host.asked("release").length, 0);
-  assert.deepEqual(staged(root), []);
+  assert.equal((await record(d)).questions.length, 1);
+});
+
+test("a claim that lands after its release is taken back 10 s later, then the file goes, with one changed event", async (t) => {
+  const { root, host, d } = await setup(t);
+  const seen = await changes(t, d);
+  host.rule(lost("claim", false));
+  assert.equal((await tap(d)).status, 503);
+  let no = 0;
+  host.rule((msg) => (msg.do === "release" && !no++ ? { error: "invalid cards request" } : undefined));
+  await until(() => host.asked("release").length === 1, "the first release");
+  assert.deepEqual(states(root), ["undo"], "a refused release keeps the file");
+  await until(() => host.asked("release").length === 2, "the release after the refused one");
+  host.answer(host.asked("claim")[0]);
+  assert.equal(host.rows.length, 1, "the late claim is stored");
+  assert.equal(seen.n, 0);
+  const from = Date.now();
+  await until(() => staged(root).length === 0, "the file to go", 20_000);
+  assert.ok(Date.now() - from > 8000, "about 10 s later");
+  assert.equal(host.rows.length, 0);
+  assert.equal(host.asked("release").length, 3);
+  await sleep(400);
+  assert.equal(seen.n, 1);
+  assert.deepEqual(queued(root), []);
+});
+
+test("once the claim is taken back, an answer from the phone is shown", async (t) => {
+  const { host, d } = await setup(t);
+  host.rule(lost("claim"));
+  assert.equal((await tap(d)).status, 503);
+  host.rule(null);
+  await until(() => host.rows.length === 0, "the release");
+  await sleep(100);
+  host.phoneAnswer(QUESTION, "Yes, install the relay");
+  assert.equal((await record(d)).cards[0].answered.text, "Yes, install the relay");
 });
 
 for (const stored of [true, false]) {
@@ -122,12 +198,14 @@ test("the service ends after Not sent: the next start takes the claim back and s
   box.host.rule(lost("claim"));
   assert.equal((await tap(box.d)).status, 503);
   await box.d.stop("SIGKILL");
-  assert.deepEqual(staged(box.root).map((n) => n.split(".").pop()), ["undo"]);
+  assert.deepEqual(states(box.root), ["undo"]);
   assert.equal(box.host.rows.length, 1);
   box.host.rule(null);
   await box.restart();
   await until(() => box.host.rows.length === 0, "the release");
-  await settledFiles(box.root);
+  const before = box.host.asked("release").length;
+  await box.restart("SIGKILL");
+  await until(() => box.host.asked("release").length > before, "the release of the start after that");
   assert.deepEqual(queued(box.root), []);
 });
 
@@ -143,7 +221,7 @@ test("a message that can't be queued after the claim is taken back", async (t) =
   assert.match(r.body, /couldn't be queued/);
   assert.equal(host.asked("release").length, 1);
   assert.deepEqual(host.rows, []);
-  assert.deepEqual(staged(root), []);
+  assert.deepEqual(states(root), ["undo"]);
 });
 
 test("an ended chat: refused before anything is claimed", async (t) => {
@@ -155,27 +233,28 @@ test("an ended chat: refused before anything is claimed", async (t) => {
   assert.deepEqual([queued(root), staged(root)], [[], []]);
 });
 
-test("a claim released too late stays with the server: the web shows the question open, and the same words go once", async (t) => {
+test("a claim is taken back at any age: no answer is left, and other words go once", async (t) => {
   const { root, host, d } = await setup(t);
   host.rule(lost("claim"));
   assert.equal((await tap(d)).status, 503);
-  host.rows[0].at -= 120_000;
-  const id = host.rows[0].id;
+  host.rows[0].at -= 2 * 3_600_000;
   host.rule(null);
-  await until(() => staged(root)[0]?.endsWith(".kept"), "the late release");
-  assert.equal(host.rows.length, 1);
+  await until(() => host.rows.length === 0, "the late release");
   const seen = await record(d);
-  assert.equal(seen.questions[0]?.ask, ASK, "not answered: nothing was sent");
+  assert.equal(seen.questions[0]?.ask, ASK);
   assert.equal(seen.cards.some((c) => c.answered), false);
-  const other = await tap(d, pickBody("Yes, install the relay"));
-  assert.equal(other.status, 409);
-  assert.deepEqual(JSON.parse(other.body), { error: "kept", text: "Not now" });
-  assert.deepEqual(queued(root), []);
-  assert.equal((await tap(d)).status, 200);
-  assert.deepEqual(queued(root), ["Not now"]);
-  assert.deepEqual(host.rows.map((r) => r.id), [id]);
-  assert.deepEqual(staged(root), []);
-  assert.equal((await record(d)).cards[0].answered.text, "Not now");
+  assert.equal((await tap(d, pickBody("Yes, install the relay"))).status, 200);
+  assert.deepEqual(queued(root), ["Yes, install the relay"]);
+  assert.deepEqual(host.rows.map((r) => r.options[r.picked]), ["Yes, install the relay"]);
+});
+
+test("a chat the server doesn't list: refused in plain words, nothing stays behind", async (t) => {
+  const { root, host, d } = await setup(t);
+  host.unlist();
+  const r = await tap(d);
+  assert.equal(r.status, 503);
+  assert.equal(r.body, "the inbox doesn't know this chat; write to pi instead");
+  assert.deepEqual([queued(root), staged(root), host.rows], [[], [], []]);
 });
 
 test("a refusal after a lost reply is a refusal: nothing is sent and nothing stays behind", async (t) => {
@@ -202,7 +281,7 @@ test("a tap that can't be settled blocks no other message and no other question"
   assert.equal((await tap(d, { text: "hello", mode: "steer" })).status, 200);
   assert.equal((await tap(d, pickBody('Go with option A: On (for "And the lamp?")', ask, "needs-other"))).status, 200);
   assert.deepEqual(queued(root), ["hello", 'Go with option A: On (for "And the lamp?")']);
-  assert.deepEqual(staged(root).map((n) => n.split(".").pop()), ["undo"]);
+  assert.deepEqual(states(root), ["undo"]);
   assert.equal(claimInbox(join(root, "s1")).length, 2, "pi takes the two queued ones");
   assert.equal(staged(root).length, 1, "and never the staged one");
 });
@@ -216,20 +295,31 @@ test("two taps at the same moment: one message, one answer", async (t) => {
   assert.equal(queued(root)[0], host.rows[0].options[host.rows[0].picked]);
 });
 
-test("a tap left behind for over a minute with the server away is taken back, not sent late", async (t) => {
+test("a tap left behind for over a minute is never claimed or sent, only taken back", async (t) => {
   const root = madeUpChat([NEEDS]);
   const state = tempDir("needs-made-up-state-");
-  const dir = join(root, "s1", "inbox");
-  mkdirSync(dir);
-  writeFileSync(join(dir, ".1767112000000000000-abcdef12.pick"), JSON.stringify({ text: "Not now", mode: "steer", section: QUESTION, ask: ASK, client: "11111111-1111-4111-8111-111111111111", at: new Date(Date.now() - 120_000).toISOString() }));
+  leftBehind(root, 120_000);
   const d = await daemonOn(root, { BOTSUN_STATE_DIR: state });
   t.after(() => d.stop("SIGKILL"));
-  await until(() => staged(root)[0]?.endsWith(".undo"), "the tap to be taken back");
+  await until(() => states(root)[0] === "undo", "the tap to be taken back");
   const host = await fakeCards({ root, state });
   t.after(() => host.close());
-  await settledFiles(root);
+  await until(() => host.asked("release").length, "the release");
+  assert.equal(host.asked("claim").length, 0);
   assert.deepEqual(queued(root), []);
   assert.deepEqual(host.rows, []);
+});
+
+test("a five-hour-old tap with the server well at the start isn't sent either", async (t) => {
+  const root = madeUpChat([NEEDS]);
+  const host = await fakeCards({ root });
+  t.after(() => host.close());
+  leftBehind(root, 5 * 3_600_000);
+  const d = await daemonOn(root, { BOTSUN_STATE_DIR: host.state });
+  t.after(() => d.stop("SIGKILL"));
+  await until(() => host.asked("release").length || queued(root).length, "the release");
+  assert.equal(host.asked("claim").length, 0);
+  assert.deepEqual(queued(root), []);
 });
 
 test("the state asks the socket first and reads the chat's files after it", async (t) => {
@@ -353,6 +443,44 @@ test("page: no record at all: today's message without pick", async () => {
   assert.deepEqual(p.posts("/send"), [{ text: "Not now", mode: "steer" }]);
 });
 
+for (const [card, reply, text] of [
+  [NEEDS, "Not now", "Not now"],
+  [PLAIN, "Pick", 'Go with option A: 8080 (for "Which port?")'],
+]) {
+  for (const back of [false, true]) {
+    test(`page: a ${card.section.needs ? "needs" : "ordinary"} card newer than the last record, ${back ? "the record is back at the tap" : "still no record"}: one message ${back ? "with" : "without"} pick`, async () => {
+      const id = card.section.id;
+      const when = at();
+      let now = { ...chat(card, { at: when, record: () => ({ rev: "r", questions: [], cards: [] }) }), sections: [] };
+      const p = await runPage({ state: () => now, files: filesOf(card) });
+      now = chat(card, { at: when });
+      await p.changed();
+      if (back) now = chat(card, { at: when, record: open });
+      const before = p.states();
+      const button = p.button(id, reply);
+      button.click();
+      button.click();
+      await tick(150);
+      assert.deepEqual(p.posts("/send"), [{ text, mode: "steer", ...(back ? { pick: { section: id, ask: ASK } } : {}) }]);
+      assert.doesNotMatch(p.toast(), /question changed/);
+      assert.ok(p.states() > before);
+    });
+  }
+}
+
+test("page: a question replaced during the refresh at the tap is not the one he answered", async () => {
+  const when = at();
+  let now = { ...chat(NEEDS, { at: when, record: () => ({ rev: "r", questions: [], cards: [] }) }), sections: [] };
+  const p = await runPage({ state: () => now, files: filesOf(NEEDS) });
+  now = chat(NEEDS, { at: when });
+  await p.changed();
+  now = chat(NEEDS, { at: new Date(Date.parse(when) + 500).toISOString(), record: open });
+  p.button(QUESTION, "Not now").click();
+  await tick(150);
+  assert.deepEqual(p.posts("/send"), []);
+  assert.equal(p.toast(), "The question changed. Nothing was sent.");
+});
+
 test("page: an ordinary card the server never lists (older than its record) still sends today's message", async () => {
   const when = new Date(Date.now() - 50 * 60_000).toISOString();
   const p = await runPage({ state: chat(PLAIN, { at: when, record: () => ({ rev: "r", questions: [], cards: [] }) }), files: filesOf(PLAIN) });
@@ -469,7 +597,6 @@ for (const [name, said, words] of [
   ["503", { status: 503, body: "the inbox didn't answer; tap again" }, /Not sent: the inbox didn't answer; tap again/],
   ["changed", { status: 409, body: { error: "the question changed" } }, /^The question changed\. Nothing was sent\.$/],
   ["answered in own words elsewhere", { status: 409, body: { error: "already answered", decided: { picked: 0, label: "Yes, install the relay", note: "after the backup", device: "iPad" } } }, /Already answered on iPad: Yes, install the relay \(after the backup\)/],
-  ["kept", { status: 409, body: { error: "kept", text: "Not now" } }, /earlier answer “Not now”, which was never sent/],
   ["unconfirmed", { status: 503, body: { error: "unconfirmed" } }, /^Not confirmed/],
 ]) {
   test(`page: a refusal (${name}) says so, asks for the state once and brings the buttons back`, async () => {
