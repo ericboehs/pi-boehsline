@@ -45,17 +45,30 @@ the review prompt — so a renderer never reaches for a page global.
   - The page posts `/s/<id>/send` (`X-Canvas: 1` and a matching Origin, like
     `/clip`). The daemon refuses sessions that aren't running and writes
     `inbox/<ms><seq>-<hex>.json` (mode 600, folder 700), at most 20 waiting.
-    The counter keeps two writes in the same millisecond oldest first. A card
-    reply also sends `pick { section, ask }`: the daemon claims it on Botsun's
-    host socket with one fresh `client` id (retrying the same claim on a lost
-    reply), queues the message once, and releases the claim if queueing
-    fails. "Already answered" and "the question changed" come back as 409 and
-    queue nothing; without the socket or an older server the message takes
-    today's path without `pick`.
+    The counter keeps two writes in the same millisecond oldest first.
+  - An answer to an `options` card (a Pick or a Needs you reply) also sends
+    `pick { section, ask }`, looked up in the record at the tap. The daemon
+    stages it as `inbox/.<name>.pick`, claims it on Botsun's host socket with
+    one fresh `client` id, and only then renames it to `<name>.json`, the one
+    form pi reads. A lost reply repeats the same claim once; after that the
+    page says "Not sent", the file becomes `.undo`, and the daemon takes the
+    claim back as soon as the server answers. Botsun only removes a claim
+    younger than a minute: an older one leaves a `.kept` file, the page shows
+    that question as open, and the same reply goes out with the stored claim.
+    `settlePick` settles all of these, also at the daemon's start: a tap cut
+    off before it was answered goes in once, or is taken back if nobody could
+    settle it for a minute. "Already answered" and "the question changed" come
+    back as 409 and queue nothing; without the socket, or with an older
+    server, the message goes out as before, without a record.
+  - While an answer waits in Undo or is on its way the card shows it instead
+    of the buttons; Undo or an error brings them back, and an error also asks
+    for the state again.
   - The daemon reads the chat's card record from the host socket's `cards`
     `state` and returns it as `record` from `/api/s/<id>`; `POST /s/<id>/card`
-    passes fold/read/archive marks on. Card folds come from the record (or last
-    for the visit without one); the embedded read-only page writes no marks.
+    passes fold/read/archive marks on. A reply without a record keeps the last
+    one of the visit. Card folds are saved in the record (without one they last
+    for the visit; automatic cards always do); the embedded read-only page
+    writes no marks.
   - Once stored, the draft clears. The page shows when messages are waiting
     for pi, even if you need to reopen the chat for them to go through.
     The watcher leaves files in `inbox/` during compaction and takes them
@@ -221,16 +234,19 @@ the review prompt — so a renderer never reaches for a page global.
   ..."), or copies it on ⌥-click or once the session has ended; the section copies as markdown.
   On the page a Needs you card looks like variant A (word and colour per kind,
   question, detail, reply buttons with their plain words, "Got it" without
-  replies, "Answer in my own words"); once answered or closed it is one line
-  with "You answered: …". A card archived in the record is one line with
+  replies, "Answer in my own words"); once answered or closed it is the
+  question with "You answered: …" under it. An ordinary card then has no Pick:
+  the chosen option is marked, or the answer's own words stand below. A card archived in the record is one line with
   "Move back". The page's `canvas` tool takes `answered: "his words"` (1–300
   characters) on an `options` card: it settles the answer on Botsun's host
   socket, sets `over: true`, emits `quiet:done`, and says when the inbox has no
   record of it. `decided: true` lists this chat's last 50 decisions as short
   lines, marked notes, not approvals. Posting an `options` card whose question
-  is already answered names the answer and its date. At the start of his own
-  run, `before_agent_start` adds one hidden message listing up to three open
-  questions of the chat (at most 100 characters each) and how to answer them;
+  is already answered names the answer. At the start of the owner's own run
+  (typed, RPC, the web canvas, or an extension right after `quiet:mine`; never
+  the scheduler, another agent or an unknown origin), `before_agent_start` adds
+  one hidden message listing up to three open questions of the chat (at most
+  100 characters each) and how to answer them;
   the system prompt is unchanged. `pdf` and `video` (mp4, m4v, webm,
   mov) copy a file in by `path` (up to 50 and 200 MB) and show it in the
   browser's own PDF viewer or a `<video>` player with controls, opened on

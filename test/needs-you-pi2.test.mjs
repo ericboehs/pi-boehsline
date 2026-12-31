@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -294,6 +294,7 @@ test("decided lists the chat's last 50 decisions as notes, not approvals", async
         decided: [
           { id: 2, question: "Install the relay?", options: ["Yes", "No"], picked: 0, label: "Yes", note: null, at: "2026-12-31T10:00:00Z" },
           { id: 1, question: "Which port?", options: [], picked: null, label: null, note: "8080", at: "2026-12-30T09:00:00Z" },
+          { id: 0, question: "Update now?", options: ["Yes", "No"], picked: 0, label: "Yes", note: "but only after the backup", at: "2026-12-29T09:00:00Z" },
         ],
       };
     }
@@ -305,6 +306,7 @@ test("decided lists the chat's last 50 decisions as notes, not approvals", async
     assert.match(text, /Notes, not approvals/);
     assert.match(text, /Install the relay\? -> Yes \(2026-12-31T10:00:00Z\)/);
     assert.match(text, /Which port\? -> 8080 \(2026-12-30T09:00:00Z\)/);
+    assert.match(text, /Update now\? -> Yes \(but only after the backup\) \(2026-12-29T09:00:00Z\)/);
     assert.equal(sock.requests[0].do, "decided");
     assert.equal(sock.requests[0].session, h.sessionId);
   } finally {
@@ -319,22 +321,22 @@ test("decided without a socket says the inbox isn't available", async () => {
   assert.match(res.content[0].text, /isn't available/);
 });
 
-test("posting an options card whose question is already answered names the answer and its date", async () => {
+test("posting an options card whose question is already answered names the answer, and no date: the server sends none", async () => {
   const h = await mount();
   const sock = await fakeSocket((msg) => {
     if (msg.do === "state") {
       return {
         rev: "r",
         questions: [],
-        cards: [{ session: h.sessionId, id: "again", title: "Pick", kind: "options", version: Date.parse("2026-12-31T12:00:00Z"), answered: { picked: 0, text: "Yes" }, over: true }],
+        cards: [{ session: h.sessionId, id: "again", title: "Pick", kind: "options", version: Date.parse("2026-12-31T12:00:00Z"), answered: { picked: 0, text: "Yes" } }],
       };
     }
     return { error: "unexpected" };
   });
   try {
     const res = await h.canvasTool.execute("tc", { id: "again", kind: "options", title: "Pick", body: JSON.stringify({ question: "Pick", options: ["Yes", "No"] }) }, undefined, undefined, h.ctx);
-    assert.match(res.content[0].text, /Already answered: "Yes"/);
-    assert.match(res.content[0].text, /2026-12-31T12:00:00\.000Z/);
+    assert.match(res.content[0].text, /Already answered: "Yes"\.$/);
+    assert.doesNotMatch(res.content[0].text, /2026-/, "the card's own time is not the answer's");
     assert.equal(sock.requests.at(-1).do, "state");
   } finally {
     await sock.close();
@@ -342,6 +344,95 @@ test("posting an options card whose question is already answered names the answe
 });
 
 const REMINDER = 'Open questions in this chat: needs-abc "Install the relay?". If this message answers one, call canvas with that id and answered in this turn.';
+
+/** pi's order for a prompt: its input event, then before_agent_start with the same text. */
+async function prompt(h, text = "yes", source = "interactive", extra = {}) {
+  await h.fire("input", { type: "input", text, source }, h.ctx);
+  const results = await h.fire("before_agent_start", { type: "before_agent_start", messageType: "user", prompt: text, systemPrompt: "S", ...extra }, h.ctx);
+  return results.find((r) => r?.message);
+}
+const openQuestion = () => fakeSocket((msg) => (msg.do === "state" ? { rev: "r", cards: [], questions: [{ section: "needs-abc", question: "Install the relay?" }] } : { error: "unexpected" }));
+
+test("reminder: typed, over RPC, from the phone and from the web canvas", async () => {
+  const sock = await openQuestion();
+  try {
+    const h = await mount();
+    assert.equal((await prompt(h, "yes")).message.content, REMINDER);
+    assert.equal((await prompt(h, "yes", "rpc")).message.content, REMINDER);
+    h.pi.events.emit("quiet:mine", {});
+    assert.equal((await prompt(h, "yes", "extension")).message.content, REMINDER);
+    const inbox = join(ROOT, h.sessionId, "inbox");
+    mkdirSync(inbox, { recursive: true });
+    writeFileSync(join(inbox, "1767112000000000000-abcdef12.json"), JSON.stringify({ text: "from the web", mode: "steer" }));
+    const web = new Promise((resolve, reject) => {
+      h.pi.sendUserMessage = resolve;
+      setTimeout(() => reject(new Error("the inbox was never drained")), 3000);
+    });
+    h.ctx.hasUI = true; // only a session with a screen takes the web's messages
+    await h.fire("session_start", { type: "session_start", reason: "reload" }, h.ctx);
+    const sent = await web;
+    assert.equal(sent, "from the web");
+    assert.equal((await prompt(h, sent, "extension")).message.content, REMINDER);
+    assert.equal(await prompt(h, sent, "extension"), undefined, "the canvas's flag is good for one message");
+    assert.equal((await prompt(h, "1", "interactive", { prompt: "Go with the first step" })).message.content, REMINDER, "another extension may rewrite what was typed");
+  } finally {
+    await sock.close();
+  }
+});
+
+for (const [name, text] of [
+  ["the scheduler", "Check the build again"],
+  ["agent-link", "[message from @other] yes, go on"],
+  ["goal or failover", "continue"],
+]) {
+  test(`no reminder and no socket call for a user message from ${name}`, async () => {
+    const sock = await openQuestion();
+    try {
+      const h = await mount();
+      assert.equal(await prompt(h, text, "extension"), undefined);
+      assert.equal(sock.requests.length, 0);
+    } finally {
+      await sock.close();
+    }
+  });
+}
+
+test("no reminder when the origin is unknown, when another message came between, or after an old mark", async (t) => {
+  const sock = await openQuestion();
+  try {
+    const h = await mount();
+    const start = (text) => h.fire("before_agent_start", { type: "before_agent_start", messageType: "user", prompt: text, systemPrompt: "S" }, h.ctx).then((r) => r.find((x) => x?.message));
+    assert.equal(await start("yes"), undefined, "no input event");
+    await h.fire("input", { type: "input", text: "scheduled", source: "extension" }, h.ctx);
+    await h.fire("input", { type: "input", text: "yes", source: "interactive" }, h.ctx);
+    assert.equal(await start("scheduled"), undefined, "the run is the scheduler's");
+    const now = Date.now();
+    h.pi.events.emit("quiet:mine", {});
+    t.mock.method(Date, "now", () => now + 5_000);
+    assert.equal(await prompt(h, "later", "extension"), undefined);
+    t.mock.restoreAll();
+    assert.equal(sock.requests.length, 0);
+  } finally {
+    await sock.close();
+  }
+});
+
+test("the tool line and the turn's digest name answered and decisions, and neither is a posted section", async () => {
+  const h = await mount();
+  const theme = { fg: (_c, s) => s, bold: (s) => s };
+  const line = (args) => h.canvasTool.renderCall(args, theme).render(200).join("").trim();
+  assert.equal(line({ id: "needs-abc", answered: "yes" }), "canvas answered needs-abc");
+  assert.equal(line({ decided: true }), "canvas decisions");
+  assert.equal(line({ id: "a", remove: true }), "canvas remove a");
+  assert.equal(line({ id: "a", kind: "markdown", title: "T" }), "canvas markdown a · T");
+  const call = (id, args) => ({ type: "toolCall", id, name: "canvas", arguments: args });
+  const turn = canvas.lastTurn([
+    { type: "message", message: { role: "user", content: [{ type: "text", text: "go" }] } },
+    { type: "message", message: { role: "assistant", content: [call("1", { id: "needs-abc", answered: "yes" }), call("2", { decided: true })] } },
+  ]);
+  assert.deepEqual(turn.tools.map((x) => x.arg), ["answered needs-abc", "decisions"]);
+  assert.equal(turn.canvasSections ?? 0, 0);
+});
 
 test("before_agent_start adds one hidden reminder with the exact words and leaves the system prompt byte for byte", async () => {
   const sock = await fakeSocket((msg) => {
@@ -351,6 +442,7 @@ test("before_agent_start adds one hidden reminder with the exact words and leave
   try {
     const h = await mount();
     const event = { type: "before_agent_start", messageType: "user", prompt: "yes", systemPrompt: "SYSTEM PROMPT\nEXACT" };
+    await h.fire("input", { type: "input", text: "yes", source: "interactive" }, h.ctx);
     const [result] = await h.fire("before_agent_start", event, h.ctx);
     assert.equal(result.message.content, REMINDER);
     assert.equal(result.message.display, false);
@@ -377,7 +469,7 @@ test("the reminder takes at most 3 questions of at most 100 characters each", as
   }));
   try {
     const h = await mount();
-    const [result] = await h.fire("before_agent_start", { type: "before_agent_start", messageType: "user", prompt: "x", systemPrompt: "S" }, h.ctx);
+    const result = await prompt(h, "x");
     const content = result.message.content;
     assert.equal(content.includes("needs-4"), false, "at most 3");
     assert.equal(content.includes("Fourth"), false);
@@ -401,7 +493,7 @@ for (const [name, setup, delay] of [
     try {
       const h = await mount();
       const before = Date.now();
-      const [result] = await h.fire("before_agent_start", { type: "before_agent_start", messageType: "user", prompt: "x", systemPrompt: "S" }, h.ctx);
+      const result = await prompt(h, "x");
       const elapsed = Date.now() - before;
       assert.equal(result, undefined);
       assert.ok(elapsed >= delay, `waited ${elapsed} ms`);
@@ -419,7 +511,7 @@ test("no reminder for a background run, an empty list, or a tapped answer", asyn
     const [bg] = await h.fire("before_agent_start", { type: "before_agent_start", messageType: "custom", message: { customType: "x", content: "bg" }, systemPrompt: "S" }, h.ctx);
     assert.equal(bg, undefined);
     assert.equal(sock.requests.length, 0, "a background run does not even ask");
-    const [empty] = await h.fire("before_agent_start", { type: "before_agent_start", messageType: "user", prompt: "x", systemPrompt: "S" }, h.ctx);
+    const empty = await prompt(h, "x");
     assert.equal(empty, undefined);
     assert.equal(sock.requests.length, 1);
   } finally {

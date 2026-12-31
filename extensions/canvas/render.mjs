@@ -2427,12 +2427,14 @@ const NEEDS_STYLE = {
   failed: { word: "Something failed", color: "red" },
 };
 
+const answerWords = (answered) => (typeof answered?.text === "string" ? answered.text : typeof answered?.label === "string" ? answered.label : "");
+
 function renderNeedsOptions(spec, opts, kind, answered) {
   const info = NEEDS_STYLE[kind];
-  const words = answered && typeof answered.text === "string" ? answered.text : answered && typeof answered.label === "string" ? answered.label : "";
+  const words = answerWords(answered);
   const question = String(spec.question ?? "");
   if (opts.over === true || answered || opts.archived === true) {
-    return h("div", { class: `nc-closed nc-${info.color}` }, h("span", { class: "nc-tick", "aria-hidden": "true" }, "✓"), h("span", {}, `${question}${words ? ` You answered: ${words}` : ""}`));
+    return h("div", { class: `nc-closed nc-${info.color}` }, h("span", { class: "nc-tick", "aria-hidden": "true" }, "✓"), h("div", { class: "nc-ct" }, h("div", { class: "nc-cq" }, question), words ? h("div", { class: "nc-said" }, `You answered: ${words}`) : null));
   }
   const replies = Array.isArray(spec.options) ? spec.options : [];
   const ico = kind === "ready" || kind === "asked" ? "✓" : kind === "failed" ? "!" : "?";
@@ -2479,6 +2481,8 @@ export function renderOptions(spec, opts = {}) {
     return copyText(prompt, opts).catch(() => {});
   };
   const title = opts.onSend ? "Send this choice to pi (⌥-click: copy the prompt)" : "Copy this choice";
+  const closed = Boolean(answered) || opts.over === true;
+  const said = answered && !Number.isInteger(answered.picked) ? answerWords(answered) : "";
   const cards = (spec.options || []).map((o, i) => {
     const chosen = Boolean(answered && Number.isInteger(answered.picked) && answered.picked === i);
     return h(
@@ -2496,10 +2500,10 @@ export function renderOptions(spec, opts = {}) {
             Object.entries(o.scores).flatMap(([k, v]) => [h("span", {}, k), h("span", { class: "cbar", title: `${k}: ${v}/5` }, h("i", { style: `width:${(v / 5) * 100}%` })), h("span", {}, String(v))]),
           )
         : null,
-      answered ? null : h("div", { class: "opt-ft" }, h("button", { class: "btn", type: "button", title, onclick: pick(optionPrompt(spec, i)) }, "Pick")),
+      closed ? null : h("div", { class: "opt-ft" }, h("button", { class: "btn", type: "button", title, onclick: pick(optionPrompt(spec, i)) }, "Pick")),
     );
   });
-  return h("div", {}, spec.question ? h("div", { class: "opts-q" }, inline(spec.question)) : null, h("div", { class: "opts" }, cards), spec.caption ? h("div", { class: "opt-cap" }, inline(spec.caption)) : null);
+  return h("div", {}, spec.question ? h("div", { class: "opts-q" }, inline(spec.question)) : null, h("div", { class: "opts" }, cards), spec.caption ? h("div", { class: "opt-cap" }, inline(spec.caption)) : null, said ? h("div", { class: "opt-said" }, `You answered: ${said}`) : null);
 }
 
 // ── kanban ─────────────────────────────────────────────────────────────────────

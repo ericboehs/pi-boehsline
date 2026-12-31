@@ -3,7 +3,7 @@
 // sections whose stamp or done list moved, so iframes and scroll position survive.
 
 import { readPair, readPrefs, prettyName, swatch, themeMode, themeVars } from "./theme.mjs";
-import { asQuote, boardMarks, cardKey, cardPrompt, dismissPipe, optionsText, ownerSession, pipeStripHidden, REVIEW_VERDICTS, reviewLabel, reviewMessage, infoRows, plainText, treeText, matchKeys, mergeOrder, moveAmong, nextSeen, orderSessions, placeBefore, placeTrackers, rankItems, splitPinned, togglePin, topQuotes, unquote, VIM_KEYS, waitingSessions, canvasConfig, canvasUrls, postDirectAction, postUndone } from "./nav.mjs";
+import { asQuote, boardMarks, cardKey, cardPrompt, dismissPipe, optionsText, ownerSession, pipeStripHidden, REVIEW_VERDICTS, reviewLabel, reviewMessage, infoRows, plainText, treeText, matchKeys, mergeOrder, moveAmong, nextSeen, optionPrompt, orderSessions, placeBefore, placeTrackers, rankItems, splitPinned, togglePin, topQuotes, unquote, VIM_KEYS, waitingSessions, canvasConfig, canvasUrls, postDirectAction, postUndone } from "./nav.mjs";
 // The renderers themselves live in render.mjs (with render.css): the page passes
 // what only it has (its copy buttons, highlight.js loading, the kanban modal,
 // owner links, remembered folds, talk-back) through each one's opts.
@@ -916,22 +916,14 @@ async function sectionBody(id, sec, el) {
       return sectionTree(JSON.parse(await (await fetch(url)).text()), sec.id);
     case "options": {
       const spec = JSON.parse(await (await fetch(url)).text());
-      const row = recordRow(sec.id);
-      const question = recordQuestion(sec.id);
-      const needs = typeof sec.needs === "string" ? sec.needs : null;
-      const pick = needs && question && typeof question.ask === "string" ? { section: sec.id, ask: question.ask } : null;
-      const opts = { onSend: sendHook((prompt, e) => sendOrCopy(prompt, e, pick)) };
-      if (needs) {
-        opts.needs = needs;
-        opts.answered = row?.answered;
-        opts.over = row?.over === true || sec.over === true;
-        opts.onOwn = () => pageHooks.compose?.();
-        opts.onGotIt = async () => {
-          if (CFG.readonly) return;
-          if (row && typeof row.version === "number" && (await postCardMark({ section: sec.id, version: row.version, archived: true }))) pageHooks.refresh?.();
-        };
-      } else if (row?.answered) opts.answered = row.answered;
-      return renderOptions(spec, opts);
+      let shown = drawOptions(sec, spec);
+      if (!el.gone)
+        optionDraws.set(sec.id, () => {
+          const next = drawOptions(sec, spec);
+          shown.replaceWith(next);
+          shown = next;
+        });
+      return shown;
     }
     case "widget": {
       const body = await (await fetch(url)).text();
@@ -948,6 +940,66 @@ async function sectionBody(id, sec, el) {
     default:
       return h("div", { class: "empty" }, `unknown kind ${sec.kind}`);
   }
+}
+
+// ── answering an options card ──
+// A tap waits in Undo, then goes with the question it answers (`pick`). Until
+// the record has it, the card shows the answer; an error or Undo brings the
+// buttons back. What a tap needs from the record is looked up at the tap.
+
+const NOT_SAVED = "Not saved: the inbox isn't available";
+const QUESTION_CHANGED = "The question changed. Nothing was sent.";
+const answering = new Map(); // section id → { at, answered, sent }: sent is the first state request that knows of it, 0 before
+const optionDraws = new Map(); // section id → redraw its body
+const answerNow = (sec) => (answering.get(sec.id)?.at === sec.at ? answering.get(sec.id) : null);
+
+function drawOptions(sec, spec) {
+  const row = recordRow(sec.id);
+  const answered = answerNow(sec)?.answered ?? row?.answered;
+  const opts = { onSend: sendHook((prompt, e) => answerCard(sec, spec, prompt, e)) };
+  if (answered) opts.answered = answered;
+  if (row?.over === true || sec.over === true) opts.over = true;
+  if (typeof sec.needs === "string") {
+    opts.needs = sec.needs;
+    opts.onOwn = () => pageHooks.compose?.();
+    opts.onGotIt = () => {
+      if (!CFG.readonly) archiveCard(sec.id, true);
+    };
+  }
+  return renderOptions(spec, opts);
+}
+
+/** Got it and Move back. */
+async function archiveCard(id, archived) {
+  const version = recordQuestion(id)?.version ?? recordRow(id)?.version;
+  if (typeof version !== "number" || !(await postCardMarks([{ section: id, version, archived }]))) return toast(NOT_SAVED);
+  pageHooks.refresh?.();
+}
+
+/** An ordinary card that isn't closed, yet a record fetched well after it doesn't list it: from before Botsun kept one. */
+const neverListed = (sec) => !sec.needs && !sec.over && !recordRow(sec.id) && recordAt - Date.parse(sec.at || "") > 5000;
+
+async function answerCard(sec, spec, prompt, e) {
+  if (CFG.readonly || !talk.live || e?.altKey) return sendOrCopy(prompt, e);
+  if (answerNow(sec)) return false;
+  const ask = recordQuestion(sec.id)?.ask;
+  if (record && typeof ask !== "string" && !neverListed(sec)) {
+    toast(QUESTION_CHANGED);
+    pageHooks.refresh?.();
+    return false;
+  }
+  const pick = typeof ask === "string" ? { section: sec.id, ask } : null;
+  const picked = (spec.options || []).findIndex((o, i) => optionPrompt(spec, i) === prompt);
+  const mine = { at: sec.at, answered: picked < 0 ? { text: prompt } : { picked, text: spec.options[picked].label }, sent: 0 };
+  answering.set(sec.id, mine);
+  optionDraws.get(sec.id)?.();
+  const ok = await sendOrCopy(prompt, e, pick);
+  if (ok && (pick || sec.needs)) mine.sent = statesAsked;
+  else if (answering.get(sec.id) === mine) {
+    answering.delete(sec.id);
+    optionDraws.get(sec.id)?.();
+  }
+  return ok;
 }
 
 /** pi's program state (OSC 7501) as the extension mirrored it, or ended. */
@@ -1034,26 +1086,39 @@ function withTip(el, lines) {
 
 const FOLD_AFTER_MS = 60 * 60 * 1000;
 const visitFolds = new Map(); // card key → "open" | "shut", this visit only
-let record = null;
-const recordRow = (id) => {
-  if (!record || !Array.isArray(record.cards)) return null;
-  const row = record.cards.find((r) => r && r.id === id);
-  if (!row) return null;
-  const sec = sectionById.get(id);
-  const at = sec && typeof sec.at === "string" ? Date.parse(sec.at) : NaN;
-  if (Number.isFinite(at) && typeof row.version === "number" && row.version < at) return null;
-  return row;
-};
-const recordQuestion = (id) => (record && Array.isArray(record.questions) ? record.questions.find((q) => q && q.section === id) : null);
+let record = null; // the last one of this visit: a state without one doesn't take it away
+let recordAt = 0;
+let statesAsked = 0; // numbers the state requests, so an older reply never draws over a newer one
+/** What the record says about the card as it is now: an entry older than the card is about an earlier one. */
+const current = (id, entry) => (entry && !(entry.version < Date.parse(sectionById.get(id)?.at || "")) ? entry : null);
+const recordRow = (id) => current(id, Array.isArray(record?.cards) ? record.cards.find((r) => r?.id === id) : null);
+const recordQuestion = (id) => current(id, Array.isArray(record?.questions) ? record.questions.find((q) => q?.section === id) : null);
 
-async function postCardMark(mark) {
+async function postCardMarks(marks) {
   if (CFG.readonly || !currentSession) return false;
   try {
-    const res = await fetch(apiUrl(`/s/${encodeURIComponent(currentSession)}/card`), { method: "POST", headers: { "x-canvas": "1", "content-type": "application/json" }, body: JSON.stringify({ marks: [mark] }) });
+    const res = await fetch(apiUrl(`/s/${encodeURIComponent(currentSession)}/card`), { method: "POST", headers: { "x-canvas": "1", "content-type": "application/json" }, body: JSON.stringify({ marks }) });
     return res.ok;
   } catch {
     return false;
   }
+}
+
+const foldMarks = new Map(); // folds to save, one POST for a "Collapse all"
+const foldsKnown = new Map(); // card id → the first state request whose fold isn't older than the reader's own
+let foldsSaving = Promise.resolve();
+function saveFold(id, fold) {
+  const sec = sectionById.get(id);
+  if (CFG.readonly || !record || !sec || sec.by === "auto" || id.startsWith("auto-")) return;
+  foldsKnown.set(id, Infinity);
+  foldMarks.set(id, fold);
+  if (foldMarks.size > 1) return;
+  foldsSaving = foldsSaving.then(async () => {
+    const marks = [...foldMarks].map(([section, f]) => ({ section, fold: f }));
+    foldMarks.clear();
+    for (let i = 0; i < marks.length; i += 100) await postCardMarks(marks.slice(i, i + 100));
+    for (const m of marks) if (!foldMarks.has(m.section)) foldsKnown.set(m.section, statesAsked + 1);
+  });
 }
 
 function loadChoices() {
@@ -1063,10 +1128,9 @@ function loadChoices() {
 /** Runs after the reader opens or collapses a card (the Contents list). */
 let onFold = null;
 
-/** Shut by the record's fold, else this visit's, else by age when the card has one. */
+/** Shut by this visit's fold, else the record's, else by age when the card has one. */
 function startsShut(key, at) {
-  const row = recordRow(key);
-  const fold = row && (row.fold === "open" || row.fold === "shut") ? row.fold : visitFolds.get(key);
+  const fold = visitFolds.get(key) ?? recordRow(key)?.fold;
   if (fold) return fold === "shut";
   const t = Date.parse(at || "");
   return Number.isFinite(t) && Date.now() - t > FOLD_AFTER_MS;
@@ -1087,7 +1151,7 @@ function collapsible(card, key, onOpen, at) {
     chev.title = shut ? "Expand" : "Collapse";
     if (remember) {
       visitFolds.set(key, shut ? "shut" : "open");
-      if (recordRow(key)) postCardMark({ section: key, fold: shut ? "shut" : "open" });
+      saveFold(key, shut ? "shut" : "open");
       queueMicrotask(() => onFold?.()); // after the classes below settle
     }
     if (shut) return;
@@ -1345,6 +1409,8 @@ function talkSay(text, tone = "") {
   talk.st.className = `talk-st${tone ? ` ${tone}` : ""}`;
 }
 
+const UNCONFIRMED = "Not confirmed: the canvas service didn't answer. If nothing arrives, tap again; it goes in only once.";
+
 /** Queue a message for this session's pi; true once the daemon stores it (or a successful host handoff). `loud`: also toast how it went (sent from a button, maybe far from the box). */
 async function postToPi(text, mode = "steer", loud = false, pick = null) {
   const short = shortText(text);
@@ -1361,8 +1427,10 @@ async function postToPi(text, mode = "steer", loud = false, pick = null) {
       return false;
     }
   }
+  let answeredBack = false;
   try {
     const res = await fetch(apiUrl(`/s/${encodeURIComponent(currentSession)}/send`), { method: "POST", headers: { "x-canvas": "1", "content-type": "application/json" }, body: JSON.stringify({ text, mode, ...(pick ? { pick } : {}) }) });
+    answeredBack = true;
     if (!res.ok) {
       const raw = (await res.text()) || res.statusText;
       let said = null;
@@ -1372,10 +1440,13 @@ async function postToPi(text, mode = "steer", loud = false, pick = null) {
       if (said?.error === "already answered") {
         const d = said.decided || {};
         const who = typeof d.device === "string" && d.device ? ` on ${d.device}` : "";
-        const answer = typeof d.label === "string" && d.label ? d.label : typeof d.note === "string" ? d.note : typeof d.text === "string" ? d.text : "";
+        const note = typeof d.note === "string" ? d.note : "";
+        const answer = typeof d.label === "string" && d.label ? `${d.label}${note ? ` (${note})` : ""}` : note;
         throw new Error(`Already answered${who}${answer ? `: ${answer}` : ""}`);
       }
-      if (said?.error === "the question changed") throw new Error("The question changed. Nothing was sent.");
+      if (said?.error === "the question changed") throw Object.assign(new Error(QUESTION_CHANGED), { whole: true });
+      if (said?.error === "kept") throw new Error(`the inbox still holds your earlier answer “${shortText(String(said.text), 80)}”, which was never sent. Tap that one again, or write to pi.`);
+      if (said?.error === "unconfirmed") throw Object.assign(new Error(UNCONFIRMED), { whole: true });
       throw new Error(raw);
     }
     const { id } = await res.json();
@@ -1386,8 +1457,11 @@ async function postToPi(text, mode = "steer", loud = false, pick = null) {
     pageHooks.refresh?.();
     return true;
   } catch (e) {
-    talkSay(`Not sent: ${e.message}`, "bad");
-    if (loud) toast(`Not sent: ${e.message}`);
+    // No answer at all: the service may have ended with the tap in hand, and then its next start sends it.
+    const words = e.whole ? e.message : pick && !answeredBack ? UNCONFIRMED : `Not sent: ${e.message}`;
+    talkSay(words, "bad");
+    if (loud) toast(words);
+    if (pick) pageHooks.refresh?.();
     return false;
   }
 }
@@ -1895,6 +1969,11 @@ function holdHeight(el, body, px) {
 
 /** What the page draws a section from: its stamp, plus the ids the daemon has marked done (a widget leaves those out). */
 const doneSig = (sec) => `${sec.at || ""}|${(Array.isArray(sec.done) ? sec.done : []).map((d) => (typeof d === "string" ? d : (d?.id ?? ""))).join(",")}`;
+/** And what it draws from the record: closed, answered, archived, the open question. Not the fold: that only opens or shuts the card. */
+function recordSig(sec) {
+  const row = recordRow(sec.id);
+  return JSON.stringify([sec.over === true || row?.over === true, row?.archived === true, row?.answered ?? null, recordQuestion(sec.id)?.ask ?? null]);
+}
 function sectionCard(id, sec, held = 0) {
   const row = recordRow(sec.id);
   if (row?.archived === true) {
@@ -1916,10 +1995,10 @@ function sectionCard(id, sec, held = 0) {
                 {
                   class: "btn nc-move",
                   type: "button",
-                  onclick: async (e) => {
+                  onclick: (e) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    if (await postCardMark({ section: sec.id, version: row.version, archived: false })) pageHooks.refresh?.();
+                    archiveCard(sec.id, false);
                   },
                 },
                 "Move back",
@@ -3056,6 +3135,8 @@ document.addEventListener("click", (e) => {
 async function sessionView(id) {
   currentSession = id;
   record = null;
+  answering.clear();
+  optionDraws.clear();
   const waitbar = h("div", { class: "waitbar" });
   const header = h("header", { class: "top" });
   const statusSlot = h("div");
@@ -3321,14 +3402,21 @@ async function sessionView(id) {
   onFold = () => renderToc();
   wide.addEventListener("change", place);
 
+  let drawn = 0;
   async function refresh() {
+    const asked = ++statesAsked;
     let state;
     try {
       state = await apiJson(`/api/s/${encodeURIComponent(id)}`);
     } catch {
       return;
     }
-    record = state.record && typeof state.record === "object" ? state.record : null;
+    if (asked < drawn) return;
+    drawn = asked;
+    if (state.record && typeof state.record === "object") {
+      record = state.record;
+      recordAt = Date.now();
+    }
     const name = state.meta.name || id.slice(0, 8);
     liveTmux = Boolean(state.tmux);
     talkUpdate(state);
@@ -3370,10 +3458,17 @@ async function sessionView(id) {
     const sections = sortSections(withMeeting(withWatch(shownSections(state), state.watch), state.meeting));
     sectionById = new Map(sections.map((s) => [s.id, s]));
     const keep = new Set(sections.map((s) => s.id));
-    for (const [sid, c] of cards) if (!keep.has(sid)) ((c.el.gone = true), c.el.remove(), cards.delete(sid));
+    for (const [sid, c] of cards) if (!keep.has(sid)) ((c.el.gone = true), c.el.remove(), cards.delete(sid), optionDraws.delete(sid));
+    // A sent answer is the record's to show from the first state that was asked for after it.
+    const settled = !state.record ? [] : [...answering].filter(([, a]) => a.sent && asked >= a.sent).map(([sid]) => sid);
+    for (const sid of settled) answering.delete(sid);
     for (const sec of sections) {
       let c = cards.get(sec.id);
-      const sig = `${doneSig(sec)}|${JSON.stringify(recordRow(sec.id) ?? null)}`;
+      const done = doneSig(sec);
+      const sig = `${done}|${recordSig(sec)}`;
+      const fold = recordRow(sec.id)?.fold;
+      const folded = Boolean(c && fold && fold !== c.fold && asked >= (foldsKnown.get(sec.id) ?? 0) && (c.known || !visitFolds.has(sec.id)));
+      if (folded) visitFolds.delete(sec.id);
       if (c && c.sig !== sig && c.at === sec.at && sec.kind === "widget" && updateWidgetDone(sec.id, sec.done)) {
         c.sig = sig;
         c.sec = sec;
@@ -3400,6 +3495,10 @@ async function sessionView(id) {
             const old = c.el.querySelector(":scope > .bd");
             const bd = el.querySelector(":scope > .bd");
             if (old && bd && !bd.childNodes.length) bd.replaceChildren(...old.childNodes);
+          } else if (c.done === done) {
+            // Only what the record says changed: as open as it was, and nothing new to flash about.
+            el.setCollapsed?.(c.el.classList.contains("collapsed"), false);
+            if (c.el.classList.contains("unseen")) el.classList.add("unseen");
           } else {
             el.classList.add("fresh");
             if (el.classList.contains("collapsed")) el.classList.add("unseen");
@@ -3407,10 +3506,14 @@ async function sessionView(id) {
           c.el.gone = true;
           c.el.replaceWith(el);
         }
-        c = { at: sec.at, sig, el, sec };
+        c = { at: sec.at, sig, done, el, sec, fold, known: false };
         cards.set(sec.id, c);
       }
+      if (folded && c.el.classList.contains("collapsed") !== (fold === "shut")) c.el.setCollapsed?.(fold === "shut", false);
+      if (asked >= (foldsKnown.get(sec.id) ?? 0)) c.fold = fold;
+      c.known = Boolean(record);
     }
+    for (const sid of settled) optionDraws.get(sid)?.();
     lastSections = sections;
     reviewSync(sections);
     const t = state.turn;

@@ -433,13 +433,29 @@ export function sessionState(root, id) {
   return { meta: { ...pageMeta(meta), id }, live, tmux: live && Boolean(tmuxOf(meta)), activity, activityMessage, activityAt, turn, status, reply: readReply(dir), waiting, acks: readAcks(dir), sections: sectionSizes(dir, pageSections(sections)), ...(hiddenSections().has("auto-jobs") ? {} : { showJobs: true }), watch: readWatch(root), updated: newestMtime(dir) };
 }
 
+/** The socket first, the chat's files after it: a reply that waited never carries older files than one that didn't. */
 async function sessionWithRecord(res, id) {
+  const { reply } = await cardsCall({ do: "state", session: id }, { timeoutMs: 300 });
   seenSections.set(id, visibleSections(ROOT, id));
   const base = { ...sessionState(ROOT, id), meeting: meeting.summary() };
-  const result = await cardsCall({ do: "state", session: id }, { timeoutMs: 300 });
-  const reply = result.reply;
-  const record = reply && typeof reply.error !== "string" ? reply : null;
+  const record = reply && typeof reply.error !== "string" ? withoutUnsent(reply, readPicks(ROOT, id)) : null;
   return json(res, record ? { ...base, record } : base);
+}
+
+/** The record without answers whose message never went (a `.kept` file): to the page those questions are open. */
+function withoutUnsent(record, picks) {
+  const cards = Array.isArray(record.cards) ? record.cards : [];
+  const unsent = new Map();
+  for (const p of picks) {
+    const row = p.state === "kept" && cards.find((c) => c?.id === p.section && c.answered);
+    if (row && !(row.version > Date.parse(p.at))) unsent.set(row, p);
+  }
+  if (!unsent.size) return record;
+  return {
+    ...record,
+    cards: cards.map((c) => (unsent.has(c) ? { ...c, answered: undefined } : c)),
+    questions: [...(Array.isArray(record.questions) ? record.questions : []), ...[...unsent].map(([row, p]) => ({ section: p.section, ask: p.ask, version: row.version, question: row.title }))],
+  };
 }
 
 /**
@@ -1156,39 +1172,185 @@ async function sendToPi(req, res, id) {
     if (r.error) return send(res, r.status, r.error);
     return json(res, { id: r.id });
   }
-  const text = typeof body.text === "string" ? body.text.trim() : "";
-  if (!text) return send(res, 400, "text is empty");
-  if (text.length > SEND_MAX) return send(res, 413, `text is over ${SEND_MAX} characters`);
-  const client = randomUUID();
-  const claimMsg = { do: "claim", session: id, section: pick.section, ask: pick.ask, text, client };
-  let claim = await cardsCall(claimMsg, { timeoutMs: 1000 });
-  if (!claim.reply && (claim.reason === "timeout" || claim.reason === "bad" || claim.reason === "socket")) claim = await cardsCall(claimMsg, { timeoutMs: 1000 });
-  if (!claim.reply) {
-    if (claim.reason === "nosocket") {
-      const r = queueMessage(ROOT, id, body);
-      if (r.error) return send(res, r.status, r.error);
-      return json(res, { id: r.id });
+  const said = await inTurn(id, pick.section, () => sendPick(ROOT, id, pick, body));
+  if (readPicks(ROOT, id).some((p) => p.state !== "kept")) settleLeftovers(ROOT, id);
+  if (said.id) return json(res, { id: said.id });
+  if (typeof said.error === "string") return send(res, said.status, said.error);
+  return send(res, said.status, JSON.stringify(said.error), { "Content-Type": "application/json; charset=utf-8" });
+}
+
+// ── a card's answer on its way ──
+// One file per tap in <root>/<id>/inbox. Its state is its name, so every step
+// is one rename, and pi reads only the last form:
+//   .<name>.pick  staged; goes to pi once Botsun holds the claim (or has no record at all)
+//   .<name>.undo  the page said "Not sent": it never goes, and its claim is taken back
+//   .<name>.kept  taken back too late: the record still holds the claim, the message never went
+//   <name>.json   queued
+// settlePick is the only way out of the first three.
+
+const PICK_FILE = /^\.(\d+-[a-f0-9]+)\.(pick|undo|kept)$/;
+/** A tap nobody could settle for this long isn't sent late; it is taken back. */
+const PICK_LATE_MS = 60_000;
+const PICK_GIVE_UP_MS = 24 * 3_600_000;
+const pickPath = (root, id, p, state = p.state) => join(root, id, "inbox", state === "json" ? `${p.name}.json` : `.${p.name}.${state}`);
+
+/** The chat's staged answers, oldest first. */
+export function readPicks(root, id) {
+  let names = [];
+  try {
+    names = readdirSync(join(root, id, "inbox")).filter((n) => PICK_FILE.test(n)).sort();
+  } catch {}
+  return names.flatMap((n) => {
+    const [, name, state] = PICK_FILE.exec(n);
+    const p = readJson(join(root, id, "inbox", n), null);
+    return typeof p?.client === "string" ? [{ ...p, name, state }] : [];
+  });
+}
+
+function movePick(root, id, p, state) {
+  try {
+    renameSync(pickPath(root, id, p), pickPath(root, id, p, state));
+    p.state = state;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function dropPick(root, id, p) {
+  try {
+    rmSync(pickPath(root, id, p), { force: true });
+    p.state = "gone";
+  } catch {}
+}
+
+/**
+ * Settle one staged answer: claim it (again, with its own client, which the
+ * server answers with the same id), then queue it, or take the claim back when
+ * it may not go. `tapped`: the page is waiting, so a lost reply is asked for
+ * once more and then ends in "Not sent". `fresh`: this client was never
+ * claimed with before. Returns { how: "sent" | "refused" | "released" | "kept" | "waiting", reply? }.
+ */
+export async function settlePick(root, id, p, { tapped = false, fresh = false } = {}) {
+  const msg = { do: "claim", session: id, section: p.section, ask: p.ask, text: p.text, client: p.client };
+  let maybeStored = !fresh;
+  let reply = null;
+  for (let tries = tapped ? 2 : 1; tries > 0 && !reply; tries--) {
+    const got = await cardsCall(msg, { timeoutMs: 1000 });
+    reply = got.reply;
+    if (reply) break;
+    if (got.reason !== "nosocket") maybeStored = true;
+    else if (!maybeStored) reply = { error: "cards unavailable" };
+    else break;
+  }
+  const error = typeof reply?.error === "string" ? reply.error : "";
+  const claimed = reply?.ok === true && Number.isInteger(reply.id);
+  const noRecord = cardsUnsupported(reply) || (error === "cards unavailable" && !maybeStored);
+  if (p.state === "pick" && (claimed || noRecord) && movePick(root, id, p, "json")) return { how: "sent" };
+  if (!claimed) {
+    // These two come after the server looked for this client, so nothing of ours is stored.
+    if (noRecord || error === "already answered" || error === "the question changed" || (error && !maybeStored)) {
+      dropPick(root, id, p);
+      return noRecord ? { how: "released" } : { how: "refused", reply };
     }
-    return send(res, 503, "cards unavailable");
+    if (p.state === "pick" && (tapped || Date.now() - Date.parse(p.at) > PICK_LATE_MS)) movePick(root, id, p, "undo");
+    return { how: "waiting" };
   }
-  const reply = claim.reply;
-  if (typeof reply.error === "string") {
-    if (cardsUnsupported(reply) || reply.error === "cards unavailable") {
-      const r = queueMessage(ROOT, id, body);
-      if (r.error) return send(res, r.status, r.error);
-      return json(res, { id: r.id });
+  if (p.state === "pick") movePick(root, id, p, "undo");
+  const released = await cardsCall({ do: "release", id: reply.id }, { timeoutMs: 1000 });
+  if (released.reply?.ok !== true) return { how: "waiting" };
+  // The server only removes a claim younger than a minute, and says ok either way.
+  const left = await cardsCall({ do: "decided", session: id }, { timeoutMs: 1000 });
+  if (!Array.isArray(left.reply?.decided)) return { how: "waiting" };
+  if (left.reply.decided.some((d) => d?.id === reply.id)) return movePick(root, id, p, "kept") ? { how: "kept" } : { how: "waiting" };
+  dropPick(root, id, p);
+  return { how: "released" };
+}
+
+const pickTurns = new Map(); // "<chat>/<card>" → the last job: taps and leftovers of one card never overlap
+function inTurn(id, section, fn) {
+  const key = `${id}/${section}`;
+  const run = (pickTurns.get(key) ?? Promise.resolve()).then(fn);
+  const tail = run.catch(() => {}).then(() => pickTurns.get(key) === tail && pickTurns.delete(key));
+  pickTurns.set(key, tail);
+  return run;
+}
+
+const answeredAs = (text) => ({ status: 409, error: { error: "already answered", decided: { label: text } } });
+const keptAs = (text) => ({ status: 409, error: { error: "kept", text } });
+
+/** One tap on a card: leftovers of the same question first, then staged, claimed, queued. { id } or { status, error }. */
+async function sendPick(root, id, pick, body) {
+  const msg = cleanMessage(body);
+  if (msg.error) return msg;
+  let mine = null;
+  let unsent = ""; // an earlier answer the record may still hold
+  for (const p of readPicks(root, id).filter((x) => x.section === pick.section && x.ask === pick.ask)) {
+    if (!mine && p.text === msg.text) {
+      mine = p;
+      continue;
     }
-    if (reply.error === "already answered") return send(res, 409, JSON.stringify({ error: "already answered", ...(reply.decided ? { decided: reply.decided } : {}) }), { "Content-Type": "application/json; charset=utf-8" });
-    if (reply.error === "the question changed") return send(res, 409, JSON.stringify({ error: "the question changed" }), { "Content-Type": "application/json; charset=utf-8" });
-    return send(res, 503, reply.error);
+    const { how } = await settlePick(root, id, p);
+    if (how === "sent") return answeredAs(p.text);
+    if (how === "kept") return keptAs(p.text);
+    if (how === "waiting") {
+      if (p.state === "pick" && !movePick(root, id, p, "undo")) return { status: 503, error: { error: "unconfirmed" } };
+      unsent = p.text;
+    }
   }
-  if (reply.ok !== true || !Number.isInteger(reply.id)) return send(res, 503, "cards failed");
-  const r = queueMessage(ROOT, id, body);
-  if (r.error) {
-    await cardsCall({ do: "release", id: reply.id }, { timeoutMs: 500 });
-    return send(res, r.status, r.error);
+  const fresh = !mine;
+  if (mine) {
+    const no = inboxClosed(root, id);
+    if (no) return mine.state === "pick" && !movePick(root, id, mine, "undo") ? { status: 503, error: { error: "unconfirmed" } } : no;
+    if (mine.state !== "pick") {
+      const { name, state, ...kept } = mine;
+      const tmp = join(root, id, "inbox", `.${name}.tmp`);
+      writeFileSync(tmp, JSON.stringify({ ...kept, mode: msg.mode, at: new Date().toISOString() }), { mode: 0o600 });
+      renameSync(tmp, pickPath(root, id, mine));
+      if (!movePick(root, id, mine, "pick")) return { status: 503, error: "the answer couldn't be queued; tap again" };
+    }
+  } else {
+    const made = enqueue(root, id, { ...msg, section: pick.section, ask: pick.ask, client: randomUUID() }, Date.now, true);
+    if (made.error) return made;
+    mine = readPicks(root, id).find((p) => p.name === made.id);
   }
-  json(res, { id: r.id });
+  const { how, reply } = await settlePick(root, id, mine, { tapped: true, fresh });
+  if (how === "sent") return { id: mine.name };
+  // Still staged as going: the next start would send it, so "Not sent" would be a promise nobody keeps.
+  if (mine.state === "pick") return { status: 503, error: { error: "unconfirmed" } };
+  if (how === "waiting") return { status: 503, error: "the inbox didn't answer; tap again" };
+  if (how !== "refused") return { status: 503, error: "the answer couldn't be queued; tap again" };
+  if (reply.error === "already answered") return unsent ? keptAs(unsent) : { status: 409, error: { error: "already answered", ...(reply.decided ? { decided: reply.decided } : {}) } };
+  return reply.error === "the question changed" ? { status: 409, error: { error: reply.error } } : { status: 503, error: reply.error };
+}
+
+const settling = new Set();
+/** Settle what taps left behind in a chat, again and again until the server answers. Never in the way of anything else. */
+export function settleLeftovers(root, id, delay = 1000) {
+  if (settling.has(id)) return;
+  settling.add(id);
+  setTimeout(async () => {
+    let waiting = false;
+    for (const { name, section } of readPicks(root, id)) {
+      const how = await inTurn(id, section, async () => {
+        const p = readPicks(root, id).find((x) => x.name === name);
+        if (!p || p.state === "kept" || Date.now() - Date.parse(p.at) > PICK_GIVE_UP_MS) return "";
+        return (await settlePick(root, id, p)).how;
+      }).catch(() => "waiting");
+      if (how === "waiting") waiting = true;
+    }
+    settling.delete(id);
+    if (waiting) settleLeftovers(root, id, Math.min(Math.max(delay, 500) * 2, 30_000));
+  }, delay).unref();
+}
+
+/** At the daemon's start: every chat's leftovers. */
+function settleAll(root) {
+  let ids = [];
+  try {
+    ids = readdirSync(root).filter((n) => SESSION_ID.test(n));
+  } catch {}
+  for (const id of ids) if (readPicks(root, id).length) settleLeftovers(root, id, 0);
 }
 
 const logAction = (op, args, outcome, detail = "") => {
@@ -1489,11 +1651,15 @@ let inboxSeq = 0;
  * `now` pins the millisecond (tests); production uses Date.now.
  */
 export function queueMessage(root, id, body, now = Date.now) {
+  const msg = cleanMessage(body);
+  return msg.error ? msg : enqueue(root, id, msg, now);
+}
+
+function cleanMessage(body) {
   const text = typeof body?.text === "string" ? body.text.trim() : "";
   if (!text) return { status: 400, error: "text is empty" };
   if (text.length > SEND_MAX) return { status: 413, error: `text is over ${SEND_MAX} characters` };
-  const mode = body.mode === "followUp" ? "followUp" : "steer";
-  return enqueue(root, id, { text, mode }, now);
+  return { text, mode: body.mode === "followUp" ? "followUp" : "steer" };
 }
 
 export function queueNote(root, id, text, now = Date.now) {
@@ -1503,17 +1669,26 @@ export function queueNote(root, id, text, now = Date.now) {
   return enqueue(root, id, { text: note, kind: "note" }, now);
 }
 
-function enqueue(root, id, payload, now) {
+/** Why this chat takes no message now, or null. */
+function inboxClosed(root, id) {
   const meta = readJson(join(root, id, "meta.json"), null);
   if (!meta || meta.ended || !pidAlive(meta.pid)) return { status: 409, error: "that session is not running" };
   const inbox = join(root, id, "inbox");
   mkdirSync(inbox, { recursive: true, mode: 0o700 });
   if (readdirSync(inbox).filter((n) => n.endsWith(".json")).length >= INBOX_MAX) return { status: 429, error: "too many messages waiting; is pi stuck?" };
+  return null;
+}
+
+/** Write a message for pi; `stage`: as a card's answer that still needs its claim (settlePick). */
+function enqueue(root, id, payload, now, stage = false) {
+  const no = inboxClosed(root, id);
+  if (no) return no;
+  const inbox = join(root, id, "inbox");
   const seq = String(inboxSeq++ % 1_000_000).padStart(6, "0");
   const name = `${now()}${seq}-${createHash("sha1").update(`${Math.random()}${process.hrtime.bigint()}`).digest("hex").slice(0, 8)}`;
   const tmp = join(inbox, `.${name}.tmp`);
   writeFileSync(tmp, JSON.stringify({ ...payload, at: new Date().toISOString() }), { mode: 0o600 });
-  renameSync(tmp, join(inbox, `${name}.json`));
+  renameSync(tmp, join(inbox, stage ? `.${name}.pick` : `${name}.json`));
   return { id: name };
 }
 
@@ -2054,6 +2229,7 @@ export function start() {
   // Written once listening, so a daemon that lost the race leaves no pid behind.
   server.on("listening", () => {
     writeDaemonFile(ROOT, { pid: process.pid, port: PORT, version: VERSION, started: new Date().toISOString() });
+    settleAll(ROOT);
   });
   server.listen(PORT, "127.0.0.1");
   return server;

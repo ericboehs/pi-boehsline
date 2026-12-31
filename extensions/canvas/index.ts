@@ -180,7 +180,7 @@ export function lastTurn(branch: unknown[]): Turn {
       // A canvas post reads as its kind and section id (a path alone would hide both).
       const arg =
         p.name === "canvas"
-          ? [a.remove ? "remove" : a.kind, a.id].filter(Boolean).join(" ")
+          ? canvasCallText(a)
           : (a.command ?? a.path ?? a.query ?? a.url ?? a.pattern ?? a.id ?? a.op ?? "");
       const failed = Boolean(p.id && errored.has(p.id));
       turn.tools.push({ name: p.name, arg: oneLine(arg, 160), error: failed });
@@ -189,7 +189,7 @@ export function lastTurn(branch: unknown[]): Turn {
         if (!failed) turn.ops!.push({ tool: p.name, path: a.path, ...(p.id ? { id: p.id } : {}) });
       }
       if (p.name === "read" && !failed && typeof a.path === "string" && IMAGE_EXT.has(extname(a.path).toLowerCase()) && !turn.images!.includes(a.path)) turn.images!.push(a.path);
-      if (p.name === "canvas" && !failed && !a.remove) turn.canvasSections = (turn.canvasSections ?? 0) + 1;
+      if (p.name === "canvas" && !failed && !a.remove && !a.decided && a.answered == null) turn.canvasSections = (turn.canvasSections ?? 0) + 1;
     }
   }
   for (const op of nested) {
@@ -362,21 +362,23 @@ export type InboxSender = {
   sendUserMessage: (text: string, options?: { deliverAs: "steer" | "followUp" }) => unknown;
 };
 
-export function drainReadyInbox(dir: string, pi: InboxSender, ctx: Pick<ExtensionContext, "isIdle" | "signal">, tracker: ActivityTracker) {
+export function drainReadyInbox(dir: string, pi: InboxSender, ctx: Pick<ExtensionContext, "isIdle" | "signal">, tracker: ActivityTracker, onSend?: (text: string) => void) {
   const idle = ctx.isIdle();
   if (tracker.isCompacting || (!idle && ctx.signal?.aborted !== false)) return;
   const msgs = claimInbox(dir);
   if (!msgs.length) return;
-  const acks = deliverInbox(msgs, pi, idle);
+  const acks = deliverInbox(msgs, pi, idle, onSend);
   try { ackInbox(dir, acks); } catch {}
 }
 
-export function deliverInbox(msgs: InboxMessage[], pi: InboxSender, idle: boolean): { id: string; how: string }[] {
+/** `onSend` hears each message of the reader's just before pi gets it. */
+export function deliverInbox(msgs: InboxMessage[], pi: InboxSender, idle: boolean, onSend?: (text: string) => void): { id: string; how: string }[] {
   const acks: { id: string; how: string }[] = [];
   let started = false;
   for (const m of msgs) {
     const how = m.note ? "note" : idle && !started ? "prompt" : started ? "followUp" : m.mode;
     try {
+      if (!m.note) onSend?.(m.text);
       if (m.note) pi.sendMessage({ customType: "canvas-action", content: m.text, display: true }, { deliverAs: "nextTurn" });
       else if (how === "prompt") pi.sendUserMessage(m.text);
       else pi.sendUserMessage(m.text, { deliverAs: how as "steer" | "followUp" });
@@ -3055,18 +3057,12 @@ export function normalizeWidget(s: any, signHtml?: ImageSigner, slackCacheDir?: 
   return json;
 }
 
-/**
- * A terminal, stats, table or tracker body checked and normalised to the JSON the page
- * draws. Throws with a message that says what to fix. `ext` is the source
- * file's extension when the body came from a path (.csv/.tsv for tables).
- */
 export function formatDecided(rows: unknown[]): string {
   const lines = rows.slice(0, 50).map((row) => {
     const r = row as Record<string, unknown>;
     const question = oneLine(typeof r.question === "string" ? r.question : "", 160);
-    const answer = r.picked != null && typeof r.label === "string" ? r.label : typeof r.note === "string" ? r.note : typeof r.label === "string" ? r.label : "";
     const at = typeof r.at === "string" ? r.at : "";
-    return `- ${question} -> ${oneLine(answer, 200)}${at ? ` (${at})` : ""}`;
+    return `- ${question} -> ${oneLine(decidedWords(r), 300)}${at ? ` (${at})` : ""}`;
   });
   return `Notes, not approvals. Last 50 decisions in this chat:\n${lines.length ? lines.join("\n") : "- none"}`;
 }
@@ -3080,14 +3076,70 @@ export function openQuestionsReminder(questions: unknown[]): string | null {
   return `Open questions in this chat: ${list.join("; ")}. If this message answers one, call canvas with that id and answered in this turn.`;
 }
 
-export function answeredDate(row: Record<string, unknown>): string {
-  const answered = row.answered as Record<string, unknown> | undefined;
-  if (answered && typeof answered.at === "string") return answered.at;
-  if (typeof row.at === "string") return row.at;
-  if (typeof row.version === "number" && Number.isFinite(row.version)) return new Date(row.version).toISOString();
-  return "";
+/** A decision's answer: the reply's label, and the words written with it. */
+export function decidedWords(d: Record<string, unknown>): string {
+  const label = typeof d.label === "string" ? d.label : "";
+  const note = typeof d.note === "string" ? d.note : "";
+  return label && note ? `${label} (${note})` : label || note;
 }
 
+const MINE_EVENT = "quiet:mine"; // extensions/quiet: "the next extension input is the owner's", good for 2 s
+const MARK_TTL_MS = 2_000;
+
+/** pi's `input` events since the last run started, each with whether the owner sent it. */
+export class RunOrigin {
+  private inputs: { text: string; mine: boolean }[] = [];
+  private webTexts: { text: string; at: number }[] = [];
+  private markAt = 0;
+
+  /** quiet:mine: the next extension input within MARK_TTL_MS is the owner's. */
+  mark(now = Date.now()) {
+    this.markAt = now;
+  }
+  /** The web canvas is about to send this message of the owner's. */
+  web(text: string, now = Date.now()) {
+    this.webTexts.push({ text, at: now });
+  }
+  input(event: { source?: string; text?: string }, now = Date.now()) {
+    const text = typeof event.text === "string" ? event.text : "";
+    let mine = event.source === "interactive" || event.source === "rpc";
+    if (event.source === "extension") {
+      this.webTexts = this.webTexts.filter((w) => now - w.at <= MARK_TTL_MS);
+      const web = this.webTexts.findIndex((w) => w.text === text);
+      if (web >= 0) {
+        this.webTexts.splice(web, 1);
+        mine = true;
+      } else if (this.markAt && now - this.markAt <= MARK_TTL_MS) {
+        this.markAt = 0;
+        mine = true;
+      }
+    }
+    this.inputs.push({ text, mine });
+  }
+  /** Whether the run now starting with `prompt` is the owner's; no when that isn't known. */
+  start(prompt: unknown): boolean {
+    const seen = this.inputs.splice(0);
+    const own = seen.filter((i) => i.text === prompt);
+    // A prompt template or another extension may have rewritten the text.
+    const from = own.length ? own : seen;
+    return from.length > 0 && from.every((i) => i.mine);
+  }
+  settled() {
+    this.inputs = [];
+  }
+}
+
+/** A canvas call in few words: what the terminal and the status digest show. */
+export function canvasCallText(a: { id?: unknown; kind?: unknown; remove?: unknown; answered?: unknown; decided?: unknown }): string {
+  if (a.decided === true) return "decisions";
+  return [a.remove ? "remove" : a.answered != null ? "answered" : a.kind, a.id].filter(Boolean).join(" ");
+}
+
+/**
+ * A terminal, stats, table or tracker body checked and normalised to the JSON the page
+ * draws. Throws with a message that says what to fix. `ext` is the source
+ * file's extension when the body came from a path (.csv/.tsv for tables).
+ */
 export function normalizeSpec(kind: string, text: string, ext = "", signHtml?: ImageSigner, needs?: string): string {
   if (kind === "terminal") {
     let s: any;
@@ -3235,6 +3287,7 @@ export default function canvas(pi: ExtensionAPI) {
   const autoOn = process.env.PI_CANVAS_AUTO !== "0";
   let inflight: AbortController | undefined;
   const tracker = new ActivityTracker();
+  const origin = new RunOrigin();
   let lastActivity = "";
   let warned = false;
   let queue: Promise<unknown> = Promise.resolve();
@@ -3582,7 +3635,7 @@ export default function canvas(pi: ExtensionAPI) {
     const ctx = inboxCtx;
     if (!ctx || !sessionId) return;
     try {
-      drainReadyInbox(dir(), pi, ctx, tracker);
+      drainReadyInbox(dir(), pi, ctx, tracker, (text) => origin.web(text));
     } catch {
       stopInbox(); // stale ctx after reload: leave the inbox for the live instance
     }
@@ -3769,9 +3822,14 @@ export default function canvas(pi: ExtensionAPI) {
     if (section?.identity) postThreadCard(pi, ctx, section, true);
   }
 
+  // Which runs are the owner's, by the same rule as quiet (extensions/quiet), whether quiet is on or not.
+  // "user" alone says nothing: the scheduler, agent-link, goal and failover send user messages too.
+  pi.events?.on?.(MINE_EVENT, () => origin.mark());
+  pi.on("input", (event) => origin.input(event));
   pi.on("before_agent_start", async (event) => {
     try {
-      if ((event as { messageType?: string }).messageType !== "user") return;
+      const mine = origin.start((event as { prompt?: unknown }).prompt);
+      if ((event as { messageType?: string }).messageType !== "user" || !mine) return;
       if (!sessionId) return;
       const reply = await cardsRequest({ do: "state", session: sessionId }, { timeoutMs: 300 });
       if (!reply || typeof reply.error === "string" || !Array.isArray(reply.questions)) return;
@@ -3872,6 +3930,7 @@ export default function canvas(pi: ExtensionAPI) {
   });
 
   pi.on("agent_settled", (event, ctx) => {
+    origin.settled();
     track(event);
     if (turn && !turn.ended) {
       turn.ended = new Date().toISOString();
@@ -4117,7 +4176,7 @@ export default function canvas(pi: ExtensionAPI) {
           let text: string;
           if (recorded) text = `Canvas: recorded the answer to "${id}" in the inbox and marked it closed.`;
           else if (already) {
-            const said = typeof already.label === "string" && already.label ? already.label : typeof already.note === "string" ? already.note : typeof already.text === "string" ? already.text : "";
+            const said = decidedWords(already);
             const at = typeof already.at === "string" ? already.at : "";
             text = `Canvas: "${id}" was already answered${said ? `: "${oneLine(said, 300)}"` : ""}${at ? ` (${at})` : ""}. Marked closed; the recorded words were not changed.`;
           } else if (changed) text = `Canvas: the question changed; the answer to "${id}" was not recorded and the inbox has no record of it. Marked closed.`;
@@ -4297,8 +4356,7 @@ export default function canvas(pi: ExtensionAPI) {
           const answered = row && row.answered && typeof row.answered === "object" ? (row.answered as Record<string, unknown>) : null;
           if (row && answered) {
             const said = typeof answered.text === "string" ? answered.text : typeof answered.label === "string" ? answered.label : "";
-            const at = answeredDate(row);
-            answeredNote = ` Already answered: "${oneLine(said, 300)}"${at ? ` (${at})` : ""}.`;
+            answeredNote = ` Already answered: "${oneLine(said, 300)}".`;
           }
         }
         return {
@@ -4308,8 +4366,8 @@ export default function canvas(pi: ExtensionAPI) {
       });
     },
     renderCall(args, theme) {
-      const a = args as { id?: string; kind?: string; title?: string; remove?: boolean };
-      const what = a.remove ? `remove ${a.id}` : `${a.kind} ${a.id ?? ""}`;
+      const a = args as { id?: string; kind?: string; title?: string; remove?: boolean; answered?: string; decided?: boolean };
+      const what = canvasCallText(a);
       return new Text(`${theme.fg("toolTitle", theme.bold("canvas"))} ${theme.fg("muted", what)}${a.title ? theme.fg("dim", ` · ${a.title}`) : ""}`, 0, 0);
     },
   });
