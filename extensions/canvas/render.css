@@ -327,7 +327,7 @@ ol.tline { list-style: none; margin: 0; padding: 0; }
 /* pipeline (renderPipeline): a metro map, scrolled or wrapped into rows; the stage chips below it. */
 .pipe-head { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; margin-bottom: 6px; }
 .pipe-now { font-size: 12.5px; color: var(--dim); }
-.pipe-now.p-back { color: var(--warn); } .pipe-now.p-failed { color: var(--bad); } .pipe-now.p-active { color: var(--c1); }
+.pipe-now.p-back, .pipe-now.p-ask { color: var(--warn); } .pipe-now.p-failed { color: var(--bad); } .pipe-now.p-active { color: var(--c1); }
 .pipe-legend { margin-left: auto; display: flex; gap: 12px; font: 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--dim); }
 .pipe-legend i { display: inline-block; width: 16px; height: 3px; border-radius: 2px; margin-right: 5px; vertical-align: middle; background: currentColor; }
 .pipe-legend .p-active i { background: var(--c1); } .pipe-legend .p-ask i { background: var(--warn); } .pipe-legend .p-back i { background: var(--warn); } .pipe-legend .p-done i { background: var(--ok); } .pipe-legend .p-failed i { background: var(--bad); }
@@ -387,6 +387,8 @@ ol.tline { list-style: none; margin: 0; padding: 0; }
 .pr-dash { width: 8px; height: 2px; border-radius: 1px; background: var(--dim); }
 .pr-body { min-width: 0; }
 .pr-label { line-height: 19px; font-weight: 600; }
+/* the state in words, for screen readers */
+.pr-said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .pr-note { font-size: 13.5px; color: var(--dim); margin-top: 2px; line-height: 1.35; }
 .pr-lanes { display: grid; gap: 8px; margin-top: 10px; min-width: 0; }
 .pr-lane { display: block; width: 100%; max-width: 100%; min-height: 44px; text-align: left; border: 1px solid var(--line); border-radius: 14px; background: color-mix(in srgb, var(--ink) 5%, var(--card)); padding: 10px 12px; color: inherit; font: inherit; cursor: pointer; }

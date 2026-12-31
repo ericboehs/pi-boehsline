@@ -1006,12 +1006,26 @@ test("renderPipeline still wraps the map into rows in a card from 560 px that is
   const wrap = el.querySelector(".pipe-wrap");
   const before = el.querySelector("svg.pipe-svg");
   Object.defineProperty(wrap, "clientWidth", { value: 700 });
-  wrap.relayout();
+  Object.defineProperty(el, "clientWidth", { value: 700 });
+  el.relayout();
   const after = el.querySelector("svg.pipe-svg");
   assert.notEqual(after, before, "redrawn");
   assert.match(after.getAttribute("style"), /width:700px/);
   const height = (s) => Number(s.getAttribute("viewBox").split(" ")[3]);
   assert.ok(height(after) > height(before), "taller: more than one row");
+});
+
+test("an open card without a name stays open when its step moves on, and only in its own section", () => {
+  const spec = (a, b) => ({ stages: [{ label: "Build", steps: [{ label: "Coder", status: a }, { label: "Review", status: b }] }] });
+  const card = (el) => el.querySelector(".pr-lane");
+  card(render.renderPipeline(spec("active", "todo"), { id: "one" })).dispatchEvent(new window.Event("click"));
+  assert.equal(card(render.renderPipeline(spec("done", "active"), { id: "one" })).getAttribute("aria-expanded"), "true");
+  assert.equal(card(render.renderPipeline(spec("done", "active"), { id: "two" })).getAttribute("aria-expanded"), "false");
+});
+
+test("the route says each state in words", () => {
+  const el = render.renderPipeline({ stages: [{ label: "Upload", status: "failed" }, { label: "Send" }] });
+  assert.deepEqual([...el.querySelectorAll(".pr-label")].map(text), ["Upload, failed", "Send, to do"]);
 });
 
 test("renderPipeline draws every route case from cases.json", () => {
@@ -1145,7 +1159,7 @@ test("renderPipeline keeps markup in labels as text and draws 8 lanes of 8 steps
   const route = el.querySelector(".pipe-route");
   assert.equal(route.querySelector("img, script, u"), null, "no spec markup became an element");
   assert.equal(text(route.querySelector(".pr-head b")), "<b>Title</b>");
-  assert.equal(text(route.querySelector(".pr-label")), "<i>Stage</i>");
+  assert.equal(text(route.querySelector(".pr-label")), "<i>Stage</i>, failed");
   assert.equal(text(route.querySelector(".pr-note")), "<img src=x onerror=1>");
   const lanes = [...route.querySelectorAll(".pr-lane")];
   assert.equal(lanes.length, 8, "8 lanes");

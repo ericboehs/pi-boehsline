@@ -891,7 +891,7 @@ async function sectionBody(id, sec, el) {
     case "steps":
       return renderSteps(JSON.parse(await (await fetch(url)).text()));
     case "pipeline":
-      return renderPipeline(JSON.parse(await (await fetch(url)).text()));
+      return renderPipeline(JSON.parse(await (await fetch(url)).text()), { id: sec.id });
     case "kanban":
       return sectionKanban(JSON.parse(await (await fetch(url)).text()), sec);
     case "jobs":

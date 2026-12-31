@@ -1371,7 +1371,8 @@ function pipeObserve(wrap) {
   pipeRO?.observe(wrap);
 }
 
-export function renderPipeline(spec) {
+/** opts.id: the section, so its open cards stay open when it is drawn again. */
+export function renderPipeline(spec, opts = {}) {
   const stages = pipeStages(spec);
   const GAP = 64;
   const labelledLanes = stages.some((g) => (g.lanes || []).some((l) => l.label));
@@ -1595,11 +1596,8 @@ export function renderPipeline(spec) {
 
   let built = build(0);
   const wrap = h("div", { class: "pipe-wrap" }, built.map);
-  wrap.relayout = () => {
-    wrap.seen = true;
-    const A = Math.floor(wrap.clientWidth);
-    if (pipeMode(A) === "route") return; // hidden: the route shows instead
-    const next = build(A);
+  const drawMap = () => {
+    const next = build(Math.floor(wrap.clientWidth));
     if (next.key === built.key) return;
     built.map.replaceWith(next.map);
     built = next;
@@ -1644,7 +1642,7 @@ export function renderPipeline(spec) {
           "div",
           { class: "pr-s" },
           stepMark(st),
-          h("span", { class: "pr-sbody" }, h("span", { class: "pr-slabel" }, s.label), s.badge ? h("span", { class: "pr-badge" }, s.badge) : null, s.note ? h("small", {}, s.note) : null),
+          h("span", { class: "pr-sbody" }, h("span", { class: "pr-slabel" }, s.label), h("span", { class: "pr-said" }, `, ${PIPE_LABEL[st]}`), s.badge ? h("span", { class: "pr-badge" }, s.badge) : null, s.note ? h("small", {}, s.note) : null),
         );
       }),
     );
@@ -1657,8 +1655,8 @@ export function renderPipeline(spec) {
   const laneCard = (lane, stageLabel, at) => {
     const steps = lane.steps || [];
     const name = lane.label || (currentStep(steps)?.label ?? "");
-    const key = [title, stageLabel, at, name].join("\u0000");
-    const openable = !(steps.length === 1 && !steps[0].note);
+    const key = [opts.id ?? title, stageLabel, at, lane.label ?? ""].join("\u0000");
+    const openable = steps.length > 1 || Boolean(steps[0]?.note);
     const now = laneNow(steps);
     const card = h(openable ? "button" : "div", openable ? { class: "pr-lane", type: "button" } : { class: "pr-lane" });
     const paint = () => {
@@ -1695,7 +1693,7 @@ export function renderPipeline(spec) {
           h(
             "div",
             { class: "pr-body" },
-            h("div", { class: "pr-label" }, g.label),
+            h("div", { class: "pr-label" }, g.label, h("span", { class: "pr-said" }, `, ${PIPE_LABEL[st]}`)),
             note ? h("div", { class: "pr-note" }, note) : null,
             lanes.length ? h("div", { class: "pr-lanes" }, lanes.map((ln, at) => laneCard(ln, g.label, at))) : null,
             loop ? h("div", { class: "pr-loop" }, loop) : null,
@@ -1732,18 +1730,15 @@ export function renderPipeline(spec) {
     }
   };
   el = h("div", { class: "pipe" }, route, h("div", { class: "pipe-head" }, spec.title ? h("b", {}, spec.title) : null, h("span", { class: `pipe-now p-${now.status}` }, now.text), legend), wrap, pipelineChips(spec, flash, now.status === "done" ? -1 : now.stage));
-  const relayout = () => {
-    el.seen = true;
-    const A = Math.floor(el.clientWidth || 0);
-    const mode = pipeMode(A);
+  el.relayout = () => {
+    if (el.isConnected) el.seen = true;
+    const mode = pipeMode(Math.floor(el.clientWidth || 0));
     el.classList.toggle("mode-route", mode === "route");
     el.classList.toggle("mode-map", mode === "map");
-    return mode;
+    if (mode === "map") drawMap();
   };
-  el.relayout = relayout;
   pipeObserve(el);
-  pipeObserve(wrap);
-  relayout();
+  el.relayout();
   el.flashStage = flash;
   return el;
 }
