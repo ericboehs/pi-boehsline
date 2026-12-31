@@ -65,7 +65,7 @@ test("fake resumed session anchors one private entry per tracked PR only on opt-
   assert.equal(entries.length, 2);
 });
 
-import canvasExtension, { imageSigner, postThreadCard, ActivityTracker, daemonModules, daemonVersion, STATUS_PROMPT, checkChart, compareOptions, deliverInbox, drainReadyInbox, normalizeSpec, parseDelimited, diffSkipReason, fileId, filesMarkdown, refreshFiles, snapshotBase, syncCopies, gitDiff, isSensitivePath, jobsSpec, jobsCard, durableViews, readDurableViews, scheduledSpec, sessionViews, MAX_SCHEDULED, logTail, looksLikeDiff, makePatch, isSectionId, parseExtras, shotsMarkdown, agentTraffic, agentsMarkdown, bashExit, runSpec, streamable, tailLines, readPeers, resolvePeerName, tallyFiles, lastReply, sessionInfo, uniichatInfo, lastTurn, mergeOps, normalizeCode, normalizeOptions, normalizeTracker, normalizeTree, normalizeWidget, hasExternalSenderBanner, withoutExternalBanner, slackCachedAvatar, slackCachedChannelName, slackCachedUserId, teemsCachedAvatar, githubCachedAvatar, imessageCachedAvatar, WIDGET_TYPES, WIDGET_MAX_TEXT, WIDGET_MAX_EMAIL_BODY, WIDGET_MAX_BYTES, WIDGET_MAX_DECK_ITEMS, WIDGET_MAX_REMINDERS, WIDGET_MAX_EVENTS, parseLineRange, nextSteps, claimInbox, ackInbox, withoutNextSteps, leftHalfBounds, openTodos, parseStatus, tmuxMeta, todoBoard, turnDigest, upsertSection, worthStatus } from "../extensions/canvas/index.ts";
+import canvasExtension, { imageSigner, postThreadCard, ActivityTracker, daemonModules, daemonVersion, STATUS_PROMPT, checkChart, KINDS, TOOL_KINDS, helpText, parseHelpTopics, specForError, compareOptions, deliverInbox, drainReadyInbox, normalizeSpec, parseDelimited, diffSkipReason, fileId, filesMarkdown, refreshFiles, snapshotBase, syncCopies, gitDiff, isSensitivePath, jobsSpec, jobsCard, durableViews, readDurableViews, scheduledSpec, sessionViews, MAX_SCHEDULED, logTail, looksLikeDiff, makePatch, isSectionId, parseExtras, shotsMarkdown, agentTraffic, agentsMarkdown, bashExit, runSpec, streamable, tailLines, readPeers, resolvePeerName, tallyFiles, lastReply, sessionInfo, uniichatInfo, lastTurn, mergeOps, normalizeCode, normalizeOptions, normalizeTracker, normalizeTree, normalizeWidget, hasExternalSenderBanner, withoutExternalBanner, slackCachedAvatar, slackCachedChannelName, slackCachedUserId, teemsCachedAvatar, githubCachedAvatar, imessageCachedAvatar, WIDGET_TYPES, WIDGET_MAX_TEXT, WIDGET_MAX_EMAIL_BODY, WIDGET_MAX_BYTES, WIDGET_MAX_DECK_ITEMS, WIDGET_MAX_REMINDERS, WIDGET_MAX_EVENTS, parseLineRange, nextSteps, claimInbox, ackInbox, withoutNextSteps, leftHalfBounds, openTodos, parseStatus, tmuxMeta, todoBoard, turnDigest, upsertSection, worthStatus } from "../extensions/canvas/index.ts";
 import { checkImagePath, signBodyHtml, signPrImages } from "../extensions/canvas/image-proxy.mjs";
 import { allowedHost, byteRange, clipTarget, hiddenChange, newestMtime, sectionsChanged, sessionOf, visibleSections, latestClient, listSessions, pageSections, prune, queueMessage, queueNote, readAcks, readReply, readWatch, replyPreview, sessionForPane, sessionState, tmuxOf, withKit, PLAN_JS, SANDBOXED_SECTION_CSP, scriptableType, parseGitStatus, usageRows, gitInfo, sessionInfoOf } from "../extensions/canvas/daemon.mjs";
 
@@ -710,32 +710,197 @@ test("lastTurn counts edits a codemode script made, from the result's nestedCall
   assert.deepEqual(merged.map((o) => o.path), ["a.md", "big.md"]);
 });
 
-test("prompt copy points at the newer kinds and keeps bodies out of context", async () => {
+test("canvas prompt is lean, names every kind, and keeps the safety and event rules", async () => {
   assert.match(STATUS_PROMPT, /restate one on the same topic in another form/);
   let tool;
-  const pi = new Proxy({}, { get: (_, k) => (k === "registerTool" ? (d) => (tool = d) : k === "getSessionName" ? () => "" : () => {}) });
+  const pi = new Proxy({}, { get: (_, k) => (k === "registerTool" ? (d) => (tool = d) : k === "getSessionName" ? () => "" : k === "on" ? () => {} : () => {}) });
   await canvasExtension(pi);
   assert.match(tool.promptSnippet, /checklists, command output, timelines/);
+  const chars = tool.description.length + JSON.stringify(tool.parameters).length + tool.promptGuidelines.join("").length + (tool.promptSnippet?.length ?? 0);
+  assert.ok(chars <= 2850, `canvas schema + description + rules is ${chars} chars (~${Math.round(chars / 2.8)} tokens)`);
   const rules = tool.promptGuidelines.join("\n");
-  // Every rule, by its substance (the wording was tightened to save tokens).
   assert.match(rules, /proactively, unasked/);
-  assert.doesNotMatch(rules, /finding/i, "findings are gone");
-  assert.match(rules, /plan \(as steps\)/);
-  assert.match(rules, /lightest canvas kind that fits/);
-  assert.match(rules, /subagents, agent-link handoffs, a pstack run\): post a pipeline section/);
-  assert.match(rules, /independent work items .* parallel lanes of one stage/);
-  assert.match(rules, /stable id; replace it as the topic changes/);
-  assert.match(rules, /or a compare section when there is a clear before and after/);
-  assert.match(rules, /over ~2 KB: write a file and pass path/);
-  assert.match(rules, /blockquote, > on every line, not a code fence/);
-  assert.match(rules, /auto-\* sections alone/);
-  assert.match(rules, /Never put secrets/);
-  // Every kind has one line in the description: when to use it, then its body.
-  const kinds = tool.parameters.properties.kind;
-  assert.equal(kinds.type, "string", "a plain string enum, not 22 const objects");
-  for (const k of kinds.enum) assert.match(tool.description, new RegExp(`^- ${k}: \\S`, "m"), `description covers ${k}`);
-  for (const k of ["terminal", "stats", "table", "compare", "steps", "pipeline", "kanban", "json", "timeline", "code", "tree", "options", "video", "pdf"]) {
-    assert.match(tool.description, new RegExp(`^- ${k}: [^.(]*[a-z]`, "m"), `${k} says when to use it`);
+  assert.match(rules, /\[event\].*widget.*canvas.*never codemode/s);
+  assert.match(rules, /canvas help/);
+  assert.match(rules, /external:true/);
+  // Every kind has one line saying when to use it, and the everyday ones their shape.
+  assert.equal(tool.parameters.properties.kind.type, "string", "a plain string enum, not 24 const objects");
+  assert.deepEqual(tool.parameters.properties.kind.enum, [...TOOL_KINDS]);
+  assert.ok(tool.parameters.properties.kind.enum.includes("help"));
+  for (const k of KINDS) assert.match(tool.description, new RegExp(`^- ${k}: \\S`, "m"), `description covers ${k}`);
+  for (const k of ["markdown", "table", "steps", "options", "terminal", "chart", "stats", "code", "diff", "image", "mermaid"]) {
+    assert.match(tool.description, new RegExp(`^- ${k}: [^.]*;`, "m"), `${k} has a short shape`);
+  }
+  assert.match(tool.description, /kind:"help"/);
+  for (const re of [/no secrets/, /Leave auto-\* sections alone/, /direct acts immediately/, /own address\/channel\/workspace/, /409 on reused messageId/, /mail\.reply one reply\.to/]) {
+    assert.match(tool.description, re);
+  }
+});
+
+test("canvas help for every kind and widget type names every field its validator reads", () => {
+  const src = readFileSync(new URL("../extensions/canvas/index.ts", import.meta.url), "utf8");
+  const at = (s) => {
+    const i = src.indexOf(s);
+    assert.ok(i >= 0, `found ${s}`);
+    return i;
+  };
+  const js = new Set("length slice trim map filter forEach some every entries keys values push replace split join toLowerCase toUpperCase test exec match startsWith endsWith includes indexOf findIndex find reduce at sort reverse String Number Boolean Object Array JSON Math Date Buffer max min floor ceil abs isFinite isInteger from assign create freeze call apply bind".split(" "));
+  const fields = (text) => {
+    const re = /\b(?:s|spec|it|ev|st|c|k|o|n|ln|g|draft|a|head|item|reply|d|opts)\??\.([A-Za-z_][A-Za-z0-9_]*)/g;
+    return [...new Set([...text.matchAll(re)].map((m) => m[1]).filter((p) => !js.has(p)))];
+  };
+  const check = (help, text, label, ignore = []) => {
+    assert.ok(help, `${label} has help`);
+    for (const p of fields(text)) {
+      if (ignore.includes(p)) continue;
+      assert.ok(new RegExp(`\\b${p}\\b`).test(help), `${label} help names ${p}`);
+    }
+  };
+  const kindSlices = {
+    terminal: [at('if (kind === "terminal")'), at('if (kind === "stats")')],
+    stats: [at('if (kind === "stats")'), at('if (kind === "tracker")')],
+    table: [at('if (kind === "table")'), at('if (kind === "steps")')],
+    steps: [at('if (kind === "steps")'), at('if (kind === "json")')],
+    timeline: [at('if (kind === "timeline")'), at('throw new Error(`${kind} has no spec`)')],
+    pipeline: [at('export function normalizePipeline'), at('/**\n * A kanban board')],
+    kanban: [at('export function normalizeKanban'), at('const TODO_ITEM')],
+    tracker: [at('export function normalizeTracker'), at('export const TEAMS_CHAT_TYPES')],
+    code: [at('export function normalizeCode'), at('/**\n * A file tree')],
+    tree: [at('export function normalizeTree'), at('/**\n * Choices side by side')],
+    options: [at('export function normalizeOptions'), at('export function normalizeKanban')],
+    compare: [at('export function compareOptions'), at('const CHART_TYPES')],
+    chart: [at('export function checkChart'), at('export default function canvas')],
+  };
+  for (const [kind, [a, b]] of Object.entries(kindSlices)) {
+    check(helpText(kind), src.slice(a, b), kind, kind === "tree" ? ["ts"] : kind === "chart" ? ["to", "direct"] : []);
+  }
+  for (const k of KINDS) assert.ok(helpText(k), `help for ${k}`);
+  for (const t of WIDGET_TYPES) assert.ok(helpText(`widget ${t}`), `help for widget ${t}`);
+  const fnStart = at('export function normalizeWidget');
+  const fnEnd = at('export function formatDecided');
+  const fn = src.slice(fnStart, fnEnd);
+  check(helpText("widget"), fn.slice(0, fn.indexOf('if (type === "github-pr"')), "widget");
+  const branch = (type) => {
+    let a;
+    if (type === "slack-thread" || type === "teams-thread") a = fn.indexOf('if (type === "slack-thread" || type === "teams-thread")');
+    else a = fn.indexOf(`if (type === "${type}"`);
+    let b;
+    if (type === "github-pr") b = fn.indexOf('} else if (type === "github-issue")');
+    else if (type === "github-issue") b = fn.indexOf('} else if (type === "slack-thread" ||');
+    else if (type === "slack-thread" || type === "teams-thread") b = fn.indexOf('} else if (type === "email")');
+    else if (type === "email") b = fn.indexOf('} else if (type === "triage-deck")');
+    else if (type === "triage-deck") b = fn.indexOf('} else if (type === "reminders")');
+    else if (type === "reminders") b = fn.indexOf('} else if (type === "calendar")');
+    else if (type === "calendar") b = fn.indexOf('} else {');
+    else b = fn.indexOf("let json = JSON.stringify(out);");
+    return fn.slice(a, b);
+  };
+  for (const t of ["github-pr", "github-issue", "email", "triage-deck", "reminders", "calendar"]) check(helpText(`widget ${t}`), branch(t), `widget ${t}`);
+  check(helpText("widget slack-thread") + "\n" + helpText("widget teams-thread"), branch("slack-thread"), "slack/teams thread");
+  const imessageStart = fn.indexOf('} else {\n    const img = avatarData');
+  check(helpText("widget imessage"), fn.slice(imessageStart, fn.indexOf("let json = JSON.stringify(out);")), "widget imessage", ["emoji"]);
+  assert.deepEqual(parseHelpTopics("widget email slack-thread, pipeline").topics, ["widget email", "widget slack-thread", "pipeline"]);
+  assert.deepEqual(parseHelpTopics("triage-deck").topics, ["widget triage-deck"]);
+});
+
+test("canvas help makes no section, and first-use rules come once, again after compact/tree", async () => {
+  const root = mkdtempSync(join(tmpdir(), "canvas-help-test-"));
+  const oldRoot = process.env.PI_CANVAS_ROOT;
+  process.env.PI_CANVAS_ROOT = root;
+  try {
+    let tool;
+    const handlers = new Map();
+    const active = ["read", "bash", "canvas", "agent-link"];
+    const pi = new Proxy({}, { get: (_, k) => {
+      if (k === "registerTool") return (d) => (tool = d);
+      if (k === "on") return (e, fn) => handlers.set(e, [...(handlers.get(e) ?? []), fn]);
+      if (k === "getActiveTools") return () => [...active];
+      if (k === "setActiveTools") return () => {};
+      if (k === "getAllTools") return () => active.map((name) => ({ name }));
+      if (k === "getSessionName") return () => "";
+      if (k === "events") return { on: () => {}, emit: () => {} };
+      return () => {};
+    }});
+    await canvasExtension(pi);
+    const ctx = {
+      cwd: tmpdir(), hasUI: false, mode: "print", isIdle: () => true,
+      sessionManager: { getSessionId: () => "help-test", getSessionFile: () => undefined, getEntries: () => [], getBranch: () => [] },
+      ui: new Proxy({}, { get: () => () => {} }),
+      modelRegistry: { getAvailable: () => [], getProviderAuth: async () => undefined },
+    };
+    const exec = (params) => tool.execute("call", params, undefined, undefined, ctx);
+    const fire = async (event, payload = {}) => { for (const fn of handlers.get(event) ?? []) await fn({ type: event, ...payload }, ctx); };
+    // Help needs no tool_search and writes no section.
+    const help = await exec({ kind: "help", body: "widget email" });
+    assert.match(help.content[0].text, /subject \(required\)/);
+    assert.match(help.content[0].text, /external/);
+    assert.equal(existsSync(join(root, "help-test", "sections.json")), false, "help makes no section");
+    assert.deepEqual(active, ["read", "bash", "canvas", "agent-link"], "canvas stays active without tool_search");
+    // The first successful answer (here help) carries the how-to rules; the next does not.
+    assert.match(help.content[0].text, /lightest canvas kind that fits/);
+    assert.match(help.content[0].text, /stable id; replace it as the topic changes/);
+    assert.match(help.content[0].text, /blockquote, > on every line, not a code fence/);
+    assert.match(help.content[0].text, /post a pipeline section/);
+    const second = await exec({ id: "note", kind: "markdown", body: "hello again" });
+    assert.doesNotMatch(second.content[0].text, /Canvas rules:/);
+    for (const event of ["session_compact", "session_tree"]) {
+      await fire(event);
+      const again = await exec({ id: "note", kind: "markdown", body: `after ${event}` });
+      assert.match(again.content[0].text, /Canvas rules:/, event);
+    }
+    // An [event] custom message gets its widget's help right away.
+    const returned = [];
+    for (const fn of handlers.get("before_agent_start") ?? []) returned.push(await fn({ type: "before_agent_start", messageType: "custom", message: { content: "[event] slack: mention in #eng\n\nhello" } }, ctx));
+    const msg = returned.find((r) => r?.message?.customType === "canvas-event-help");
+    assert.ok(msg, "event help message returned");
+    assert.match(msg.message.content, /widget type: slack-thread/);
+    assert.match(msg.message.content, /channel \(required/);
+  } finally {
+    if (oldRoot === undefined) delete process.env.PI_CANVAS_ROOT;
+    else process.env.PI_CANVAS_ROOT = oldRoot;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("every validation error carries the exact fields of its kind or widget type", async () => {
+  const root = mkdtempSync(join(tmpdir(), "canvas-err-test-"));
+  const oldRoot = process.env.PI_CANVAS_ROOT;
+  process.env.PI_CANVAS_ROOT = root;
+  try {
+    let tool;
+    const pi = new Proxy({}, { get: (_, k) => (k === "registerTool" ? (d) => (tool = d) : k === "getSessionName" ? () => "" : k === "on" ? () => {} : () => {}) });
+    await canvasExtension(pi);
+    const ctx = {
+      cwd: tmpdir(), hasUI: false, mode: "print", isIdle: () => true,
+      sessionManager: { getSessionId: () => "err-test", getSessionFile: () => undefined, getEntries: () => [], getBranch: () => [] },
+      ui: new Proxy({}, { get: () => () => {} }),
+      modelRegistry: { getAvailable: () => [], getProviderAuth: async () => undefined },
+    };
+    const exec = (params) => tool.execute("call", params, undefined, undefined, ctx);
+    const cases = [
+      [{ id: "x", kind: "table", body: "{}" }, /columns/],
+      [{ id: "x", kind: "chart", body: "{}" }, /series/],
+      [{ id: "x", kind: "options", body: "{}" }, /recommended/],
+      [{ id: "x", kind: "widget", body: JSON.stringify({ type: "email" }) }, /subject \(required\)/],
+      [{ id: "x", kind: "widget", body: JSON.stringify({ type: "slack-thread", channel: "c", messages: [] }) }, /slack\.reply/],
+      [{ id: "x", kind: "compare", paths: ["a"] }, /mode\?: slider/],
+    ];
+    for (const [params, field] of cases) {
+      await assert.rejects(exec(params), (e) => {
+        assert.match(e.message, /Shape \(canvas help "/);
+        assert.match(e.message, field);
+        assert.ok(e.message.includes(helpText(params.kind === "widget" ? `widget ${JSON.parse(params.body).type}` : params.kind)));
+        return true;
+      });
+    }
+    // Every kind and widget type has a spec to append, and unknown topics list the choices.
+    for (const k of KINDS) assert.ok(specForError(k).includes(helpText(k)));
+    for (const t of WIDGET_TYPES) assert.ok(specForError("widget", JSON.stringify({ type: t })).includes(helpText(`widget ${t}`)));
+    assert.match(specForError(undefined), /Canvas kinds:/);
+  } finally {
+    if (oldRoot === undefined) delete process.env.PI_CANVAS_ROOT;
+    else process.env.PI_CANVAS_ROOT = oldRoot;
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

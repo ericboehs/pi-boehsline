@@ -1584,7 +1584,8 @@ type Registry = {
   complete?: (model: unknown, req: unknown, opts: Record<string, unknown>) => Promise<CompleteResult>;
 };
 
-const KINDS = ["markdown", "html", "html-plan", "image", "mermaid", "chart", "terminal", "stats", "table", "compare", "steps", "pipeline", "kanban", "json", "timeline", "diff", "code", "tree", "options", "widget", "pdf", "video", "tracker"] as const;
+export const KINDS = ["markdown", "html", "html-plan", "image", "mermaid", "chart", "terminal", "stats", "table", "compare", "steps", "pipeline", "kanban", "json", "timeline", "diff", "code", "tree", "options", "widget", "pdf", "video", "tracker"] as const;
+export const TOOL_KINDS = [...KINDS, "help"] as const;
 
 // Kinds whose body is a JSON spec the page draws, and the extension each is stored under.
 // (Not .json for the json kind: a section called "meta" or "sections" would overwrite the page's own files.)
@@ -3279,6 +3280,203 @@ export function checkChart(text: string): string {
   return "";
 }
 
+// ── Canvas help (exact fields on request and on a wrong call) ──
+// One copy of every kind's and widget type's exact fields: the always-loaded
+// description is only a menu, `kind: "help"` returns these, and every
+// validation error appends the matching one so the second try is right.
+// Description lines are built from KIND_WHEN/KIND_SHAPE; e.g. - pipeline: agents/stages (ask=waits for the user).
+const KIND_WHEN: Record<string, string> = {
+  markdown: "prose/lists/short tables (GFM, ```mermaid)",
+  table: ">~20 rows",
+  stats: "headline numbers",
+  chart: "trends/compare",
+  terminal: "output/failures",
+  steps: "live plan",
+  options: "decide (not pros/cons table)",
+  code: "walk file not fence",
+  diff: "patch or git changes",
+  image: "screenshot/photo",
+  mermaid: "flows/structure",
+  compare: "before/after screenshots",
+  pipeline: "agents/stages (ask=waits for the user)",
+  kanban: "queue by state",
+  tracker: "one PR/issue card",
+  timeline: "dated events",
+  tree: "repo/touched files",
+  json: "API reply/config",
+  widget: "Slack/Teams/email/GitHub cards",
+  html: "interactive (sliders/what-if)",
+  "html-plan": "/html-plan packed page",
+  pdf: "path .pdf",
+  video: "UI flow/bug recording path",
+};
+
+const KIND_SHAPE: Record<string, string> = {
+  markdown: "body/path",
+  table: ".csv/.tsv path or {columns,rows,sort?,caption?}",
+  stats: "[{label,value,delta?,good?,spark?,note?}]",
+  chart: "{type,labels,series:[{name,data}]}; null=gap; scatter [x,y]",
+  terminal: "raw or {command,output,exit,duration,cwd}",
+  steps: "[{label,status,note?,detail?}]; string=todo",
+  options: "{question?,options:[{label,...}]}, 2-6",
+  code: 'path+body? {lines,highlight,notes}',
+  diff: "body/path or ref/paths/repo",
+  image: "path png/jpg/gif/webp/svg",
+  mermaid: "body/path source",
+};
+
+const KIND_SPECS: Record<string, string> = {
+  markdown: "body or path; GFM markdown, ```mermaid fences.",
+  html:
+    'body or path; interactive page in sandboxed frame (no network). CSS vars: --ink --dim --line --soft --card --accent --ok --warn --bad --c1..--c8 (--bg --code --font --mono --radius). Classes: k-row k-col k-grid k-card k-stat(b+span) k-field k-muted k-tag k-ok k-warn k-bad k-bar(>i) k-accent k-btn k-mono. Styled .primary buttons, inputs, sliders, tables. Opt out kit: <meta name="canvas-kit" content="off">.',
+  "html-plan": "path to a packed /html-plan file.",
+  image: "path png/jpg/gif/webp/svg (<=20 MB).",
+  mermaid: "body or path; mermaid diagram source.",
+  chart:
+    "JSON body or path: {type: bar|line|area|scatter|pie|donut, labels?, series:[{name, data, color?}], stacked?, horizontal?, x?:{label}, y?:{label,unit,prefix,min,max}, height?, caption?}. Non-scatter needs labels, one per point; series data numbers or null gap, max 5000 points; scatter data [x,y] pairs and omits labels; pie/donut one non-negative series; max 12 series; use meaningful colors only.",
+  terminal:
+    "raw output text, or JSON {command?, output, exit?, duration?, cwd?, started?, running?}; exit integer; duration seconds or text; started ISO with running true; ANSI colours, long output folded, filter box.",
+  stats:
+    "JSON array or {items}: [{label, value, unit?, prefix?, delta?, good?: up|down|none, spark?: (number|null)[], note?}], max 24 items; value/delta number or text.",
+  table:
+    "path .csv/.tsv or JSON body: {columns?: [{label, key?, type?: text|number|bar|spark|tag|link|code, unit?, prefix?}] | [string], rows: [[cells]] | [{column: cell}], sort?: {column, desc?}, caption?}; max 5000 rows; each row cells <= columns; types inferred when omitted; spark is number[], link is URL or {text, href}.",
+  compare:
+    "paths: [before, after] image files (png/jpg/gif/webp/svg, <=20 MB each); body? JSON {labels?: [before, after], mode?: slider|side|onion}.",
+  steps:
+    "JSON array or {title?, steps}: steps [{label, status?: done|active|todo|failed|skipped|blocked, note?, detail?}]; string step = todo; max 200.",
+  pipeline:
+    "JSON array or {title?, stages}: stages [{label, note?, status?: todo|active|done|back|ask|failed|skipped, steps?: [{label, note?, badge?, status?}] | lanes?: [{label?, steps: [{label, note?, badge?, status?}]}], loop?: {label, note?} | string}]. Max 16 stages, 8 lanes, 8 steps/lane; steps or lanes not both; loop needs >=2 steps in first lane; lanes parallel, loop revision arc last->first.",
+  kanban:
+    "JSON array or {title?, progress?: true, columns, caption?}: columns [{label, tone?, limit?, more?, compact?, cards: [string | {title, id?, note?, tag?, owner?, tone?, href?}]}]. Max 8 columns, 50 cards/column, 200 cards; limit >=1; more >=0; href http(s); tone ok|warn|bad|accent|dim|c1..c8; card text takes `code`, **bold**, [links](https://..).",
+  json: "any JSON body or .json path; kept as written.",
+  timeline:
+    "JSON array or {events, caption?, order?: time|given}: events [{at?: ISO time|epoch ms|text, title, note?, tag?, tone?}], max 1000; dates grouped by day when order time.",
+  diff:
+    "body/path unified patch, or git ref (default HEAD; commit, a..b, staged), paths?, repo? (cwd); max 2 MB; needs @@ hunks; secret-looking files omitted.",
+  code:
+    'path required (text file, <=2 MB); body? JSON {lines?: "40-80"|"42"|number, highlight?: ["42","50-52"], notes?: [{lines, text, tone?}], lang?, caption?}; max 2000 lines shown; max 50 notes; tone ok|warn|bad|accent|dim|c1..c8; note text takes `code`, **bold**, links.',
+  tree:
+    "JSON {root?, caption?, title?, entries} or array: entries {path: added|changed|deleted|renamed|moved|note|{tag?, note?}} or [{path, tag?, note?}] or [path]; trailing / folder; max 2000 entries; tags added|changed|deleted|renamed|moved.",
+  options:
+    "JSON {question?, caption?, options} or options array: options [{label, summary?, pros?: [string], cons?: [string], cost?, scores?: {criterion: 0-5}, recommended?: true, pick?}]. 2-6 options (0-3 with needs); max 12 pros/cons, 8 scores criteria; at most one recommended; pick = Pick button prompt (default 'Go with option B: <label>').",
+  widget:
+    "JSON {type, ...}: types github-pr, github-issue, slack-thread, teams-thread, email, imessage, triage-deck, reminders, calendar. Ask help widget <type> for its fields.",
+  pdf: "path .pdf (<=50 MB).",
+  video: "path .mp4/.m4v/.webm/.mov (<=200 MB).",
+  tracker:
+    "JSON {title, id?, state?, note?, href?}; section title names it; wide card above Contents; unique id each.",
+};
+
+const DIRECT_OPS_SPEC =
+  "Actions/reply: actions [{label, prompt?, direct?: {op, ...}, role?: flag|trash|archive|read, style?: primary|plain}] max 8; prompt is a short editable instruction to pi; each action needs prompt or direct; omit actions text; Send fills reply.direct text; direct acts immediately (no prompt/turn), pi gets one fixed line next turn; a typed reply comes from the composer, never a direct action with text or op slack.reply/mail.reply. reply {to?, direct?}: reply.to one email address; slack.reply only on slack-thread card's own channel+workspace+threadTs; mail.reply only on email/triage-deck, needs card account+id+messageId, INBOX only, template matches one reply.to address (email default from.addr, deck required). Direct ops: slack.read {workspace,channel}; slack.reply {workspace,channel,thread?,text?}; mail.archive|mail.read|mail.trash {account,id,messageId?} INBOX uid (pass card messageId for 409 on reuse); mail.body {account,id,folder?,messageId?,html?} read-only text (INBOX default or account archive); mail.reply {account,id,messageId,text?}; mail.undo {account,token}; outlook.archive|outlook.read|outlook.trash {id} (Outlook card teems short or Graph id).";
+
+const WIDGET_COMMON_SPEC =
+  "Common widget fields: id?, title?, url? (http/https), actions? (see below); GitHub PR diff?: string|{file|path, patch}, inlineComments?: [{file, line?, body}]. " + DIRECT_OPS_SPEC;
+
+const WIDGET_SPECS: Record<string, string> = {
+  "github-pr":
+    "Fields: repo?, number? (int or '#N'), state?, author?, createdAt?, commits?, revision?, stale?, checkCount?, failedCount?, runningCount?, threadCount?, reviewCount?, commentCount?, decision?, requested?, edited?, conflicts?, running?, mergeStatus?, autoAllowed?, autoMerge?, reviews?: [{author, state, at?, body?, revision?}] (max 30), threads?: [{author, file, line?, resolved?, commentId?, at?, body?}] (max 30), chatName?, mergeable?, statusText?, changedFiles?, head?, base?, additions?, deletions?, body?, checks?: [{name, status?: ok|bad|warn, detail?}] (max 30), comments?: [{id?, author, login?, avatarData?|avatarUrl?, at?, body, reactions?}] (max 50), diff?: string|{file|path, patch} (max 20 files, 400 lines), inlineComments?: [{file, line?, body}] (max 50), draft?. Counts ints; url http/https.",
+  "github-issue":
+    "Fields: title (required), repo?, number? (int or '#N'), state?: open|closed, author?, assignees?: [string] (max 10), labels?: [string|{name, color?, on?}] (max 12), messages?: [{id?, author, login?, avatarData?|avatarUrl?, role?, at?, body, reactions?}] (max 50), draft?.",
+  "slack-thread":
+    "Fields: channel (required; #name or Slack id), channelName? (group DM: member names), workspace?, users?: {userId: name} (max 100), threadTs?, messages: [{id?, name|author, userId?, user_id?, self?, from?: me, avatar?, avatarData?|avatarUrl?, color?, badge?, at?, ts?, text|body, reactions?: [{e|emoji|name, n?, on?}]}] (max 50; messages in order, parent first, full text only; from slk thread URL --widget), quickReplies?: [string] (max 6), draft?, theme?: {bar?, barText?, accent?} (#rrggbb), workspaceIcon? (data URI <=64KB), emoji?: {name: dataURI} (<=48KB each, max 40/160KB), broadcastDefault?, reply?: {to?, direct: {op: slack.reply, workspace, channel, thread?, text?}}. Top-level channel post alone: threadTs=reply.direct.thread=its ts; DM/group DM top-level run: ordered posts not thread, each ts, omit both thread fields.",
+  "teams-thread":
+    "Fields: chatType?: channel|group|oneOnOne|meeting (required when no team; default channel), team? (required for channel), channel (required; chat name for non-channel, 1:1 other person), subject (required for channel), chat?: '19:...' id, tenant?, self?, messages: [{id?, name|author, userId?|user_id?|email?|upn?, self?, from?: me, avatar?, avatarData?|avatarUrl?, color?, badge?, at?, ts?, text|body, reactions?: [{e|emoji|name, n?, on?}]}] (max 50; reactions max 10), mentions?: [string] (max 10), draft?. Post: team, channel, subject; chat: omit team, require chatType, channel=chat name.",
+  email:
+    "Fields: subject (required), from?: string|{name, addr|address}, to?, cc?: string|[{name, addr|address}] (max 10), date?, body?, bodyHtml? (<=64KB), summary?, quoted? (<=64KB), attachments?: [string|{name, size?}] (max 10), url? (https or message:/ms-outlook:), messageId? (Message-ID), unread?, external? (true for mail from outside; strips Outlook/Proofpoint banner), client?: outlook|mail, account?, mailbox?, folder?, draft?: {mode?: reply|reply-all|forward, to?, cc?, subject?, body?}, reply?: {to?, direct: {op: mail.reply, account, id, messageId, text?}}. account+id fetch on first expand unless body/bodyHtml given; include summary + bodyHtml + url for emails.",
+  imessage:
+    "Fields: contact (required), handle?, protocol?: sms|imessage, sublabel?, avatar?, avatarData?|avatarUrl?, messages: [{id?, from?: me|them, text, at?, delivered?, tapback?}] (max 50), quickReplies?: [string] (max 6), draft?.",
+  "triage-deck":
+    "Fields: title?, subtitle?, layout?: stack|list, items: [{id (required), source (required; email|slack|teams|pr|github|issue|imessage), from?, host?, workspace? (1-40 letters/digits/spaces/._-), account?, mailbox?, folder?, to?, badge?, avatarData?|avatarUrl?|avatar?, userId?, user_id?, email?, upn?, login?, handle?, at?, title (required), summary?, body?, bodyHtml? (<=64KB), url? (https), messageId?, unread?, reply?: {placeholder?, draftPrompt?, sendPrompt?, to?, direct?: mail.*}, actions?}] (max 25). Never sort; at ISO8601/Slack ts/date in viewer time; badge=state; avatarData=small photo data URI; name chip: workspace else account else host. First remaining card + two behind; Trash/Read/Archive, swipe/arrows handle; tap opens full body or summary + Open in <App> for url; list=plain; Send handles, Cancel keeps card. email/deck account+id fetch on first expand unless body/bodyHtml given.",
+  reminders:
+    "Fields: list?, canAdd?, items: [{id (required), title (required), list?, due?, overdue?, priority?: high|med|low, done?, notes?, direct?, prompt?}] (max 50).",
+  calendar:
+    "Fields: date?, events: [{id (required), title (required), start (required), end?, calendar?, color?, status?: accepted|tentative|declined|none, now?, countdown?, joinUrl? (https), attendees?: [string] (max 12), prepNote?, rsvp?: {accept?: true|direct, maybe?: true|direct, decline?: true|direct}}] (max 30); rsvp needs accept, maybe or decline.",
+};
+
+export const CANVAS_HELP_TOPICS: string[] = [
+  ...KINDS,
+  "widget",
+  ...WIDGET_TYPES.map((t) => `widget ${t}`),
+];
+
+/** The exact fields of one kind or widget type, or undefined for an unknown topic. */
+export function helpText(topic: string): string | undefined {
+  if (topic === "widget") {
+    return `kind: widget\n${KIND_WHEN.widget}\n${KIND_SPECS.widget}\n${WIDGET_COMMON_SPEC}`;
+  }
+  if (topic.startsWith("widget ")) {
+    const type = topic.slice(7).trim();
+    if ((WIDGET_TYPES as readonly string[]).includes(type)) {
+      return `widget type: ${type}\n${WIDGET_SPECS[type]}\n${WIDGET_COMMON_SPEC}`;
+    }
+  }
+  if (KINDS.includes(topic as (typeof KINDS)[number])) return `kind: ${topic}\n${KIND_WHEN[topic]}\n${KIND_SPECS[topic]}`;
+  if ((WIDGET_TYPES as readonly string[]).includes(topic)) {
+    return `widget type: ${topic}\n${WIDGET_SPECS[topic]}\n${WIDGET_COMMON_SPEC}`;
+  }
+  return undefined;
+}
+
+/** Parses `body` of a help call: kinds, widget types, "widget <type>", several at once. */
+export function parseHelpTopics(body: unknown): { topics: string[]; unknown: string[] } {
+  const words = String(body ?? "")
+    .split(/[\s,;]+/)
+    .map((w) => w.trim())
+    .filter(Boolean);
+  const topics: string[] = [];
+  const unknown: string[] = [];
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i]!.toLowerCase();
+    if (w === "widget" && words[i + 1] && (WIDGET_TYPES as readonly string[]).includes(words[i + 1]!.toLowerCase())) {
+      topics.push(`widget ${words[i + 1]!.toLowerCase()}`);
+      i++;
+    } else if (w === "widget") topics.push("widget");
+    else if (KINDS.includes(w as (typeof KINDS)[number])) topics.push(w);
+    else if ((WIDGET_TYPES as readonly string[]).includes(w)) topics.push(`widget ${w}`);
+    else if (w === "all") topics.push(...KINDS, "widget", ...WIDGET_TYPES.map((t) => `widget ${t}`));
+    else unknown.push(words[i]!);
+  }
+  return { topics: [...new Set(topics)], unknown };
+}
+
+/** The help block appended to a validation error so the second try is right. */
+export function specForError(kind: unknown, body?: unknown): string {
+  if (typeof kind === "string" && kind === "widget") {
+    let type = "";
+    try {
+      const parsed = typeof body === "string" ? JSON.parse(body) : body;
+      if (parsed && typeof parsed === "object" && typeof (parsed as { type?: unknown }).type === "string") type = (parsed as { type: string }).type;
+    } catch {}
+    if ((WIDGET_TYPES as readonly string[]).includes(type)) return helpText(`widget ${type}`)!;
+    return helpText("widget")!;
+  }
+  if (typeof kind === "string" && KINDS.includes(kind as (typeof KINDS)[number])) return helpText(kind)!;
+  if (typeof kind === "string" && (WIDGET_TYPES as readonly string[]).includes(kind)) return helpText(`widget ${kind}`)!;
+  return `Canvas kinds: ${KINDS.join(", ")}. Widget types: ${WIDGET_TYPES.join(", ")}. Ask exact fields with {kind:"help", body:"<kind or widget type>"}.`;
+}
+
+const CANVAS_DESCRIPTION = [
+  'Live page beside terminal→URL. 1 section/call; same id replaces; remove:true deletes. Args: id,title,kind,body,path(rel cwd),ref/paths/repo(diff),remove,answered(options 1-300 chars; closes+records),decided(last 50). Help: kind:"help", body:"widget email" (several ok; no section); wrong call shows its fields.',
+  ...KINDS.map((k) => `- ${k}: ${KIND_WHEN[k]}${KIND_SHAPE[k] ? `; ${KIND_SHAPE[k]}` : ""}`),
+  "Safety: no secrets/tokens/passwords on canvas. Leave auto-* sections alone. direct acts immediately (no prompt/turn; pi gets one line next turn). Confirm: reply only own address/channel/workspace; mail archive/read/trash 409 on reused messageId; mail.reply one reply.to (email default from.addr, deck required).",
+].join("\n");
+
+const CANVAS_RULES = [
+  "The user keeps the canvas open and expects it to grow as you work: use it proactively, unasked.",
+  "A table, option or state matrix, diagram, plan (as steps) or command list goes on the canvas as its own section; keep chat short.",
+  "Pick the lightest canvas kind that fits (the tool says when each fits).",
+  "Work via other agents (subagents, agent-link handoffs, a pstack run): post a pipeline section when it starts, a step per agent or role, and replace that id as each starts, finishes or sends work back.",
+  "Pipeline stages run in order; independent work items moving at once (PRs, packages, repos) are labelled parallel lanes of one stage; for many, a kanban may fit better.",
+  "One section per topic, stable id; replace it as the topic changes, never stack versions.",
+  "After verifying UI work with screenshots, post the result as an image section, or a compare section when there is a clear before and after.",
+  "Body over ~2 KB: write a file and pass path, keeping it out of your context.",
+  "Drafts (Slack post, email, PR or issue comment, reply) go in a markdown blockquote, > on every line, not a code fence.",
+].join("\n");
+
+const CANVAS_EVENT_RULE =
+  "On `[event]` (Slack/Teams/Outlook/GitHub) or asked to inspect/reply one: get widget fields with canvas help, then post matching `widget` directly via `canvas` (never codemode); email summary+bodyHtml+url, external:true for outside mail.";
+
 export default function canvas(pi: ExtensionAPI) {
   if (process.env.PI_CANVAS === "0" || process.env.PI_SUBAGENT_CHILD === "1") return;
 
@@ -3291,6 +3489,20 @@ export default function canvas(pi: ExtensionAPI) {
   let lastActivity = "";
   let warned = false;
   let queue: Promise<unknown> = Promise.resolve();
+  let rulesGiven = false;
+  const forgetRules = () => {
+    rulesGiven = false;
+  };
+  const withRules = <T extends { content?: unknown }>(result: T): T => {
+    if (rulesGiven || !result || !Array.isArray(result.content)) return result;
+    const at = (result.content as { type?: string; text?: string }[]).findIndex((p) => p?.type === "text");
+    if (at < 0) return result;
+    rulesGiven = true;
+    return {
+      ...result,
+      content: (result.content as { type?: string; text?: string }[]).map((p, i) => (i === at && p?.type === "text" ? { ...p, text: `${p.text}\n\nCanvas rules:\n${CANVAS_RULES}` } : p)),
+    } as T;
+  };
 
   const dir = () => join(canvasRoot(), sessionId);
 
@@ -3828,8 +4040,27 @@ export default function canvas(pi: ExtensionAPI) {
   pi.on("input", (event) => origin.input(event));
   pi.on("before_agent_start", async (event) => {
     try {
-      const mine = origin.start((event as { prompt?: unknown }).prompt);
-      if ((event as { messageType?: string }).messageType !== "user" || !mine) return;
+      const ev = event as { messageType?: string; message?: { content?: unknown }; prompt?: unknown };
+      const mine = origin.start(ev.prompt);
+      if (ev.messageType === "custom") {
+        const text = textOf(ev.message?.content);
+        const m = /^\[event\] (github|slack|teams|outlook):/i.exec(text);
+        if (m) {
+          const source = m[1]!.toLowerCase();
+          const topics = source === "github" ? ["widget github-pr", "widget github-issue"] : source === "slack" ? ["widget slack-thread"] : source === "teams" ? ["widget teams-thread"] : ["widget email"];
+          const help = topics.map((t) => helpText(t)!).join("\n\n");
+          const external = source === "outlook" ? " An email from outside the organization: pass external: true." : "";
+          return {
+            message: {
+              customType: "canvas-event-help",
+              content: `Canvas event widget help (post the matching widget directly via the canvas tool, never nested in codemode):${external}\n${help}`,
+              display: false,
+            },
+          };
+        }
+        return;
+      }
+      if (ev.messageType !== "user" || !mine) return;
       if (!sessionId) return;
       const reply = await cardsRequest({ do: "state", session: sessionId }, { timeoutMs: 300 });
       if (!reply || typeof reply.error === "string" || !Array.isArray(reply.questions)) return;
@@ -3841,8 +4072,12 @@ export default function canvas(pi: ExtensionAPI) {
     }
   });
 
-  pi.on("session_tree", (_event, ctx) => anchorPR(ctx));
+  pi.on("session_tree", (_event, ctx) => {
+    forgetRules();
+    anchorPR(ctx);
+  });
   pi.on("session_start", (event, ctx) => {
+    forgetRules();
     sessionId = continuityId(ctx.sessionManager);
     anchorPR(ctx);
     if (existsSync(dir())) {
@@ -3903,6 +4138,7 @@ export default function canvas(pi: ExtensionAPI) {
   });
   pi.on("session_before_compact", track);
   pi.on("session_compact", (event, ctx) => {
+    forgetRules();
     track(event);
     writeInfo(ctx);
   });
@@ -4068,73 +4304,42 @@ export default function canvas(pi: ExtensionAPI) {
   const canvasTool = defineTool({
     name: "canvas",
     label: "Canvas",
-    // Every kind, with when to use it and its body format, in one list. The
-    // "lightest kind" guideline points here instead of repeating the kinds
-    // (that duplication was ~1,200 tokens of every session's prefix).
-    description: [
-      "Live session canvas beside terminal→URL. 1 section/call; same id replaces; remove:true deletes.",
-      "- markdown: short tables/lists/prose (GFM, ```mermaid)",
-      "- table: sort/filter >~20 rows: .csv/.tsv path or {columns:[{label,key?,type?:text|number|bar|spark|tag|link|code,unit?,prefix?}],rows:[[..]]|[{key:..}],sort?:{column,desc},caption?}; infer types; spark=number[], link=URL|{text,href}",
-      "- stats: headlines [{label,value,unit?,prefix?,delta?,good?:up|down|none,spark?,note?}]",
-      "- chart: compare/trends {type:bar|line|area|scatter|pie|donut,labels,series:[{name,data,color?}],stacked?,horizontal?,x?:{label},y?:{label,unit,prefix,min,max},height?,caption?}; null=gap; scatter [[x,y]] omits labels; meaningful colors only",
-      "- terminal: keep failures/output; ANSI/fold/filter; raw or {command,output,exit,duration,cwd}",
-      "- compare: screenshot paths [before,after], body? {labels,mode:slider|side|onion}",
-      "- image: path png/jpg/gif/webp/svg",
-      "- steps: live plan [{label,status:done|active|todo|failed|skipped|blocked,note?,detail?}]|{title,steps}; string=todo",
-      "- pipeline: stages/agents {title?,stages:[{label,note?,status?,steps?:[{label,note?,badge?,status:todo|active|done|back|ask|failed|skipped}]|lanes?:[{label?,steps}],loop?:{label,note?}}]}; lanes parallel, loop revision arc last→first, no steps=node, back=sent back, ask=waits for the user",
-      "- kanban: queue by state {title?,progress?(count bar),columns:[{label,tone?,limit?(WIP),more?(omitted count),compact?(one line),cards:[text|{title,id?,note?,tag?,owner?,tone?,href?}]}],caption?}; ≤8 columns",
-      "- tracker: card/issue {title,id?,state?,note?,href?}; section title names it; wide: above Contents; unique id each",
-      "- json: API reply/config: body or .json path",
-      "- timeline: events [{at(ISO|text),title,note?,tag?,tone?}]|{events,caption,order:time|given}; dates grouped by day",
-      "- mermaid: flows/structure",
-      "- code: walkthrough not fence: path, body? {lines:\"40-80\",highlight:[\"42\"],notes:[{lines,text,tone?}],lang?,caption?}",
-      "- tree: repo/touched files {root?,caption?,entries:{path:added|changed|deleted|renamed|moved|note|{tag,note}}}|[paths]; trailing /=folder",
-      "- diff: patch body/path or git ref/paths",
-      "- options: decide (not pros/cons table) {question?,options:[{label,summary?,pros?,cons?,cost?,scores?:{Effort:0-5},recommended?(one),pick?(Pick button prompt)}]}, 2–6",
-      "- widget: native source+composer {type,source fields,actions?:[{label,prompt?,style?,direct?:{op,...}}],reply?:{to?,direct:{op,...}}}. github-pr|github-issue repo/number/title/body/diff/comments; imessage contact/messages; email subject/from({name,addr})/to/summary/body/bodyHtml/url/messageId/external/unread; slack-thread|teams-thread channel/messages.",
-      "prompt→short editable instruction to pi; deck: Send handles, Cancel keeps card. direct→immediate, no prompt/turn; pi gets one fixed line next turn. Omit actions text; Send fills reply.direct text. Only slack-thread→slack.reply (own channel+workspace), email/deck→mail.reply.",
-      "slack.read{workspace,channel}, slack.reply{workspace,channel,thread?,text}; mail.archive/mail.read/mail.trash{account,id,messageId?} INBOX uid: pass card messageId for 409 on reuse; mail.body{account,id,folder?} read-only text, INBOX(default) or account archive; email/deck account+id fetch on first expand unless body/bodyHtml given; mail.reply{account,id,messageId,text} INBOX only, template matches one reply.to address (email default from.addr, deck required); outlook.archive/outlook.read/outlook.trash{id} Outlook card teems short or Graph id.",
-      "teams-thread post: team,channel,subject; chat: omit team, require chatType group|oneOnOne|meeting, channel=chat name (1:1 other person), chat? 19:...",
-      "slack-thread: slk thread URL --widget (theme?{bar,barText,accent},workspaceIcon?,emoji?{name:dataURI}); channelName (group DM: member names); messages in order (parent first), full text only, ts or ISO at, reactions. Top-level channel post alone: threadTs=reply.direct.thread=its ts. DM/group DM top-level run: ordered posts not thread, each ts, omit both thread fields.",
-      "type triage-deck {title?,subtitle?,layout?:stack|list,items:[{id,source,from?,avatarData?,at?,workspace?,account?,host?,badge?,title,summary?,body?,bodyHtml?,url?,messageId?,unread?,folder?,actions?,reply?}]}; never sort; at ISO8601/Slack ts/date in viewer time; badge=state, avatarData=small photo data URI; name chip: workspace (1–40 letters/digits/spaces/._-) else account else host. First remaining card + two behind; Trash/Read/Archive, swipe/arrows handle; tap opens full body or summary + Open in <App> for url; list=plain.",
-      "- video: path UI flow/bug recording",
-      "- pdf: path document",
-      "- html-plan: path packed /html-plan file",
-      "- html: interactive only (sliders/what-if), sandbox no network. Light/dark vars --ink --dim --line --soft --card --accent --ok --warn --bad --c1..8; styled .primary buttons, inputs, sliders, tables; classes k-row k-col k-grid k-card k-stat(b+span) k-field k-muted k-tag k-ok k-warn k-bad k-bar(>i)",
-      "kanban/code text: `code`, **bold**, [links](https://..). tone/color ok|warn|bad|accent|dim|c1-c8.",
-    ].join("\n"),
+    description: CANVAS_DESCRIPTION,
     promptSnippet: "canvas: put tables, charts, checklists, command output, timelines, diagrams and screenshots on this session's live web page",
     promptGuidelines: [
-      "The user keeps the canvas open and expects it to grow as you work: use it proactively, unasked.",
-      "A table, option or state matrix, diagram, plan (as steps) or command list goes on the canvas as its own section; keep chat short.",
-      "Pick the lightest canvas kind that fits (the tool says when each fits).",
-      "Work via other agents (subagents, agent-link handoffs, a pstack run): post a pipeline section when it starts, a step per agent or role, and replace that id as each starts, finishes or sends work back.",
-      "Pipeline stages run in order; independent work items moving at once (PRs, packages, repos) are labelled parallel lanes of one stage; for many, a kanban may fit better.",
-      "One section per topic, stable id; replace it as the topic changes, never stack versions.",
-      "After verifying UI work with screenshots, post the result as an image section, or a compare section when there is a clear before and after.",
-      "Body over ~2 KB: write a file and pass path, keeping it out of your context.",
-      "Drafts (Slack post, email, PR or issue comment, reply) go in a markdown blockquote, > on every line, not a code fence.",
-      "When woken by an `[event]` (Slack, Teams, Outlook, GitHub PR/Issue) or asked to inspect/reply to one, post the matching `widget` section directly via the `canvas` tool (never nested in codemode) with real thread/email context (include `summary` + `bodyHtml` + `url` for emails) so the user can review and reply inline. An email from outside the organization: pass `external: true` (its Outlook/Proofpoint banner is stripped from body/bodyHtml and shown as an External tag)",
-      "Leave auto-* sections alone (Files changed, Screenshots, Tasks, Haiku notes).",
-      "Never put secrets, tokens or passwords on the canvas.",
+      "The user keeps the canvas open: use it proactively, unasked.",
+      CANVAS_EVENT_RULE,
     ],
     parameters: Type.Object({
-      id: Type.Optional(Type.String({ description: "Stable slug, e.g. hook-points" })),
+      id: Type.Optional(Type.String()),
       title: Type.Optional(Type.String()),
-      // A plain string enum: a union of literals serializes as 22 {const,type} objects.
-      kind: Type.Optional(Type.Unsafe<(typeof KINDS)[number]>({ type: "string", enum: [...KINDS] })),
-      body: Type.Optional(Type.String({ description: "Text, source or JSON spec" })),
-      path: Type.Optional(Type.String({ description: "File to show, relative to cwd" })),
-      ref: Type.Optional(Type.String({ description: "diff: git base (HEAD, commit, a..b, staged)" })),
-      paths: Type.Optional(Type.Array(Type.String(), { description: "diff: these files only; compare: [before, after]" })),
-      repo: Type.Optional(Type.String({ description: "diff: repo dir (cwd)" })),
+      // A plain string enum: a union of literals serializes as 24 {const,type} objects.
+      kind: Type.Optional(Type.Unsafe<(typeof TOOL_KINDS)[number]>({ type: "string", enum: [...TOOL_KINDS] })),
+      body: Type.Optional(Type.String()),
+      path: Type.Optional(Type.String()),
+      ref: Type.Optional(Type.String()),
+      paths: Type.Optional(Type.Array(Type.String())),
+      repo: Type.Optional(Type.String()),
       remove: Type.Optional(Type.Boolean()),
-      answered: Type.Optional(Type.String({ description: "For an options card: the answer in their own words, 1-300 characters. Marks the card answered and records it in the inbox." })),
-      decided: Type.Optional(Type.Boolean({ description: "List this chat's last 50 decisions as short lines. They are notes, not approvals." })),
+      answered: Type.Optional(Type.String()),
+      decided: Type.Optional(Type.Boolean()),
     }),
     executionMode: "sequential",
     async execute(_id, params, _signal, _onUpdate, ctx) {
-      return serial(async () => {
+      const result = await serial(async () => {
+        if (params.kind === "help") {
+          const { topics, unknown } = parseHelpTopics(params.body);
+          if (!topics.length && !unknown.length) {
+            return {
+              content: [{ type: "text" as const, text: `Canvas help topics:\nKinds: ${KINDS.join(", ")}\nWidget types: ${WIDGET_TYPES.join(", ")}\nAsk exact fields with {kind:"help", body:"widget email"} (several topics ok; no section is made).` }],
+              details: { help: [] },
+            };
+          }
+          const parts: string[] = [];
+          for (const topic of topics) parts.push(helpText(topic)!);
+          if (unknown.length) parts.push(`Unknown help topic: ${unknown.join(", ")}. Known kinds: ${KINDS.join(", ")}. Widget types: ${WIDGET_TYPES.join(", ")}.`);
+          return { content: [{ type: "text" as const, text: parts.join("\n\n") }], details: { help: topics } };
+        }
         if (!sessionId) sessionId = continuityId(ctx.sessionManager);
         const url = pageUrl(sessionId);
         if (params.decided === true) {
@@ -4147,6 +4352,7 @@ export default function canvas(pi: ExtensionAPI) {
           }
           return { content: [{ type: "text" as const, text: formatDecided(reply.decided) }], details: { decided: reply.decided } };
         }
+        try {
         const d = ensureDir(ctx);
         void ensureDaemon();
 
@@ -4217,6 +4423,7 @@ export default function canvas(pi: ExtensionAPI) {
         }
 
         if (!params.kind) throw new Error("kind is required");
+        if (!KINDS.includes(params.kind as (typeof KINDS)[number])) throw new Error(`kind must be one of ${KINDS.join(", ")} (or help)`);
         let file: string;
         let note = "";
         const extra: string[] = [];
@@ -4363,7 +4570,15 @@ export default function canvas(pi: ExtensionAPI) {
           content: [{ type: "text" as const, text: `Canvas: ${old ? "replaced" : "added"} "${id}" (${params.kind}). Page: ${url}#sec-${id}${note}${answeredNote}` }],
           details: { id, kind: params.kind, url, ...(replaced.length ? { replaced } : {}) },
         };
+        } catch (e) {
+          if (e instanceof Error && !e.message.includes("\n\nShape (canvas help")) {
+            const spec = specForError(params.kind ?? (params.answered != null ? "options" : undefined), params.body);
+            if (spec) throw new Error(`${e.message}\n\nShape (canvas help "${typeof params.kind === "string" ? params.kind : "kinds"}"):\n${spec}`);
+          }
+          throw e;
+        }
       });
+      return withRules(result);
     },
     renderCall(args, theme) {
       const a = args as { id?: string; kind?: string; title?: string; remove?: boolean; answered?: string; decided?: boolean };

@@ -335,7 +335,7 @@ test("posting an options card whose question is already answered names the answe
   });
   try {
     const res = await h.canvasTool.execute("tc", { id: "again", kind: "options", title: "Pick", body: JSON.stringify({ question: "Pick", options: ["Yes", "No"] }) }, undefined, undefined, h.ctx);
-    assert.match(res.content[0].text, /Already answered: "Yes"\.$/);
+    assert.match(res.content[0].text, /Already answered: "Yes"\.(\n|$)/);
     assert.doesNotMatch(res.content[0].text, /2026-/, "the card's own time is not the answer's");
     assert.equal(sock.requests.at(-1).do, "state");
   } finally {
