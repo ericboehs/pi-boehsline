@@ -197,16 +197,22 @@ export default function prTracker(pi: ExtensionAPI) {
   let open = false; // the branch's PR is open: worth polling
   let running: Promise<void> | undefined;
   let ctxRef: ExtensionContext | undefined;
+  let canvas = true;
 
-  const put = (ctx: ExtensionContext, params: Record<string, unknown>) =>
-    new Promise<void>((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error("No canvas")), 5_000);
+  const put = (ctx: ExtensionContext, params: Record<string, unknown>) => {
+    if (!canvas) return Promise.resolve(false);
+    return new Promise<boolean>((resolve, reject) => {
+      const t = setTimeout(() => {
+        canvas = false;
+        resolve(false);
+      }, 5_000);
       pi.events?.emit?.("canvas:put", { params, ctx, reply: (error?: unknown) => {
         clearTimeout(t);
         if (error) reject(error);
-        else resolve();
+        else resolve(true);
       } });
     });
+  };
 
   async function branchOf(cwd: string): Promise<string> {
     const r = await piGit(pi, ["symbolic-ref", "--quiet", "--short", "HEAD"], { cwd, timeout: GIT_TIMEOUT_MS }).catch(() => undefined);
@@ -344,6 +350,7 @@ export default function prTracker(pi: ExtensionAPI) {
     cached = undefined;
     running = undefined;
     open = false;
+    canvas = true;
     void kick(ctx, 'start');
     if (timer) clearInterval(timer);
     timer = setInterval(() => ctxRef && void kick(ctxRef, 'poll'), POLL_MS);

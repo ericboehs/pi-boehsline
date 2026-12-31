@@ -11,6 +11,7 @@
 
 - Canvas no longer posts a pending issue comment again on Close. Other cards stay editable while an instruction is sending.
 - PR watch reports only checks that fail now, once per attempt, and never again for an attempt already told.
+- PR tracker watches without a canvas: only the card is left out, and missing-canvas errors don't repeat.
 - The phone gets Restart after the first saved reply. `--reload-old` reports when it cannot verify a target or confirm the reload.
 - Signed-out providers leave call and Watch replies retryable or return them. Provider checks time out after ten seconds. Stop retires edited steers without treating rewritten messages as withdrawn.
 - Reloading an empty session still lets pi name it from the first prompt.

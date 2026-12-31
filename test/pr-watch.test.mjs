@@ -195,7 +195,7 @@ async function boot(w,session='garden',hasUI=true) {
   const ctx = {cwd:w.root,hasUI,isIdle:()=>w.idle,hasPendingMessages:()=>w.queued,ui:{notify:text=>notices.push(text)},sessionManager:{getSessionId:()=>session,getEntries:()=>w.entries}};
   const pi = {on:(k,f)=>on[k]=f,registerCommand:(_,c)=>on.command=c.handler,
     events:{on:(k,f)=>bus[k]=f,emit(k,v){
-      if(k==='canvas:put') v.reply();
+      if(k==='canvas:put'&&!w.noCanvas) v.reply();
       if(k==='bg:watch') w.rows.push(v);
       if(k==='bg:unwatch') w.rows=w.rows.filter(row=>row.id!==v.id);
     }},
@@ -412,6 +412,20 @@ test('fake quit waits for both replaced and current streams',async t=>{
   assert.equal(done,false); await w.tick(2000); await closing;
   assert.deepEqual(w.children[0].signals,['SIGTERM','SIGKILL']);
 });
+test('fake no canvas still starts and polls the watch without repeating card errors',async t=>{
+  const w=fakeWorld(t); w.noCanvas=true;
+  const h=await boot(w);
+  await w.tick(5000);
+  for(let i=0;i<4;i++) await flush();
+  assert.equal(w.rows.length,1); assert.equal(w.children.length,1);
+  assert.deepEqual(h.notices,[]);
+  const calls=w.calls.length;
+  await h.refresh(); for(let i=0;i<4;i++) await flush();
+  await h.refresh(); for(let i=0;i<4;i++) await flush();
+  assert.equal(w.rows.length,1); assert.equal(w.children.length,1);
+  assert.ok(w.calls.length>calls); assert.ok(h.notices.every((n)=>n==='PR card: open'));
+});
+
 test('fake absent sqlite disables watching without affecting card',async t=>{
   const w=fakeWorld(t),get=process.getBuiltinModule;
   t.mock.method(process,'getBuiltinModule',name=>name==='node:sqlite'?undefined:get(name));
