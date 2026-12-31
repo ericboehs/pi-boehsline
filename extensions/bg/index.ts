@@ -1207,7 +1207,12 @@ class BgPanel {
 	}
 
 	handleInput(data: string): void {
-		if (this.selectedId === undefined) this.selectedId = this.jobList()[0]?.id;
+		const jobs = this.jobList();
+		if (this.selectedId === undefined) this.selectedId = jobs[0]?.id;
+		if (this.selectedId !== undefined && !jobs.some((job) => job.id === this.selectedId)) {
+			if (matchesKey(data, Key.escape) || data === "q") this.close();
+			return;
+		}
 
 		if (this.mode === "list") {
 			if (matchesKey(data, Key.up)) {
@@ -1255,6 +1260,7 @@ class BgPanel {
 	}
 
 	render(width: number): string[] {
+		if (this.selectedId !== undefined && !this.deps.getJobs().some((job) => job.id === this.selectedId)) this.invalidate();
 		if (this.cachedLines && this.cachedWidth === width) return this.cachedLines;
 		const out = this.mode === "list" ? this.renderList(width) : this.renderDetail(width);
 		this.cachedLines = out;
@@ -1265,7 +1271,7 @@ class BgPanel {
 	private renderList(width: number): string[] {
 		const { theme } = this.deps;
 		const jobs = this.jobList();
-		if (this.selectedId === undefined) this.selectedId = jobs[0]?.id;
+		if (!jobs.some((job) => job.id === this.selectedId)) this.selectedId = jobs[0]?.id;
 		const work = jobs.filter(job => !job.stop);
 		const active = work.filter((job) => job.endedAt === undefined).length;
 		const finished = work.length - active;

@@ -328,6 +328,30 @@ for (const stop of ['x','phone']) test(`fake watch row without a job: ${stop}`, 
   assert.deepEqual(h.list(),[]);
 });
 
+test("a vanished selection selects and shows the first row without acting on another job", async (t) => {
+  const session = sid("selection");
+  const h = await mount(t, { session });
+  let first = 0, second = 0;
+  const meta = { kind: "watch", host: "code.test", repo: "garden/peas", pr: 1 };
+  h.emit("bg:watch", { id: "watch-one", name: "Watch one", startedAt: 100, stop: () => first++, meta });
+  h.emit("bg:watch", { id: "watch-two", name: "Watch two", startedAt: 200, stop: () => second++, meta });
+  const opened = h.openPanel();
+  const panel = h.panel();
+  const selected = /❯ Watch (one|two)/.exec(panel.render(100).join("\n"))[1];
+  const other = selected === "one" ? "two" : "one";
+  h.emit("bg:unwatch", { id: `watch-${selected}` });
+  assert.deepEqual(h.list().map((r) => r.id), [`watch-${other}`]);
+  panel.handleInput("x");
+  assert.equal(first, 0);
+  assert.equal(second, 0, "a key before the redraw never acts on another job");
+  assert.match(panel.render(100).join("\n"), new RegExp(`❯ Watch ${other}`));
+  panel.handleInput("x");
+  assert.equal(selected === "one" ? second : first, 1);
+  assert.equal(selected === "one" ? first : second, 0);
+  panel.handleInput("q");
+  await opened;
+});
+
 test("bash no longer advertises a tickler parameter", async (t) => {
   const h = await mount(t);
   assert.equal(Object.hasOwn(h.bash.parameters.properties, "tickler"), false);

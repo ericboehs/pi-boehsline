@@ -13,6 +13,7 @@
 - PR watch reports only checks that fail now, once per attempt, and never again for an attempt already told.
 - PR tracker watches without a canvas: only the card is left out, and missing-canvas errors don't repeat.
 - PR watch starts its event stream again after an explicit watch on or a reload; a failed stream still isn't retried by itself.
+- `/bg` selects and shows the first row when the selected one disappears; a key pressed before the redraw never acts on another job.
 - The phone gets Restart after the first saved reply. `--reload-old` reports when it cannot verify a target or confirm the reload.
 - Signed-out providers leave call and Watch replies retryable or return them. Provider checks time out after ten seconds. Stop retires edited steers without treating rewritten messages as withdrawn.
 - Reloading an empty session still lets pi name it from the first prompt.
