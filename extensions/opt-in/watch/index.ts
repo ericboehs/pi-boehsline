@@ -126,7 +126,8 @@ import { APP_GROUPS, type AppGroup, type AppRoute, allowList, appFor, appsText, 
 import { applyWorkSettings, estTokens, isWorkModel, modelSpecs, PERSONAL_MODELS, PROMPT_MAX_TOKENS, WORK_LABEL, WORK_MODELS, workOnly } from "./models.ts";
 import { compileRedactions, WATCH_DEFAULTS, WORK_DEFAULTS, type WatchSettings, type WorkSettings, watchSettings, workSettings } from "./settings.ts";
 import { type NotifEvent, type NotifHandle, type NotifStatus, notifProblem, notifSummary, type Posted, superviseNotifWatch } from "./notif.ts";
-import { actGuard, actPrompt, registerLookup } from "./act.ts";
+import { leanTools } from "../../../lib/lean.ts";
+import { actGuard, actPrompt, activateWatchTurnTools, registerLookup } from "./act.ts";
 import {
 	bursts,
 	defaultVerb,
@@ -1652,6 +1653,7 @@ const alive = (pid: number) => {
 const kindWhy = (i: Item) => `${KIND_LABEL[i.kind]} from ${firstName(i.from)}`;
 
 function main(pi: ExtensionAPI) {
+	const lean = leanTools(pi);
 	let ctxRef: ExtensionContext | undefined;
 	let s: Watch | undefined;
 	let timer: ReturnType<typeof setInterval> | undefined;
@@ -1680,7 +1682,7 @@ function main(pi: ExtensionAPI) {
 		});
 	const slk = (args: string[]) => run("slk", args);
 	const guard = actGuard(pi);
-	registerLookup(pi, guard, run);
+	registerLookup(pi, guard, run, lean);
 	const feedRead = (args: string[]) => run(FEED_CLI, ["read", FEED_CHANNEL, ...args, "--json"]);
 
 	const notify = (msg: string, level: "info" | "warning" | "error" = "info") => {
@@ -3082,6 +3084,7 @@ function main(pi: ExtensionAPI) {
 		const people = [...c.items.map((i) => i.from), ...(c.meeting?.who ?? [])];
 		const waits = w.waits.filter((x) => x.state === "open" && people.some((who) => sameWho(x.who, who))).map((x) => `${x.id} ${x.who} · ${x.what}`);
 		const items = c.items.map((i) => w.items.get(i.key)).filter((i): i is Item => !!i);
+		activateWatchTurnTools(pi);
 		guard.arm(c.key, c.workspace);
 		pi.sendMessage(
 			{
@@ -3425,20 +3428,22 @@ function main(pi: ExtensionAPI) {
 	type ItemsParams = { action: "list" | "done" | "snooze" | "wait" | "mute"; row?: number; until?: string; what?: string; from?: string; text?: string; app?: string; days?: number };
 	const toolText = (text: string, isError = false) => ({ content: [{ type: "text" as const, text }], details: undefined, isError });
 
-	pi.registerTool({
+	pi.registerTool(lean.register({
 		name: "watch_items",
 		label: "Watch items",
+		exposure: lean.exposure("watch_items"),
 		description:
-			"The user's watch list (Slack and notifications that need them). list shows rows by item number (#12, the same # as the digests); done, snooze (until: \"1 hour\", \"3 hours\", \"tomorrow 8 AM\", \"Monday 8 AM\"), wait (what: what they owe) and mute (from/text/app, days) act on a row. Use only when the user asks about their watch list; the user confirms each mute.",
+			"The user's watch list (Slack and notifications that need them). Use only when the user asks about their watch list; the user confirms each mute. " +
+			"list shows rows by item number (#12, the same # as the digests); done, snooze (until: \"1 hour\", \"3 hours\", \"tomorrow 8 AM\", \"Monday 8 AM\"), wait (what: what they owe) and mute (from/text/app, days) act on a row.",
 		parameters: Type.Object({
 			action: Type.Union([Type.Literal("list"), Type.Literal("done"), Type.Literal("snooze"), Type.Literal("wait"), Type.Literal("mute")]),
-			row: Type.Optional(Type.Number({ description: "Item number: the # from list or a watch digest (12 for #12)" })),
+			row: Type.Optional(Type.Number({ description: "Item number: # from list or a digest (12 for #12)" })),
 			until: Type.Optional(Type.String({ description: "snooze: 1 hour, 3 hours, tomorrow 8 AM, Monday 8 AM" })),
-			what: Type.Optional(Type.String({ description: "wait: what they owe, a few words", maxLength: 80 })),
-			from: Type.Optional(Type.String({ description: "mute: the sender" })),
-			text: Type.Optional(Type.String({ description: "mute: a word or phrase in the text" })),
-			app: Type.Optional(Type.String({ description: "mute: an app, device or workspace" })),
-			days: Type.Optional(Type.Number({ description: "mute: how many days; none means until /watch unmute" })),
+			what: Type.Optional(Type.String({ description: "wait: what they owe (a few words, <=80 chars)", maxLength: 80 })),
+			from: Type.Optional(Type.String({ description: "mute: sender" })),
+			text: Type.Optional(Type.String({ description: "mute: word or phrase in the text" })),
+			app: Type.Optional(Type.String({ description: "mute: app, device or workspace" })),
+			days: Type.Optional(Type.Number({ description: "mute: days; none means until /watch unmute" })),
 		}),
 		async execute(_id: string, p: ItemsParams, _signal: unknown, _onUpdate: unknown, ctx: ExtensionContext) {
 			const w = s;
@@ -3470,7 +3475,7 @@ function main(pi: ExtensionAPI) {
 			if (p.action === "snooze") return toolText(snoozeRow(w, r, p.until ?? "1 hour") ?? `Unknown time: ${p.until}. Use ${SNOOZES.join(", ")}.`, !snoozeEnd(p.until ?? "1 hour"));
 			return toolText(waitRow(w, r, p.what?.trim() || r.lead.why || "an answer"));
 		},
-	} as unknown as Parameters<ExtensionAPI["registerTool"]>[0]);
+	} as unknown as Parameters<ExtensionAPI["registerTool"]>[0]));
 
 	// ── command ──
 

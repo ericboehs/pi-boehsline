@@ -294,6 +294,7 @@ function world(t, { owner = "earl" } = {}) {
 			const notes = [];
 			const widgets = [];
 			const emits = [];
+			let active = ["read", "bash", "edit", "write", "tool_search"];
 			const pi = {
 				on: (e, fn) => handlers.set(e, [...(handlers.get(e) ?? []), fn]),
 				events: { on: () => {}, emit: (name, data) => emits.push([name, data]) },
@@ -303,6 +304,9 @@ function world(t, { owner = "earl" } = {}) {
 				sendMessage: (m) => sent.push(m),
 				appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
 				getSessionName: () => name,
+				getActiveTools: () => [...active],
+				setActiveTools: (names) => { active = [...names]; },
+				getAllTools: () => [{ name: "tool_search" }, ...Object.values(tools).map((t) => ({ name: t.name, exposure: t.exposure }))],
 			};
 			meeting(pi);
 			const ctx = {
@@ -627,19 +631,19 @@ test("meeting tool: transcript filters, markers, live lines, and the cut header"
 	assert.match(all, /\] 👥 3 in the meeting\n/);
 	assert.match(all, /\] ▣ slide 1\n/);
 	assert.match(all, /\] \(chat\) Alan Turing: Link to the runbook\?\n/);
-	assert.match(all, /\] ↺ back to slide 2$/);
+	assert.match(all, /\] ↺ back to slide 2(?:\n|$)/);
 
 	assert.match(await ask({ speaker: "amy", query: "CERT friday" }), /1 line match\n\[\d\d:\d\d:\d\d\] Smith, Amy \(ORG\): The cert expires on Friday/);
 	assert.match(await ask({ speaker: "amy", query: "kubernetes" }), /^No transcript lines match\.$/);
 	const recent = await ask({ minutes: 3 });
-	assert.match(recent, /slide 3\n.*back to slide 2$/s);
+	assert.match(recent, /slide 3\n.*back to slide 2(?:\n|$)/s);
 	assert.doesNotMatch(recent, /Morning everyone/, "only the last 3 minutes");
 	assert.match(await ask({ since: "nope" }), /^Can't read since "nope"/);
 	assert.match(await ask({ limit: 2 }), /\[… 6 earlier lines cut, over 2 lines; narrow with minutes/);
 
 	// Words still being spoken come last, marked, unless the window ends before now.
 	fs.writeFileSync(state.live, JSON.stringify({ lines: [{ speaker: "Grace Hopper", text: "the deploy is green", ts: iso(Date.now()) }] }));
-	assert.match(await ask({}), /Grace Hopper: the deploy is green \(still speaking\)$/);
+	assert.match(await ask({}), /Grace Hopper: the deploy is green \(still speaking\)(?:\n|$)/);
 	assert.doesNotMatch(await ask({ until: iso(Date.now()) }), /still speaking/);
 	assert.doesNotMatch(await ask({ speaker: "amy" }), /still speaking/);
 });
@@ -650,18 +654,16 @@ test("meeting tool: status and slides (OCR, image, revisits, a missing OCR, a hu
 	w.capture({}, { startedAt });
 	const reader = w.session("reader");
 
-	assert.equal(
-		await reader.toolText({ action: "status" }),
-		[
-			"Meeting: Weekly Sync (Microsoft Teams)",
-			"State: live",
-			`Started: ${clockOf(startedAt)}`,
-			"Elapsed: 16 min",
-			"People: 3: Ada Lovelace, Smith, Amy (ORG), Alan Turing",
-			"Slides: 3, slide 2 on screen",
-			"OCR: 1 of 3 slides",
-		].join("\n"),
-	);
+	const statusText = await reader.toolText({ action: "status" });
+	assert.ok(statusText.startsWith([
+		"Meeting: Weekly Sync (Microsoft Teams)",
+		"State: live",
+		`Started: ${clockOf(startedAt)}`,
+		"Elapsed: 16 min",
+		"People: 3: Ada Lovelace, Smith, Amy (ORG), Alan Turing",
+		"Slides: 3, slide 2 on screen",
+		"OCR: 1 of 3 slides",
+	].join("\n")));
 
 	const onScreen = await reader.tool({ action: "slide" });
 	assert.equal(onScreen.content.length, 2, "text, then the picture");
@@ -705,15 +707,17 @@ test("meeting tool: an ended meeting says so; nothing at all says that; slides o
 	assert.match(await reader.toolText({ action: "status" }), /^Nothing is live right now/, "a dead pid mid-meeting is a crash: not live");
 });
 
-test("meeting tool: registered read-only with guidelines", async (t) => {
+test("meeting tool: registered read-only, deferred with a snippet", async (t) => {
 	const w = world(t);
 	const s = w.session("reader");
 	const tool = s.tools.meeting;
 	assert.equal(tool.name, "meeting");
 	assert.equal(tool.annotations.readOnlyHint, true);
+	assert.equal(tool.exposure, "deferred");
 	assert.deepEqual(Object.keys(tool.parameters.properties).sort(), ["action", "limit", "minutes", "query", "since", "slide", "speaker", "until"]);
 	assert.deepEqual(tool.parameters.required, ["action"]);
-	assert.ok(tool.promptGuidelines.length >= 1 && tool.promptSnippet);
+	assert.equal(tool.promptGuidelines, undefined, "how-to rules ride the first successful answer");
+	assert.ok(tool.promptSnippet);
 });
 
 const clockOf = (ms) => iso(ms).slice(11, 19);

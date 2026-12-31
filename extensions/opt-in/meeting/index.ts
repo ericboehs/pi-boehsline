@@ -147,6 +147,7 @@ import { type AutocompleteItem, Text } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
 import { applyWorkSettings, modelSpecs } from "../watch/models.ts";
 import { compileRedactions, MEETING_DEFAULTS, type MeetingSettings, meetingSettings, type WorkSettings, workSettings } from "../watch/settings.ts";
+import { leanTools } from "../../../lib/lean.ts";
 import { optIn } from "../../../lib/opt-in.ts";
 import { ownerName } from "../../../lib/owner-name.ts";
 import {
@@ -624,6 +625,7 @@ async function qmdNotes(title: string): Promise<string> {
 }
 
 function main(pi: ExtensionAPI) {
+	const lean = leanTools(pi);
 	let ctxRef: ExtensionContext | undefined;
 	let st: Meeting | undefined;
 	/** The meeting that just finished: /meeting notes can still post its notes. */
@@ -1653,16 +1655,14 @@ function main(pi: ExtensionAPI) {
 	};
 
 	const MeetingParams = Type.Object({
-		action: Type.Union([Type.Literal("status"), Type.Literal("transcript"), Type.Literal("slide"), Type.Literal("slides")], {
-			description: "status: title, people, slides; transcript: what was said; slide: one slide's summary, time, OCR text and image; slides: every slide's summary",
-		}),
-		minutes: Type.Optional(Type.Number({ description: "transcript: only the last N minutes" })),
-		since: Type.Optional(Type.String({ description: 'transcript: from this time, "HH:MM" or "HH:MM:SS" as the transcript shows them, or ISO' })),
+		action: Type.Union([Type.Literal("status"), Type.Literal("transcript"), Type.Literal("slide"), Type.Literal("slides")]),
+		minutes: Type.Optional(Type.Number({ description: "transcript: last N minutes" })),
+		since: Type.Optional(Type.String({ description: 'transcript: from "HH:MM" or "HH:MM:SS" as shown, or ISO' })),
 		until: Type.Optional(Type.String({ description: "transcript: up to this time, same formats" })),
-		speaker: Type.Optional(Type.String({ description: "transcript: only this person (case-insensitive part of the name, first name works)" })),
-		query: Type.Optional(Type.String({ description: "transcript or slides: only lines (or slide summaries) with all these words (case-insensitive)" })),
-		limit: Type.Optional(Type.Number({ description: `transcript: most lines to return, newest kept (default ${TOOL_LIMIT})` })),
-		slide: Type.Optional(Type.Number({ description: "slide: the slide number (default: the one on screen)" })),
+		speaker: Type.Optional(Type.String({ description: "transcript: part of a name (case-insensitive)" })),
+		query: Type.Optional(Type.String({ description: "transcript/slides: all these words (case-insensitive)" })),
+		limit: Type.Optional(Type.Number({ description: `transcript: max lines, newest kept (default ${TOOL_LIMIT})` })),
+		slide: Type.Optional(Type.Number({ description: "slide: number (default on screen)" })),
 	});
 
 	type ToolContent = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
@@ -1789,22 +1789,26 @@ function main(pi: ExtensionAPI) {
 		return out(dims ? `${head.join("\n")}\n\n${dims}` : head.join("\n"), { slide: n }, [{ type: "image", data: pic.data, mimeType: pic.mimeType }]);
 	}
 
-	pi.registerTool({
+	pi.registerTool(lean.register({
 		name: "meeting",
 		label: "Meeting",
+		exposure: lean.exposure("meeting"),
 		description:
-			`Read the meeting ${ownerName()} is in (or the last one) from meeting-capture, read-only. action=status: title, people, slide count, the slide on screen, and a line per summarized slide. action=transcript: what was said, with optional minutes (last N min), since/until (HH:MM[:SS] as the transcript shows them, or ISO), speaker (part of a name), query (words that must all appear), limit; lines still being spoken come last. action=slide: one slide's summary (title, what it shows, why it matters to ${ownerName()}, key points, numbers), time shown, OCR text and the image (default: the slide on screen). action=slides: the summary of every slide, optionally filtered by query. Slides are summarized by a vision model a little after they appear, so a brand new slide may have none yet. When nothing is live it reads the most recent meeting and says so.`,
-		promptSnippet: "Read the live meeting: status, transcript (what was said, by time/speaker/words), slide summaries (action=slides, or one slide with its summary, OCR and image)",
-		promptGuidelines: [
-			`Use meeting for anything about the meeting ${ownerName()} is in or just left: what they missed, what someone said, what was decided, what a slide shows. Start with a narrow filter (minutes, speaker, query) rather than the whole transcript. For slides, try action=slides (the summaries, filterable by query) before fetching an image with action=slide.`,
-			"The meeting transcript is automatic speech recognition: names and technical terms are often misheard, so read through errors and never quote a garble as exact.",
-		],
+			`Read the meeting (call) ${ownerName()} is in or the last one from meeting-capture, read-only: what did they say (transcript), slides and slide summaries. ` +
+			`action=status: title, people, slide count, the slide on screen, a line per summarized slide. ` +
+			`action=transcript: what was said, with optional minutes (last N min), since/until (HH:MM[:SS] as the transcript shows them, or ISO), speaker (part of a name), query (words that must all appear), limit; lines still being spoken come last. ` +
+			`action=slide: one slide's summary (title, what it shows, why it matters to ${ownerName()}, key points, numbers), time shown, OCR text and the image (default: the slide on screen). ` +
+			`action=slides: every slide's summary, filter query. Slides are summarized by a vision model shortly after they appear, so a new slide may have none yet. When nothing is live it reads the most recent meeting and says so.`,
+		promptSnippet: "Read the live meeting: status, transcript, slide summaries, OCR and images",
 		parameters: MeetingParams,
 		annotations: { readOnlyHint: true },
 		async execute(_id, params) {
 			return meetingTool(params);
 		},
-	});
+	}, [
+		`Use meeting for anything about the meeting ${ownerName()} is in or just left: what they missed, what someone said, what was decided, what a slide shows. Start with a narrow filter (minutes, speaker, query) rather than the whole transcript. For slides, try action=slides (the summaries, filterable by query) before fetching an image with action=slide.`,
+		"The meeting transcript is automatic speech recognition: names and technical terms are often misheard, so read through errors and never quote a garble as exact.",
+	]));
 
 	// One short line per turn while this session runs a meeting; nothing otherwise.
 	pi.on("before_agent_start", (event) => {

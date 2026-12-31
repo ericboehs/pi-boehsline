@@ -13,9 +13,15 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { ensureActive, requestedByCli } from "../../../lib/lean.ts";
 import type { Candidate, PItem } from "./policy.ts";
 
 export const ACT_TOOLS: readonly string[] = ["read", "watch_lookup", "web_search"];
+
+/** watch_lookup is deferred; a watch turn must have it declared before it starts. */
+export function activateWatchTurnTools(pi: Pick<ExtensionAPI, "getActiveTools" | "setActiveTools">): void {
+	ensureActive(pi as ExtensionAPI, "watch_lookup");
+}
 
 const TASKS: Record<string, (me: string) => string> = {
 	draft: (me) => `Draft a reply ${me} can send himself. Look up the facts first. Do not send it.`,
@@ -131,13 +137,19 @@ export function lookupArgv(source: LookupSource, query: string, ws: string | nul
 type Run = (cmd: string, args: string[], timeout?: number) => Promise<{ ok: boolean; out: string; err: string }>;
 const LOOKUP_MAX = 12_000;
 
-export function registerLookup(pi: Pick<ExtensionAPI, "registerTool">, guard: Guard, run: Run) {
-	pi.registerTool({
+export function registerLookup(
+	pi: Pick<ExtensionAPI, "registerTool">,
+	guard: Guard,
+	run: Run,
+	lean?: { exposure(name: string, deferred?: boolean): "deferred" | "direct"; register(tool: any, ...args: any[]): any },
+) {
+	const tool = {
 		name: "watch_lookup",
 		label: "Watch lookup",
-		description: "Read-only search for watch turns: the user's notes (qmd search) or Slack (slk search; in a watch turn, only the item's workspace).",
+		exposure: lean ? lean.exposure("watch_lookup") : requestedByCli("watch_lookup") ? "direct" : "deferred",
+		description: "Read-only search for watch turns: the user's notes (qmd search) or Slack messages (slk search; in a watch turn, only the item's workspace).",
 		parameters: Type.Object({
-			source: Type.Union([Type.Literal("notes"), Type.Literal("slack")], { description: "notes: wiki, runbooks and past sessions; slack: messages" }),
+			source: Type.Union([Type.Literal("notes"), Type.Literal("slack")], { description: "notes: wiki, runbooks, past sessions; slack: messages" }),
 			query: Type.String({ description: "Keywords", maxLength: 200 }),
 		}),
 		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
@@ -148,5 +160,6 @@ export function registerLookup(pi: Pick<ExtensionAPI, "registerTool">, guard: Gu
 			const text = (r.ok ? r.out : `${argv.cmd} failed: ${r.err}`).trim() || "No results.";
 			return { content: [{ type: "text" as const, text: text.length > LOOKUP_MAX ? `${text.slice(0, LOOKUP_MAX)}\n…(cut)` : text }], details: undefined, isError: !r.ok };
 		},
-	} as unknown as Parameters<ExtensionAPI["registerTool"]>[0]);
+	};
+	pi.registerTool((lean ? lean.register(tool) : tool) as unknown as Parameters<ExtensionAPI["registerTool"]>[0]);
 }

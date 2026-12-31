@@ -125,21 +125,21 @@ export function formatAnswerLines(labels: string[], answers: string[], custom: s
 }
 
 const OptionSchema = Type.Object({
-	label: Type.String({ description: "Option label" }),
-	description: Type.Optional(Type.String({ description: "One-line detail" })),
+	label: Type.String(),
+	description: Type.Optional(Type.String()),
 });
 
 const BatchQuestionSchema = Type.Object({
-	question: Type.String({ description: "Question to ask" }),
+	question: Type.String(),
 	options: Type.Array(OptionSchema, { description: "2-4 options" }),
-	multiSelect: Type.Optional(Type.Boolean({ description: "Allow multiple picks" })),
+	multiSelect: Type.Optional(Type.Boolean()),
 });
 
 const AskParams = Type.Object({
-	question: Type.Optional(Type.String({ description: "Question to ask" })),
+	question: Type.Optional(Type.String()),
 	options: Type.Optional(Type.Array(OptionSchema, { description: "2-4 options" })),
-	multiSelect: Type.Optional(Type.Boolean({ description: "Allow multiple picks" })),
-	questions: Type.Optional(Type.Array(BatchQuestionSchema, { description: "Ask several questions at once" })),
+	multiSelect: Type.Optional(Type.Boolean()),
+	questions: Type.Optional(Type.Array(BatchQuestionSchema)),
 });
 
 interface SubQuestion {
@@ -210,7 +210,7 @@ export default function ask(pi: ExtensionAPI) {
 		name: "ask",
 		label: "Ask",
 		description:
-			"Ask the user questions with options. multiSelect allows multiple picks; questions[] asks several at once. Use when ambiguous or multiple valid answers.",
+			"Ask questions with options: single question+options (2-4, {label, description?}) with multiSelect, or batch questions[] ({question, options, multiSelect?}). Use when ambiguous or several valid answers.",
 		parameters: AskParams,
 		executionMode: "sequential",
 

@@ -18,6 +18,7 @@
 import { randomBytes } from "node:crypto";
 import { createCodemodeExtension, type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { leanTools } from "../../lib/lean.ts";
 import { textOf } from "../../lib/text.ts";
 
 /** The longest result text delivered in the message; codemode keeps the full output in a temp file past its own cap. */
@@ -116,6 +117,7 @@ export function registerBgCodemode(
 	options: { now?: () => number; runner?: Runner } = {},
 ): { runs: Map<string, Run> } {
 	const now = options.now ?? Date.now;
+	const lean = leanTools(pi);
 	const codemode = options.runner ? { run: options.runner } : codemodeRunner(pi);
 	const runner = codemode?.run;
 	const reach = codemode && "reach" in codemode ? codemode.reach : undefined;
@@ -150,18 +152,16 @@ export function registerBgCodemode(
 		}, { deliverAs: "followUp", triggerTurn: true });
 	}
 
-	pi.registerTool({
+	pi.registerTool(lean.register({
 		name: "codemode_bg",
 		label: "codemode (background)",
 		description:
-			"Run a codemode script detached: same JavaScript and `tools.*` as the codemode tool, but this returns a run id at once " +
-			"and the script's output arrives later as one message. For long workflows (awaiting coop workers, subagent reviews, " +
-			"fix rounds) that would otherwise hold the turn. `stop: <id>` cancels a run. A run holds one of codemode's workers " +
-			"until it ends.",
+			"Run a codemode script detached: same JavaScript and `tools.*` as codemode, returns a run id at once, output arrives later as one message. " +
+			"For long workflows; a run holds one codemode worker until it ends. code raw JavaScript; name label; stop run id to cancel.",
 		parameters: Type.Object({
-			code: Type.Optional(Type.String({ description: "The codemode script (raw JavaScript, as for codemode)" })),
-			name: Type.Optional(Type.String({ description: "A short label for the completion message" })),
-			stop: Type.Optional(Type.String({ description: "A run id to cancel instead of starting one" })),
+			code: Type.Optional(Type.String()),
+			name: Type.Optional(Type.String()),
+			stop: Type.Optional(Type.String()),
 		}),
 		// codemode's own reach, when it has one: pi waits for the MCP servers a script names, as it does
 		// for a foreground script. Without one (a newer codemode waits for pending namespaces itself, or
@@ -200,7 +200,9 @@ export function registerBgCodemode(
 			);
 			return textResult(`codemode_bg ${run.id} started; its result arrives as a message`);
 		},
-	});
+	}, [
+		"Use codemode_bg for long workflows (awaiting coop workers, subagent reviews, fix rounds) that would otherwise hold the turn. A run holds one of codemode's workers until it ends.",
+	]));
 
 	pi.on("session_shutdown", async (_event, ctx) => {
 		disposed = true;

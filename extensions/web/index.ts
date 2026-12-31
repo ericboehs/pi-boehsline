@@ -1,5 +1,6 @@
 import { getMarkdownTheme, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { leanTools } from "../../lib/lean.ts";
 import { spawn } from "node:child_process";
 import { Markdown, Text } from "@earendil-works/pi-tui";
 import { probeFetchTiers, resilientFetch } from "./fetch/fetch-core.ts";
@@ -679,6 +680,7 @@ async function handleWebCommand(args: string, ctx: ExtensionContext): Promise<vo
 /* -------------------------------------------------------------- extension */
 
 export default function web(pi: ExtensionAPI): void {
+  const lean = leanTools(pi);
   // toolCallId → backend currently being tried, then the one that answered.
   // renderCall reads this so the header can show it; execute cannot touch the
   // TUI row's renderer state, and defining renderResult would replace the
@@ -728,32 +730,22 @@ export default function web(pi: ExtensionAPI): void {
     handler: handleWeb,
   });
 
-  pi.registerTool({
+  pi.registerTool(lean.register({
     name: "web_search",
     label: "Web Search",
     description:
-      "Search the web. Returns ranked results with excerpts; some backends return prose instead. Backend order is operator-configured (/web). Result footer names the backend that answered.",
+      "Search the web: ranked results with excerpts (some backends return prose). query natural language; recency day/week/month/year; links_only returns ranked [title](url) list; hard uses a slow answer-writing backend reasoning over its own search (hard questions, not speed); excerpts short ~200, auto ~1200, long ~2500 chars.",
     parameters: Type.Object({
-      query: Type.String({ description: "Natural-language search query" }),
-      recency: Type.Optional(Type.String({ description: "Bias to recent sources: day, week, month, or year" })),
-      links_only: Type.Optional(
-        Type.Boolean({ description: "Skip excerpts, return just a ranked [title](url) list" }),
-      ),
-      hard: Type.Optional(
-        Type.Boolean({
-          description:
-            "Set when one round of excerpts will not do. Starts with an answer-writing backend that reasons over its own search — expect several seconds, not milliseconds. Use it for hard questions, not for speed.",
-        }),
-      ),
+      query: Type.String(),
+      recency: Type.Optional(Type.String()),
+      links_only: Type.Optional(Type.Boolean()),
+      hard: Type.Optional(Type.Boolean()),
       // `enum` rather than a union of literals: TypeBox serialises a union as
       // three separate anyOf branches, which costs ~150 characters of schema
       // in every request for no extra meaning. Validation of the value itself
       // happens below, where an unknown mode has to be handled anyway.
       excerpts: Type.Optional(
-        Type.String({
-          enum: [...EXCERPT_MODES],
-          description: "Excerpt length: short ~200 chars, auto ~1200, long ~2500 when chasing an exact figure.",
-        }),
+        Type.String({ enum: [...EXCERPT_MODES] }),
       ),
     }),
     renderCall(args: any, theme: any, context: any) {
@@ -822,16 +814,16 @@ export default function web(pi: ExtensionAPI): void {
         },
       };
     },
-  });
+  }));
 
-  pi.registerTool({
+  pi.registerTool(lean.register({
     name: "web_fetch",
     label: "Web Fetch",
     description:
-      "Fetch a URL as readable markdown. Escalates on failure/bot-challenges: plain → curl → Obscura (off by default) → headless Chrome → TinyFish → Firecrawl → Safari. YouTube links return the transcript. Result footer reports which tier succeeded.",
+      "Fetch URL as readable markdown (YouTube returns transcript); footer names the tier. url http(s); max_chars 1000-100000 (default 20000).",
     parameters: Type.Object({
-      url: Type.String({ description: "http(s) URL" }),
-      max_chars: Type.Optional(Type.Number({ description: `Truncation limit (default ${DEFAULT_MAX_CHARS})` })),
+      url: Type.String(),
+      max_chars: Type.Optional(Type.Number()),
     }),
     renderCall(args: any, theme: any) {
       let text = theme.fg("toolTitle", theme.bold("web_fetch "));
@@ -906,5 +898,5 @@ export default function web(pi: ExtensionAPI): void {
       });
       return { content: [{ type: "text" as const, text: result.content }], details: { url: params.url, tier: result.tier } };
     },
-  });
+  }));
 }

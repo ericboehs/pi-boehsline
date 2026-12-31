@@ -20,6 +20,7 @@
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { readFileSync } from "node:fs";
+import { leanTools } from "../../lib/lean.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { Type } from "typebox";
@@ -86,6 +87,7 @@ function nudgedSinceCompaction(ctx: ExtensionContext): boolean {
 }
 
 export function registerSelfCompact(pi: ExtensionAPI, estimate?: EstimateTokens): void {
+	const lean = leanTools(pi);
 	let pending: { instructions?: string } | undefined;
 	// True from the agent-requested ctx.compact() call until its session_compact(_failed).
 	let agentCompacting = false;
@@ -93,23 +95,22 @@ export function registerSelfCompact(pi: ExtensionAPI, estimate?: EstimateTokens)
 	// so the post-compaction estimate uses this session's own scale.
 	let scaleBefore: number | undefined;
 
-	pi.registerTool({
+	pi.registerTool(lean.register({
 		name: "context_usage",
 		label: "Context Usage",
-		description: "Show context window usage.",
+		exposure: lean.exposure("context_usage"),
+		description: "Show context window usage (tokens, percent, remaining, nudge threshold).",
 		promptSnippet: "Show context window usage",
 		parameters: Type.Object({}),
 		async execute(_id, _params, _signal, _onUpdate, ctx) {
 			return { content: [{ type: "text", text: usageText(ctx) }], details: ctx.getContextUsage() ?? null };
 		},
-	});
+	}));
 
-	pi.registerTool({
+	pi.registerTool(lean.register({
 		name: "compact_context",
 		label: "Compact Context",
-		description:
-			"Compact the session after this response; pi then waits for the user. Call it last, at a natural break.",
-		promptSnippet: "Compact the session after this response",
+		description: "Compact after this response; pi then waits for the user. Call it last, at a natural break.",
 		parameters: Type.Object({
 			instructions: Type.Optional(Type.String({ description: "What the summary must keep" })),
 		}),
@@ -128,7 +129,7 @@ export function registerSelfCompact(pi: ExtensionAPI, estimate?: EstimateTokens)
 				details: { instructions: instructions ?? null },
 			};
 		},
-	});
+	}));
 
 	pi.on("agent_settled", async (_event, ctx) => {
 		if (!pending) return;

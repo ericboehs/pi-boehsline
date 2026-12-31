@@ -20,6 +20,7 @@
 import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { ensureActive, leanTools } from "../../../lib/lean.ts";
 import { optIn } from "../../../lib/opt-in.ts";
 import { VERIFIED_STATUSES } from "../../../lib/memory/frontmatter.ts";
 import { remotes } from "../../../lib/memory/git.ts";
@@ -80,6 +81,8 @@ export function memory(pi: ExtensionAPI): void {
 		slug = slugFor(ctx.cwd);
 		sessionId = ctx.sessionManager.getSessionId();
 		frozen = event.reason === "reload" ? frozenBySession().get(sessionId) : undefined;
+		// The nightly memory review runs headless (pi -p): keep the review tools active from the start.
+		if (!child && ctx.mode === "print") ensureActive(pi, "memory_update", "memory_verify", "forget");
 	});
 
 	pi.on("session_shutdown", () => {
@@ -121,15 +124,13 @@ export function memory(pi: ExtensionAPI): void {
 		name: "memory_search",
 		label: "Memory search",
 		description:
-			"Search long-term memory (facts saved with remember, by the user, or from earlier sessions on this host). " +
-			"Use it before asking the user something they may have told you before. Give a few keywords.",
-		promptSnippet: "Search saved memories about the user and their work",
+			"Search long-term memory (saved facts, earlier sessions on this host); use before asking what they told you. " +
+			"Keywords. scope visible (default)=global+this repo, project=this repo only, all=every repo; limit default 10.",
+		promptSnippet: "Saved memories",
 		parameters: Type.Object({
-			query: Type.String({ description: "Keywords, e.g. 'deploy approvals'." }),
-			scope: Type.Optional(StringEnum(["visible", "global", "project", "all"] as const, {
-				description: "visible (default): global plus this repo's. project: this repo only. all: every repo on this host.",
-			})),
-			limit: Type.Optional(Type.Number({ description: "At most this many (default 10)." })),
+			query: Type.String(),
+			scope: Type.Optional(StringEnum(["visible", "global", "project", "all"] as const)),
+			limit: Type.Optional(Type.Number()),
 		}),
 		annotations: { readOnlyHint: true },
 		async execute(_id, params) {
@@ -144,26 +145,22 @@ export function memory(pi: ExtensionAPI): void {
 	});
 
 	if (child) return;
+	const lean = leanTools(pi);
 
-	pi.registerTool({
+	pi.registerTool(lean.register({
 		name: "remember",
 		label: "Remember",
 		description:
-			"Save one durable fact for future sessions: a preference the user states, a decision, a person and their role, " +
-			"a project detail, how they like something done. Save it when they tell you something worth knowing next week, or " +
-			"say 'remember'. Don't save secrets, passwords, tokens, personal identifiers, one-off task details, or things already in memory. " +
-			"One fact per call, written so it makes sense on its own later. Don't save it again in other words: " +
-			"if it says 'already saved', that's fine, move on. " +
-			"When the fact is about a limited time ('this weekend', 'until the release', 'today only'), set expires to its last day, " +
-			"so it stops being shown instead of reading as current forever.",
-		promptSnippet: "Save one durable fact about the user or this project for future sessions",
+			"Save one durable fact for future sessions (preference, decision, person/role, project detail, how-to) when worth knowing next week or asked to 'remember'. " +
+			"Never save secrets, passwords, tokens, personal identifiers, one-off task details, or things already in memory. One self-contained fact per call; " +
+			"for a limited-time fact ('this weekend', 'until the release', 'today only') set expires to its last day. " +
+			`scope global (default) or project (this repo only); expires YYYY-MM-DD (local time); tags lowercase topic words; text <=${store.MAX_TEXT} chars.`,
+		promptSnippet: "Save a fact",
 		parameters: Type.Object({
-			text: Type.String({ description: `The fact, self-contained, at most ${store.MAX_TEXT} characters.` }),
-			tags: Type.Optional(Type.Array(Type.String(), { description: "A few lowercase topic words, e.g. ['deploy', 'ios']." })),
-			scope: Type.Optional(StringEnum(["global", "project"] as const, {
-				description: "global (default): every session on this host. project: only sessions in this repo (any clone or worktree).",
-			})),
-			expires: Type.Optional(Type.String({ description: "YYYY-MM-DD, the last day the fact is in force (local time). Omit for facts with no end." })),
+			text: Type.String(),
+			tags: Type.Optional(Type.Array(Type.String())),
+			scope: Type.Optional(StringEnum(["global", "project"] as const)),
+			expires: Type.Optional(Type.String()),
 		}),
 		executionMode: "sequential",
 		async execute(_id, params, _signal, _onUpdate, ctx) {
@@ -175,13 +172,16 @@ export function memory(pi: ExtensionAPI): void {
 				return result(`remember failed: ${message(err)}`, true);
 			}
 		},
-	});
+	}, [
+		"Don't save it again in other words: if it says 'already saved', that's fine, move on. A limited-time fact stops being shown after its expires day instead of reading as current forever.",
+	]));
 
-	pi.registerTool({
+	pi.registerTool(lean.register({
 		name: "forget",
 		label: "Forget",
+		exposure: lean.exposure("forget"),
 		description: "Archive a memory that is wrong or that the user asks you to forget, by its id (m-…). The user can restore it for 30 days.",
-		parameters: Type.Object({ id: Type.String({ description: "The memory id, e.g. m-20261107-k3f9." }) }),
+		parameters: Type.Object({ id: Type.String({ description: "Memory id, e.g. m-20261107-k3f9." }) }),
 		executionMode: "sequential",
 		async execute(_id, params) {
 			try {
@@ -191,20 +191,21 @@ export function memory(pi: ExtensionAPI): void {
 				return result(`forget failed: ${message(err)}`, true);
 			}
 		},
-	});
+	}));
 
-	pi.registerTool({
+	pi.registerTool(lean.register({
 		name: "memory_update",
 		label: "Memory update",
+		exposure: lean.exposure("memory_update"),
 		description:
-			"Replace the text of a saved memory (by its id, m-…) when the fact changed or was wrong. Same rules as remember. " +
-			"expires sets (or moves) the last day the fact is in force; it is required for a fact that came with an end in sight. " +
+			"Replace the text of a saved memory (id m-…) when the fact changed or was wrong. Same rules as remember: never save secrets or personal identifiers, one fact per call. " +
+			"expires (YYYY-MM-DD, '' clears) sets or moves the last day in force; required for a fact that came with an end in sight. " +
 			"replaces names active same-scope memory ids this update merges or supersedes; they are archived only after the update is written.",
 		parameters: Type.Object({
-			id: Type.String({ description: "The memory id, e.g. m-20261107-k3f9." }),
-			text: Type.Optional(Type.String({ description: `The corrected fact, at most ${store.MAX_TEXT} characters. Omit to change only expires.` })),
-			expires: Type.Optional(Type.String({ description: "YYYY-MM-DD, the last day the fact is in force. Use '' to clear it." })),
-			replaces: Type.Optional(Type.Array(Type.String(), { description: "Active memory ids in the same scope that this update replaces; archived after the update is written." })),
+			id: Type.String({ description: "Memory id, e.g. m-20261107-k3f9." }),
+			text: Type.Optional(Type.String({ description: `Corrected fact, at most ${store.MAX_TEXT} chars; omit to change only expires.` })),
+			expires: Type.Optional(Type.String()),
+			replaces: Type.Optional(Type.Array(Type.String(), { description: "Active same-scope memory ids replaced; archived after write." })),
 		}),
 		executionMode: "sequential",
 		async execute(_id, params) {
@@ -218,19 +219,20 @@ export function memory(pi: ExtensionAPI): void {
 				return result(`memory_update failed: ${message(err)}`, true);
 			}
 		},
-	});
+	}));
 
-	pi.registerTool({
+	pi.registerTool(lean.register({
 		name: "memory_verify",
 		label: "Memory verify",
+		exposure: lean.exposure("memory_verify"),
 		description:
-			"Record that a saved memory was checked against the sessions it came from (what the nightly review does). " +
-			"confirmed: the sessions still say so. contradicted: something later changes it (fix it with memory_update, or forget it). " +
-			"unverifiable: the sessions don't say either way. evidence is the session id(s) and one line of why, never invented.",
+			"Record that a saved memory was checked against the sessions it came from (the nightly review). " +
+			"status confirmed: sessions still say so; contradicted: something later changes it (fix with memory_update or forget); unverifiable: sessions don't say either way. " +
+			"evidence is the session id(s) and one line of why, never invented.",
 		parameters: Type.Object({
-			id: Type.String({ description: "The memory id, e.g. m-20261107-k3f9." }),
+			id: Type.String({ description: "Memory id, e.g. m-20261107-k3f9." }),
 			status: StringEnum(VERIFIED_STATUSES, { description: "confirmed, contradicted or unverifiable." }),
-			evidence: Type.String({ description: `Session id(s) and one line of why, at most ${store.MAX_EVIDENCE} characters.` }),
+			evidence: Type.String({ description: `Session id(s) and one line of why, at most ${store.MAX_EVIDENCE} chars.` }),
 		}),
 		executionMode: "sequential",
 		async execute(_id, params, _signal, _onUpdate, ctx) {
@@ -242,7 +244,7 @@ export function memory(pi: ExtensionAPI): void {
 				return result(`memory_verify failed: ${message(err)}`, true);
 			}
 		},
-	});
+	}));
 
 	async function status(): Promise<string> {
 		const m = need();
