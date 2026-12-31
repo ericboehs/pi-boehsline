@@ -2107,7 +2107,7 @@ export default function (pi: ExtensionAPI) {
 			background: Type.Optional(
 				Type.Boolean({
 					description:
-						"Run detached; returns a job id immediately and notifies on completion",
+						"Run detached; returns a job id immediately and notifies on completion. Botsun shows the user the job's last output line starting with `say: ` as its result: print one short, plain sentence there when it ends (what came out, or why it failed), and keep the exit code",
 				}),
 			),
 			name: Type.Optional(
