@@ -686,6 +686,7 @@
       },
       "expect": {
         "draw": "line",
+        "question": "Install the relay on Home Assistant?",
         "words": "You answered: Yes, install the relay",
         "slim": false
       }
@@ -705,6 +706,69 @@
       },
       "expect": {
         "draw": "line",
+        "question": "Install the relay on Home Assistant?",
+        "words": "You answered: yes but only after the backup",
+        "slim": false
+      }
+    },
+    {
+      "name": "a picked reply waits in Undo",
+      "question": true,
+      "row": null,
+      "answer": {
+        "pick": {
+          "section": "needs-m3k7q2x1",
+          "ask": "beaac436eeca26f2",
+          "version": 1767112000000,
+          "label": "Not now"
+        },
+        "text": "Not now",
+        "offline": false
+      },
+      "expect": {
+        "draw": "line",
+        "question": "Install the relay on Home Assistant?",
+        "words": "You answered: Not now",
+        "slim": false
+      }
+    },
+    {
+      "name": "an answer waits in the outbox while offline",
+      "question": true,
+      "row": null,
+      "answer": {
+        "pick": {
+          "section": "needs-m3k7q2x1",
+          "ask": "beaac436eeca26f2",
+          "version": 1767112000000,
+          "label": "Not now"
+        },
+        "text": "Not now",
+        "offline": true
+      },
+      "expect": {
+        "draw": "line",
+        "question": "Install the relay on Home Assistant?",
+        "words": "Waiting to send",
+        "slim": false
+      }
+    },
+    {
+      "name": "his own words wait in Undo",
+      "question": true,
+      "row": null,
+      "answer": {
+        "pick": {
+          "section": "needs-m3k7q2x1",
+          "ask": "beaac436eeca26f2",
+          "version": 1767112000000
+        },
+        "text": "yes but only after the backup",
+        "offline": false
+      },
+      "expect": {
+        "draw": "line",
+        "question": "Install the relay on Home Assistant?",
         "words": "You answered: yes but only after the backup",
         "slim": false
       }
@@ -722,6 +786,7 @@
       },
       "expect": {
         "draw": "line",
+        "question": "Install the relay on Home Assistant?",
         "words": null,
         "slim": false
       }
@@ -739,6 +804,7 @@
       },
       "expect": {
         "draw": "line",
+        "question": "Install the relay on Home Assistant?",
         "words": null,
         "slim": false
       }
@@ -750,6 +816,7 @@
         "session": "s-1",
         "id": "needs-m3k7q2x1",
         "title": "Install the relay on Home Assistant?",
+        "kind": "options",
         "version": 1767111999999,
         "archived": true
       },
