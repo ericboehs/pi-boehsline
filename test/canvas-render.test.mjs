@@ -2075,6 +2075,28 @@ test('fake PR conversation keeps edits during Undo', async () => {
   assert.equal(root.querySelector('.pr-comment').value, 'before\nafter');
 });
 
+for (const [tab, box, post] of [['conv','.pr-comment','.pr-post'],['files','.cw-summary','.cw-approve']]) {
+  for (const typed of ['', ' and more']) test(`fake PR ${tab} drawn anew during Undo${typed ? ', typed on' : ''}`, async () => {
+    const gate = Promise.withResolvers();
+    const sent = [];
+    const opts = {sectionId:`fake-anew-${tab}${typed.length}`,onSend:p=>(sent.push(p),gate.promise)};
+    const old = render.renderWidget(PR_SPEC, opts);
+    click(old.querySelector(`[data-open=${tab}]`));
+    if (tab === 'files') { click(old.querySelector('.pr-review')); click(buttonWith(old.querySelector('.pr-menu'), 'Approve')); }
+    typeInto(old.querySelector(box), 'before');
+    click(old.querySelector(post));
+    const now = render.renderWidget({...PR_SPEC,checks:[]}, opts);
+    assert.equal(now.querySelector(box).value, 'before');
+    if (typed) typeInto(now.querySelector(box), 'before' + typed);
+    gate.resolve(true);
+    await new Promise(setImmediate);
+    assert.equal(now.querySelector(box).value, typed && 'before' + typed);
+    assert.ok(buttonWith(now, 'Bring Back'));
+    if (!typed && tab === 'conv') click(now.querySelector(post));
+    assert.equal(sent.length, 1);
+  });
+}
+
 test('fake PR card clears drafts and says Sent only after handoff; copy and Undo keep them', async () => {
   const copied = render.renderWidget({...PR_SPEC,chatName:'Maple',inlineComments:[{file:'fake',line:1,body:'first'}]},{sectionId:'fake-copy',onSend:()=>false});
   click(copied.querySelector('[data-open=files]'));

@@ -3679,9 +3679,8 @@ function cwGithubPr(spec, opts) {
       return submitted.trim() ? checked({ kind: "comment", summary: submitted }) : null;
     }, opts, () => {
       st.sent = { comment: submitted };
-      if (st.comment === submitted) comment.value = st.comment = "";
-      draw();
-      showSent();
+      if (st.comment === submitted) st.comment = "";
+      st.show();
     });
     out.push(comment, post);
     return out;
@@ -3773,13 +3772,19 @@ function cwGithubPr(spec, opts) {
       return prompt;
     }, opts, () => {
       st.sent = submitted;
-      if (st.summary === submitted.summary) summary.value = st.summary = "";
+      if (st.summary === submitted.summary) st.summary = "";
       st.inline = st.inline.filter(c => !submitted.inline.some(s => s.id === c.id && s.body === c.body));
-      if (st.verdict === submitted.verdict) choose(null);
+      if (st.verdict === submitted.verdict) st.verdict = null;
       closeMenu();
-      draw();
-      showSent();
+      st.show();
     });
+  };
+  // A refresh during Undo draws the PR anew: what was sent leaves the copy on screen, not the old one.
+  st.show = () => {
+    summary.value = st.summary;
+    choose(st.verdict);
+    draw();
+    showSent();
   };
   const reviews = [
     review("✓ Approve", "cw-approve", "approve"),

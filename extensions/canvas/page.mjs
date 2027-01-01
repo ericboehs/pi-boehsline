@@ -976,7 +976,9 @@ async function archiveCard(id, archived) {
   pageHooks.refresh?.();
 }
 
-const beforeRecord = (sec) => !sec.needs && !sec.over && !recordRow(sec.id) && Number.isSafeInteger(record?.since) && (sec.version ?? Date.parse(sec.at)) <= record.since;
+/** A card that was only folded or archived has a row too. */
+const settled = (id) => Boolean(recordRow(id)?.over || recordRow(id)?.answered);
+const beforeRecord = (sec) => !sec.needs && !sec.over && !settled(sec.id) && Number.isSafeInteger(record?.since) && (sec.version ?? Date.parse(sec.at)) <= record.since;
 
 async function answerCard(sec, spec, prompt, e) {
   if (!talk.live || e?.altKey) return sendOrCopy(prompt, e);
@@ -987,12 +989,12 @@ async function answerCard(sec, spec, prompt, e) {
   optionDraws.get(sec.id)?.();
   let ask = recordQuestion(sec.id)?.ask;
   let error;
-  if (record && !ask && !beforeRecord(sec)) {
+  if (!ask && !beforeRecord(sec)) {
     await pageHooks.refresh?.();
     const now = sectionById.get(sec.id);
     ask = recordQuestion(sec.id)?.ask;
     if (!now || now.at !== sec.at || now.version !== sec.version || now.over) error = QUESTION_CHANGED;
-    else if (!ask && !beforeRecord(now)) error = recordRow(sec.id) ? QUESTION_CHANGED : "The inbox is unavailable. Nothing was sent.";
+    else if (record && !ask && !beforeRecord(now)) error = recordRow(sec.id) ? QUESTION_CHANGED : "The inbox is unavailable. Nothing was sent.";
   }
   const pick = ask ? { section: sec.id, ask } : null;
   if (error) toast(error);

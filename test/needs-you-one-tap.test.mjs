@@ -456,6 +456,31 @@ for (const back of [false, true]) {
   });
 }
 
+test('fake page opened while the host was away asks for the record at the tap', async () => {
+  const when = at();
+  let now = chat(NEEDS, { at: when });
+  const p = await runPage({ state: () => now, files: filesOf(NEEDS) });
+  now = chat(NEEDS, { at: when, record: () => ({ questions: [], cards: [{ id: QUESTION, over: true, answered: { text: 'Other' } }] }) });
+  p.button(QUESTION, 'Not now').click();
+  await tick(150);
+  assert.deepEqual(p.posts('/send'), []);
+  assert.match(p.toast(), /question changed/);
+});
+
+for (const row of [{ fold: 'open' }, { answered: { text: 'Other' } }]) {
+  test(`fake ordinary card from before the record with only ${Object.keys(row)}`, async () => {
+    const when = new Date(Date.now() - 50 * 60_000).toISOString();
+    let now = chat(PLAIN, { at: when, record: () => ({ since: Date.parse(when), questions: [], cards: [] }) });
+    const p = await runPage({ state: () => now, files: filesOf(PLAIN) });
+    const button = p.button('port', 'Pick');
+    now = chat(PLAIN, { at: when, record: () => ({ since: Date.parse(when), questions: [], cards: [{ id: 'port', ...row }] }) });
+    await p.changed();
+    (p.button('port', 'Pick') ?? button).click();
+    await tick(150);
+    assert.equal(p.posts('/send').length, row.fold ? 1 : 0);
+  });
+}
+
 test('fake pruned ordinary question is not older than the record', async () => {
   const when = new Date(Date.now() - 60000).toISOString();
   const state = chat(PLAIN, { at: when, record: () => ({ since: Date.parse(when) - 1, questions: [], cards: [] }) });
