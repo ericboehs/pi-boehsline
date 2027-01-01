@@ -1,5 +1,6 @@
 ---
 name: pi-agent-link
+disable-model-invocation: true
 description: List and message other AI coding sessions running on this machine or another host over ssh. Use when the user asks to see other agents/sessions, message another session, hand off to another agent, coordinate with another agent, writes @name (or @name@host) to address a live session, wants to switch a running subagent's model, or mentions "list agents" or "agent-link".
 ---
 
