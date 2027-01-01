@@ -72,6 +72,26 @@ test("the running list and completion metadata follow actual child models", () =
 	assert.deepEqual(events.emitted.find(([name]) => name === "subagent:model")?.[1], { id: "job", child_id: bg.id, model: "p/new" });
 });
 
+test("a pi child's thinking level is the one its own replies say, default and switch alike", () => {
+	const fg = trackChild({ kind: "pi", agent: "worker", task: "check", sessionId: "s", model: "p/m:high" });
+	assert.equal(one(fg.id).thinking, undefined, "the start command's suffix isn't its level");
+	const said = (thinkingLevel) => fg.piEvent({ type: "message_end", message: { role: "assistant", provider: "p", model: "m", thinkingLevel, content: [] } });
+	said("medium");
+	assert.equal(one(fg.id).thinking, "medium", "the level pi picked when none was given");
+	said("xhigh");
+	assert.equal(one(fg.id).thinking, "xhigh", "a switch while it runs");
+	said("bogus");
+	said(undefined);
+	assert.equal(one(fg.id).thinking, "xhigh", "only pi's own levels count");
+	said("off");
+	assert.equal(one(fg.id).thinking, "off");
+	const logPath = join(dir, "thinking.log");
+	writeFileSync(logPath, "· thinking high\n· thinking loud\n── result · 1 turns · 1k in (0 cached) / 1k out ──\n· thinking low\n");
+	const bg = trackChild({ kind: "pi", agent: "worker", task: "check", sessionId: "s", bg: { id: "lvl", logPath } });
+	pollOnce();
+	assert.equal(one(bg.id).thinking, "high", "a background child's filter line, before the result only");
+});
+
 test("a background child's log sets its model only with a provider/model line before the result", () => {
 	const start = { kind: "pi", agent: "worker", task: "check", sessionId: "s", model: "p/old", window: 100, windowOf: () => undefined };
 	const logPath = join(dir, "spoof.log");

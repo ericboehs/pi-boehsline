@@ -265,6 +265,13 @@ test("the filter reports actual model changes and finishes with the last model",
   assert.match(out, /· using p\/old[\s\S]+· using p\/new[\s\S]+Finished with p\/new\n── result/);
 });
 
+test("the filter says the child's thinking level when it first says one and when it changes", async () => {
+  const { out } = await timedFilter(["medium", "medium", "high", undefined, "loud"].map(thinkingLevel => ({ type: "message_end", message: {
+    role: "assistant", provider: "p", model: "m", thinkingLevel, content: [{ type: "text", text: "answer" }],
+  } })));
+  assert.deepEqual(out.split("\n").filter(line => line.startsWith("· thinking")), ["· thinking medium", "· thinking high"]);
+});
+
 async function timedFilter(events, step = 0) {
   const h = mount();
   let command;

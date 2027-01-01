@@ -37,11 +37,12 @@ function preview(text: string) {
 	return text.slice(0, split ? 3999 : 4000).toWellFormed();
 }
 
-const child = (k: ChildInfo) => ({
+const child = (k: ChildInfo, thinking: boolean) => ({
 	id: k.id, kind: k.kind, agent: k.agent, task: k.task, title: k.title, model: k.model ?? null, state: k.state,
 	startedAt: k.startedAt, endedAt: k.endedAt ?? null, turns: k.turns, activity: k.activity, lastText: k.lastText, tail: k.tail,
 	usage: k.usage ? { input: k.usage.input, output: k.usage.output, cacheRead: k.usage.cacheRead, cacheWrite: k.usage.cacheWrite, cost: k.usage.cost } : null,
 	context: k.usage?.context ?? null, window: k.window ?? null, worktree: k.worktree ?? null,
+	...(thinking ? { thinking: k.thinking ?? null } : {}),
 });
 
 function jobsOf(events: ExtensionAPI['events'], session: string) {
@@ -104,7 +105,10 @@ const provider = (open: () => boolean, events: ExtensionAPI['events']) => ({
 	},
 	looks: looksOf(open, events),
 	workers: {
-		list: (session: string) => listChildren(session).filter(k => /^[A-Za-z0-9][\w.-]{0,39}$/.test(k.id)).map(child),
+		list: (session: string, more?: unknown) => {
+			const thinking = Array.isArray(more) && more.includes('thinking');
+			return listChildren(session).filter(k => /^[A-Za-z0-9][\w.-]{0,39}$/.test(k.id)).map(k => child(k, thinking));
+		},
 		jobs: (session: string) => jobsOf(events, session),
 		page: childTranscript,
 		stop: (session: string, id: string, startedAt: number) => stopChild(session, id, startedAt),
