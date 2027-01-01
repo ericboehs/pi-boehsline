@@ -49,6 +49,18 @@ test("render: pins first, then project, then global, under the header", () => {
 	assert.deepEqual(block.ids, [p.id, g.id]);
 });
 
+test("render: hidden globals give only a search hint and never count as refused", () => {
+	const block = render([mem({})], { ...opts, global: false, allow: () => false });
+	assert.deepEqual(block, { text: "Saved notes exist: memory_search finds them.", ids: [], refused: 0 });
+});
+
+test("render: global off needs a live global for a hint, and pins keep the full header", () => {
+	const local = { ...opts, global: false };
+	assert.deepEqual(render([], local), { text: null, ids: [], refused: 0 });
+	assert.equal(render([mem({ state: "archived" }), mem({ expires: "2026-11-01" })], local).text, null);
+	assert.equal(render([mem({})], { ...local, pinned: ["Answer briefly."] }).text, `${HEADER}\n\n${PINNED_HEADING}\n- Answer briefly.`);
+});
+
 test("render: nothing to show is null", () => {
 	assert.deepEqual(render([], opts), { text: null, ids: [], refused: 0 });
 	assert.ok(render([], { ...opts, pinned: ["x"] }).text.includes("- x"));

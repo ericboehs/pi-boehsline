@@ -1,10 +1,10 @@
 /**
  * The static memory block a session starts with: pinned instructions first,
- * then ranked memories within the budget (inject.startChars, inject.startMax).
+ * then project and (unless inject.global is false) global notes within budget.
  *
  * Ranking: this project's memories, then global; within each, stated and
  * reviewed above inferred (proposed and archived are never shown), then a mix
- * of recency and use (each doubling of `used` is worth a week). A fact whose
+ * of recency and search hits (each doubling of `used` is worth a week). A fact whose
  * `expires` day has passed is never shown: it stopped being true.
  *
  * Every line is one memory, flattened to a single line with markup defused
@@ -29,6 +29,7 @@ export interface RenderOptions {
 	slug: string | null;
 	startChars: number;
 	startMax: number;
+	global?: boolean;
 	pinned?: readonly string[];
 	used?: Readonly<Record<string, number>>;
 	now?: Date;
@@ -134,13 +135,17 @@ export function rank(memories: readonly Memory[], opts: { slug: string | null; u
 export function render(memories: readonly Memory[], opts: RenderOptions): Block {
 	const allow = opts.allow ?? (() => true);
 	const ranked = rank(memories, opts);
-	const allowed = ranked.filter((m) => allow(m.text));
+	const candidates = opts.global === false ? ranked.filter((m) => m.scope !== "global") : ranked;
+	const allowed = candidates.filter((m) => allow(m.text));
 	const shown = fit(allowed, (m) => `- [${m.id}] ${oneLine(m.text)}`, opts.startChars, opts.startMax);
 	const pinned = opts.pinned ?? [];
 	const allowedPins = pinned.filter(allow);
 	const pins = fit(allowedPins.map(oneLine).filter(Boolean), (p) => `- ${p}`, opts.startChars, Infinity);
-	const refused = ranked.length - allowed.length + pinned.length - allowedPins.length;
-	if (shown.length === 0 && pins.length === 0) return { text: null, ids: [], refused };
+	const refused = candidates.length - allowed.length + pinned.length - allowedPins.length;
+	if (shown.length === 0 && pins.length === 0) {
+		const text = candidates.length < ranked.length ? "Saved notes exist: memory_search finds them." : null;
+		return { text, ids: [], refused };
+	}
 	const lines = [HEADER];
 	if (pins.length) lines.push("", PINNED_HEADING, ...pins.map((p) => `- ${p}`));
 	const project = opts.slug ? projectScope(opts.slug) : null;

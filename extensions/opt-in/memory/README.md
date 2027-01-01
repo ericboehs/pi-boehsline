@@ -24,7 +24,7 @@ Durable facts about you and your work, shared by every pi session on this host: 
 
 ```
 ~/.local/share/pi-memory/            the root (memory.root); 0700; a local git repo
-  global/        m-20261107-k3f9.md  facts every session on this host sees
+  global/        m-20261107-k3f9.md  facts every session on this host can search
   projects/<host>/<org>/<repo>/      facts for one repo, keyed by its origin remote
   proposed/                          candidates awaiting approval; never shown to the model
   archive/                           forgotten; restorable, deleted after 30 days (git keeps them)
@@ -61,7 +61,9 @@ There is one pool per host. Material that must stay apart belongs on different h
 
 ## What a session sees
 
-The first prompt of a session gets a `memory` section in the system prompt: your pins (within a budget of their own, also `inject.startChars`), then this repo's facts, then global ones, newest and most used first, within `inject.startChars` and `inject.startMax`. It's rendered once and kept for the session, so saving a fact later doesn't change the system prompt (and doesn't cost a prompt cache miss); the new fact is already in the conversation as the tool result. `/new`, `/resume` and `/fork` render it again.
+The first prompt of a session gets a `memory` section in the system prompt: your pins (within a budget of their own, also `inject.startChars`), then this repo's facts, then (by default) global ones, newest and most used first, within `inject.startChars` and `inject.startMax`. It's rendered once and kept for the session, so saving a fact later doesn't change the system prompt (and doesn't cost a prompt cache miss); the new fact is already in the conversation as the tool result. `/new`, `/resume` and `/fork` render it again.
+
+Set `memory.inject.global` to `false` to start with just pins and this repo's facts. Global facts still appear in `/memory` counts and search results. If only global facts are available, the section says `Saved notes exist: memory_search finds them.` An empty pool with no pins adds no section.
 
 Facts are shown as notes, not instructions, one line each, with anything shaped like markup defused, so a saved fact can't pose as part of the prompt. Facts and pins are scanned again when the section is rendered and when `memory_search` answers, so a file edited by hand (or by a model through bash) that the scanner refuses is left out. Subagent children get no section and `memory_search` only.
 
@@ -137,7 +139,7 @@ There is deliberately **no `--cwd`**: `pi-scheduler add` stores the value verbat
   "memory": {
     "root": "~/.local/share/pi-memory",
     "git": true,
-    "inject": { "startChars": 2500, "startMax": 25 },
+    "inject": { "global": true, "startChars": 2500, "startMax": 25 },
     "qmd": "auto",                       // "off": never run qmd
     "search": { "collections": [] },     // other qmd collections memory_search may query
     "scanner": { "extraPatterns": [{ "category": "ticket number", "pattern": "\\bTKT-\\d+\\b" }] }
@@ -145,7 +147,7 @@ There is deliberately **no `--cwd`**: `pi-scheduler add` stores the value verbat
 }
 ```
 
-`PI_MEMORY_ROOT` overrides the root. `candidates`, `reviewModel`, `inject.turnChars` and `inject.turnHits` are read but not used yet (the review's model comes from the pi-scheduler task, not from this block). Usage counts (for ranking) are kept outside the repo, in `~/.local/state/pi-memory/stats.json`.
+`PI_MEMORY_ROOT` overrides the root. `candidates`, `reviewModel`, `inject.turnChars` and `inject.turnHits` are read but not used yet (the review's model comes from the pi-scheduler task, not from this block). Only hits from `memory_search` and `pi-memory search` count as use, not loading a session or browsing with `/memory search`. Usage counts (for ranking) are kept outside the repo, in `~/.local/state/pi-memory/stats.json`.
 
 ## CLI
 

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { fake, freshRoot, useRoot, world } from "./helpers/memory-env.mjs";
+import { fake, freshRoot, testGit, useRoot, world } from "./helpers/memory-env.mjs";
 import { stubPi } from "./helpers/stub-pi.mjs";
 import * as store from "../lib/memory/store.ts";
 
@@ -89,6 +89,55 @@ test("the memory section is set on the first run and frozen for the session", as
 	s.session.id = "session-new";
 	await s.start("new");
 	assert.match((await s.turn()).memory, /The cat is named Miso/);
+});
+
+test("starting two sessions leaves the temporary memories' usage and order unchanged", async () => {
+	const s = await boot();
+	const a = store.write(s.root, { scope: "global", text: "Oaks grow slowly", source: { kind: "cli" } });
+	const b = store.write(s.root, { scope: "global", text: "Pines stay green", source: { kind: "cli" } });
+	store.bumpUsed([a.id]);
+	const before = store.readStats();
+	await s.start();
+	const first = (await s.turn()).memory;
+	assert.match(first, /Oaks grow slowly\n- .+ Pines stay green/);
+	assert.deepEqual(store.readStats(), before);
+	s.session.id = `session-${++sid}`;
+	await s.start("new");
+	assert.equal((await s.turn()).memory, first);
+	assert.deepEqual(store.readStats(), before);
+});
+
+test("only memory_search hits count, not showing or browsing temporary notes", async () => {
+	const s = await boot();
+	const hit = store.write(s.root, { scope: "global", text: "Marigolds bloom", source: { kind: "cli" } });
+	store.write(s.root, { scope: "global", text: "Bees collect pollen", source: { kind: "cli" } });
+	const before = store.readStats();
+	await s.start();
+	await s.turn();
+	assert.match(await s.command("search marigolds"), /Marigolds bloom/);
+	assert.match((await s.call("memory_search", { query: "marigolds" })).text, /Marigolds bloom/);
+	assert.deepEqual(store.readStats(), { ...before, [hit.id]: 1 });
+});
+
+test("global off keeps temporary project notes and pins, with globals still listed and searchable", async () => {
+	const s = await boot({ settings: { inject: { global: false } } });
+	s.ctx.cwd = freshRoot("repo");
+	mkdirSync(s.ctx.cwd);
+	testGit(s.ctx.cwd, "init");
+	testGit(s.ctx.cwd, "remote", "add", "origin", "https://github.com/acme/widgets.git");
+	store.addPin(s.root, "Use metric units.");
+	const local = store.write(s.root, { scope: "projects/github.com/acme/widgets", text: "Widgets are blue", source: { kind: "cli" } });
+	store.write(s.root, { scope: "global", text: "Lunch is at noon", source: { kind: "cli" } });
+	await s.start();
+	const block = (await s.turn()).memory;
+	assert.match(block, /^Notes recalled from pi-memory/);
+	assert.match(block, /Use metric units\./);
+	assert.match(block, /Widgets are blue/);
+	assert.doesNotMatch(block, /Global:|Lunch/);
+	const status = await s.command("");
+	assert.match(status, /global: 1/);
+	assert.ok(status.includes(`this session was shown: ${local.id}\n`));
+	assert.match((await s.call("memory_search", { query: "lunch" })).text, /Lunch is at noon/);
 });
 
 test("an empty pool sets no section, and clears a stale one", async () => {

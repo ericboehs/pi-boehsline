@@ -17,7 +17,7 @@ export interface ExtraPattern {
 export interface MemorySettings {
 	root: string;
 	git: boolean;
-	inject: { startChars: number; startMax: number; turnChars: number; turnHits: number };
+	inject: { global: boolean; startChars: number; startMax: number; turnChars: number; turnHits: number };
 	qmd: "auto" | "off";
 	search: { collections: string[] };
 	/** Read but unused until P2. */
@@ -32,7 +32,7 @@ export const DEFAULT_ROOT = "~/.local/share/pi-memory";
 const DEFAULTS = {
 	root: DEFAULT_ROOT,
 	git: true,
-	inject: { startChars: 2500, startMax: 25, turnChars: 1200, turnHits: 5 },
+	inject: { global: true, startChars: 2500, startMax: 25, turnChars: 1200, turnHits: 5 },
 	qmd: "auto",
 	search: { collections: [] },
 	candidates: "off",
@@ -71,6 +71,7 @@ export function normalize(raw: Record<string, unknown>, env: NodeJS.ProcessEnv =
 		root: isAbsolute(expanded) ? resolve(expanded) : resolve(homedir(), expanded),
 		git: raw.git !== false,
 		inject: {
+			global: inject.global !== false,
 			startChars: int(inject.startChars, 2500, 0, 50_000),
 			startMax: int(inject.startMax, 25, 0, 500),
 			turnChars: int(inject.turnChars, 1200, 0, 50_000),

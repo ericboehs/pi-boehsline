@@ -11,7 +11,7 @@ test("defaults: the root under ~/.local/share, git on, qmd auto, no extra collec
 	const s = memorySettings({});
 	assert.equal(s.root, join(homedir(), ".local/share/pi-memory"));
 	assert.equal(s.git, true);
-	assert.deepEqual(s.inject, { startChars: 2500, startMax: 25, turnChars: 1200, turnHits: 5 });
+	assert.deepEqual(s.inject, { global: true, startChars: 2500, startMax: 25, turnChars: 1200, turnHits: 5 });
 	assert.equal(s.qmd, "auto");
 	assert.deepEqual(s.search.collections, []);
 	assert.equal(s.candidates, "off");
@@ -29,6 +29,12 @@ test("boehsline.json overrides, ~ expands, PI_MEMORY_ROOT wins", () => {
 	assert.equal(s.inject.startChars, 2500);
 	assert.equal(memorySettings({ PI_MEMORY_ROOT: "/tmp/elsewhere" }).root, "/tmp/elsewhere");
 	writeFileSync(configPath, "{}");
+});
+
+test("malformed inject.global values keep global notes enabled", () => {
+	for (const global of ["false", 0, null, [], {}]) {
+		assert.equal(normalize({ inject: { global } }, {}).inject.global, true);
+	}
 });
 
 test("bad values fall back or are dropped", () => {

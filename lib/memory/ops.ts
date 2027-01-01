@@ -218,6 +218,7 @@ export async function search(mem: Memories, query: string, opts: { scope?: Searc
 export function context(mem: Memories, slug: string | null, used: Readonly<Record<string, number>>): Block {
 	return render(store.load(mem.root).memories, {
 		slug,
+		global: mem.settings.inject.global,
 		startChars: mem.settings.inject.startChars,
 		startMax: mem.settings.inject.startMax,
 		pinned: store.readPins(mem.root),

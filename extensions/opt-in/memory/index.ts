@@ -4,9 +4,9 @@
  * one local git repo, a write-time scanner, optional qmd search.
  *
  * - The session's first run gets a `memory` system prompt section (pinned
- *   instructions, then ranked memories within the budget). It is rendered once
- *   and frozen for the session, so later writes don't change the prompt and
- *   break the prompt cache; a new memory is already in context through its
+ *   instructions, project notes and optionally global notes). Only tool and CLI
+ *   search hits count as use. The section is frozen for the session, so writes
+ *   don't break the prompt cache; a new memory is already in context through its
  *   tool result. /new, /resume and /fork render it again; /reload keeps it.
  * - Tools: remember, memory_search, forget, memory_update, memory_verify. Subagent
  *   children (PI_SUBAGENT_CHILD=1) get no block and memory_search only.
@@ -96,7 +96,6 @@ export function memory(pi: ExtensionAPI): void {
 				const block = ops.context(mem, slug, store.readStats());
 				frozen = { text: block.text, ids: block.ids };
 				frozenBySession().set(sessionId, frozen);
-				store.bumpUsed(block.ids);
 			}
 			const sections = event.systemPromptOptions.sections;
 			if (!sections) return;

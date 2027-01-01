@@ -4,13 +4,14 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { configPath, fake, freshRoot, gitLog, stateHome, stubBin, world } from "./helpers/memory-env.mjs";
+import { readStats } from "../lib/memory/store.ts";
 
 const BIN = new URL("../bin/pi-memory", import.meta.url).pathname;
 const cwd = join(world, "cli-cwd");
 mkdirSync(cwd, { recursive: true });
 
-function cli(root, args, { env = {}, git = false } = {}) {
-	writeFileSync(configPath, JSON.stringify({ memory: { git, qmd: "off" } }));
+function cli(root, args, { env = {}, git = false, inject } = {}) {
+	writeFileSync(configPath, JSON.stringify({ memory: { git, qmd: "off", inject } }));
 	const r = spawnSync(process.execPath, [BIN, ...args], {
 		cwd,
 		encoding: "utf8",
@@ -40,6 +41,16 @@ test("add, list, search, context with --json", () => {
 	const ctx = cli(root, ["context", "--json"]).json();
 	assert.deepEqual(ctx.ids, [memory.id]);
 	assert.match(ctx.text, /Deploys need two approvals/);
+});
+
+test("CLI search counts a temporary note once, context does not", () => {
+	const root = freshRoot();
+	const { memory } = cli(root, ["add", "--json", "Violets bloom in spring"]).json();
+	const before = readStats();
+	const settings = { inject: { global: false } };
+	assert.equal(cli(root, ["context"], settings).out, "Saved notes exist: memory_search finds them.");
+	assert.match(cli(root, ["search", "violets"], settings).out, /Violets bloom/);
+	assert.deepEqual(readStats(), { ...before, [memory.id]: 1 });
 });
 
 test("refusals exit 1 and never print the secret", () => {
