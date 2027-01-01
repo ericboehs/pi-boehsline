@@ -2041,6 +2041,40 @@ test('fake open header, outside tap, conflict action and readable times', () => 
   el.remove();
 });
 
+test('fake PR review keeps edits during Undo', async () => {
+  const gate = Promise.withResolvers();
+  const root = render.renderWidget({...PR_SPEC, inlineComments:[{file:'fake',line:1,body:'first'}]}, {sectionId:'fake-undo',onSend:()=>gate.promise});
+  click(root.querySelector('[data-open=files]'));
+  click(root.querySelector('.pr-review'));
+  click(buttonWith(root.querySelector('.pr-menu'), 'Approve'));
+  const state = root.review;
+  typeInto(root.querySelector('.cw-summary'), 'before');
+  click(root.querySelector('.cw-approve'));
+  typeInto(root.querySelector('.cw-summary'), 'after');
+  state.inline.push({file:'fake',line:2,body:'second'});
+  gate.resolve(true);
+  await new Promise(setImmediate);
+  assert.equal(state.summary, 'after');
+  assert.equal(state.sent.summary, 'before');
+  assert.deepEqual(state.inline.map(c=>c.body), ['second']);
+  assert.deepEqual(state.sent.inline.map(c=>c.body), ['first']);
+});
+
+test('fake PR conversation keeps edits during Undo', async () => {
+  const gate = Promise.withResolvers();
+  const root = render.renderWidget(PR_SPEC, {sectionId:'fake-comment-undo',onSend:()=>gate.promise});
+  click(root.querySelector('[data-open=conv]'));
+  const comment = root.querySelector('.pr-comment');
+  typeInto(comment, 'before');
+  click(root.querySelector('.pr-post'));
+  typeInto(comment, 'after');
+  gate.resolve(true);
+  await new Promise(setImmediate);
+  assert.equal(comment.value, 'after');
+  click(buttonWith(root, 'Bring Back'));
+  assert.equal(root.querySelector('.pr-comment').value, 'before\nafter');
+});
+
 test('fake PR card clears drafts and says Sent only after handoff; copy and Undo keep them', async () => {
   const copied = render.renderWidget({...PR_SPEC,chatName:'Maple',inlineComments:[{file:'fake',line:1,body:'first'}]},{sectionId:'fake-copy',onSend:()=>false});
   click(copied.querySelector('[data-open=files]'));

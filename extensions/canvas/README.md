@@ -57,10 +57,11 @@ the review prompt — so a renderer never reaches for a page global.
     ok the page shows that question as open. A new tap releases the old claim
     first and gets a `client` of its own. `settlePick` settles all of these,
     also at the daemon's start: a tap cut off before it was answered goes in
-    once within a minute, and is only taken back after that. A tap on a card
-    newer than the last record asks for the state once more. "Already answered" and "the question changed" come
-    back as 409 and queue nothing; without the socket, or with an older
-    server, the message goes out as before, without a record.
+    once within a minute, and is only taken back after that. A tap on an
+    unknown question asks once more. If the lookup or claim still fails,
+    nothing goes out. "Already answered" and "the question changed" come
+    back as 409 and queue nothing. Standalone sessions, older servers and
+    ordinary cards from before the host's `since` still send without a record.
   - While an answer waits in Undo or is on its way the card shows it instead
     of the buttons; Undo or an error brings them back, and an error also asks
     for the state again.
@@ -1112,9 +1113,10 @@ next }, acks, sections: [{ id, title, kind, file, at }], turn,
 watch }`, as `sessionState` in `daemon.mjs` builds it), `GET
 <api>/s/<id>/f/<file>?v=<at>` (each section's body, raw; html sections load
 there in a sandboxed frame), and `<assets>themes.json` plus the vendor
-scripts. In read-only mode, Next steps, Picks and card prompts post `{ text }`
-to `window.webkit.messageHandlers.canvasSend` when the host provides it (the
-host signs and sends); without it they show as text or not at all. Links are
+scripts. In read-only mode, Next steps and card prompts post `{ text }` to
+`window.webkit.messageHandlers.canvasSend` when the host provides it. Option
+answers add `section` and the displayed `version` for an exact match. The
+host signs and sends; the page points to chat for other replies and Got it. Links are
 unchanged (the host intercepts navigation), except a section's own
 `/s/<id>/f/<file>` links and images (Screenshots, Files changed), which move
 under `<api>`, so the host also serves `GET <api>/s/<id>/f/shot-…`, `cur-…`

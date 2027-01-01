@@ -88,14 +88,17 @@ test("the question changed comes back as such and queues nothing", async (t) => 
   assert.equal(cards.asked("release").length, 0);
 });
 
-test("no socket: s/send takes today's path without pick, state has no record, s/card is 503", async (t) => {
+test("no socket: a known pick cannot become plain text, state has no record, s/card is 503", async (t) => {
   const root = madeUpChat([CARD]);
   const d = await daemonOn(root, { BOTSUN_STATE_DIR: tempDir("needs-made-up-nosock-") });
   t.after(() => d.stop());
   const sent = await tap(d);
-  assert.equal(sent.status, 200);
-  assert.equal(queued(root).length, 1);
+  assert.equal(sent.status, 503);
+  assert.deepEqual(queued(root), []);
   assert.deepEqual(staged(root), []);
+  const plain = await http(d.port, "POST", "/s/s1/send", { text: "Not now", mode: "steer" }, POST);
+  assert.equal(plain.status, 200);
+  assert.equal(queued(root).length, 1);
   const stateRes = await http(d.port, "GET", "/api/s/s1");
   assert.equal(stateRes.status, 200);
   assert.equal("record" in JSON.parse(stateRes.body), false);
@@ -266,9 +269,8 @@ test("page: the embedded read-only page writes no marks", async () => {
   const { card, button, fetches } = await runPage({ state, metas: EMBED, files: { [CARD.section.file]: JSON.stringify(body) } });
   card(QUESTION).querySelector(".chev").click();
   await tick();
-  const got = button(QUESTION, "Got it");
-  assert.ok(got, "the card is drawn");
-  got.click();
-  await tick();
+  assert.match(card(QUESTION).textContent, /Ready\?.*Open this card in chat\./s);
+  assert.equal(button(QUESTION, "Got it"), undefined);
+  assert.equal(button(QUESTION, "Answer in my own words"), undefined);
   assert.equal(fetches.filter((f) => f.method === "POST").length, 0);
 });

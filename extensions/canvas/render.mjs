@@ -2458,7 +2458,7 @@ function renderNeedsOptions(spec, opts, kind, answered) {
           ),
         ),
       )
-    : h("div", { class: "nc-actions single" }, h("button", { class: "nc-btn go", type: "button", onclick: (e) => (e.preventDefault(), e.stopPropagation(), opts.onGotIt?.(e)) }, "Got it"));
+    : opts.readonly ? null : h("div", { class: "nc-actions single" }, h("button", { class: "nc-btn go", type: "button", onclick: (e) => (e.preventDefault(), e.stopPropagation(), opts.onGotIt?.(e)) }, "Got it"));
   return h(
     "div",
     { class: `nc nc-${info.color} nc-${kind}` },
@@ -2466,7 +2466,7 @@ function renderNeedsOptions(spec, opts, kind, answered) {
     h("div", { class: "nc-q" }, question),
     spec.caption ? h("div", { class: "nc-d" }, String(spec.caption)) : null,
     actions,
-    h("button", { class: "nc-own", type: "button", onclick: (e) => (e.preventDefault(), e.stopPropagation(), opts.onOwn?.(e)) }, "Answer in my own words"),
+    opts.readonly ? h("div", { class: "nc-d" }, replies.length ? "Write your own answer in chat." : "Open this card in chat.") : h("button", { class: "nc-own", type: "button", onclick: (e) => (e.preventDefault(), e.stopPropagation(), opts.onOwn?.(e)) }, "Answer in my own words"),
   );
 }
 
@@ -3673,9 +3673,14 @@ function cwGithubPr(spec, opts) {
     const comment = h("textarea", { class: "cw-input pr-comment", placeholder: "Comment", rows: 2 });
     comment.value = st.comment || "";
     comment.addEventListener("input", () => { st.comment = comment.value; });
-    const post = cwAction("Comment", "cw-primary pr-post", () => comment.value.trim() ? checked({ kind: "comment", summary: comment.value }) : null, opts, () => {
-      st.sent = { comment: comment.value };
-      comment.value = st.comment = "";
+    let submitted;
+    const post = cwAction("Comment", "cw-primary pr-post", () => {
+      submitted = comment.value;
+      return submitted.trim() ? checked({ kind: "comment", summary: submitted }) : null;
+    }, opts, () => {
+      st.sent = { comment: submitted };
+      if (st.comment === submitted) comment.value = st.comment = "";
+      draw();
       showSent();
     });
     out.push(comment, post);
@@ -3756,21 +3761,26 @@ function cwGithubPr(spec, opts) {
     receipt.replaceChildren(`Sent ${n ? `${n} note${n === 1 ? "" : "s"} ` : ""}to ${chatName || "chat"} `, restore);
     receipt.classList.add("show");
   }
-  const review = (label, cls, kind) => cwAction(label, cls, () => {
-    if (["comment", "changes"].includes(kind) && !st.summary.trim()) {
-      summary.focus({ preventScroll: true });
-      return null;
-    }
-    return promptFor(kind);
-  }, opts, () => {
-    st.sent = { inline: st.inline, summary: st.summary, verdict: st.verdict };
-    summary.value = st.summary = "";
-    st.inline = [];
-    choose(null);
-    closeMenu();
-    draw();
-    showSent();
-  });
+  const review = (label, cls, kind) => {
+    let submitted;
+    return cwAction(label, cls, () => {
+      if (["comment", "changes"].includes(kind) && !st.summary.trim()) {
+        summary.focus({ preventScroll: true });
+        return null;
+      }
+      const prompt = promptFor(kind);
+      submitted = { inline: st.inline.map(c => ({ ...c })), summary: st.summary, verdict: st.verdict };
+      return prompt;
+    }, opts, () => {
+      st.sent = submitted;
+      if (st.summary === submitted.summary) summary.value = st.summary = "";
+      st.inline = st.inline.filter(c => !submitted.inline.some(s => s.id === c.id && s.body === c.body));
+      if (st.verdict === submitted.verdict) choose(null);
+      closeMenu();
+      draw();
+      showSent();
+    });
+  };
   const reviews = [
     review("✓ Approve", "cw-approve", "approve"),
     review("✕ Request changes", "cw-changes", "changes"),

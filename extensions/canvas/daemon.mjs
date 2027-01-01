@@ -302,6 +302,10 @@ export function imageSizeOf(path) {
 export function sectionSizes(dir, sections) {
   if (!Array.isArray(sections)) return sections;
   return sections.map((s) => {
+    if (s?.kind === "options" && typeof s.file === "string" && FILE_NAME.test(s.file)) {
+      const file = lstatSync(join(dir, s.file), { throwIfNoEntry: false, bigint: true });
+      if (file) return { ...s, version: Math.max(Date.parse(s.at) || 0, Number(file.mtimeNs / 1000000n)) };
+    }
     if (s?.kind === "image" && typeof s.file === "string" && FILE_NAME.test(s.file)) {
       const size = imageSizeOf(join(dir, s.file));
       return size ? { ...s, size } : s;
@@ -435,11 +439,12 @@ export function sessionState(root, id) {
 
 /** The socket first, the chat's files after it: a reply that waited never carries older files than one that didn't. */
 async function sessionWithRecord(res, id) {
-  const { reply } = await cardsCall({ do: "state", session: id }, { timeoutMs: 300 });
+  const { reply, reason } = await cardsCall({ do: "state", session: id }, { timeoutMs: 300 });
   seenSections.set(id, visibleSections(ROOT, id));
   const base = { ...sessionState(ROOT, id), meeting: meeting.summary() };
   const record = reply && typeof reply.error !== "string" ? withoutUnsent(reply, readPicks(ROOT, id)) : null;
-  return json(res, record ? { ...base, record } : base);
+  if (record) return json(res, { ...base, record });
+  return json(res, reason === "nosocket" || cardsUnsupported(reply) ? base : { ...base, recordUnavailable: true });
 }
 
 /** The record without answers whose message never went (an `.undo` file not taken back yet): to the page those questions are open. */
@@ -1258,7 +1263,7 @@ async function settlePick(root, id, p, tapped = false) {
   }
   const error = typeof reply?.error === "string" ? reply.error : "";
   const claimed = reply?.ok === true && Number.isInteger(reply.id);
-  const noRecord = cardsUnsupported(reply) || (error === "cards unavailable" && !maybeStored);
+  const noRecord = cardsUnsupported(reply);
   if ((claimed || noRecord) && movePick(root, id, p, "json")) return { how: "sent" };
   if (claimed) return movePick(root, id, p, "undo") ? takeBack(root, id, p) : { how: "waiting" };
   // These two come after the server looked for this client, so nothing of ours is stored.

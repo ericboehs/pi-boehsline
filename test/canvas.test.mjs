@@ -833,10 +833,14 @@ test("canvas help makes no section, and first-use rules come once, again after c
     const exec = (params) => tool.execute("call", params, undefined, undefined, ctx);
     const fire = async (event, payload = {}) => { for (const fn of handlers.get(event) ?? []) await fn({ type: event, ...payload }, ctx); };
     // Help needs no tool_search and writes no section.
+    const put = await tool.execute("canvas:put", { id: "internal", kind: "markdown", body: "fake" }, undefined, undefined, ctx);
+    assert.ok(!put.isError);
+    assert.doesNotMatch(put.content[0].text, /Canvas rules:/);
+    const beforeHelp = readFileSync(join(root, "help-test", "sections.json"), "utf8");
     const help = await exec({ kind: "help", body: "widget email" });
     assert.match(help.content[0].text, /subject \(required\)/);
     assert.match(help.content[0].text, /external/);
-    assert.equal(existsSync(join(root, "help-test", "sections.json")), false, "help makes no section");
+    assert.equal(readFileSync(join(root, "help-test", "sections.json"), "utf8"), beforeHelp, "help makes no section");
     assert.deepEqual(active, ["read", "bash", "canvas", "agent-link"], "canvas stays active without tool_search");
     // The first successful answer (here help) carries the how-to rules; the next does not.
     assert.match(help.content[0].text, /lightest canvas kind that fits/);

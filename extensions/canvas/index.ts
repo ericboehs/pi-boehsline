@@ -189,7 +189,7 @@ export function lastTurn(branch: unknown[]): Turn {
         if (!failed) turn.ops!.push({ tool: p.name, path: a.path, ...(p.id ? { id: p.id } : {}) });
       }
       if (p.name === "read" && !failed && typeof a.path === "string" && IMAGE_EXT.has(extname(a.path).toLowerCase()) && !turn.images!.includes(a.path)) turn.images!.push(a.path);
-      if (p.name === "canvas" && !failed && !a.remove && !a.decided && a.answered == null) turn.canvasSections = (turn.canvasSections ?? 0) + 1;
+      if (p.name === "canvas" && a.kind !== "help" && !failed && !a.remove && !a.decided && a.answered == null) turn.canvasSections = (turn.canvasSections ?? 0) + 1;
     }
   }
   for (const op of nested) {
@@ -3090,30 +3090,18 @@ const MARK_TTL_MS = 2_000;
 /** pi's `input` events since the last run started, each with whether the owner sent it. */
 export class RunOrigin {
   private inputs: { text: string; mine: boolean }[] = [];
-  private webTexts: { text: string; at: number }[] = [];
   private markAt = 0;
 
   /** quiet:mine: the next extension input within MARK_TTL_MS is the owner's. */
   mark(now = Date.now()) {
     this.markAt = now;
   }
-  /** The web canvas is about to send this message of the owner's. */
-  web(text: string, now = Date.now()) {
-    this.webTexts.push({ text, at: now });
-  }
   input(event: { source?: string; text?: string }, now = Date.now()) {
     const text = typeof event.text === "string" ? event.text : "";
     let mine = event.source === "interactive" || event.source === "rpc";
-    if (event.source === "extension") {
-      this.webTexts = this.webTexts.filter((w) => now - w.at <= MARK_TTL_MS);
-      const web = this.webTexts.findIndex((w) => w.text === text);
-      if (web >= 0) {
-        this.webTexts.splice(web, 1);
-        mine = true;
-      } else if (this.markAt && now - this.markAt <= MARK_TTL_MS) {
-        this.markAt = 0;
-        mine = true;
-      }
+    if (event.source === "extension" && this.markAt) {
+      mine = now - this.markAt <= MARK_TTL_MS;
+      this.markAt = 0;
     }
     this.inputs.push({ text, mine });
   }
@@ -3847,7 +3835,7 @@ export default function canvas(pi: ExtensionAPI) {
     const ctx = inboxCtx;
     if (!ctx || !sessionId) return;
     try {
-      drainReadyInbox(dir(), pi, ctx, tracker, (text) => origin.web(text));
+      drainReadyInbox(dir(), pi, ctx, tracker, () => pi.events.emit(MINE_EVENT, {}));
     } catch {
       stopInbox(); // stale ctx after reload: leave the inbox for the live instance
     }
@@ -4581,7 +4569,7 @@ export default function canvas(pi: ExtensionAPI) {
           throw e;
         }
       });
-      return withRules(result);
+      return _id === "canvas:put" ? result : withRules(result);
     },
     renderCall(args, theme) {
       const a = args as { id?: string; kind?: string; title?: string; remove?: boolean; answered?: string; decided?: boolean };

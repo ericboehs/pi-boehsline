@@ -363,17 +363,26 @@ test("reminder: typed, over RPC, from the phone and from the web canvas", async 
     assert.equal((await prompt(h, "yes", "extension")).message.content, REMINDER);
     const inbox = join(ROOT, h.sessionId, "inbox");
     mkdirSync(inbox, { recursive: true });
-    writeFileSync(join(inbox, "1767112000000000000-abcdef12.json"), JSON.stringify({ text: "from the web", mode: "steer" }));
+    const settle = () => h.fire("agent_settled", { type: "agent_settled", aborted: false }, h.ctx);
+    await settle();
+    const before = h.eventsOf("quiet:mine").length;
     const web = new Promise((resolve, reject) => {
       h.pi.sendUserMessage = resolve;
       setTimeout(() => reject(new Error("the inbox was never drained")), 3000);
     });
     h.ctx.hasUI = true; // only a session with a screen takes the web's messages
     await h.fire("session_start", { type: "session_start", reason: "reload" }, h.ctx);
+    writeFileSync(join(inbox, "1767112000000000000-abcdef12.json"), JSON.stringify({ text: "from the web", mode: "steer" }));
     const sent = await web;
     assert.equal(sent, "from the web");
+    assert.equal(h.eventsOf("quiet:mine").length, before + 1);
     assert.equal((await prompt(h, sent, "extension")).message.content, REMINDER);
+    await h.fire("agent_start", { type: "agent_start" }, h.ctx);
+    assert.equal(h.eventsOf("quiet:run").at(-1).quiet, false);
+    await settle();
     assert.equal(await prompt(h, sent, "extension"), undefined, "the canvas's flag is good for one message");
+    await h.fire("agent_start", { type: "agent_start" }, h.ctx);
+    assert.equal(h.eventsOf("quiet:run").at(-1).quiet, true);
     assert.equal((await prompt(h, "1", "interactive", { prompt: "Go with the first step" })).message.content, REMINDER, "another extension may rewrite what was typed");
   } finally {
     await sock.close();
@@ -415,6 +424,14 @@ test("no reminder when the origin is unknown, when another message came between,
   } finally {
     await sock.close();
   }
+});
+
+test("fake help-only turn posted no section", () => {
+  const turn = canvas.lastTurn([
+    { type: "message", message: { role: "user", content: [{ type: "text", text: "go" }] } },
+    { type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "1", name: "canvas", arguments: { kind: "help" } }] } },
+  ]);
+  assert.equal(turn.canvasSections ?? 0, 0);
 });
 
 test("the tool line and the turn's digest name answered and decisions, and neither is a posted section", async () => {

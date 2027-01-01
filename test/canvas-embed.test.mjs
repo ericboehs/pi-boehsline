@@ -225,6 +225,25 @@ test("page, read-only with a host bridge: Next steps post {text} to it, still no
   assert.ok(fetches.every((f) => f.method === "GET"), "never a POST");
 });
 
+for (const notice of [true, false]) {
+  test(`fake globe ${notice ? 'notice points to chat' : 'choice carries its version'}`, async () => {
+    const at = new Date().toISOString();
+    const version = Date.parse(at) + 7;
+    const state = { ...STATE, sections: [{ id: 'ask', kind: 'options', needs: 'decision', at, file: 'ask.options' }], record: { questions: [{ section: 'ask', version, ask: 'abc' }] } };
+    const files = { 'ask.options': JSON.stringify({ question: 'Ready?', options: notice ? [] : [{ label: 'Yes', pick: 'Go' }, { label: 'No' }] }) };
+    const { doc, sent } = await runPage({ url: 'https://host.test/index.html', metas: EMBED, bridge: true, state, files });
+    const card = doc.querySelector('#sec-ask');
+    if (notice) {
+      assert.doesNotMatch(card.textContent, /Got it|Answer in my own words/);
+      assert.match(card.textContent, /in chat/);
+    } else {
+      card.querySelector('.nc-btn').click();
+      await tick(3200);
+      assert.deepEqual(JSON.parse(JSON.stringify(sent)), [{ text: 'Go', section: 'ask', version }]);
+    }
+  });
+}
+
 test("page: a section's new done list redraws its card, and the handled item leaves the deck", async () => {
   const spec = {
     type: "triage-deck",
@@ -300,6 +319,10 @@ test("page: a done-list change reaches a live deck in place, so a queued action 
 
     await tick(3200);
     assert.equal(posts().length, 2, "its own window closes and the action runs");
+    state.record = { cards: [{ id: 'inbox', version: Date.parse(at), archived: true }] };
+    intervals.find((i) => i.ms === 30_000).fn();
+    await tick(150);
+    assert.match(card().textContent, /Move back/);
   } finally {
     globalThis.fetch = realFetch;
   }

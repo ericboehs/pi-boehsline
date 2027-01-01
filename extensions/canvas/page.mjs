@@ -956,15 +956,15 @@ const answerNow = (sec) => (answering.get(sec.id)?.at === sec.at ? answering.get
 function drawOptions(sec, spec) {
   const row = recordRow(sec.id);
   const answered = answerNow(sec)?.answered ?? row?.answered;
-  const opts = { onSend: sendHook((prompt, e) => answerCard(sec, spec, prompt, e)) };
+  const version = sec.version ?? recordQuestion(sec.id)?.version ?? row?.version ?? Date.parse(sec.at);
+  const opts = { onSend: sendHook((prompt, e) => CFG.readonly ? sendOrCopy(prompt, e, { section: sec.id, version }) : answerCard(sec, spec, prompt, e)) };
   if (answered) opts.answered = answered;
   if (row?.over === true || sec.over === true) opts.over = true;
   if (typeof sec.needs === "string") {
     opts.needs = sec.needs;
+    opts.readonly = CFG.readonly;
     opts.onOwn = () => pageHooks.compose?.();
-    opts.onGotIt = () => {
-      if (!CFG.readonly) archiveCard(sec.id, true);
-    };
+    opts.onGotIt = () => archiveCard(sec.id, true);
   }
   return renderOptions(spec, opts);
 }
@@ -976,32 +976,27 @@ async function archiveCard(id, archived) {
   pageHooks.refresh?.();
 }
 
-/** The record was fetched well after the card, so it could have listed it. */
-const knowsOf = (sec) => recordAt - Date.parse(sec.at || "") > 5000;
-/** An ordinary card that isn't closed, yet such a record doesn't list it: from before Botsun kept one. */
-const neverListed = (sec) => !sec.needs && !sec.over && !recordRow(sec.id) && knowsOf(sec);
+const beforeRecord = (sec) => !sec.needs && !sec.over && !recordRow(sec.id) && Number.isSafeInteger(record?.since) && (sec.version ?? Date.parse(sec.at)) <= record.since;
 
 async function answerCard(sec, spec, prompt, e) {
-  if (CFG.readonly || !talk.live || e?.altKey) return sendOrCopy(prompt, e);
+  if (!talk.live || e?.altKey) return sendOrCopy(prompt, e);
   if (answerNow(sec)) return false;
   const picked = (spec.options || []).findIndex((o, i) => optionPrompt(spec, i) === prompt);
   const mine = { at: sec.at, answered: picked < 0 ? { text: prompt } : { picked, text: spec.options[picked].label }, sent: 0 };
   answering.set(sec.id, mine);
   optionDraws.get(sec.id)?.();
   let ask = recordQuestion(sec.id)?.ask;
-  let changed = false;
-  if (record && typeof ask !== "string" && !neverListed(sec)) {
-    const last = record;
+  let error;
+  if (record && !ask && !beforeRecord(sec)) {
     await pageHooks.refresh?.();
     const now = sectionById.get(sec.id);
     ask = recordQuestion(sec.id)?.ask;
-    // Still no record, and the last one is older than the card: as if there had never been one.
-    const unknown = record === last && !now?.over && !recordRow(sec.id) && !knowsOf(sec);
-    changed = now?.at !== sec.at || (typeof ask !== "string" && !unknown && !neverListed(now));
+    if (!now || now.at !== sec.at || now.version !== sec.version || now.over) error = QUESTION_CHANGED;
+    else if (!ask && !beforeRecord(now)) error = recordRow(sec.id) ? QUESTION_CHANGED : "The inbox is unavailable. Nothing was sent.";
   }
-  const pick = typeof ask === "string" ? { section: sec.id, ask } : null;
-  if (changed) toast(QUESTION_CHANGED);
-  const ok = !changed && (await sendOrCopy(prompt, e, pick));
+  const pick = ask ? { section: sec.id, ask } : null;
+  if (error) toast(error);
+  const ok = !error && (await sendOrCopy(prompt, e, pick));
   if (ok && (pick || sec.needs)) mine.sent = statesAsked;
   else if (answering.get(sec.id) === mine) {
     answering.delete(sec.id);
@@ -1095,10 +1090,12 @@ function withTip(el, lines) {
 const FOLD_AFTER_MS = 60 * 60 * 1000;
 const visitFolds = new Map(); // card key → "open" | "shut", this visit only
 let record = null; // the last one of this visit: a state without one doesn't take it away
-let recordAt = 0;
 let statesAsked = 0; // numbers the state requests, so an older reply never draws over a newer one
 /** What the record says about the card as it is now: an entry older than the card is about an earlier one. */
-const current = (id, entry) => (entry && !(entry.version < Date.parse(sectionById.get(id)?.at || "")) ? entry : null);
+const current = (id, entry) => {
+  const sec = sectionById.get(id);
+  return entry && (sec?.version != null ? entry.version === sec.version : !(entry.version < Date.parse(sec?.at || ""))) ? entry : null;
+};
 const recordRow = (id) => current(id, Array.isArray(record?.cards) ? record.cards.find((r) => r?.id === id) : null);
 const recordQuestion = (id) => current(id, Array.isArray(record?.questions) ? record.questions.find((q) => q?.section === id) : null);
 
@@ -1427,7 +1424,7 @@ async function postToPi(text, mode = "steer", loud = false, pick = null) {
     const bridge = sendBridge();
     if (!bridge) return false;
     try {
-      bridge.postMessage({ text });
+      bridge.postMessage({ text, ...pick });
       if (loud) toast(`Sent “${short}”`);
       return true;
     } catch (e) {
@@ -1979,7 +1976,7 @@ const doneSig = (sec) => `${sec.at || ""}|${(Array.isArray(sec.done) ? sec.done 
 /** And what it draws from the record: closed, answered, archived, the open question. Not the fold: that only opens or shuts the card. */
 function recordSig(sec) {
   const row = recordRow(sec.id);
-  return JSON.stringify([sec.over === true || row?.over === true, row?.archived === true, row?.answered ?? null, recordQuestion(sec.id)?.ask ?? null]);
+  return JSON.stringify([sec.version, recordQuestion(sec.id)?.version, sec.over === true || row?.over === true, row?.archived === true, row?.answered ?? null, recordQuestion(sec.id)?.ask ?? null]);
 }
 function sectionCard(id, sec, held = 0) {
   const row = recordRow(sec.id);
@@ -1996,7 +1993,7 @@ function sectionCard(id, sec, held = 0) {
           "span",
           { class: "meta" },
           CFG.readonly
-            ? null
+            ? "Archived"
             : h(
                 "button",
                 {
@@ -3420,10 +3417,8 @@ async function sessionView(id) {
     }
     if (asked < drawn) return;
     drawn = asked;
-    if (state.record && typeof state.record === "object") {
-      record = state.record;
-      recordAt = Date.now();
-    }
+    if (state.record && typeof state.record === "object") record = state.record;
+    else if (state.recordUnavailable) record ??= {};
     const name = state.meta.name || id.slice(0, 8);
     liveTmux = Boolean(state.tmux);
     talkUpdate(state);
@@ -3472,16 +3467,14 @@ async function sessionView(id) {
     for (const sec of sections) {
       let c = cards.get(sec.id);
       const done = doneSig(sec);
-      const sig = `${done}|${recordSig(sec)}`;
+      const sig = recordSig(sec);
       const fold = recordRow(sec.id)?.fold;
       const folded = Boolean(c && fold && fold !== c.fold && asked >= (foldsKnown.get(sec.id) ?? 0) && (c.known || !visitFolds.has(sec.id)));
       if (folded) visitFolds.delete(sec.id);
-      if (c && c.sig !== sig && c.at === sec.at && sec.kind === "widget" && updateWidgetDone(sec.id, sec.done)) {
-        c.sig = sig;
+      if (c && c.sig === sig && c.done !== done && c.at === sec.at && sec.kind === "widget" && updateWidgetDone(sec.id, sec.done)) {
+        c.done = done;
         c.sec = sec;
-        continue;
-      }
-      if (c && c.el.querySelector(".cw-pr textarea:focus")) {
+      } else if (c && c.el.querySelector(".cw-pr textarea:focus")) {
         if (!c.waiting) {
           c.waiting = true;
           document.activeElement.addEventListener("blur", () => {
@@ -3491,7 +3484,7 @@ async function sessionView(id) {
         }
         continue;
       }
-      if (!c || c.sig !== sig) {
+      if (!c || c.sig !== sig || c.done !== done) {
         const held = c ? c.el.offsetHeight : 0; // a replaced card keeps its height until its image arrives
         const el = sectionCard(id, sec, held);
         if (c) {

@@ -322,6 +322,13 @@ test("a five-hour-old tap with the server well at the start isn't sent either", 
   assert.deepEqual(queued(root), []);
 });
 
+test("fake host misses state: distinguish unavailable from unsupported", async t => {
+  const { host, d } = await setup(t);
+  host.rule(lost('state'));
+  const state = JSON.parse((await http(d.port, 'GET', '/api/s/s1')).body);
+  assert.equal(state.recordUnavailable, true);
+});
+
 test("the state asks the socket first and reads the chat's files after it", async (t) => {
   const { root, host, d } = await setup(t, [PLAIN]);
   host.rule(async (msg) => {
@@ -431,9 +438,31 @@ test("page: no such question in the record at the tap: nothing is sent, the word
   p.button(QUESTION, "Not now").click();
   await tick(120);
   assert.deepEqual(p.posts("/send"), []);
-  assert.equal(p.toast(), "The question changed. Nothing was sent.");
+  assert.equal(p.toast(), "The inbox is unavailable. Nothing was sent.");
   assert.equal(p.states(), before + 1);
   assert.ok(p.button(QUESTION, "Not now"), "the card works again");
+});
+
+for (const back of [false, true]) {
+  test(`fake first lookup unavailable, retry ${back ? 'recovers' : 'fails'}`, async () => {
+    const when = at();
+    let now = { ...chat(NEEDS, { at: when }), recordUnavailable: true };
+    const p = await runPage({ state: () => now, files: filesOf(NEEDS) });
+    if (back) now = chat(NEEDS, { at: when, record: open });
+    p.button(QUESTION, 'Not now').click();
+    await tick(150);
+    assert.deepEqual(p.posts('/send').map(m => m.pick), back ? [{ section: QUESTION, ask: ASK }] : []);
+    if (!back) assert.match(p.toast(), /unavailable/);
+  });
+}
+
+test('fake pruned ordinary question is not older than the record', async () => {
+  const when = new Date(Date.now() - 60000).toISOString();
+  const state = chat(PLAIN, { at: when, record: () => ({ since: Date.parse(when) - 1, questions: [], cards: [] }) });
+  const p = await runPage({ state, files: filesOf(PLAIN) });
+  p.button('port', 'Pick').click();
+  await tick(150);
+  assert.deepEqual(p.posts('/send'), []);
 });
 
 test("page: no record at all: today's message without pick", async () => {
@@ -448,7 +477,7 @@ for (const [card, reply, text] of [
   [PLAIN, "Pick", 'Go with option A: 8080 (for "Which port?")'],
 ]) {
   for (const back of [false, true]) {
-    test(`page: a ${card.section.needs ? "needs" : "ordinary"} card newer than the last record, ${back ? "the record is back at the tap" : "still no record"}: one message ${back ? "with" : "without"} pick`, async () => {
+    test(`page: a ${card.section.needs ? "needs" : "ordinary"} card newer than the last record, ${back ? "the record is back at the tap" : "still no record"}: ${back ? "one pick" : "no send"}`, async () => {
       const id = card.section.id;
       const when = at();
       let now = { ...chat(card, { at: when, record: () => ({ rev: "r", questions: [], cards: [] }) }), sections: [] };
@@ -461,7 +490,7 @@ for (const [card, reply, text] of [
       button.click();
       button.click();
       await tick(150);
-      assert.deepEqual(p.posts("/send"), [{ text, mode: "steer", ...(back ? { pick: { section: id, ask: ASK } } : {}) }]);
+      assert.deepEqual(p.posts("/send"), back ? [{ text, mode: "steer", pick: { section: id, ask: ASK } }] : []);
       assert.doesNotMatch(p.toast(), /question changed/);
       assert.ok(p.states() > before);
     });
@@ -483,7 +512,7 @@ test("page: a question replaced during the refresh at the tap is not the one he 
 
 test("page: an ordinary card the server never lists (older than its record) still sends today's message", async () => {
   const when = new Date(Date.now() - 50 * 60_000).toISOString();
-  const p = await runPage({ state: chat(PLAIN, { at: when, record: () => ({ rev: "r", questions: [], cards: [] }) }), files: filesOf(PLAIN) });
+  const p = await runPage({ state: chat(PLAIN, { at: when, record: () => ({ rev: "r", since: Date.parse(when), questions: [], cards: [] }) }), files: filesOf(PLAIN) });
   p.button("port", "Pick").click();
   await tick(120);
   assert.equal(p.posts("/send").length, 1);
