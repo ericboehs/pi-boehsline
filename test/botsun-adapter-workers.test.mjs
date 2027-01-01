@@ -100,6 +100,16 @@ test('wrong session ended foreground and mapped bg', async t => {
 	await until(() => !alive(pid) && workers.list('session-a')[0].state === 'stopped');
 });
 
+test('a child\'s thinking level goes only to a core that asks for it', async t => {
+	const { workers } = await mount(t);
+	const known = kids.trackChild({ kind: 'pi', agent: 'scout', task: 't', sessionId: 'session-a' });
+	known.piEvent({ type: 'message_end', message: { role: 'assistant', thinkingLevel: 'high', content: [] } });
+	const unknown = kids.trackChild({ kind: 'cursor', agent: 'cursor', task: 't', sessionId: 'session-a' });
+	assert.ok(workers.list('session-a').every(row => !('thinking' in row)), 'an older core counts the fields');
+	assert.deepEqual(workers.list('session-a', ['thinking']).map(row => [row.id, row.thinking]), [[known.id, 'high'], [unknown.id, null]]);
+	assert.ok(workers.list('session-a', ['other']).every(row => !('thinking' in row)));
+});
+
 test('a stop bg took but did not carry out is never called ended', () => {
 	const events = new EventEmitter();
 	let workers, act;

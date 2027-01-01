@@ -2946,6 +2946,7 @@ function childWire(k: ChildInfo, tail: number, text: number): Record<string, unk
 		task: k.task,
 		...(k.title ? { title: k.title } : {}),
 		...(k.model ? { model: k.model } : {}),
+		...(k.thinking ? { thinking: k.thinking } : {}),
 		state: k.state,
 		started_at: k.startedAt,
 		...(k.endedAt !== undefined ? { ended_at: k.endedAt } : {}),

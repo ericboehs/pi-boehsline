@@ -64,6 +64,7 @@ export interface ChildInfo {
 	/** A short title for its row (lib/job-title.ts): the caller's, else derived from the task. Masked. */
 	title: string;
 	model?: string;
+	thinking?: string;
 	state: ChildState;
 	startedAt: number;
 	endedAt?: number;
@@ -648,6 +649,7 @@ export function onChildrenChange(fn: Listener): () => void {
 
 /** pi's thinking levels, which a model string may name after a colon ("claude-sonnet-4-5:high"). */
 const THINKING_SUFFIX = /:(off|minimal|low|medium|high|xhigh|max)$/i;
+const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
 /**
  * The context window the model string `model` names ("provider/id", a bare id, either with a
@@ -801,7 +803,7 @@ export function trackChild(start: ChildStart): ChildHandle {
 
 /** What the list shows of a child, cheaply: a pi child's events come at every streamed token. */
 function sig(rec: Rec): string {
-	return [rec.activity, rec.turns, rec.tail.length, rec.tail.at(-1) ?? "", rec.lastText, rec.worktree ?? "", rec.model ?? "", JSON.stringify(rec.usage ?? null)].join("\u0000");
+	return [rec.activity, rec.turns, rec.tail.length, rec.tail.at(-1) ?? "", rec.lastText, rec.worktree ?? "", rec.model ?? "", rec.thinking ?? "", JSON.stringify(rec.usage ?? null)].join("\u0000");
 }
 
 function handle(rec: Rec): ChildHandle {
@@ -916,7 +918,11 @@ function actualModel(rec: Rec, value: string) {
 	if (rec.bg) store().events?.emit("subagent:model", { id: rec.bg.id, child_id: rec.id, model });
 }
 
-type PiMessage = { provider?: string; model?: string; role?: string; content?: Part[] | string; usage?: Record<string, unknown> };
+function actualThinking(rec: Rec, value: unknown) {
+	if (typeof value === "string" && THINKING_LEVELS.has(value)) rec.thinking = value;
+}
+
+type PiMessage = { provider?: string; model?: string; thinkingLevel?: unknown; role?: string; content?: Part[] | string; usage?: Record<string, unknown> };
 type PiEvent = {
 	type?: string;
 	toolCallId?: string;
@@ -964,6 +970,7 @@ class PiParser {
 		if ((ev.type === "message_start" || ev.type === "message_end") && msg?.role === "assistant" && msg.provider && msg.model) {
 			actualModel(rec, `${msg.provider}/${msg.model}`);
 		}
+		if (ev.type === "message_end" && msg?.role === "assistant") actualThinking(rec, msg.thinkingLevel);
 		switch (ev.type) {
 			case "turn_start":
 				rec.activity = THINKING;
@@ -1079,6 +1086,10 @@ function piLogLine(rec: Rec, line: string): void {
 	// The filter's own line, before the result banner (above): `provider/model`, nothing else.
 	if (line.startsWith("· using ")) {
 		if (/^[^\s/]+\/\S+$/.test(line.slice(8))) actualModel(rec, line.slice(8));
+		return;
+	}
+	if (line.startsWith("· thinking ")) {
+		actualThinking(rec, line.slice(11));
 		return;
 	}
 	const banner = PI_RESULT.exec(line);

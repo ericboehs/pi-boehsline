@@ -5207,6 +5207,8 @@ test("subagentsLine keeps the line under the host's limit, running children's ta
 	assert.equal(bare.title, undefined, "no title (an older children store): none on the wire");
 	const titled = subagentsLine([{ ...kid(0, "running"), title: "Work log order" }])[0];
 	assert.deepEqual([titled.title, titled.task], ["Work log order", "t".repeat(200)], "the title rides beside the whole task");
+	assert.equal(bare.thinking, undefined, "no level known: none on the wire");
+	assert.equal(subagentsLine([{ ...kid(0, "running"), thinking: "high" }])[0].thinking, "high", "the level its replies say");
 	assert.deepEqual(subagentsLine(all.slice(0, 2)).map((k) => k.tail.length), [30, 30], "a small list goes whole");
 	const tiny = subagentsLine(all, 2_000);
 	assert.ok(tiny.length > 0 && tiny.length < 16 && tiny.every((k) => k.state === "running"), "past it, finished ones drop first");

@@ -53,7 +53,7 @@ const u = { input: 0, cached: 0, output: 0, cost: 0 };
 // a peer's frame names the sender, and that name is the peer's text.
 const short = (s, n) => { s = String(s ?? "").replace(/[\\p{Cc}\\p{Cf}]+/gu, " ").replace(/\\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
 const started = Date.now(), slow = [], timed = [];
-let now = started, modelStart, pending, model = 0, tools = 0, selected = "";
+let now = started, modelStart, pending, model = 0, tools = 0, selected = "", level = "";
 const duration = ms => Math.round(ms / 1000) + "s";
 const label = ({name, arguments: a}) => name + " " + (a.command ?? a.path ?? a.pattern ?? a.url ?? "");
 const flush = () => {
@@ -96,6 +96,11 @@ const onLine = (line) => {
     const actual = short(ev.message.provider + "/" + ev.message.model, 256);
     if (actual !== selected) console.log("· using " + actual);
     selected = actual;
+  }
+  const said = ev.type === "message_end" && ev.message?.role === "assistant" ? ev.message.thinkingLevel : undefined;
+  if (["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(said) && said !== level) {
+    level = said;
+    console.log("\xb7 thinking " + said);
   }
   if (ev.type === "message_start" && ev.message?.role === "assistant") {
     flush();
