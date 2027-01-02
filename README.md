@@ -33,7 +33,6 @@ Each extension is a folder under [`extensions/`](extensions) with its own README
 | [codex-fast](extensions/codex-fast/README.md) | Toggle priority requests for OpenAI Codex | `/fast` |
 | [color](extensions/color/README.md) | Tints the session's editor border, like Claude Code | `/color` |
 | [compaction](extensions/compaction/README.md) | Cache-replay compaction, and idle compaction before the cache expires | `/idle` |
-| [cursor-focus](extensions/cursor-focus/README.md) | Your terminal's real cursor instead of pi's drawn one |  |
 | [failover](extensions/failover/README.md) | A usage limit switches to the next model in your chain, then back when the window resets |  |
 | [footer](extensions/footer/README.md) | A lean status line you can reorder and trim | `/footer`, `/boot`, `/bypass` |
 | [fresh](extensions/fresh/README.md) | Continue the current compacted context in a smaller session file | `/fresh` |

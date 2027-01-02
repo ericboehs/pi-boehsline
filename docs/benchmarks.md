@@ -85,7 +85,6 @@ Stock pi plus that one extension, opt-ins enabled, median of 5. Single-digit dif
 | opt-in/tmux-attention | 12 | 0 |  |
 | opt-in/meeting | 11 | 0 |  |
 | aa-info | 10 | 0 |  |
-| cursor-focus | 9 | 0 |  |
 | opt-in/update | 9 | 0 |  |
 | image-preview | 7 | 0 |  |
 | opt-in/wiki-session-log | 7 | 0 |  |

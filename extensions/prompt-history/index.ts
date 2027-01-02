@@ -581,7 +581,7 @@ function readSearchable(path: string): Entry[] {
  * Refresh on the first Up of a browse.
  *
  * Wrapping the instance rather than subclassing keeps this compatible with
- * whatever editor the rest of the chain produced (cursor-focus.ts, a modal
+ * whatever editor the rest of the chain produced (a modal
  * editor, ...) — there is no class to extend when the previous factory returns
  * something of its own. The guard matters because the ring is spliced: folding
  * entries in mid-browse would shift the index the editor is holding, so new

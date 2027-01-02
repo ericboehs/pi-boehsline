@@ -2511,7 +2511,7 @@ export default function footerExtension(pi: ExtensionAPI): void {
 
   /**
    * Put the session name in the editor's top border (the name chip's border
-   * mode). Wraps whatever editor is installed, like cursor-focus and
+   * mode). Wraps whatever editor is installed, like
    * prompt-history, and only replaces pi's renderTopBorder, so their changes
    * and the `!` border color stay.
    */

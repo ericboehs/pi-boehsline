@@ -7,6 +7,10 @@
 - A background job can end with one line `say: Build 212 is ready.`; Botsun's apps show it as the job's answer in the chat. The bash tool asks the agent for it. Needs `/reload` in pi.
 - The nightly memory review also merges duplicate facts and archives facts a newer one replaced (same scope only, at most 10 a night, restorable for 30 days). `memory_update` takes an optional `replaces` list of active same-scope ids; they don't count as duplicates and are archived only after the update is written, and an unknown, inactive or other-scope id changes nothing. The example uses an Anthropic model.
 
+### Removed
+
+- cursor-focus: pi itself leaves out its drawn cursor since 1.2.0 when `"showHardwareCursor": true` is in `settings.json` (or `PI_HARDWARE_CURSOR=1` in the environment). Turn that on to keep your terminal's own cursor.
+
 ### Fixed
 
 - Canvas no longer posts a pending issue comment again on Close. Other cards stay editable while an instruction is sending.

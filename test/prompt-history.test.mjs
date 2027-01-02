@@ -132,7 +132,7 @@ async function mount(agentDir, { cwd = "/repo/a", session } = {}) {
     editorText,
     renders,
     ctx,
-    /** Pretend another extension already owns the editor (cursor-focus does). */
+    /** Pretend another extension already owns the editor (a modal editor does). */
     presetEditor: (factory) => {
       installed = factory ?? base;
     },
