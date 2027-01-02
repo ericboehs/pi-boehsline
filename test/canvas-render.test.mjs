@@ -2041,6 +2041,24 @@ test('fake open header, outside tap, conflict action and readable times', () => 
   el.remove();
 });
 
+for (const outcome of ['Undo', 'failure']) test(`fake PR unlocks all submissions after ${outcome}`, async () => {
+  const gate = Promise.withResolvers();
+  const opts = {sectionId:`fake-busy-${outcome}`,onSend:()=>gate.promise};
+  const root = render.renderWidget(PR_SPEC, opts);
+  click(root.querySelector('[data-open=conv]'));
+  typeInto(root.querySelector('.pr-comment'), 'draft');
+  click(root.querySelector('.pr-post'));
+  click(root.querySelector('[data-tab=conv]'));
+  const buttons = [...root.querySelectorAll('.pr-post, .pr-form .cw-btn, .cw-send-review')];
+  assert.equal(buttons.length, 5);
+  assert.ok(buttons.every(b => b.disabled));
+  if (outcome === 'Undo') gate.resolve(false);
+  else gate.reject(new Error('failed'));
+  await new Promise(setImmediate);
+  assert.ok(buttons.every(b => !b.disabled));
+  assert.equal(root.querySelector('.pr-comment').value, 'draft');
+});
+
 test('fake PR review keeps edits during Undo', async () => {
   const gate = Promise.withResolvers();
   const root = render.renderWidget({...PR_SPEC, inlineComments:[{file:'fake',line:1,body:'first'}]}, {sectionId:'fake-undo',onSend:()=>gate.promise});
@@ -2048,8 +2066,11 @@ test('fake PR review keeps edits during Undo', async () => {
   click(root.querySelector('.pr-review'));
   click(buttonWith(root.querySelector('.pr-menu'), 'Approve'));
   const state = root.review;
+  dom.window.document.body.append(root);
+  const summary = root.querySelector('.cw-summary');
   typeInto(root.querySelector('.cw-summary'), 'before');
   click(root.querySelector('.cw-approve'));
+  summary.focus();
   typeInto(root.querySelector('.cw-summary'), 'after');
   state.inline.push({file:'fake',line:2,body:'second'});
   gate.resolve(true);
@@ -2058,6 +2079,12 @@ test('fake PR review keeps edits during Undo', async () => {
   assert.equal(state.sent.summary, 'before');
   assert.deepEqual(state.inline.map(c=>c.body), ['second']);
   assert.deepEqual(state.sent.inline.map(c=>c.body), ['first']);
+  assert.equal(root.querySelector('.pr-form').hidden, false);
+  assert.equal(root.querySelector('.cw-approve').hidden, false);
+  assert.equal(dom.window.document.activeElement, summary);
+  typeInto(summary, 'after more');
+  assert.equal(state.summary, 'after more');
+  root.remove();
 });
 
 test('fake PR conversation keeps edits during Undo', async () => {
@@ -2067,10 +2094,17 @@ test('fake PR conversation keeps edits during Undo', async () => {
   const comment = root.querySelector('.pr-comment');
   typeInto(comment, 'before');
   click(root.querySelector('.pr-post'));
+  dom.window.document.body.append(root);
+  comment.focus();
   typeInto(comment, 'after');
   gate.resolve(true);
   await new Promise(setImmediate);
   assert.equal(comment.value, 'after');
+  assert.equal(dom.window.document.activeElement === comment, true);
+  typeInto(comment, 'after more');
+  assert.equal(root.querySelector('.pr-comment').value, 'after more');
+  typeInto(comment, 'after');
+  root.remove();
   click(buttonWith(root, 'Bring Back'));
   assert.equal(root.querySelector('.pr-comment').value, 'before\nafter');
 });
@@ -2087,10 +2121,14 @@ for (const [tab, box, post] of [['conv','.pr-comment','.pr-post'],['files','.cw-
     click(old.querySelector(post));
     const now = render.renderWidget({...PR_SPEC,checks:[]}, opts);
     assert.equal(now.querySelector(box).value, 'before');
+    now.querySelector(post).click();
+    assert.equal(sent.length, 1);
+    assert.equal(now.querySelector(post).disabled, true);
     if (typed) typeInto(now.querySelector(box), 'before' + typed);
     gate.resolve(true);
     await new Promise(setImmediate);
     assert.equal(now.querySelector(box).value, typed && 'before' + typed);
+    assert.equal(now.querySelector(post).disabled, false);
     assert.ok(buttonWith(now, 'Bring Back'));
     if (!typed && tab === 'conv') click(now.querySelector(post));
     assert.equal(sent.length, 1);

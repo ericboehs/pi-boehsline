@@ -3645,6 +3645,11 @@ function cwGithubPr(spec, opts) {
     return ` · ${m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.floor(m / 60)} h ago` : `${days} day${days === 1 ? "" : "s"} ago`}`;
   };
   const shown = (list, total, noun) => list.length < total ? [h("div", { class: "cw-hint" }, `${list.length} of ${total} ${noun} shown`)] : [];
+  const submit = (label, cls, prompt, sent) => {
+    const button = cwAction(label, cls, () => !st.sending && prompt(), opts, sent, busy => st.setSending(busy));
+    if (st.sending) button.disabled = true;
+    return button;
+  };
   const convPane = () => {
     const body = text => prBody(text, origin, spec.images, opts);
     const out = [h("div", { class: "cw-card" }, h("div", { class: "cw-card-head" }, `@${cwLine(spec.author, 80) || "author"} opened this pull request${age(spec.createdAt)}${spec.edited ? " · edited" : ""}`), h("div", { class: "cw-card-body" }, body(spec.body || "No description"))), ...shown(history, spec.reviewCount, "reviews"), ...shown(threads, spec.threadCount, "threads"), ...shown(comments, spec.commentCount, "comments")];
@@ -3674,10 +3679,10 @@ function cwGithubPr(spec, opts) {
     comment.value = st.comment || "";
     comment.addEventListener("input", () => { st.comment = comment.value; });
     let submitted;
-    const post = cwAction("Comment", "cw-primary pr-post", () => {
+    const post = submit("Comment", "cw-primary pr-post", () => {
       submitted = comment.value;
       return submitted.trim() ? checked({ kind: "comment", summary: submitted }) : null;
-    }, opts, () => {
+    }, () => {
       st.sent = { comment: submitted };
       if (st.comment === submitted) st.comment = "";
       st.show();
@@ -3721,6 +3726,9 @@ function cwGithubPr(spec, opts) {
     metadata.hidden = false;
     tabs.replaceChildren(tabBtn("files", "Files"), tabBtn("checks", "Checks"), tabBtn("conv", "Conversation"));
     pane.replaceChildren(...(st.tab === "conv" ? convPane() : st.tab === "checks" ? checksPane() : filesPane()));
+    showCount();
+  }
+  function showCount() {
     const n = st.inline.length;
     pending.textContent = n ? `${n} inline comment${n === 1 ? "" : "s"} queued` : "";
     reviewButton.replaceChildren(n ? `Review ${n}` : "Review", prIcon("down", "current", 15));
@@ -3762,7 +3770,7 @@ function cwGithubPr(spec, opts) {
   }
   const review = (label, cls, kind) => {
     let submitted;
-    return cwAction(label, cls, () => {
+    return submit(label, cls, () => {
       if (["comment", "changes"].includes(kind) && !st.summary.trim()) {
         summary.focus({ preventScroll: true });
         return null;
@@ -3770,21 +3778,32 @@ function cwGithubPr(spec, opts) {
       const prompt = promptFor(kind);
       submitted = { inline: st.inline.map(c => ({ ...c })), summary: st.summary, verdict: st.verdict };
       return prompt;
-    }, opts, () => {
+    }, () => {
       st.sent = submitted;
-      if (st.summary === submitted.summary) st.summary = "";
+      if (st.summary === submitted.summary) {
+        st.summary = "";
+        if (st.verdict === submitted.verdict) st.verdict = null;
+      }
       st.inline = st.inline.filter(c => !submitted.inline.some(s => s.id === c.id && s.body === c.body));
-      if (st.verdict === submitted.verdict) st.verdict = null;
       closeMenu();
       st.show();
     });
   };
   // A refresh during Undo draws the PR anew: what was sent leaves the copy on screen, not the old one.
   st.show = () => {
-    summary.value = st.summary;
+    if (summary.value !== st.summary) summary.value = st.summary;
     choose(st.verdict);
-    draw();
     showSent();
+    const active = document.activeElement;
+    if (!pane.contains(active) || active.tagName !== "TEXTAREA") return draw();
+    showCount();
+    if (active.classList.contains("pr-comment")) {
+      if (active.value !== st.comment) active.value = st.comment || "";
+    } else {
+      active.addEventListener("blur", event => {
+        if (pane.contains(active) && !pane.contains(event.relatedTarget)) draw();
+      }, { once: true });
+    }
   };
   const reviews = [
     review("✓ Approve", "cw-approve", "approve"),
@@ -3792,6 +3811,10 @@ function cwGithubPr(spec, opts) {
     review("Comment", "", "comment"),
   ];
   const send = review("", "cw-send-review", "send");
+  st.setSending = busy => {
+    st.sending = busy;
+    for (const button of [...reviews, send, ...pane.querySelectorAll('.pr-post')]) button.disabled = busy || !cwSendable(opts);
+  };
   const candidate = prAction(spec);
   const request = candidate && prPrompt(spec, {kind:candidate});
   const action = request && request.length <= WIDGET_PROMPT_MAX ? candidate : null;
